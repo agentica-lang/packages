@@ -2,9 +2,9 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-11-30
 
-- Add `public_address` to `HttpClient.new`, a seam for tests that replaces the rule of what `public_only` counts as public, so that a redirect to an address that is not public can be tested on loopback.
+- Add `public_address`, the last argument of `HttpClient.new`: a seam for tests that replaces the rule of what `public_only` counts as public, so that a redirect to an address that is not public can be tested on loopback. It needs `public_only` (alone it is an `argument` error).
 
 ## [0.5.1] - 2026-11-25
 
