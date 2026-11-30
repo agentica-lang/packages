@@ -57,7 +57,7 @@ end
 ## API
 
 ```signature
-HttpClient.new(base_url: String = "", headers: List[HTTP.Header] = [], params: List[URI.Pair] = [], connect_timeout_ms: Int = 10000, read_timeout_ms: Int = 30000, body_idle_ms: Optional[Int] = none, timeout_ms: Int = 60000, max_body_bytes: Int = 16777216, max_retries: Int = 3, retry_delay_ms: Int = 500, max_retry_delay_ms: Int = 30000, max_redirects: Int = 10, decompress: Bool = true, request_steps: List[Fn[Request, Result[Request]]] = [], response_steps: List[Fn[Response, Result[Response]]] = [], pool_size: Int = 10, pool_timeout_ms: Int = 5000, idle_ms: Int = 30000, resolver: Optional[Fn[String, Result[List[String]]]] = none, dns_cache_ms: Int = 10000, public_only: Bool = false, proxy: String = "", tls: Optional[TLS.Context] = none, protocol: HttpClient.Protocol = HttpClient.Protocol.Http1) -> Result[Client]
+HttpClient.new(base_url: String = "", headers: List[HTTP.Header] = [], params: List[URI.Pair] = [], connect_timeout_ms: Int = 10000, read_timeout_ms: Int = 30000, body_idle_ms: Optional[Int] = none, timeout_ms: Int = 60000, max_body_bytes: Int = 16777216, max_retries: Int = 3, retry_delay_ms: Int = 500, max_retry_delay_ms: Int = 30000, max_redirects: Int = 10, decompress: Bool = true, request_steps: List[Fn[Request, Result[Request]]] = [], response_steps: List[Fn[Response, Result[Response]]] = [], pool_size: Int = 10, pool_timeout_ms: Int = 5000, idle_ms: Int = 30000, resolver: Optional[Fn[String, Result[List[String]]]] = none, dns_cache_ms: Int = 10000, public_only: Bool = false, public_address: Optional[Fn[String, Bool]] = none, proxy: String = "", tls: Optional[TLS.Context] = none, protocol: HttpClient.Protocol = HttpClient.Protocol.Http1) -> Result[Client]
 HttpClient.request(client: Client, method: String, url: String, body: Optional[Bytes] = none, json: Optional[JSON.Value] = none, params: List[URI.Pair] = [], headers: List[HTTP.Header] = []) -> Result[Response]
 HttpClient.get(client: Client, url: String, params: List[URI.Pair] = [], headers: List[HTTP.Header] = []) -> Result[Response]
 HttpClient.head(client: Client, url: String, params: List[URI.Pair] = [], headers: List[HTTP.Header] = []) -> Result[Response]
@@ -215,6 +215,7 @@ With `public_only: true` the client refuses every address that is not public: lo
 - The check is on the address the connection goes to, after the resolution, so a DNS answer that changes in between (DNS rebinding) cannot reach a private address. An IP literal in the URL is checked too.
 - Each redirect is a new connection and is checked the same way.
 - A `proxy` resolves the host itself, so `new` refuses a `resolver` or `public_only` together with one (`argument`).
+- `public_address` is a seam for tests, which have only loopback addresses to reach: a function that says which addresses count as public, in place of the rule above. A test can make the peer on 127.0.0.1 public and prove that a redirect to another loopback address is refused. Never set it from a config or from input.
 
 The client gives std/http the address with `connect_to`, so the connection goes to the address that was checked while std/http uses the URL host for `Host`, the TLS server name and the certificate check. An address that std/http refuses as a `connect_to` (IPv4-mapped, `0.0.0.0` and `::`) is not a destination for the client either: it is an error of that connect.
 

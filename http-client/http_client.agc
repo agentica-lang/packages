@@ -95,7 +95,9 @@ end
 ## `DNS.lookuper` of the dns package) or `public_only`, the client resolves a host itself (with the system's
 ## `DNS.lookup` when no resolver is given) and keeps the answers `dns_cache_ms` (0 for none); `public_only` refuses
 ## every address that is not public (loopback, private, link-local and the other special ranges), checked on the
-## address the connection goes to. With neither, std/http resolves the host and `dns_cache_ms` has no effect. `proxy`
+## address the connection goes to. `public_address` replaces the rule of what is public (an address in, true for a
+## public one) for `public_only`: it is a seam for tests, which have only loopback addresses to reach; never set it
+## from a config or from input. With neither, std/http resolves the host and `dns_cache_ms` has no effect. `proxy`
 ## (`http://host:port`) and `tls` (a client `TLS.Context`, the system trust when none) are those of std/http's
 ## `ClientOptions`; a proxy resolves the host itself, so it is refused with a `resolver` or `public_only`. With
 ## `decompress` the client asks for gzip or deflate (unless the request names its own `accept-encoding`) and decodes
@@ -124,6 +126,7 @@ def new(
   resolver: Optional[Fn[String, Result[List[String]]]] = none,
   dns_cache_ms: Int = 10_000,
   public_only: Bool = false,
+  public_address: Optional[Fn[String, Bool]] = none,
   proxy: String = "",
   tls: Optional[TLS.Context] = none,
   protocol: ProtocolTypes.Protocol = ProtocolTypes.Protocol.Http1,
@@ -147,6 +150,7 @@ def new(
     cache: cache,
     cache_ms: dns_cache_ms,
     public_only: public_only,
+    public_address: public_address,
   )
 
   settings = Pools.Settings(

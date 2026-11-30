@@ -63,6 +63,13 @@ struct Call
   crash: Bool = false
 end
 
+## A bare TCP listener `name` on `host` (such as `::1`), port 0, that nobody serves: it proves whether a connection
+## came (`Connections`, with `Reads.count` the connections it must have had).
+struct Listening
+  name: String
+  host: String
+end
+
 ## A raw peer `name` that must have read `count` requests (`ReadOnly`: and no other).
 struct Reads
   name: String
@@ -94,6 +101,7 @@ end
 ## `TlsServer`: the same over HTTPS, `Raw`) or a client; a call that is sent and waited for (`Send`) or let to run
 ## (`Start`, then `Wait` for the name of one that runs, or `Cancel` its task, which stays after the request until then);
 ## `Asked` (how many questions the resolver got in all), `DeadPort` (gives a peer name to a port where nobody listens),
+## `Listener` and `Connections` (a bare listener and how many connections it got),
 ## `Read` and `ReadOnly`, `Sleep` (ms) and `Close` (the client); and the expectations.
 enum Request
   Server(String)
@@ -105,6 +113,8 @@ enum Request
   Wait(String)
   Cancel(String)
   DeadPort(String)
+  Listener(Listening)
+  Connections(Reads)
   Read(Reads)
   ReadOnly(Reads)
   Asked(Int)

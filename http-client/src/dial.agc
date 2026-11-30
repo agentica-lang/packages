@@ -22,6 +22,8 @@ struct Dialer
   cache: ATS[String, Resolved]
   cache_ms: Int
   public_only: Bool
+  ## The rule of `public_only`; none is `Address.public?`. A seam for tests.
+  public_address: Optional[Fn[String, Bool]] = none
 end
 
 ## The addresses of a host and the monotonic time at which they expire from the cache.
@@ -160,7 +162,8 @@ end
 def allowed(dialer: Dialer, host: String, addresses: List[String]) -> Result[List[String]]
   return ok(addresses) if not dialer.public_only
 
-  kept = addresses.select { |address| Address.public?(address) }
+  rule = dialer.public_address.unwrap_or(->(address: String) { Address.public?(address) })
+  kept = addresses.select { |address| rule.call(address) }
   return error("http_client: #{host} has no public address", kind: "http_client.address_denied") if kept.empty?
 
   ok(kept)

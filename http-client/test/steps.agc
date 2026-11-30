@@ -6,7 +6,7 @@ import BDD from "std/bdd"
 import H2Steps from "specs/h2_steps"
 import PoolSteps from "specs/pool_steps"
 import Protocol from "specs/protocol"
-import {Call, Check, Expectation, How, Reads, Request, Script, Setup} from "specs/protocol"
+import {Call, Check, Expectation, How, Listening, Reads, Request, Script, Setup} from "specs/protocol"
 import WriterSteps from "specs/writer_steps"
 
 private
@@ -115,6 +115,12 @@ def main() -> Void
       send(ctx, Request.Start(call(args, How.Plain)))
     end,
     BDD.step("the port {string} is closed") do |ctx, args| send(ctx, Request.DeadPort(args[0])) end,
+    BDD.step("a bare listener {string} on {string}") do |ctx, args|
+      send(ctx, Request.Listener(Listening(name: args[0], host: args[1])))
+    end,
+    BDD.step("the listener {string} got {int} connections") do |ctx, args|
+      send(ctx, Request.Connections(Reads(name: args[0], count: args[1].to_i!)))
+    end,
     BDD.step("the peer {string} has read request {int}") do |ctx, args|
       send(ctx, Request.Read(Reads(name: args[0], count: args[1].to_i!)))
     end,
