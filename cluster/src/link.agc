@@ -98,10 +98,17 @@ def tell_address(sender: Types.Sender, frame: Bytes) -> Void
   _ = sender.signal.send(1, 0)
 end
 
+## Gives the writer the members that a node that joins asked for, which it writes once.
+def tell_members(sender: Types.Sender, frame: Bytes) -> Void
+  sender.slot.put(MEMBERS, frame)
+  _ = sender.signal.send(1, 0)
+end
+
 private
 
 FRAME = "frame"
 ADDRESS = "address"
+MEMBERS = "members"
 IDLE_MS = 1000
 REGISTER_MS = 5000
 SILENT_HEARTBEATS = 3
@@ -206,6 +213,7 @@ def keep_reading(config: Types.Config, socket: TCP.Socket, peer: Types.Peer) -> 
   reading = true
   left = false
   owed: Optional[Types.Msg] = none
+  told: Optional[Types.Msg] = none
   while reading
     case read_message(socket, config.max_frame_bytes, 0, some(seen))
       ok(Types.Message.Bye(reason)) ->
@@ -214,14 +222,15 @@ def keep_reading(config: Types.Config, socket: TCP.Socket, peer: Types.Peer) -> 
       ok(Types.Message.Mail(mailbox, body)) -> deliver(config, peer, mailbox, body)
       ok(Types.Message.Groups(version, memberships)) -> owed = some(Types.Msg.Groups(peer.name, version, memberships))
       ok(Types.Message.Ping) -> pong(socket, config)
-      ok(Types.Message.Address(address)) -> _ = Actor.cast(config.node, Types.Msg.Addressed(peer.name, address))
-      ok(Types.Message.AskMembers) -> hand_members(config, socket)
-      ok(Types.Message.Members(members)) -> _ = Actor.cast(config.node, Types.Msg.Answered(peer.name, members))
+      ok(Types.Message.Address(address)) -> told = some(Types.Msg.Addressed(peer.name, address))
+      ok(Types.Message.AskMembers) -> _ = Actor.cast(config.node, Types.Msg.AskedMembers(peer.name), 0)
+      ok(Types.Message.Members(members)) -> _ = Actor.cast(config.node, Types.Msg.Answered(peer.name, members), 0)
       ok(_) -> nil
       error(_) -> reading = false
     end
 
     owed = handed(config, owed)
+    told = handed(config, told)
   end
 
   Task.cancel(watcher)
@@ -260,23 +269,6 @@ def ping(watch: Watch) -> Bool
   end
 end
 
-# A node that joins asked for the members: the node says them, as one frame. A list that does not fit in a frame, or
-# a write that fails, leaves the join to its time; the watcher decides about the link.
-def hand_members(config: Types.Config, socket: TCP.Socket) -> Void
-  roster: Result[List[Types.Contact]] = Actor.call(config.node, REGISTER_MS, ->(reply) { Types.Msg.Roster(reply) })
-  case roster
-    ok(members) -> say(socket, config, Types.Message.Members(members))
-    error(_) -> nil
-  end
-end
-
-def say(socket: TCP.Socket, config: Types.Config, message: Types.Message) -> Void
-  case Wire.encode(message, config.max_frame_bytes)
-    ok(frame) -> _ = TCP.send_bytes(socket, frame, SILENT_HEARTBEATS * config.heartbeat_ms)
-    error(_) -> nil
-  end
-end
-
 # A pong that cannot be written is not the end of the link (a big send may hold the socket): the watcher decides.
 def pong(socket: TCP.Socket, config: Types.Config) -> Void
   case Wire.encode(Types.Message.Pong)
@@ -295,12 +287,15 @@ def write_groups(args: Writer) -> Void
   end
 end
 
+# The address goes first, then the members that a join asked for, each once, then the newest groups.
 def write_latest(args: Writer) -> Bool
-  case args.slot.get(ADDRESS)
-    ok(frame) ->
-      args.slot.delete(ADDRESS)
-      return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
-    error(_) -> nil
+  for key in [ADDRESS, MEMBERS]
+    case args.slot.get(key)
+      ok(frame) ->
+        args.slot.delete(key)
+        return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+      error(_) -> nil
+    end
   end
 
   case args.slot.get(FRAME)

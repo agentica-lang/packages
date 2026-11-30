@@ -286,5 +286,8 @@ def test_an_address_or_a_member_that_is_not_valid_is_not_written() -> Result[Voi
   bad_name = Types.Contact(node: "Beta", address: "127.0.0.1:7000")
   try Test.eq(kind_of(Wire.encode(Types.Message.Members([bad_name]))), Types.PROTOCOL)
   no_address = Types.Contact(node: "beta", address: "")
-  Test.eq(kind_of(Wire.encode(Types.Message.Members([no_address]))), Types.PROTOCOL)
+  try Test.eq(kind_of(Wire.encode(Types.Message.Members([no_address]))), Types.PROTOCOL)
+  one = Types.Contact(node: "beta", address: "127.0.0.1:7000")
+  try Test.ok?(Wire.encode(Types.Message.Members((1..Types.MAX_MEMBERS).to_a.map { |_| one })))
+  Test.eq(kind_of(Wire.encode(Types.Message.Members((0..Types.MAX_MEMBERS).to_a.map { |_| one }))), Types.PROTOCOL)
 end

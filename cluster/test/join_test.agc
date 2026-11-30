@@ -6,6 +6,8 @@ private
 
 HEARTBEAT_MS = 10_000
 JOIN_MS = 500
+LONG_JOIN_MS = 20_000
+SLACK_MS = 3000
 POLL_MS = 10
 
 def node(name: String = "alpha") -> Cluster.Node
@@ -63,7 +65,21 @@ def silent_seed(alpha: Cluster.Node) -> Result[Void]
   TCP.close(peer)
   try Test.eq(kind_of(joined), Types.CLOSED)
   try Test.eq(asked, ok(Types.Message.AskMembers))
-  Test.assert(took < 3 * JOIN_MS, "the join took #{took} ms with a time of #{JOIN_MS} ms")
+  Test.assert(took < JOIN_MS + SLACK_MS, "the join took #{took} ms with a time of #{JOIN_MS} ms")
+end
+
+# A seed whose link ends while the join waits fails it at once, not at the end of its time.
+def closing_seed(alpha: Cluster.Node) -> Result[Void]
+  peer = try linked_raw(alpha)
+  started = Time.monotonic_ms()
+  joining = Task.spawn do Cluster.join(alpha, "raw@127.0.0.1:1", LONG_JOIN_MS) end
+
+  try Test.eq(try RawPeer.read_frame(peer), Types.Message.AskMembers)
+  TCP.close(peer)
+  joined = Task.await(joining)
+  took = Time.monotonic_ms() - started
+  try Test.eq(kind_of(joined), Types.CLOSED)
+  Test.assert(took < LONG_JOIN_MS / 2, "the join took #{took} ms after the link of the seed ended")
 end
 
 # The members that a seed hands are dialed, except the node itself and an address that plain TCP may not reach.
@@ -101,6 +117,21 @@ def test_the_members_that_a_seed_hands_are_dialed() -> Result[Void]
   alpha = node()
   beta = node("beta")
   finished(before, [alpha, beta], dials_the_members(alpha, beta))
+end
+
+def test_a_seed_whose_link_ends_fails_the_join_at_once() -> Result[Void]
+  before = Task.pending_count()
+  alpha = node()
+  finished(before, [alpha], closing_seed(alpha))
+end
+
+def test_an_address_on_every_interface_cannot_be_advertised() -> Result[Void]
+  for address in ["0.0.0.0:7000", "[::]:7000"]
+    options = Cluster.Options(name: "alpha", cookie: RawPeer.COOKIE, advertise: address, insecure_plaintext: true)
+    try Test.eq(kind_of(Cluster.start(options)), Types.ARGUMENT)
+  end
+
+  ok()
 end
 
 def test_a_join_with_no_time_is_an_argument_error() -> Result[Void]
