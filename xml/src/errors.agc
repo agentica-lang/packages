@@ -1,0 +1,8 @@
+## The error kinds of this package: `xml.invalid_name` for a name XML does not allow, `xml.invalid_char` for a
+## character XML 1.0 does not allow and `xml.duplicate_attribute` for an attribute written twice on one element.
+
+def invalid_name[T](message: String) -> Result[T] = error("xml: #{message}", kind: "xml.invalid_name")
+
+def invalid_char[T](message: String) -> Result[T] = error("xml: #{message}", kind: "xml.invalid_char")
+
+def duplicate_attribute[T](message: String) -> Result[T] = error("xml: #{message}", kind: "xml.duplicate_attribute")
