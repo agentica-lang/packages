@@ -6,8 +6,8 @@
 ## lead elsewhere, and a redirect is dialed the same way, hop by hop. That is the `public_only` filter of the http
 ## client; `WebUrl` refuses beforehand what the system would read as this machine. A call that reaches no public
 ## address fails with `web_fetch_private_address`. There is no setting that allows private addresses: a local target
-## goes elsewhere (agc-agent's `bash`, with its own approval). `Settings.public_only` and `resolver` exist so that a test
-## can reach its peer on 127.0.0.1 or choose what a name resolves to; `compactor` lets it replace the compaction.
+## goes elsewhere (in agc-agent, `bash`, with its own approval). `Settings.public_only` and `resolver` exist so that a
+## test can reach its peer on 127.0.0.1 or choose what a name resolves to; `compactor` lets it replace the compaction.
 ##
 ## A body is read up to `max(max_bytes, max_parse_bytes)` bytes and cut at `max_bytes` (a page of HTML is read up to
 ## `max_parse_bytes`); there is no file for the rest. HTML is given as compact text (`HtmlCompact`), plain text with its
