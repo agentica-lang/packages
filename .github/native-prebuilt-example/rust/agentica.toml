@@ -1,0 +1,5 @@
+# The Rust staticlib + C shim module that .github/workflows/native-prebuilt-test.yml builds with native-prebuilt.yml.
+name = "native-prebuilt-rust-example"
+
+[native.rust_twice]
+build = { sources = ["native/rust_twice.c"] }
