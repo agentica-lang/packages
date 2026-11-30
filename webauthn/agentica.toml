@@ -8,3 +8,4 @@ blank_line_after_end = true
 #   agentica ../native-gen/cli.agc src/native.agc --output native/webauthn_native.h
 [native.webauthn]
 build = { sources = ["native/webauthn.c"] }
+prebuilt = { url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}", source = "56489e8c6ce348be", api = "1.5", sha256 = { linux-x86_64 = "405d52595a5cc318c51b740c37dfdb262903f9e0972bc97777b8162625db17c5", linux-arm64 = "204f17251fe6443e46b43da1f1ee5d578c22ae0b266cf8132fe78070a9153cb7", macos-x86_64 = "6881069722245e9c1f0b25bbbc4704d6490476746f40f9a6e896bf577229784f", macos-arm64 = "3b1dc7ce57762f9cf9743722615b3d4a2cb688355e837e4e4c357181a93c3265", windows-x86_64 = "c29793b2b25d76eb34c7772c1dd0a0ad70273d3de51f81f246105185f0027f8c" } }
