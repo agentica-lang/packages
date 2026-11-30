@@ -14,7 +14,7 @@
 
 import HTTP from "std/http"
 import Bond from "pkg/bond/bond"
-import Channels from "../../channels"
+import Channels from "../../src/channels"
 
 private
 
@@ -159,14 +159,12 @@ end
 def main() -> Void
   hub = Channels.start_hub(Channels.HubOptions(beat_ms: setting("BEAT_MS", DEFAULT_BEAT_MS))).unwrap!
   key = Channels.stream_key("the secret of the specs").unwrap!
-  app = (
-    Bond.app()
+  app = Bond.app()
     |> Bond.get("/say", ->(conn) { say(hub, conn) })
     |> Bond.get("/stats", ->(conn) { counts(hub, conn) })
     |> Bond.get("/stop", ->(conn) { stop(hub, conn) })
     |> Bond.get("/disconnect", ->(conn) { disconnect(hub, conn) })
     |> Bond.get("/signed", ->(conn) { signed(key, conn) })
-  )
 
   options = Channels.MountOptions(
     connect: &connect,
