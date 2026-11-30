@@ -9,7 +9,7 @@ fails is detached with one warning.
 Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.1.0 --subdir telemetry
+agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.2.0 --subdir telemetry
 ```
 
 The docs, with the example and the naming conventions: <https://www.agentica-lang.com/packages/telemetry/>.

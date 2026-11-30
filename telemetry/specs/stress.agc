@@ -7,8 +7,8 @@
 ## - of several attaches of one id at once, exactly one succeeds;
 ## - the hub is alive at the end and `handlers` lists what is left.
 
-import Telemetry from "../telemetry"
-import Testing from "../testing"
+import Telemetry from "../src/telemetry"
+import Testing from "../src/testing"
 
 ## Runs the stress with `workers` tasks that emit `events` events each, and gives `ok` or what went wrong.
 def run(workers: Int, events: Int) -> String

@@ -15,11 +15,11 @@
 ## `Telemetry.start` starts the hub as a child of the task that calls it: call it in `main`.
 
 import Actor from "std/actor"
-import Flush from "src/flush"
-import Hub from "src/hub"
-import Names from "src/names"
-import Routes from "src/routes"
-import Types from "src/types"
+import Flush from "flush"
+import Hub from "hub"
+import Names from "names"
+import Routes from "routes"
+import Types from "types"
 
 export Types.Event
 export Types.Options

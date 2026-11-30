@@ -2,7 +2,7 @@
 ## no test depends on the clock. The steps are the emitter's own: the handlers run in other tasks.
 
 import Routes from "../src/routes"
-import Telemetry from "../telemetry"
+import Telemetry from "../src/telemetry"
 
 private
 
