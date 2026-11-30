@@ -9,16 +9,16 @@ keywords: [http2, rfc7541, headers]
 
 ## Install
 
-Needs Agentica 0.35.0. Once the first release is tagged, add it to a project with an `agentica.toml`:
+Needs Agentica 0.40.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add hpack https://github.com/agentica-lang/packages --tag hpack-0.1.0 --subdir hpack
+agentica add hpack https://github.com/agentica-lang/packages --tag hpack-0.2.0 --subdir hpack
 ```
 
 The dependency entry is:
 
 ```toml
-hpack = { git = "https://github.com/agentica-lang/packages", tag = "hpack-0.1.0", subdir = "hpack" }
+hpack = { git = "https://github.com/agentica-lang/packages", tag = "hpack-0.2.0", subdir = "hpack" }
 ```
 
 ## Example

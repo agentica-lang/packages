@@ -3,7 +3,7 @@
 ##
 ##   agentica bench/rows.agc [ROWS]
 
-import Csv from "../csv"
+import Csv from "../src/csv"
 
 def main() -> Void
   args = System.args()

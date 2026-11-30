@@ -9,16 +9,16 @@ keywords: [compression]
 
 ## Install
 
-Needs Agentica 0.37.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
+Needs Agentica 0.40.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add snappy https://github.com/agentica-lang/packages --tag snappy-0.1.0 --subdir snappy
+agentica add snappy https://github.com/agentica-lang/packages --tag snappy-0.2.0 --subdir snappy
 ```
 
 The dependency entry is:
 
 ```toml
-snappy = { git = "https://github.com/agentica-lang/packages", tag = "snappy-0.1.0", subdir = "snappy" }
+snappy = { git = "https://github.com/agentica-lang/packages", tag = "snappy-0.2.0", subdir = "snappy" }
 ```
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/snappy/CHANGELOG.md).

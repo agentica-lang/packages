@@ -1,4 +1,4 @@
-import Hpack from "../hpack"
+import Hpack from "../src/hpack"
 import BDD from "std/bdd"
 
 def main() -> Void

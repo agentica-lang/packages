@@ -1,5 +1,5 @@
-import Decode from "src/decode"
-import Encode from "src/encode"
+import Decode from "decode"
+import Encode from "encode"
 
 ## Decodes a raw Snappy block; an `error` of kind `snappy.malformed` when the input is not a valid block.
 def decompress(data: Bytes) -> Result[Bytes] = Decode.decompress(data)
