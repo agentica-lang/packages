@@ -1,0 +1,40 @@
+name: WebAuthn prebuilt
+
+on:
+  push:
+    tags: ['native-*']
+  pull_request:
+    paths:
+      - 'webauthn/native/**'
+      - 'webauthn/agentica.toml'
+      - '.github/workflows/webauthn-prebuilt.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/native-prebuilt.yml
+    with:
+      module: webauthn
+      directory: webauthn
+      agentica-version: '0.39.1'
+      agentica-sha256: c2ce2354068b82858917f049a38d3831f64a71d495b5237785aaf622d6d52725
+      rust-crate: native/rust
+      rust-toolchain: '1.90.0'
+      dry-run: true
+
+  upload:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/native-prebuilt.yml
+    with:
+      module: webauthn
+      directory: webauthn
+      agentica-version: '0.39.1'
+      agentica-sha256: c2ce2354068b82858917f049a38d3831f64a71d495b5237785aaf622d6d52725
+      rust-crate: native/rust
+      rust-toolchain: '1.90.0'
