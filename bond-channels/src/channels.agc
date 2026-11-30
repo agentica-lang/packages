@@ -20,12 +20,12 @@
 
 import Bond from "pkg/bond/bond"
 import HTTP from "std/http"
-import Connection from "src/connection"
-import Hubs from "src/hub"
-import Protocol from "src/protocol"
-import Signing from "src/signing"
-import Turbo from "src/turbo"
-import Types from "src/types"
+import Connection from "connection"
+import Hubs from "hub"
+import Protocol from "protocol"
+import Signing from "signing"
+import Turbo from "turbo"
+import Types from "types"
 
 export Types.Handler
 export Types.Identity
