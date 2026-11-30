@@ -3,6 +3,6 @@ version = 1
 [[package]]
 name = "bond"
 git = "https://github.com/agentica-lang/bond"
-tag = "0.14.0"
-commit = "08974ae41006b637508a3eb4e8d9c18b07ddb1b6"
-hash = "sha256:dd0a9ca28ea25709788c97fce3b110089cc3f7a2c7461d93225344d0cdd04861"
+tag = "0.16.0"
+commit = "f82a3ab035cc16612161e88120b45bd0eae05fa7"
+hash = "sha256:e0410ea695009e06ee5af0f58f4db5515cc51e84f10d1eaccd8fb64d4a5a3ecf"

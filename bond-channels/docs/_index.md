@@ -11,22 +11,22 @@ It speaks the Rails protocol, so the Action Cable client of Rails and `<turbo-ca
 
 ## Install
 
-Needs Agentica 0.31.0 or later and Bond 0.14.0. The app depends on Bond itself, at the same tag as the package, because two sources for one name in a tree is `PKG-SOURCE-CONFLICT`. Add both in a project with an `agentica.toml`:
+Needs Agentica 0.40.0 or later and Bond 0.16.0. The app depends on Bond itself, at the same tag as the package, because two sources for one name in a tree is `PKG-SOURCE-CONFLICT`. Add both in a project with an `agentica.toml`:
 
 ```sh
-agentica add bond https://github.com/agentica-lang/bond --tag 0.14.0
-agentica add bond-channels https://github.com/agentica-lang/packages --tag bond-channels-0.6.2 --subdir bond-channels
+agentica add bond https://github.com/agentica-lang/bond --tag 0.16.0
+agentica add bond-channels https://github.com/agentica-lang/packages --tag bond-channels-0.7.0 --subdir bond-channels
 ```
 
 That writes these lines of `agentica.toml`, and the entries of `agentica.lock`:
 
 ```toml
 [dependencies]
-bond = { git = "https://github.com/agentica-lang/bond", tag = "0.14.0" }
-bond-channels = { git = "https://github.com/agentica-lang/packages", tag = "bond-channels-0.6.2", subdir = "bond-channels" }
+bond = { git = "https://github.com/agentica-lang/bond", tag = "0.16.0" }
+bond-channels = { git = "https://github.com/agentica-lang/packages", tag = "bond-channels-0.7.0", subdir = "bond-channels" }
 ```
 
-On Agentica 0.30, stay on `bond-channels-0.3.1` with Bond `0.11.0`.
+Before Agentica 0.40, stay on `bond-channels-0.6.2` with Bond `0.14.0`. On Agentica 0.30, stay on `bond-channels-0.3.1` with Bond `0.11.0`.
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/bond-channels/CHANGELOG.md).
 

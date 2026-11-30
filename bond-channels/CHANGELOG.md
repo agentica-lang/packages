@@ -2,12 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.7.0] - 2026-11-30
 
-CI runs it on Agentica 0.35.0; the minimum stays 0.31.0.
+Needs Agentica 0.40.0 and Bond 0.16.0.
 
 ### Changed
 
+- **Breaking:** needs Agentica 0.40.0 and Bond 0.16.0 (the package is pinned by that tag). `channels.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/bond-channels/channels` only inside `src/` of a package that has one; the import does not change.
 - The object payload of `Channels.broadcast_json` and a notice keeps the key order of the caller (Agentica 0.35.0 no longer sorts the keys of a parsed object); on Agentica 0.34 and older a parsed object still comes out sorted.
 
 ## [0.6.2] - 2026-11-16

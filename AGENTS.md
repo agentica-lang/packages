@@ -28,9 +28,9 @@ site/                the Hugo site: hugo.toml, content/_index.md (the home), lay
                      the layouts and the highlighter come from themes/docs-theme (the submodule agentica-lang/docs-theme)
 PACKAGE/             one package: AGENTICA_VERSION, agentica.toml, agentica.lock (when it has dependencies), src/,
                      specs/, test/, docs/
-bond-channels/       Action Cable for Bond: channels.agc is the API (mount, hub, broadcast, stats); src/protocol.agc the frames
-                     (pure), src/hub.agc the hub (an actor), src/connection.agc one connection, src/types.agc the records;
-                     turbo_streams, stream_key and signed_stream_name are in channels.agc too: src/signing.agc the
+bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);
+                     src/protocol.agc the frames (pure), src/hub.agc the hub (an actor), src/connection.agc one connection, src/types.agc the records;
+                     turbo_streams, stream_key and signed_stream_name are in src/channels.agc too: src/signing.agc the
                      Rails-format signed names (pure), src/turbo.agc the channel; specs/ has the frames, the cable
                      and the Turbo features (fixtures/ws_client/cable_client.agc is the peer: websocket-client in a
                      program with a manifest of its own, since a step cannot leave tasks running and the package must
