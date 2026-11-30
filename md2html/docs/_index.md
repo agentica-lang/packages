@@ -58,7 +58,11 @@ The examples of the CommonMark spec for these sections pass, byte for byte, exce
 
 ## Untrusted text
 
-`to_html` is made for text that users write. Every text and every class is escaped (`&`, `<`, `>` and `"`), so the output has no tag or attribute that the text did not get from md2html. A block quote or list item past `max_depth` (32 by default) is text, so a deep text cannot build deep HTML or a deep tree. Each line is read once, so a long or strange text takes work in step with its size.
+`to_html` is made for text that users write. Every text and every class is escaped (`&`, `<`, `>` and `"`), so the output has no tag or attribute that the text did not get from md2html. Entities are text too: `&lt;` in the Markdown is written `&amp;lt;`.
+
+A block quote or list item past `max_depth` (32 by default) is text, so a deep text cannot build a deep tree or deep HTML. `render` holds to the same limit for a tree built by hand: a block quote or a list nested past it is left out, so no tree can nest its calls past the stack.
+
+Each line is read once, and the work of a line is bound by its characters, however deep the text nests, so a long or hostile text takes work in step with its size. The tests check it with texts of 100,000 nested markers, long lines and many lines, and check that three times the text takes less than 3.5 times the work.
 
 ## API
 
@@ -98,7 +102,7 @@ end
 
 ### `Md2html.render(blocks, options = Options()) -> String`
 
-The HTML of `blocks`, which may come from `parse` or be built by hand. Each block ends with a newline.
+The HTML of `blocks`, which may come from `parse` or be built by hand. Each block ends with a newline. A block quote or a list nested past `max_depth` is left out, and a heading level below 1 or above 6 is written as 1 or 6.
 
 ```agentica
 import Md2html from "pkg/md2html/md2html"
@@ -119,7 +123,7 @@ end
 How a text is read and written:
 
 - `classes: Map[String, String] = {}` maps a tag name (`p`, `h1` to `h6`, `hr`, `pre`, `code`, `blockquote`, `ul`, `ol`, `li`) to the `class` attribute of that element, so an app can style the output. A code block with an info string puts its `language-WORD` class first. A paragraph of a tight list has no `<p>`, so it takes no class.
-- `max_depth: Int = 32` bounds the nesting of block quotes and list items, counted together. A marker past it is text. A value below 1 counts as 1, and one above 1000 as 1000.
+- `max_depth: Int = 32` bounds the nesting of block quotes and list items, counted together. A marker past it is text, and `render` leaves out a block quote or list nested past it. A value below 1 counts as 1, and one above 1000 as 1000.
 
 ```agentica
 import Md2html from "pkg/md2html/md2html"

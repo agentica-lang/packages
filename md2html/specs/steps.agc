@@ -1,5 +1,7 @@
 ## The steps of the features. A step sets the Markdown and the options, `I render it` runs `Md2html.to_html` in the
-## scenario's process and keeps the HTML and the steps it took, and the `Then` steps check them.
+## scenario's process and keeps the HTML, and the `Then` steps check it. A long text is built from a table of parts and
+## rendered by the program `fixtures/measure.agc`, which answers with the steps it took. In a part, `·` is a space
+## and `¶` a line break.
 
 import BDD from "std/bdd"
 import Md2html from "../md2html"
@@ -7,35 +9,42 @@ import Md2html from "../md2html"
 def main() -> Void
   BDD.run([
     BDD.step("the Markdown:", &markdown),
-    BDD.step("the Markdown is {int} copies of {string}", &copies),
-    BDD.step("the Markdown is {int} copies of {string} and a space", &spaced_copies),
-    BDD.step("the Markdown is {int} lines of {string}", &lines),
+    BDD.step("the Markdown is built from:", &built_from),
     BDD.step("the class of {string} is {string}", &class_of),
     BDD.step("the depth limit is {int}", &depth_limit),
     BDD.step("I render it", &render),
     BDD.step("I parse it", &parse),
     BDD.step("I render a heading of level {int} with the text {string}", &render_heading),
+    BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
     BDD.step("I render the spec examples of {string}", &render_examples),
+    BDD.step("the program renders it and counts {string}", &program_renders),
+    BDD.step("the program renders it, and again with each count three times larger", &program_renders_scaled),
     BDD.step("the HTML is:", &html_is),
     BDD.step("the HTML has {int} of {string}", &html_has),
     BDD.step("the tree is:", &tree_is),
-    BDD.step("the render took fewer than {int} steps for each character", &steps_per_char),
-    BDD.step("the render took fewer than {int} steps for each line", &steps_per_line),
     BDD.step("every example that is not skipped gives the HTML of the spec", &examples_pass),
     BDD.step("{int} examples were checked", &examples_checked),
+    BDD.step("it counted {int}", &counted),
+    BDD.step("it took fewer than {int} steps for each character", &steps_per_char),
+    BDD.step("the larger text took less than 3.5 times the steps", &scaled_steps),
   ])
 end
 
 private
 
 SPEC = "specs/fixtures/commonmark.json"
+MEASURE = "fixtures/measure.agc"
+REPLY_MS = 25_000
 TEXT = "text"
+PARTS = "parts"
 OPTIONS = "options"
 HTML = "html"
 TREE = "tree"
-STEPS = "steps"
+REPLY = "reply"
 FAILURES = "failures"
 CHECKED = "checked"
+SPACE_MARK = "·"
+LINE_MARK = "¶"
 
 struct Example
   example: Int
@@ -60,18 +69,37 @@ struct Settings
   max_depth: Int = 32
 end
 
+# The request and the reply of fixtures/measure.agc.
+struct Part
+  text: String
+  count: Int
+end
+
+struct Request
+  parts: List[Part]
+  max_depth: Int
+  tag: String
+  scale: Int
+end
+
+struct Reply
+  chars: Int
+  lines: Int
+  steps: Int
+  scaled_steps: Int
+  tags: Int
+end
+
 def markdown(ctx: BDD.Context, _args: List[String]) -> BDD.Context = BDD.set(ctx, TEXT, JSON.from(BDD.doc_string(ctx)))
 
-def copies(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  BDD.set(ctx, TEXT, JSON.from(args[1] * args[0].to_i!))
-end
+# The table has a header row, then one row for each part: its text and how many times it repeats.
+def built_from(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  rows = BDD.table(ctx).drop(1)
+  parts = rows.map do |row|
+    Part(text: row[0].replace(SPACE_MARK, " ").replace(LINE_MARK, "\n"), count: row[1].to_i!)
+  end
 
-def spaced_copies(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  BDD.set(ctx, TEXT, JSON.from((args[1] + " ") * args[0].to_i!))
-end
-
-def lines(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  BDD.set(ctx, TEXT, JSON.from((args[1] + "\n") * args[0].to_i!))
+  BDD.set(ctx, PARTS, JSON.from(parts))
 end
 
 def settings(ctx: BDD.Context) -> Settings
@@ -98,12 +126,7 @@ end
 def text(ctx: BDD.Context) -> String = JSON.string(BDD.get(ctx, TEXT).unwrap!).unwrap!
 
 def render(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  source = text(ctx)
-  opts = options(ctx)
-  before = System.Profile.steps()
-  html = Md2html.to_html(source, opts)
-  used = System.Profile.steps() - before
-  BDD.set(BDD.set(ctx, HTML, JSON.from(html)), STEPS, JSON.from(used))
+  BDD.set(ctx, HTML, JSON.from(Md2html.to_html(text(ctx), options(ctx))))
 end
 
 def parse(ctx: BDD.Context, _args: List[String]) -> BDD.Context
@@ -113,6 +136,15 @@ end
 def render_heading(ctx: BDD.Context, args: List[String]) -> BDD.Context
   heading = Md2html.Block.Heading(args[0].to_i!, [Md2html.Inline.Text(args[1])])
   BDD.set(ctx, HTML, JSON.from(Md2html.render([heading])))
+end
+
+def render_deep_tree(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  tree = Md2html.Block.Paragraph([Md2html.Inline.Text("deep")])
+  for _ in 0...args[0].to_i!
+    tree = Md2html.Block.Quote([tree])
+  end
+
+  BDD.set(ctx, HTML, JSON.from(Md2html.render([tree], options(ctx))))
 end
 
 def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -135,6 +167,23 @@ def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
 end
 
+def program_renders(ctx: BDD.Context, args: List[String]) -> BDD.Context = ask_program(ctx, args[0], 1)
+
+def program_renders_scaled(ctx: BDD.Context, _args: List[String]) -> BDD.Context = ask_program(ctx, "<p>", 3)
+
+def ask_program(ctx: BDD.Context, tag: String, scale: Int) -> BDD.Context
+  parts = JSON.decode(BDD.get(ctx, PARTS).unwrap!, List[Part]).unwrap!
+  request = Request(parts: parts, max_depth: settings(ctx).max_depth, tag: tag, scale: scale)
+  running = BDD.given_program(ctx, MEASURE)
+  asked = BDD.when_line(running, JSON.encode(request))
+  case BDD.read_line(asked, REPLY_MS)
+    ok(line) -> BDD.set(asked, REPLY, JSON.parse(line).unwrap!)
+    error(e) -> BDD.assert(asked, false, "no reply from the program: #{e.message}")
+  end
+end
+
+def reply(ctx: BDD.Context) -> Reply = JSON.decode(BDD.get(ctx, REPLY).unwrap!, Reply).unwrap!
+
 def html(ctx: BDD.Context) -> String = JSON.string(BDD.get(ctx, HTML).unwrap!).unwrap!
 
 def html_is(ctx: BDD.Context, _args: List[String]) -> BDD.Context
@@ -154,12 +203,6 @@ def tree_is(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.assert(ctx, got == expected, "the tree is #{got}")
 end
 
-def steps_per_char(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  used = JSON.int(BDD.get(ctx, STEPS).unwrap!).unwrap!
-  size = [text(ctx).length, 1].max.unwrap!
-  BDD.assert(ctx, used < args[0].to_i! * size, "#{used} steps for #{size} characters")
-end
-
 def examples_pass(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   failures = JSON.decode(BDD.get(ctx, FAILURES).unwrap!, List[String]).unwrap!
   BDD.assert(ctx, failures.empty?, failures.join("\n"))
@@ -170,8 +213,18 @@ def examples_checked(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, checked == args[0].to_i!, "#{checked} examples were checked, not #{args[0]}")
 end
 
-def steps_per_line(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  used = JSON.int(BDD.get(ctx, STEPS).unwrap!).unwrap!
-  count = [text(ctx).split("\n").size - 1, 1].max.unwrap!
-  BDD.assert(ctx, used < args[0].to_i! * count, "#{used} steps for #{count} lines")
+def counted(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  tags = reply(ctx).tags
+  BDD.assert(ctx, tags == args[0].to_i!, "it counted #{tags}, not #{args[0]}")
+end
+
+def steps_per_char(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  r = reply(ctx)
+  BDD.assert(ctx, r.steps < args[0].to_i! * r.chars, "#{r.steps} steps for #{r.chars} characters")
+end
+
+def scaled_steps(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  r = reply(ctx)
+  # 3.5 times, in whole numbers.
+  BDD.assert(ctx, r.scaled_steps * 2 < r.steps * 7, "#{r.scaled_steps} steps, against #{r.steps} for a third")
 end

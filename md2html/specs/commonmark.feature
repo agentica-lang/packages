@@ -11,6 +11,7 @@ Feature: The CommonMark spec examples
     Examples:
       | section              | checked |
       | Tabs                 | 11      |
+      | Precedence           | 1       |
       | Thematic breaks      | 18      |
       | ATX headings         | 15      |
       | Setext headings      | 22      |

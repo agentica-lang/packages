@@ -68,6 +68,12 @@
    "html": "<hr />\n"
   },
   {
+   "example": 42,
+   "section": "Precedence",
+   "markdown": "- `one\n- two`\n",
+   "html": "<ul>\n<li>`one</li>\n<li>two`</li>\n</ul>\n"
+  },
+  {
    "example": 43,
    "section": "Thematic breaks",
    "markdown": "***\n---\n___\n",
@@ -1349,67 +1355,67 @@
  "skipped": [
   {
    "example": 56,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "emphasis: `*-*` is <em>-</em>"
   },
   {
    "example": 65,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "backslash escape: `\\#` is a literal #"
   },
   {
    "example": 66,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "emphasis and backslash escapes in an ATX heading"
   },
   {
    "example": 76,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "backslash escapes of # in an ATX heading"
   },
   {
    "example": 80,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "emphasis in a setext heading"
   },
   {
    "example": 81,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "emphasis across the lines of a setext heading"
   },
   {
    "example": 82,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "emphasis across the lines of a setext heading"
   },
   {
    "example": 102,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "backslash escape: `\\>` is a literal >"
   },
   {
    "example": 106,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "backslash escape: `\\---` is literal text"
   },
   {
    "example": 121,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "code span: two backticks are not a fence but a code span"
   },
   {
    "example": 138,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "code span: `` ``` ``` `` on one line is a code span"
   },
   {
    "example": 145,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "code span: `` ``` aa ``` `` on one line is a code span"
   },
   {
    "example": 226,
-   "reason": "inline syntax (emphasis, code spans, escapes or hard breaks), not read yet"
+   "reason": "hard line break: two or more spaces at the end of a line"
   },
   {
    "example": 308,
-   "reason": "raw HTML, shown as text"
+   "reason": "raw HTML: an HTML comment between lists is written as escaped text"
   },
   {
    "example": 309,
-   "reason": "raw HTML, shown as text"
+   "reason": "raw HTML: an HTML comment between a list and code is written as escaped text"
   },
   {
    "example": 317,
-   "reason": "link reference definitions, not read"
+   "reason": "link reference definition: `[ref]: /url` is not read, so it is a paragraph"
   }
  ]
 }

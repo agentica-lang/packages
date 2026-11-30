@@ -1,20 +1,34 @@
 ## The blocks of a text, read line by line as the CommonMark algorithm does: each line first continues the open
-## containers (block quotes, lists, list items), then may open new ones and a leaf (a paragraph, a heading, a code
-## block). The open containers are a stack, so no line is read twice and the work grows with the text.
+## containers (block quotes, lists, list items), then may continue the open leaf (a code block), or open new
+## containers and a leaf (a paragraph, a heading, a code block).
+##
+## The open containers are a stack. A line does work for the containers it continues or opens, and each of those
+## takes characters of the line (a `>`, a marker, the indentation of an item), except on a blank line, which
+## continues every item down to the next block quote in one step. So the work grows with the text, however deep it
+## nests.
 
 import Ast from "ast"
 import Cursor from "cursor"
 import Inlines from "inlines"
 
-## The blocks of `text`.
+## The blocks of `text`, with block quotes and list items nested `max_depth` deep at most.
 def parse(text: String, max_depth: Int) -> List[Ast.Block]
-  st = State(frames: [Frame(kind: Kind.Document)], leaf: Leaf.Nothing, max_depth: max_depth)
+  st = State(
+    frames: [Frame(kind: Kind.Document, depth: 0)],
+    count: 1,
+    leaf: Leaf.Nothing,
+    max_depth: max_depth,
+    quotes: [],
+    quote_count: 0,
+    blank_from: -1,
+  )
+
   for line in lines(text)
     st = feed(st, line)
   end
 
   st = close_leaf(st)
-  while st.frames.size > 1
+  while st.count > 1
     st = pop(st)
   end
 
@@ -26,6 +40,7 @@ private
 NUL = String.from_code(0)
 REPLACEMENT = String.from_code(0xFFFD)
 DIGITS = "0123456789"
+NO_BLANKS = -1
 
 enum Kind
   Document
@@ -39,6 +54,8 @@ end
 
 struct Frame
   kind: Kind
+  # The block quotes and list items from the document down to this frame.
+  depth: Int
   blocks: List[Ast.Block] = []
   items: List[List[Ast.Block]] = []
   # A blank line went through this container since its last content.
@@ -54,10 +71,24 @@ enum Leaf
   Indented(List[String])
 end
 
+# The open frames are `frames[0...count]`; a closed frame stays in the list until a new one takes its place, so
+# closing one copies nothing. `quotes[0...quote_count]` are the indexes of the open block quotes, and the frames from
+# `blank_from` up may have `blank` set.
 struct State
   frames: List[Frame]
+  count: Int
   leaf: Leaf
   max_depth: Int
+  quotes: List[Int]
+  quote_count: Int
+  blank_from: Int
+end
+
+# What the open containers took of a line: the cursor after them and how many of them it continues.
+struct Matched
+  st: State
+  c: Cursor.Cursor
+  matched: Int
 end
 
 # A list item marker: its width up to the content, and the cursor at the content.
@@ -81,79 +112,92 @@ def lines(text: String) -> List[String]
   parts
 end
 
-def feed(state: State, line: String) -> State
-  st = state
-  c = Cursor.start(line)
+def feed(st: State, line: String) -> State
+  m = match_containers(st, Cursor.start(line))
+  case continue_leaf(m)
+    some(next_state) -> next_state
+    none -> open_blocks(m)
+  end
+end
+
+def match_containers(st: State, start: Cursor.Cursor) -> Matched
+  c = start
   matched = 1
-  stop = false
-  while !stop and matched < st.frames.size
-    frame = st.frames[matched]
-    case frame.kind
+  passed_quotes = 0
+  while matched < st.count
+    if Cursor.blank?(c)
+      matched = blank_reach(st, matched, passed_quotes)
+      c = Cursor.to_end(c)
+      break
+    end
+
+    case st.frames[matched].kind
       Kind.Quote ->
-        after = quote_marker(c)
-        if after.some?
-          c = after.unwrap!
-          matched += 1
-        else
-          stop = true
+        case quote_marker(c)
+          some(after) ->
+            c = after
+            matched += 1
+            passed_quotes += 1
+          none -> break
         end
 
       Kind.Bullets(_), Kind.Numbers(_, _) -> matched += 1
       Kind.Item(width) ->
-        if Cursor.blank?(c)
-          if has_content?(st, matched)
-            c = Cursor.skip_ws(c)
-            matched += 1
-          else
-            stop = true
-          end
-        elsif Cursor.indent(c) >= width
-          c = Cursor.skip_cols(c, width)
-          matched += 1
-        else
-          stop = true
-        end
+        break if Cursor.indent_upto(c, width) < width
 
-      Kind.Document -> stop = true
+        c = Cursor.skip_cols(c, width)
+        matched += 1
+      Kind.Document -> break
     end
   end
 
-  all = matched == st.frames.size
+  Matched(st: st, c: c, matched: matched)
+end
+
+# How far a blank rest of a line reaches from frame `from`: through every list and item, as an item with content
+# continues on a blank line, up to the next block quote, which needs a `>`. Only the top frame can be an item with no
+# content yet, and such an item ends at a blank line.
+def blank_reach(st: State, from: Int, passed_quotes: Int) -> Int
+  return st.quotes[passed_quotes] if passed_quotes < st.quote_count
+  return st.count - 1 if item_frame?(top(st)) and !has_content?(st, st.count - 1)
+
+  st.count
+end
+
+# The line continues the open fenced or indented code block, when it reached it.
+def continue_leaf(m: Matched) -> Optional[State]
+  st = m.st
+  c = m.c
+  return none if m.matched < st.count
+
+  case st.leaf
+    Leaf.Fence(ch, size, fence_indent, info, body) ->
+      return some(close_leaf(st)) if closing_fence?(c, ch, size)
+
+      inner = Cursor.skip_cols(c, Cursor.smaller(Cursor.indent_upto(c, fence_indent), fence_indent))
+      some(st.with(leaf: Leaf.Fence(ch, size, fence_indent, info, body.push(Cursor.rest(inner)))))
+    Leaf.Indented(body) ->
+      code = st.with(leaf: Leaf.Indented(body.push(Cursor.rest(Cursor.skip_cols(c, 4)))))
+      return some(clear_blanks(code)) if Cursor.indent_upto(c, 4) >= 4
+      return some(mark_blanks(code, st.count - 1)) if Cursor.blank?(c)
+
+      none
+    Leaf.Nothing -> none
+    Leaf.Paragraph(_) -> none
+  end
+end
+
+# Opens the containers and the leaf that the rest of the line starts, or adds it to the open paragraph.
+def open_blocks(m: Matched) -> State
+  st = m.st
+  c = m.c
+  matched = m.matched
+  all = matched == st.count
   blank = Cursor.blank?(c)
-  if all
-    case st.leaf
-      Leaf.Fence(ch, size, fence_indent, info, body) ->
-        return close_leaf(st) if closing_fence?(c, ch, size)
-
-        inner = Cursor.skip_cols(c, [Cursor.indent(c), fence_indent].min.unwrap!)
-        return st.with(leaf: Leaf.Fence(ch, size, fence_indent, info, body.push(Cursor.rest(inner))))
-      Leaf.Indented(body) ->
-        if Cursor.indent(c) >= 4
-          return clear_blanks(
-            st.with(leaf: Leaf.Indented(body.push(Cursor.rest(Cursor.skip_cols(c, 4))))),
-            matched - 1,
-          )
-        end
-
-        if blank
-          kept = st.with(leaf: Leaf.Indented(body.push(Cursor.rest(Cursor.skip_cols(c, 4)))))
-          return mark_blanks(kept, matched - 1)
-        end
-
-      _ -> nil
-    end
-  end
-
-  para_open = case st.leaf
-    Leaf.Paragraph(_) -> true
-    _ -> false
-  end
-
+  para_open = paragraph?(st.leaf)
   opened = false
   while true
-    ind = Cursor.indent(c)
-    at = Cursor.skip_cols(c, ind)
-    first = Cursor.peek(at)
+    ind = Cursor.indent_upto(c, 4)
     para_here = para_open and all and !opened
     if ind >= 4
       break if para_open or Cursor.blank?(c)
@@ -162,30 +206,38 @@ def feed(state: State, line: String) -> State
       return st.with(leaf: Leaf.Indented([Cursor.rest(Cursor.skip_cols(c, 4))]))
     end
 
-    quoted = quote_marker(c)
-    if quoted.some? and depth(st, matched) < st.max_depth
-      st = begin_block(close_to(st, matched))
-      st = st.with(frames: st.frames.push(Frame(kind: Kind.Quote)))
-      matched = st.frames.size
-      c = quoted.unwrap!
-      opened = true
-      para_open = false
-      next
+    at = Cursor.skip_cols(c, ind)
+    first = Cursor.peek(at)
+    room = st.frames[matched - 1].depth < st.max_depth
+    if room and first == ">"
+      case quote_marker(c)
+        some(after) ->
+          st = begin_block(close_to(st, matched))
+          st = open_quote(st)
+          matched = st.count
+          c = after
+          opened = true
+          para_open = false
+          next
+        none -> nil
+      end
     end
 
-    heading = atx(at)
-    if heading.some?
-      level_text = heading.unwrap!
-      st = begin_block(close_to(st, matched))
-      return add_block(st, Ast.Block.Heading(level_text.level, Inlines.parse(level_text.text)))
+    case atx(at)
+      some(heading) ->
+        st = begin_block(close_to(st, matched))
+        return add_block(st, Ast.Block.Heading(heading.level, Inlines.parse(heading.text)))
+      none -> nil
     end
 
     if first == "`" or first == "~"
-      size = Cursor.run_of(at, first)
-      info = Cursor.rest(Cursor.advance(at, size)).strip
-      if size >= 3 and !(first == "`" and info.include?("`"))
-        st = begin_block(close_to(st, matched))
-        return st.with(leaf: Leaf.Fence(first, size, ind, info, []))
+      size = Cursor.run_of(at, first, at.size)
+      if size >= 3
+        info = Cursor.rest(Cursor.advance(at, size)).strip
+        if first == "~" or !info.include?("`")
+          st = begin_block(close_to(st, matched))
+          return st.with(leaf: Leaf.Fence(first, size, ind, info, []))
+        end
       end
     end
 
@@ -198,22 +250,22 @@ def feed(state: State, line: String) -> State
       return setext(st, level)
     end
 
-    if thematic?(at)
+    if Cursor.thematic?(at)
       st = begin_block(close_to(st, matched))
       return add_block(st, Ast.Block.ThematicBreak)
     end
 
-    item = list_marker(c, ind)
-    if item.some? and depth(st, matched) < st.max_depth
-      m = item.unwrap!
-      interrupts = !para_here or (!m.empty and starts_at_one?(m.kind))
-      if interrupts
-        st = open_item(close_to(st, matched), m)
-        matched = st.frames.size
-        c = m.content
-        opened = true
-        para_open = false
-        next
+    if room
+      case list_marker(c, ind)
+        some(marker) if !para_here or (!marker.empty and starts_at_one?(marker.kind)) ->
+          st = open_item(close_to(st, matched), marker)
+          matched = st.count
+          c = marker.content
+          opened = true
+          para_open = false
+          next
+        some(_) -> nil
+        none -> nil
       end
     end
 
@@ -222,7 +274,7 @@ def feed(state: State, line: String) -> State
 
   return append_paragraph(st, c) if !all and !opened and para_open and !blank
 
-  if matched < st.frames.size
+  if matched < st.count
     st = close_to(st, matched)
   end
 
@@ -230,39 +282,36 @@ def feed(state: State, line: String) -> State
     st = close_leaf(st)
     return st if opened
 
-    return mark_blanks(st, st.frames.size - 1)
+    return mark_blanks(st, st.count - 1)
   end
 
-  case st.leaf
-    Leaf.Paragraph(_) -> append_paragraph(st, c)
-    _ ->
-      st = begin_block(close_leaf(st))
-      st.with(leaf: Leaf.Paragraph([Cursor.rest(Cursor.skip_ws(c))]))
+  return append_paragraph(st, c) if paragraph?(st.leaf)
+
+  st = begin_block(close_leaf(st))
+  st.with(leaf: Leaf.Paragraph([Cursor.rest(Cursor.skip_ws(c))]))
+end
+
+def paragraph?(leaf: Leaf) -> Bool
+  case leaf
+    Leaf.Paragraph(_) -> true
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> false
   end
 end
+
+def top(st: State) -> Frame = st.frames[st.count - 1]
 
 def has_content?(st: State, index: Int) -> Bool
   return true if st.frames[index].blocks.size > 0
-  return true if index < st.frames.size - 1
+  return true if index < st.count - 1
 
   case st.leaf
     Leaf.Nothing -> false
-    _ -> true
-  end
-end
-
-# The number of block quotes and list items in the first `count` frames.
-def depth(st: State, count: Int) -> Int
-  st.frames.take(count).count do |f|
-    case f.kind
-      Kind.Quote, Kind.Item(_) -> true
-      _ -> false
-    end
+    Leaf.Paragraph(_), Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> true
   end
 end
 
 def quote_marker(c: Cursor.Cursor) -> Optional[Cursor.Cursor]
-  ind = Cursor.indent(c)
+  ind = Cursor.indent_upto(c, 4)
   return none if ind >= 4
 
   at = Cursor.skip_cols(c, ind)
@@ -276,7 +325,7 @@ def quote_marker(c: Cursor.Cursor) -> Optional[Cursor.Cursor]
 end
 
 def atx(at: Cursor.Cursor) -> Optional[Atx]
-  level = Cursor.run_of(at, "#")
+  level = Cursor.run_of(at, "#", 7)
   return none if level < 1 or level > 6
 
   after = Cursor.advance(at, level)
@@ -307,69 +356,48 @@ def trailing_run(text: String, ch: String) -> Int
 end
 
 def closing_fence?(c: Cursor.Cursor, ch: String, size: Int) -> Bool
-  ind = Cursor.indent(c)
+  ind = Cursor.indent_upto(c, 4)
   return false if ind >= 4
 
   at = Cursor.skip_cols(c, ind)
-  run = Cursor.run_of(at, ch)
+  run = Cursor.run_of(at, ch, at.size)
   run >= size and Cursor.blank?(Cursor.advance(at, run))
 end
 
 def underline?(at: Cursor.Cursor, ch: String) -> Bool
-  run = Cursor.run_of(at, ch)
+  run = Cursor.run_of(at, ch, at.size)
   Cursor.blank?(Cursor.advance(at, run))
-end
-
-def thematic?(at: Cursor.Cursor) -> Bool
-  ch = Cursor.peek(at)
-  return false if ch != "-" and ch != "*" and ch != "_"
-
-  count = 0
-  i = at.pos
-  while i < at.size
-    x = at.text.at(i)
-    if x == ch
-      count += 1
-    elsif x != " " and x != "\t"
-      return false
-    end
-
-    i += 1
-  end
-
-  count >= 3
 end
 
 def list_marker(c: Cursor.Cursor, ind: Int) -> Optional[Marker]
   at = Cursor.skip_cols(c, ind)
   ch = Cursor.peek(at)
-  kind: Kind = Kind.Document
-  size = 0
-  if ch == "-" or ch == "+" or ch == "*"
-    kind = Kind.Bullets(ch)
-    size = 1
-  else
-    digits = 0
-    while digits < 10 and digit?(Cursor.peek_at(at, digits))
-      digits += 1
-    end
+  return marker_after(at, ind, Kind.Bullets(ch), 1) if ch == "-" or ch == "+" or ch == "*"
 
-    return none if digits == 0 or digits > 9
-
-    delim = Cursor.peek_at(at, digits)
-    return none if delim != "." and delim != ")"
-
-    kind = Kind.Numbers(delim, at.text.slice(at.pos, digits).to_i!)
-    size = digits + 1
+  digits = 0
+  while digits < 10 and digit?(Cursor.peek_at(at, digits))
+    digits += 1
   end
 
+  return none if digits == 0 or digits > 9
+
+  delim = Cursor.peek_at(at, digits)
+  return none if delim != "." and delim != ")"
+
+  # Nine digits at most, so the number fits an Int.
+  number = at.text.slice(at.pos, digits).to_i!
+  marker_after(at, ind, Kind.Numbers(delim, number), digits + 1)
+end
+
+def marker_after(at: Cursor.Cursor, ind: Int, kind: Kind, size: Int) -> Optional[Marker]
   after = Cursor.advance(at, size)
   next_char = Cursor.peek(after)
   return none if next_char != "" and next_char != " " and next_char != "\t"
 
   return some(Marker(kind: kind, width: ind + size + 1, content: after, empty: true)) if Cursor.blank?(after)
 
-  spaces = Cursor.indent(after)
+  # Five spaces or more after the marker start an indented code block in the item, one column after the marker.
+  spaces = Cursor.indent_upto(after, 5)
   if spaces >= 5
     return some(Marker(kind: kind, width: ind + size + 1, content: Cursor.skip_cols(after, 1), empty: false))
   end
@@ -382,7 +410,7 @@ def digit?(ch: String) -> Bool = ch != "" and DIGITS.include?(ch)
 def starts_at_one?(kind: Kind) -> Bool
   case kind
     Kind.Numbers(_, start) -> start == 1
-    _ -> true
+    Kind.Document, Kind.Quote, Kind.Bullets(_), Kind.Item(_) -> true
   end
 end
 
@@ -391,52 +419,76 @@ def same_list?(a: Kind, b: Kind) -> Bool
     Kind.Bullets(x) ->
       case b
         Kind.Bullets(y) -> x == y
-        _ -> false
+        Kind.Document, Kind.Quote, Kind.Numbers(_, _), Kind.Item(_) -> false
       end
 
     Kind.Numbers(x, _) ->
       case b
         Kind.Numbers(y, _) -> x == y
-        _ -> false
+        Kind.Document, Kind.Quote, Kind.Bullets(_), Kind.Item(_) -> false
       end
 
-    _ -> false
+    Kind.Document, Kind.Quote, Kind.Item(_) -> false
   end
 end
 
 def list_frame?(f: Frame) -> Bool
   case f.kind
     Kind.Bullets(_), Kind.Numbers(_, _) -> true
-    _ -> false
+    Kind.Document, Kind.Quote, Kind.Item(_) -> false
   end
+end
+
+def item_frame?(f: Frame) -> Bool
+  case f.kind
+    Kind.Item(_) -> true
+    Kind.Document, Kind.Quote, Kind.Bullets(_), Kind.Numbers(_, _) -> false
+  end
+end
+
+def push(st: State, f: Frame) -> State
+  return st.with(frames: st.frames.set(st.count, f), count: st.count + 1) if st.count < st.frames.size
+
+  st.with(frames: st.frames.push(f), count: st.count + 1)
+end
+
+def open_quote(st: State) -> State
+  quotes = st.quotes
+  if st.quote_count < quotes.size
+    quotes = quotes.set(st.quote_count, st.count)
+  else
+    quotes = quotes.push(st.count)
+  end
+
+  pushed = push(st, Frame(kind: Kind.Quote, depth: top(st).depth + 1))
+  pushed.with(quotes: quotes, quote_count: st.quote_count + 1)
 end
 
 def open_item(state: State, m: Marker) -> State
   st = close_leaf(state)
-  top = st.frames.last
-  if list_frame?(top) and same_list?(top.kind, m.kind)
-    k = st.frames.size - 1
-    if top.blank
-      st = st.with(frames: st.frames.set(k, top.with(loose: true)))
+  last = top(st)
+  if list_frame?(last) and same_list?(last.kind, m.kind)
+    if last.blank
+      st = st.with(frames: st.frames.set(st.count - 1, last.with(loose: true)))
     end
 
-    st = clear_blanks(st, k)
+    st = clear_blanks(st)
   else
-    if list_frame?(top)
+    if list_frame?(last)
       st = pop(st)
     end
 
     st = begin_block(st)
-    st = st.with(frames: st.frames.push(Frame(kind: m.kind)))
+    st = push(st, Frame(kind: m.kind, depth: top(st).depth))
   end
 
-  st.with(frames: st.frames.push(Frame(kind: Kind.Item(m.width))))
+  push(st, Frame(kind: Kind.Item(m.width), depth: top(st).depth + 1))
 end
 
 # Closes the leaf and the frames from `keep` on.
 def close_to(state: State, keep: Int) -> State
   st = close_leaf(state)
-  while st.frames.size > keep
+  while st.count > keep
     st = pop(st)
   end
 
@@ -447,24 +499,27 @@ end
 # the item's list loose.
 def begin_block(state: State) -> State
   st = close_leaf(state)
-  while list_frame?(st.frames.last)
+  while list_frame?(top(st))
     st = pop(st)
   end
 
-  k = st.frames.size - 1
-  top = st.frames[k]
-  if item_frame?(top) and top.blank and top.blocks.size > 0
+  k = st.count - 1
+  last = st.frames[k]
+  if item_frame?(last) and last.blank and last.blocks.size > 0
     list = st.frames[k - 1]
     st = st.with(frames: st.frames.set(k - 1, list.with(loose: true)))
   end
 
-  clear_blanks(st, k)
+  clear_blanks(st)
 end
 
-def clear_blanks(st: State, upto: Int) -> State
+# Content came after the blank lines: no open frame has one before it any more.
+def clear_blanks(st: State) -> State
+  return st if st.blank_from == NO_BLANKS
+
   frames = st.frames
-  i = 0
-  while i <= upto
+  i = st.blank_from
+  while i < st.count
     if frames[i].blank
       frames = frames.set(i, frames[i].with(blank: false))
     end
@@ -472,38 +527,39 @@ def clear_blanks(st: State, upto: Int) -> State
     i += 1
   end
 
-  st.with(frames: frames)
+  st.with(frames: frames, blank_from: NO_BLANKS)
 end
 
-# A blank line ends in the container at `tip`; the lists and items around it, up to a block quote, count it.
+# A blank line ends in the container at `tip`; the lists and items around it, up to a block quote, count it. When
+# the tip already has one, so do the frames under it.
 def mark_blanks(st: State, tip: Int) -> State
   frames = st.frames
+  return st if frames[tip].blank
+
   i = tip
   while i > 0 and (list_frame?(frames[i]) or item_frame?(frames[i]))
     frames = frames.set(i, frames[i].with(blank: true))
     i -= 1
   end
 
-  st.with(frames: frames)
-end
-
-def item_frame?(f: Frame) -> Bool
-  case f.kind
-    Kind.Item(_) -> true
-    _ -> false
+  low = i + 1
+  if st.blank_from != NO_BLANKS and st.blank_from < low
+    low = st.blank_from
   end
+
+  st.with(frames: frames, blank_from: low)
 end
 
 def add_block(st: State, block: Ast.Block) -> State
-  k = st.frames.size - 1
-  top = st.frames[k]
-  st.with(frames: st.frames.set(k, top.with(blocks: top.blocks.push(block))))
+  k = st.count - 1
+  last = st.frames[k]
+  st.with(frames: st.frames.set(k, last.with(blocks: last.blocks.push(block))))
 end
 
 def append_paragraph(st: State, c: Cursor.Cursor) -> State
   case st.leaf
     Leaf.Paragraph(body) -> st.with(leaf: Leaf.Paragraph(body.push(Cursor.rest(Cursor.skip_ws(c)))))
-    _ -> st
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> st
   end
 end
 
@@ -511,7 +567,7 @@ def setext(st: State, level: Int) -> State
   case st.leaf
     Leaf.Paragraph(body) ->
       add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Heading(level, Inlines.parse(body.join("\n").strip)))
-    _ -> st
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> st
   end
 end
 
@@ -522,12 +578,13 @@ def close_leaf(st: State) -> State
       add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Paragraph(Inlines.parse(body.join("\n").strip)))
     Leaf.Fence(_, _, _, info, body) -> add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Code(info, code_text(body)))
     Leaf.Indented(body) ->
-      kept = body
-      while kept.size > 0 and kept.last.strip.empty?
-        kept = kept.take(kept.size - 1)
+      # The blank lines at the end are not part of the code.
+      size = body.size
+      while size > 0 and body[size - 1].strip.empty?
+        size -= 1
       end
 
-      add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Code("", code_text(kept)))
+      add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Code("", code_text(body.take(size))))
   end
 end
 
@@ -535,18 +592,20 @@ def code_text(body: List[String]) -> String = body.map { |line| line + "\n" }.jo
 
 # Closes the top frame into a block of the frame under it.
 def pop(st: State) -> State
-  k = st.frames.size - 1
-  top = st.frames[k]
-  frames = st.frames.take(k)
-  under = frames[k - 1]
-  closed = case top.kind
-    Kind.Item(_) -> under.with(items: under.items.push(top.blocks))
-    Kind.Quote -> under.with(blocks: under.blocks.push(Ast.Block.Quote(top.blocks)))
-    Kind.Bullets(_) -> under.with(blocks: under.blocks.push(Ast.Block.BulletList(!top.loose, top.items)))
+  k = st.count - 1
+  last = st.frames[k]
+  under = st.frames[k - 1]
+  quote_count = st.quote_count
+  closed = case last.kind
+    Kind.Item(_) -> under.with(items: under.items.push(last.blocks))
+    Kind.Quote ->
+      quote_count -= 1
+      under.with(blocks: under.blocks.push(Ast.Block.Quote(last.blocks)))
+    Kind.Bullets(_) -> under.with(blocks: under.blocks.push(Ast.Block.BulletList(!last.loose, last.items)))
     Kind.Numbers(_, start) ->
-      under.with(blocks: under.blocks.push(Ast.Block.OrderedList(start, !top.loose, top.items)))
+      under.with(blocks: under.blocks.push(Ast.Block.OrderedList(start, !last.loose, last.items)))
     Kind.Document -> under
   end
 
-  st.with(frames: frames.set(k - 1, closed))
+  st.with(frames: st.frames.set(k - 1, closed), count: k, quote_count: quote_count)
 end

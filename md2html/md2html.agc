@@ -15,12 +15,8 @@ def to_html(text: String, options: Ast.Options = Ast.Options()) -> String = rend
 
 ## The blocks of the Markdown `text`.
 def parse(text: String, options: Ast.Options = Ast.Options()) -> List[Ast.Block]
-  Blocks.parse(text, [[options.max_depth, 1].max.unwrap!, MAX_DEPTH].min.unwrap!)
+  Blocks.parse(text, Ast.depth_limit(options))
 end
 
 ## The HTML of `blocks`.
 def render(blocks: List[Ast.Block], options: Ast.Options = Ast.Options()) -> String = Render.blocks(blocks, options)
-
-private
-
-MAX_DEPTH = 1000
