@@ -148,7 +148,7 @@ password/            password hashing: password.agc is the API (hash, verify, pr
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's
                      scrypt, standard library only: it makes fixtures/golden.json, and says whether a digest of the package matches)
-pool/                a generic pool of resources: pool.agc is the API (start, with, close, timeout?) and the caller's
+pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
                      side (the ticket, the body in the caller or in a task of its own); src/owner.agc the owner task
                      (the line, the workers' states, the health tick, the close), src/keeper.agc the task of one
                      resource (init, ping, checkin, terminate), src/types.agc the records and messages; specs/ has the features

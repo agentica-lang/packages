@@ -6,7 +6,7 @@
 ## say what the pool did with its resources. `double_lease` counts the bodies that got a cell while another body still
 ## used it, and `kinds` holds the kind of each job's error.
 
-import Pool from "../pool"
+import Pool from "../src/pool"
 import Protocol from "protocol"
 import {Count, Expect, Failing, Flood, Job, Kind, Match, Race, Request, Timeout} from "protocol"
 
