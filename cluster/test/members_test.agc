@@ -1,5 +1,5 @@
 import Actor from "std/actor"
-import Cluster from "../cluster"
+import Cluster from "../src/cluster"
 import Members from "../src/members"
 import Types from "../src/types"
 

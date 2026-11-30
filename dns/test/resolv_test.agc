@@ -1,4 +1,4 @@
-import DNS from "../dns"
+import DNS from "../src/dns"
 
 private
 

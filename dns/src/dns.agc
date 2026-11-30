@@ -12,11 +12,11 @@
 ##
 ## The codec is in `encode_query` and `decode`, pure functions on `Bytes`.
 
-import Client from "src/client"
-import Name from "src/name"
-import Resolv from "src/resolv"
-import Types from "src/types"
-import Wire from "src/wire"
+import Client from "client"
+import Name from "name"
+import Resolv from "resolv"
+import Types from "types"
+import Wire from "wire"
 
 export Types.TYPE_A
 export Types.TYPE_NS

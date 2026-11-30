@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-11-30
+
+- **Breaking:** needs Agentica 0.40.0. `dock.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/dock/dock` only inside `src/` of a package that has one; the import does not change.
+
 ## [0.4.0] - 2026-11-25
 
 Needs Agentica 0.38.0.

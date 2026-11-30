@@ -159,7 +159,7 @@ def test_many_records_that_point_at_one_long_name_are_cheap() -> Result[Void]
     rows = rows.push(bytes_of(record))
   end
 
-  header = "abcd8180" + hex(try Binary.write_u16_be(1)) + hex(try Binary.write_u16_be(count)) + "00000000"
+  header = "abcd8180" + hex(Binary.write_u16_be(1)) + hex(Binary.write_u16_be(try count.to_uint16)) + "00000000"
   data = Bytes.concat([bytes_of(header + name + "00010001")] + rows)
   before = System.Profile.steps()
   message = try Wire.decode(data)
@@ -189,13 +189,19 @@ def test_pointers_to_many_label_starts_cost_the_bytes_of_the_names() -> Result[V
   for index in 0...names
     for label in 0...labels
       offset = 12 + index * question_bytes + label * 2
-      owner = hex(try Binary.write_u16_be(49_152 + offset))
+      owner = hex(Binary.write_u16_be(try (49_152 + offset).to_uint16))
       rows = rows.push(bytes_of(owner + "00010001" + "00000000" + "0004" + "01020304"))
     end
   end
 
   count = names * labels
-  header = "abcd8180" + hex(try Binary.write_u16_be(names)) + hex(try Binary.write_u16_be(count)) + "00000000"
+  header = (
+    "abcd8180" +
+    hex(Binary.write_u16_be(try names.to_uint16)) +
+    hex(Binary.write_u16_be(try count.to_uint16)) +
+    "00000000"
+  )
+
   data = Bytes.concat([bytes_of(header + body)] + rows)
   before = System.Profile.steps()
   message = try Wire.decode(data)
@@ -212,11 +218,11 @@ def test_pointers_into_the_middle_of_labels_cost_the_bytes_of_the_names() -> Res
   rows: List[Bytes] = []
   for index in 0...4000
     offset = 12 + ((index / 126) % names) * 259 + (index % 126) * 2 + 1
-    owner = hex(try Binary.write_u16_be(49_152 + offset))
+    owner = hex(Binary.write_u16_be(try (49_152 + offset).to_uint16))
     rows = rows.push(bytes_of(owner + "00100001" + "0000003c" + "0000"))
   end
 
-  header = "abcd8180" + hex(try Binary.write_u16_be(names)) + hex(try Binary.write_u16_be(4000)) + "00000000"
+  header = "abcd8180" + hex(Binary.write_u16_be(try names.to_uint16)) + hex(Binary.write_u16_be(4000)) + "00000000"
   data = Bytes.concat([bytes_of(header + question * names)] + rows)
   before = System.Profile.steps()
   message = try Wire.decode(data)
@@ -242,13 +248,13 @@ def test_a_chain_of_pointers_that_nobody_read_is_cut_before_it_is_followed() -> 
   first = 12 + 3 + 4 + 12
   links = "c00c"
   for index in 1...chain_size
-    links = links + hex(try Binary.write_u16_be(49_152 + first + 2 * (index - 1)))
+    links = links + hex(Binary.write_u16_be(try (49_152 + first + 2 * (index - 1)).to_uint16))
   end
 
   last = first + 2 * (chain_size - 1)
-  record = "c00c" + "00100001" + "00000000" + hex(try Binary.write_u16_be(chain_size * 2)) + links
+  record = "c00c" + "00100001" + "00000000" + hex(Binary.write_u16_be(try (chain_size * 2).to_uint16)) + links
   header = "abcd81800001000200000000" + "016100" + "00010001"
-  owner = hex(try Binary.write_u16_be(49_152 + last))
+  owner = hex(Binary.write_u16_be(try (49_152 + last).to_uint16))
   data = header + record + owner + "00010001" + "00000000" + "0004" + "01020304"
   before = System.Profile.steps()
   try Test.assert(malformed?(data), "the chain is too long")
@@ -269,11 +275,11 @@ end
 # `count` questions in a row: the first is a label and the end of a name, each of the others a label and a pointer to
 # the name before it, so the last one follows `count - 1` pointers.
 def chain(count: Int) -> String
-  text = "abcd0100" + hex(Binary.write_u16_be(count).unwrap!) + "000000000000" + "016100" + "00010001"
+  text = "abcd0100" + hex(Binary.write_u16_be(count.to_uint16!)) + "000000000000" + "016100" + "00010001"
   previous = 12
   position = 12 + 7
   for _ in 1...count
-    text = text + "0161" + hex(Binary.write_u16_be(49_152 + previous).unwrap!) + "00010001"
+    text = text + "0161" + hex(Binary.write_u16_be((49_152 + previous).to_uint16!)) + "00010001"
     previous = position
     position += 8
   end

@@ -22,15 +22,15 @@ def encode_query(id: Int, name: String, type: Int, recursion_desired: Bool = tru
   end
 
   parts = [
-    try Binary.write_u16_be(id),
-    try Binary.write_u16_be(flags),
-    try Binary.write_u16_be(1),
-    try Binary.write_u16_be(0),
-    try Binary.write_u16_be(0),
-    try Binary.write_u16_be(0),
+    Binary.write_u16_be(try id.to_uint16),
+    Binary.write_u16_be(try flags.to_uint16),
+    Binary.write_u16_be(1),
+    Binary.write_u16_be(0),
+    Binary.write_u16_be(0),
+    Binary.write_u16_be(0),
     encoded,
-    try Binary.write_u16_be(type),
-    try Binary.write_u16_be(Types.CLASS_IN),
+    Binary.write_u16_be(try type.to_uint16),
+    Binary.write_u16_be(try Types.CLASS_IN.to_uint16),
   ]
 
   ok(Bytes.concat(parts))
@@ -41,11 +41,11 @@ end
 def decode(data: Bytes) -> Result[Types.Message]
   return malformed("a message has at least #{HEADER_BYTES} bytes") if data.size < HEADER_BYTES
   return malformed("a message has at most #{Types.MAX_MESSAGE_BYTES} bytes") if data.size > Types.MAX_MESSAGE_BYTES
-  flags = try Binary.read_u16_be(data, 2)
-  questions_count = try Binary.read_u16_be(data, 4)
-  answers_count = try Binary.read_u16_be(data, 6)
-  authorities_count = try Binary.read_u16_be(data, 8)
-  additionals_count = try Binary.read_u16_be(data, 10)
+  flags = (try Binary.read_u16_be(data, 2)).to_i
+  questions_count = (try Binary.read_u16_be(data, 4)).to_i
+  answers_count = (try Binary.read_u16_be(data, 6)).to_i
+  authorities_count = (try Binary.read_u16_be(data, 8)).to_i
+  additionals_count = (try Binary.read_u16_be(data, 10)).to_i
   records_count = answers_count + authorities_count + additionals_count
   # Each question takes at least 5 bytes and each record 11: a count that the bytes cannot hold is a lie, and the loops
   # below never run longer than the data.
@@ -59,7 +59,7 @@ def decode(data: Bytes) -> Result[Types.Message]
   additionals = try read_records(data, authorities.next, additionals_count, authorities.names)
   ok(
     Types.Message(
-      id: try Binary.read_u16_be(data, 0),
+      id: (try Binary.read_u16_be(data, 0)).to_i,
       response: bit?(flags, QR_BIT),
       opcode: flags.shift_right(11).bit_and(15),
       authoritative: bit?(flags, AA_BIT),
@@ -139,8 +139,8 @@ def read_questions(data: Bytes, offset: Int, count: Int) -> Result[Questions]
     items = items.push(
       Types.Question(
         name: found.entry.text,
-        type: try Binary.read_u16_be(data, after),
-        class: try Binary.read_u16_be(data, after + 2),
+        type: (try Binary.read_u16_be(data, after)).to_i,
+        class: (try Binary.read_u16_be(data, after + 2)).to_i,
       ),
     )
 
@@ -168,11 +168,11 @@ def read_record(data: Bytes, offset: Int, known: Name.Names) -> Result[One]
   owner = try Name.read(data, offset, known)
   fixed = owner.entry.next
   return malformed("a record runs past the end of the message") if fixed + 10 > data.size
-  type = try Binary.read_u16_be(data, fixed)
-  length = try Binary.read_u16_be(data, fixed + 8)
+  type = (try Binary.read_u16_be(data, fixed)).to_i
+  length = (try Binary.read_u16_be(data, fixed + 8)).to_i
   start = fixed + 10
   return malformed("the data of a record runs past the end of the message") if length > data.size - start
-  ttl = try Binary.read_u32_be(data, fixed + 4)
+  ttl = (try Binary.read_u32_be(data, fixed + 4)).to_i
   if ttl >= TTL_TOP_BIT and type != Types.TYPE_OPT
     ttl = 0
   end
@@ -181,7 +181,7 @@ def read_record(data: Bytes, offset: Int, known: Name.Names) -> Result[One]
   record = Types.Record(
     name: owner.entry.text,
     type: type,
-    class: try Binary.read_u16_be(data, fixed + 2),
+    class: (try Binary.read_u16_be(data, fixed + 2)).to_i,
     ttl: ttl,
     data: parsed.data,
   )

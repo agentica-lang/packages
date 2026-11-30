@@ -1,4 +1,4 @@
-import Cluster from "../cluster"
+import Cluster from "../src/cluster"
 import RawPeer from "raw_peer"
 import Types from "../src/types"
 import Wire from "../src/wire"

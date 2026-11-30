@@ -2,7 +2,9 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-30
+
+- **Breaking:** needs Agentica 0.40.0. `dns.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/dns/dns` only inside `src/` of a package that has one; the import does not change. `Binary.write_u16_be` takes a `UInt16` in 0.40, so the codec converts the id, the flags, the type and the length before it writes.
 
 ## [0.1.0] - 2026-11-17
 

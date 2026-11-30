@@ -1,4 +1,4 @@
-import Cluster from "../cluster"
+import Cluster from "../src/cluster"
 
 private
 

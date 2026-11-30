@@ -16,7 +16,7 @@
 ##
 ##   NODE_NAME=gamma JOIN=127.0.0.1:7001 RUN_SECONDS=10 LEAVE=1 agentica examples/node.agc
 
-import Cluster from "../cluster"
+import Cluster from "../src/cluster"
 
 struct Greeting
   from: String

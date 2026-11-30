@@ -2,7 +2,7 @@
 ## scrypt) is a program that a step runs for its answer, and `fixtures/golden.json` is what the peer made.
 
 import BDD from "std/bdd"
-import Password from "../password"
+import Password from "../src/password"
 
 def main() -> Void
   BDD.run([

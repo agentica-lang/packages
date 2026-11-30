@@ -43,10 +43,10 @@ def post(url: String, query: Bytes, context: Optional[TLS.Context], deadline: In
 end
 
 def talk(socket: TCP.Socket, query: Bytes, deadline: Int) -> Result[Bytes]
-  framed = Bytes.concat([try Binary.write_u16_be(query.size), query])
+  framed = Bytes.concat([Binary.write_u16_be(try query.size.to_uint16), query])
   try broken(TCP.send_bytes(socket, framed, try left(deadline)), deadline, "sending the query")
   head = try read_exact(socket, 2, deadline)
-  size = try Binary.read_u16_be(head, 0)
+  size = (try Binary.read_u16_be(head, 0)).to_i
   return error("dns: an answer of 0 bytes", kind: Types.MALFORMED) if size == 0
   read_exact(socket, size, deadline)
 end

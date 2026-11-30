@@ -4,9 +4,9 @@
 # The archive is checked against the sha256 of the release (the one in AGENTICA_VERSION for linux-x86_64); for another
 # platform or version, pass the three ARGs together.
 FROM debian:bookworm-slim
-ARG AGENTICA_VERSION=0.39.1
+ARG AGENTICA_VERSION=0.40.0
 ARG AGENTICA_PLATFORM=linux-x86_64
-ARG AGENTICA_SHA256=c2ce2354068b82858917f049a38d3831f64a71d495b5237785aaf622d6d52725
+ARG AGENTICA_SHA256=e1a2cf86af96533bafa8825b353515a9e465c16b5769a5db7998be464fa1c281
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
