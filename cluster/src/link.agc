@@ -78,8 +78,8 @@ def mark(nonce: Bytes) -> String = "#{DIAL}#{OpenSSL.Digest.hexencode(nonce)}"
 
 ## The writer of a link: one task that sends the newest frame of groups whenever there is one, so what a peer is told
 ## costs the node one task and one frame for each link, whatever the number of changes. A frame that a later one
-## replaced before it was written is not sent, and one that was sent is not sent again. The frames that go once (the
-## address, an answer to a join) wait in a queue, in order, before the groups.
+## replaced before it was written is not sent, and one that was sent is not sent again. The address goes first, then
+## the answers to joins, which wait in a queue in order, then the groups.
 def sender(config: Types.Config, peer: Types.Peer) -> Types.Sender
   signal: Channel[Int] = Channel.new(1)
   slot: ATS[String, Bytes] = ATS.new()
@@ -96,9 +96,16 @@ def publish(sender: Types.Sender, frame: Bytes) -> Void
   _ = sender.signal.send(1, 0)
 end
 
-## Gives the writer a frame that it writes once, after the ones before it: the address of this node, or the members
-## that a node that joins asked for. A queue that is full drops it, which leaves that join to its time.
-def tell_once(sender: Types.Sender, frame: Bytes) -> Void
+## Gives the writer the frame of the address of this node, which it writes first, once. A link is told it once: when
+## it is kept, or when the node starts to listen.
+def tell_address(sender: Types.Sender, frame: Bytes) -> Void
+  sender.slot.put(ADDRESS, frame)
+  _ = sender.signal.send(1, 0)
+end
+
+## Gives the writer the members that a node that joins asked for, which it writes once, after the ones before. A queue
+## that is full drops them, which leaves that join to its time.
+def tell_members(sender: Types.Sender, frame: Bytes) -> Void
   _ = sender.once.send(frame, 0)
   _ = sender.signal.send(1, 0)
 end
@@ -107,6 +114,7 @@ private
 
 FRAME = "frame"
 ONCE_FRAMES = 16
+ADDRESS = "address"
 IDLE_MS = 1000
 REGISTER_MS = 5000
 SILENT_HEARTBEATS = 3
@@ -294,6 +302,13 @@ def write_groups(args: Writer) -> Void
 end
 
 def write_once(args: Writer) -> Bool
+  case args.slot.get(ADDRESS)
+    ok(frame) ->
+      args.slot.delete(ADDRESS)
+      return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+    error(_) -> nil
+  end
+
   while true
     case args.once.recv(0)
       ok(frame) -> return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))

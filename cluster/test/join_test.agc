@@ -10,6 +10,7 @@ JOIN_MS = 500
 LONG_JOIN_MS = 20_000
 SLACK_MS = 3000
 QUIET_MS = 500
+EARLY_MS = 100
 SLOW_CONNECT_MS = 30_000
 POLL_MS = 10
 
@@ -138,7 +139,7 @@ def groups_once(alpha: Cluster.Node) -> Result[Void]
   members = RawPeer.read_frame(peer)
   more = TCP.recv_bytes(peer, 1, QUIET_MS)
   TCP.close(peer)
-  try Test.ok?(groups)
+  try Test.eq(groups, ok(Types.Message.Groups(1, [Types.Membership(group: "workers", mailbox: "jobs")])))
   try Test.eq(members, ok(Types.Message.Members([Types.Contact(node: "alpha", address: address_of(alpha))])))
   Test.assert(not more.ok?, "the node wrote more after the members: #{more}")
 end
@@ -158,6 +159,7 @@ def bounded(alpha: Cluster.Node) -> Result[Void]
   TCP.close(peer)
   TCP.close_listener(hole)
   try Test.eq(joined, ok(["raw"]))
+  try Test.assert(took >= JOIN_MS - EARLY_MS, "the join took #{took} ms: the hanging dial did not hold it")
   Test.assert(took < JOIN_MS + SLACK_MS, "the join took #{took} ms with a time of #{JOIN_MS} ms")
 end
 
