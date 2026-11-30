@@ -541,7 +541,7 @@ jobs:
               private=$(objdump -p "$FILE")
               dlls=$(awk '/DLL Name:/ { print tolower($3) }' <<< "$private" | sort -u)
               echo "imports: $(tr '\n' ' ' <<< "$dlls")"
-              allowed='^(kernel32|ntdll|user32|advapi32|ws2_32|bcrypt|userenv|ucrtbase)[.]dll$|^api-ms-win-[a-z0-9-]*[.]dll$'
+              allowed='^(kernel32|ntdll|user32|advapi32|ws2_32|bcrypt|bcryptprimitives|userenv|ucrtbase)[.]dll$|^api-ms-win-[a-z0-9-]*[.]dll$'
               bad=$(grep -vE "$allowed" <<< "$dlls" || true)
               [ -z "$bad" ] || die "imports DLLs that Windows does not provide: $bad"
               exports=$(sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' <<< "$private" | awk '/^[[:space:]]+\[/ { print $NF }')

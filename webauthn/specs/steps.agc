@@ -243,13 +243,13 @@ def when_authenticate_wrong_key(ctx: BDD.Context, _args: List[String]) -> BDD.Co
   other_cred = Authenticator.create(other_dir, rp.origin).unwrap!
   passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
   start = Webauthn.start_authentication(rp, [passkey]).unwrap!
-  case Authenticator.authenticate(cred, start.options_json, 1, work_dir, none, some(other_cred.key_pem_path))
+  res = Authenticator.authenticate(cred, start.options_json, 1, work_dir, none, some(other_cred.key_pem_path))
+  _ = Path.remove("#{other_dir}/key.pem")
+  _ = Path.remove("#{other_dir}/pub.der")
+  _ = Path.remove(other_dir)
+  case res
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
-    ok(resp) ->
-      _ = Path.remove("#{other_dir}/key.pem")
-      _ = Path.remove("#{other_dir}/pub.der")
-      _ = Path.remove(other_dir)
-      finish_auth_result(ctx, rp, resp, start.state_json)
+    ok(resp) -> finish_auth_result(ctx, rp, resp, start.state_json)
   end
 end
 
