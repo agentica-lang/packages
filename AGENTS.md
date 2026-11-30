@@ -126,8 +126,8 @@ cluster/             Agentica nodes that connect with a shared cookie (cluster-0
                      specs/ has wire.feature and handshake.feature (pure), and nodes.feature, mailboxes.feature,
                      events.feature, reconnect.feature, discover.feature, groups.feature, leave.feature and
                      join.feature, whose program under test is specs/driver.agc (the nodes of a scenario in one program on 127.0.0.1, port 0, driven
-                     by JSON lines from specs/nodes_steps.agc); examples/ a node program set by environment variables, a
-                     Dockerfile and docker-compose files (not run by the tests); docs/protocol.md is the format for
+                     by JSON lines from specs/nodes_steps.agc); examples/ a node program set by environment variables (it
+                     can join and leave), a Dockerfile and docker-compose files (not run by the tests); docs/protocol.md is the format for
                      another program
 dock/                a TCP server: dock.agc is the API (start, stop, wait, watch, stats, on_close, recv, send,
                      close); src/server.agc the supervisor task (listener, accept loop, monitors), src/connection.agc

@@ -3,13 +3,18 @@
 ## `host:port` separated by commas), `INSECURE` (`1` for a host that is not this machine: no TLS yet, so a network that
 ## you trust), `DISCOVER` (a `host:port` whose host is a name with the addresses of the nodes, looked up every
 ## `DISCOVER_MS`, 10000 by default), `NAME_FROM_HOSTNAME` (`1`: the node is called `node-` and the host name, so that
-## the replicas of a service have a name each) and `RUN_SECONDS` (0: until it is stopped). It prints when a peer comes
-## and goes, and greets each peer once every `GREET_MS`.
+## the replicas of a service have a name each), `JOIN` (a member to join the cluster through, as `host:port`),
+## `ADVERTISE` (the `host:port` where the peers dial this node), `RUN_SECONDS` (0: until it is stopped) and `LEAVE`
+## (`1`: when the time is up, the node leaves the cluster instead of stopping). It prints when a peer comes and goes, and
+## greets each peer once every `GREET_MS`.
 ##
 ##   NODE_NAME=alpha NODE_PORT=7001 PEERS=beta@127.0.0.1:7002 agentica examples/node.agc
 ##   NODE_NAME=beta NODE_PORT=7002 PEERS=alpha@127.0.0.1:7001 agentica examples/node.agc
 ##
-## Stop one of them and the other prints `node_down`; start it again and it prints `node_up`.
+## Stop one of them and the other prints `node_down`; start it again and it prints `node_up`. A third node joins through
+## alpha, links to both, and leaves after 10 seconds: the others print `node_up gamma`, then `node_left gamma`.
+##
+##   NODE_NAME=gamma JOIN=127.0.0.1:7001 RUN_SECONDS=10 LEAVE=1 agentica examples/node.agc
 
 import Cluster from "../cluster"
 
@@ -27,7 +32,10 @@ struct Settings
   insecure: Bool
   discover: String
   discover_ms: Int
+  join: String
+  advertise: String
   run_ms: Int
+  leave: Bool
 end
 
 # What the node hears: an event of a peer, or a greeting.
@@ -55,6 +63,7 @@ def main() -> Void
     heartbeat_ms: HEARTBEAT_MS,
     discover: settings.discover,
     discover_ms: settings.discover_ms,
+    advertise: settings.advertise,
   )
 
   case Cluster.start(options)
@@ -89,7 +98,10 @@ def read_settings() -> Settings
     insecure: env("INSECURE", "") == "1",
     discover: env("DISCOVER", ""),
     discover_ms: env("DISCOVER_MS", "10000").to_i.unwrap_or(10_000),
+    join: env("JOIN", ""),
+    advertise: env("ADVERTISE", ""),
     run_ms: env("RUN_SECONDS", "0").to_i.unwrap_or(0) * 1000,
+    leave: env("LEAVE", "") == "1",
   )
 end
 
@@ -98,8 +110,31 @@ def run(node: Cluster.Node, settings: Settings) -> Void
   _ = Cluster.watch(node, notes.address, ->(event) { Note.Event(event) })
   _ = Cluster.register(node, "greetings", notes.address, ->(delivery) { Note.Mail(delivery) })
   puts("#{settings.name} listens on #{settings.host}:#{Cluster.port(node)}")
+  join(node, settings)
   _ = Task.spawn(&greet, Greeter(node: node, me: settings.name))
   listen(node, notes, settings)
+  finish(node, settings)
+end
+
+def join(node: Cluster.Node, settings: Settings) -> Void
+  return if settings.join.empty?
+
+  case Cluster.join(node, settings.join)
+    ok(peers) -> puts("#{settings.name}: joined, linked to #{peers.join(", ")}")
+    error(e) -> IO.warn("#{settings.name}: the join failed: #{e.message}")
+  end
+end
+
+def finish(node: Cluster.Node, settings: Settings) -> Void
+  if settings.leave
+    case Cluster.leave(node)
+      ok(_) -> puts("#{settings.name}: left the cluster")
+      error(e) -> IO.warn("#{settings.name}: the leave failed: #{e.message}")
+    end
+
+    return
+  end
+
   _ = Cluster.stop(node, 1000)
 end
 

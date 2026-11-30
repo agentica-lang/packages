@@ -4,6 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `examples/node.agc` can join through a member (`JOIN`, `ADVERTISE`) and leave when its time is up (`LEAVE=1`).
 - Add `Cluster.join(node, seed)` and `Options.advertise`: a node joins through one member, which hands it the members and the address that each advertises, and dials them. Three new frame kinds (`address`, `ask_members`, `members`, 65 to 67) that a node of 0.1.0 skips; a join through such a seed fails with `cluster.closed`.
 - **Breaking:** add `Cluster.leave` and `Event.NodeLeft`: a node that leaves tells its peers, which drop it as left (not down) and do not dial it for `Options.left_ms` (60 s). Code that matches every `Event` needs a case for `NodeLeft`, so this ships as 0.2.0.
 - Add `Cluster.group_send`: a message to each member of a group, with the number of members whose message was written to the link (not a proof that the mailbox took it).
