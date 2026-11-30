@@ -638,7 +638,7 @@ def told_address(state: Types.State, names: List[String]) -> Types.State
   case Wire.encode(Types.Message.Address(state.advertise))
     ok(frame) ->
       for name in names
-        Link.tell_address(state.senders[name], frame)
+        Link.tell_once(state.senders[name], frame)
       end
 
     error(_) -> nil
@@ -659,7 +659,7 @@ def asked_members(state: Types.State, name: String) -> Types.State
   return state if not state.senders.has_key?(name)
 
   case Wire.encode(Types.Message.Members(roster(state)), state.config.max_frame_bytes)
-    ok(frame) -> Link.tell_members(state.senders[name], frame)
+    ok(frame) -> Link.tell_once(state.senders[name], frame)
     error(_) -> nil
   end
 
