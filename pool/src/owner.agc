@@ -582,7 +582,7 @@ def holds?[W](state: State[W], id: Int, task_id: Int) -> Bool
 end
 
 def drop_tickets[W](state: State[W], task_id: Int) -> State[W]
-  return state if (not tickets(state).any? { |ticket| ticket.client.id == task_id })
+  return state if not tickets(state).any? { |ticket| ticket.client.id == task_id }
 
   renumber(state, tickets(state).select { |ticket| ticket.client.id != task_id })
 end

@@ -3,7 +3,7 @@
 ## and with a `checkout` callback (the cost of the check before each body). Run it
 ## from the package folder: `agentica bench/checkout.agc`, with a run count as the argument to repeat it (default 1).
 
-import Pool from "../pool"
+import Pool from "../src/pool"
 
 private
 

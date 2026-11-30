@@ -10,9 +10,9 @@
 ##
 ## Start the pool in a task that lives as long as the pool (`main`): the owner task ends with the task that started it.
 
-import Keeper from "src/keeper"
-import Owner from "src/owner"
-import Types from "src/types"
+import Keeper from "keeper"
+import Owner from "owner"
+import Types from "types"
 
 export Types.Outcome
 export Types.Spec
