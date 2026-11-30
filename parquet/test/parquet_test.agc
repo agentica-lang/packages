@@ -1,6 +1,6 @@
 import Binary from "std/binary"
 import Prop from "pkg/prop/prop"
-import Parquet from "../parquet"
+import Parquet from "../src/parquet"
 
 private
 

@@ -2,12 +2,12 @@
 ## is the error kind `parquet.malformed`; a feature this package does not read is `parquet.unsupported`.
 
 import Binary from "std/binary"
-import Errors from "src/errors"
-import Metadata from "src/metadata"
-import Plain from "src/plain"
-import Reader from "src/reader"
-import Schema from "src/schema"
-import Vals from "src/values"
+import Errors from "errors"
+import Metadata from "metadata"
+import Plain from "plain"
+import Reader from "reader"
+import Schema from "schema"
+import Vals from "values"
 
 export Vals.Values
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0] - 2026-11-30
+
+- **Breaking:** needs Agentica 0.40.0. `image.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/image/image` only inside `src/` of a package that has one; the import does not change.
+- The tests use `native-gen` 0.6.0.
+
 ## [0.3.0] - 2026-11-26
 
 - Fix `resize` when it enlarges with `Linear`, `Cubic`, `Lanczos2` or `Lanczos3`: the centre of an output pixel is now at `(x + 0.5) / scale - 0.5` of the input, as Pillow, OpenCV and Hugging Face place it, where it was a fraction of an input pixel off (a step edge enlarged 2 times started one output pixel late). `Lanczos2` and `Lanczos3` enlarge as `Cubic`, as before. The pixels of an enlarged image change; a shrink and `Nearest` do not.

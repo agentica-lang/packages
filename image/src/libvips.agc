@@ -1,4 +1,4 @@
-## The native module: the extern block and the types that cross it. image.agc is the API that re-exports it.
+## The native module: the extern block and the types that cross it. src/image.agc is the API that re-exports it.
 
 ## The pixel type of one band.
 enum Format

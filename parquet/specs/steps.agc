@@ -3,7 +3,7 @@
 ## fixture or the peer says.
 
 import BDD from "std/bdd"
-import Parquet from "../parquet"
+import Parquet from "../src/parquet"
 import Rle from "../src/rle"
 import Values from "../src/values"
 
