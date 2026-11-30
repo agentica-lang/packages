@@ -1,0 +1,10 @@
+name = "webauthn"
+agentica = "0.39.1"
+
+[style]
+blank_line_after_end = true
+
+# Generate native/webauthn_native.h with:
+#   agentica ../native-gen/cli.agc src/native.agc --output native/webauthn_native.h
+[native.webauthn]
+build = { sources = ["native/webauthn.c"] }

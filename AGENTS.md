@@ -182,6 +182,13 @@ websocket-client/    a WebSocket client (RFC 6455): websocket.agc is the API (co
                      fixtures/server.agc (the server of std/http, ws and wss; fixtures/cert.pem and key.pem are a
                      self-signed pair for localhost) and fixtures/raw_peer.agc (a TCP server that writes the hex
                      frames of a script and prints the frames it reads)
+webauthn/            passkey registration and authentication over `webauthn-rs`: webauthn.agc is the API (start_registration,
+                     finish_registration, start_authentication, finish_authentication, credential_id); src/native.agc
+                     the `extern module` block and its types (`RelyingParty`, `RegistrationStart`, `AuthenticationStart`,
+                     `AuthenticationOutcome`); native/webauthn.c the C shim over native/webauthn_native.h (from native-gen)
+                     and native/rust/ the staticlib over `webauthn-rs` (with `danger-allow-state-serialisation`, pure Rust
+                     crypto via `crypto-glue`); specs/ has webauthn.feature with fixtures/authenticator.agc (an ES256
+                     software authenticator over the `openssl` CLI)
 yaml/                a YAML 1.2 parser: yaml.agc is the API (parse, parse_all, Options); src/scanner.agc the scalars,
                      anchors and tags, src/parser.agc the documents and collections (a tree of src/types.agc nodes),
                      src/composer.agc the tree to JSON (aliases, keys), src/schema.agc the core schema, src/source.agc
