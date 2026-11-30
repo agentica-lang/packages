@@ -4,8 +4,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.2.0] - 2026-11-30
 
-Needs Agentica 0.40.0.
-
 ### Changed
 
 - **Breaking:** needs Agentica 0.40.0. `yaml.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/yaml/yaml` only inside `src/` of a package that has one; the import does not change.

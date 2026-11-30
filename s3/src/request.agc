@@ -106,7 +106,7 @@ def whole(
     end
   end
 
-  try Task.await(stream.done)
+  try Task.await(stream.done, WAIT_SLACK_MS)
   ok(HTTP.Response(status: stream.status, headers: stream.headers, body: Bytes.concat(pieces)))
 end
 
@@ -150,7 +150,8 @@ end
 private
 
 ERROR_BODY_BYTES = 65_536
-# The wait for a piece outlasts the read timeout of the stream, so that the stream says what went wrong.
+# The wait for a piece outlasts the read timeout of the stream, so that the stream says what went wrong; the wait for
+# the end of the stream is this long too.
 WAIT_SLACK_MS = 5_000
 
 def query_of(query: List[Types.Param]) -> String
