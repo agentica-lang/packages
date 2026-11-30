@@ -112,8 +112,8 @@ native-gen/          the C header of an `extern module` block: cli.agc is the co
                      that fail (errors/) and cxx.sh, a CC that builds a module as C++; bench/wide the codecs of a
                      struct of 26 fields; the features need cc and c++
 cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): cluster.agc is the API (start, connect,
-                     nodes, port, refused, register, send, group_join, group_leave, group_members, group_send, watch,
-                     dropped, leave, stop, the error kinds), src/members.agc the actor of a node (its peers, mailboxes,
+                     join, nodes, port, refused, register, send, group_join, group_leave, group_members, group_send,
+                     watch, dropped, leave, stop, the error kinds), src/members.agc the actor of a node (its peers, mailboxes,
                      groups, dials in flight and reconnects, which of two links stays, the peers that left), src/listener.agc
                      the accept loop (with the cap of handshakes), src/discover.agc the lookup of a name for the nodes,
                      src/link.agc one connection (the handshake as client or server, then the reading and its
@@ -121,11 +121,11 @@ cluster/             Agentica nodes that connect with a shared cookie (cluster-0
                      src/endpoint.agc `host:port` (pure), src/wire.agc the preamble and the frames (pure),
                      src/handshake.agc the proofs of the cookie handshake (pure), src/names.agc the rules for node and
                      mailbox names, src/types.agc the kinds, the limits and the messages; test/ has the unit tests of the
-                     frames, the proofs, the addresses, the members, the heartbeat, group_send and leave (the bytes and
-                     the HMAC values written by hand), and test/raw_peer.agc the peer written by hand that they share;
+                     frames, the proofs, the addresses, the members, the heartbeat, group_send, leave and join (the bytes
+                     and the HMAC values written by hand), and test/raw_peer.agc the peer written by hand that they share;
                      specs/ has wire.feature and handshake.feature (pure), and nodes.feature, mailboxes.feature,
-                     events.feature, reconnect.feature, discover.feature, groups.feature and leave.feature, whose program
-                     under test is specs/driver.agc (the nodes of a scenario in one program on 127.0.0.1, port 0, driven
+                     events.feature, reconnect.feature, discover.feature, groups.feature, leave.feature and
+                     join.feature, whose program under test is specs/driver.agc (the nodes of a scenario in one program on 127.0.0.1, port 0, driven
                      by JSON lines from specs/nodes_steps.agc); examples/ a node program set by environment variables, a
                      Dockerfile and docker-compose files (not run by the tests); docs/protocol.md is the format for
                      another program

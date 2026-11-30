@@ -68,6 +68,9 @@ def spelled(message: Types.Message) -> String
     Types.Message.Bye(reason) -> "bye #{reason}".strip
     Types.Message.Mail(mailbox, body) -> "mail #{mailbox} #{String.from_bytes(body).unwrap!}".strip
     Types.Message.Groups(version, memberships) -> "groups #{version} #{memberships.size}"
+    Types.Message.Address(address) -> "address #{address}"
+    Types.Message.AskMembers -> "ask members"
+    Types.Message.Members(members) -> "members #{members.size}"
     Types.Message.Ignored(kind) -> "ignored #{kind}"
   end
 end

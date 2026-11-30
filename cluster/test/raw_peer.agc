@@ -11,8 +11,17 @@ COOKIE = "the-cookie-of-the-cluster"
 ## How long a read of the tests waits.
 READ_MS = 2000
 
-## Connects to the node on `port` as `name` and shakes hands.
+## Connects to the node on `port` as `name`, shakes hands and reads the address that the node tells first.
 def connect(port: Int, name: String) -> Result[TCP.Socket]
+  socket = try shake(port, name)
+  case try read_frame(socket)
+    Types.Message.Address(_) -> ok(socket)
+    _ -> error("the node did not tell its address first")
+  end
+end
+
+## Connects to the node on `port` as `name` and shakes hands.
+def shake(port: Int, name: String) -> Result[TCP.Socket]
   socket = try TCP.connect("127.0.0.1", port, READ_MS)
   nonce = Handshake.fresh_nonce()
   try TCP.send_bytes(socket, Wire.preamble() + try Wire.encode(Types.Message.Hello(name, nonce)), READ_MS)

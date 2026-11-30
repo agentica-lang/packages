@@ -45,7 +45,7 @@ def decode(payload: Bytes) -> Result[Types.Message]
 
   kind = payload[0]
   body = payload.drop(1)
-  return ok(Types.Message.Ignored(kind)) if IGNORABLE.include?(kind) and kind != KIND_GROUPS
+  return ok(Types.Message.Ignored(kind)) if IGNORABLE.include?(kind) and not KNOWN_IGNORABLE.include?(kind)
 
   case kind
     _ if kind == KIND_HELLO -> hello(body)
@@ -57,6 +57,9 @@ def decode(payload: Bytes) -> Result[Types.Message]
     _ if kind == KIND_BYE -> bye(body)
     _ if kind == KIND_MAIL -> mail(body)
     _ if kind == KIND_GROUPS -> groups(body)
+    _ if kind == KIND_ADDRESS -> address(body)
+    _ if kind == KIND_ASK_MEMBERS -> empty(body, Types.Message.AskMembers)
+    _ if kind == KIND_MEMBERS -> members(body)
     _ -> protocol("unknown frame kind #{kind}")
   end
 end
@@ -85,7 +88,11 @@ KIND_PING = 6
 KIND_PONG = 7
 KIND_BYE = 8
 KIND_GROUPS = 64
+KIND_ADDRESS = 65
+KIND_ASK_MEMBERS = 66
+KIND_MEMBERS = 67
 IGNORABLE = 64..127
+KNOWN_IGNORABLE = [KIND_GROUPS, KIND_ADDRESS, KIND_ASK_MEMBERS, KIND_MEMBERS]
 
 struct Empty
 end
@@ -114,6 +121,14 @@ struct GroupsBody
   groups: List[Types.Membership]
 end
 
+struct AddressBody
+  address: String
+end
+
+struct MembersBody
+  members: List[Types.Contact]
+end
+
 struct MailBody
   mailbox: String
   body: Bytes
@@ -136,6 +151,9 @@ def payload_of(message: Types.Message) -> Result[Bytes]
     Types.Message.Bye(reason) -> with_kind(KIND_BYE, Term.encode(ByeBody(reason: reason)))
     Types.Message.Mail(mailbox, body) -> mail_payload(mailbox, body)
     Types.Message.Groups(version, groups) -> groups_payload(version, groups)
+    Types.Message.Address(text) -> address_payload(text)
+    Types.Message.AskMembers -> with_kind(KIND_ASK_MEMBERS, Term.encode(Empty()))
+    Types.Message.Members(members) -> members_payload(members)
     Types.Message.Ignored(_) -> protocol("a frame of an ignored kind is never written")
   end
 end
@@ -204,6 +222,59 @@ end
 def groups_of(g: GroupsBody) -> Result[Types.Message]
   try check_groups(g.version, g.groups)
   ok(Types.Message.Groups(g.version, g.groups))
+end
+
+def address_payload(text: String) -> Result[Bytes]
+  try check_address(text)
+  with_kind(KIND_ADDRESS, Term.encode(AddressBody(address: text)))
+end
+
+def members_payload(members: List[Types.Contact]) -> Result[Bytes]
+  try check_members(members)
+  with_kind(KIND_MEMBERS, Term.encode(MembersBody(members: members)))
+end
+
+# An address is only text here: the node that dials it reads it as `host:port` and checks it then.
+def check_address(text: String) -> Result[Void]
+  if text.empty? or text.bytes.size > Types.MAX_ADDRESS_BYTES
+    return protocol("an address has 1 to #{Types.MAX_ADDRESS_BYTES} bytes")
+  end
+
+  ok()
+end
+
+def check_members(members: List[Types.Contact]) -> Result[Void]
+  for member in members
+    return protocol("a member has a node name that is not valid") if not Names.node_name?(member.node)
+
+    try check_address(member.address)
+  end
+
+  ok()
+end
+
+def address(body: Bytes) -> Result[Types.Message]
+  case Term.decode(body, AddressBody)
+    ok(a) -> address_of(a)
+    error(e) -> protocol("an address with a bad body: #{e.message}")
+  end
+end
+
+def address_of(a: AddressBody) -> Result[Types.Message]
+  try check_address(a.address)
+  ok(Types.Message.Address(a.address))
+end
+
+def members(body: Bytes) -> Result[Types.Message]
+  case Term.decode(body, MembersBody)
+    ok(m) -> members_of(m)
+    error(e) -> protocol("a members with a bad body: #{e.message}")
+  end
+end
+
+def members_of(m: MembersBody) -> Result[Types.Message]
+  try check_members(m.members)
+  ok(Types.Message.Members(m.members))
 end
 
 def with_kind(kind: Int, body: Result[Bytes]) -> Result[Bytes]

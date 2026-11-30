@@ -24,6 +24,7 @@ struct Spec
   discover_port_of: String = ""
   discover_ms: Int = 10_000
   left_ms: Int = 60_000
+  advertise: String = ""
   insecure: Bool = false
   again: Bool = false
   max_frame_bytes: Int = 1_048_572
@@ -166,6 +167,7 @@ enum Request
   Start(Spec)
   StartFails(Spec, String)
   Connect(Connect)
+  Enter(Connect)
   ConnectBoth(String, String)
   Peers(Peers)
   Refusals(Refusals)

@@ -63,6 +63,9 @@ def start_state(options: Types.Options, counts: ATS[String, Int]) -> Types.State
     senders: {},
     leaving: false,
     left: {},
+    advertise: "",
+    addresses: {},
+    awaiting: {},
     delays: {},
     timers: {},
     refused: 0,
@@ -95,6 +98,11 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
       answer(state.with(mailboxes: state.mailboxes.put(name, take)), reply, true)
     Types.Msg.Route(name, reply) -> answer(state, reply, socket_of(state, name))
     Types.Msg.Watch(tell, reply) -> answer(state.with(watchers: state.watchers.push(tell)), reply, true)
+    Types.Msg.Advertise(address) -> Actor.continue(advertised(state, address))
+    Types.Msg.Addressed(name, address) -> Actor.continue(addressed(state, name, address))
+    Types.Msg.Roster(reply) -> answer(state, reply, roster(state))
+    Types.Msg.Await(name, members, reply) -> awaited(state, name, members, reply)
+    Types.Msg.Answered(name, members) -> Actor.continue(answered_join(state, name, members))
   end
 end
 
@@ -192,7 +200,7 @@ end
 def keep(state: Types.State, peer: Types.Peer, reply: Channel[Bool]) -> Types.State
   _ = Actor.reply(reply, true)
   fresh = state.with(peers: state.peers.put(peer.name, peer), remote: state.remote.delete(peer.name))
-  written = with_sender(fresh, peer)
+  written = told_address(with_sender(fresh, peer), [peer.name])
   linked = named(told_groups(written, [written.senders[peer.name]]), peer.endpoint, peer.name)
   kept = settled(linked, peer.name)
   return kept if peer.endpoint.empty?
@@ -221,7 +229,12 @@ def forget(state: Types.State, peer: Types.Peer, id: Int, left: Bool) -> Types.S
   return state if peer.link.id != id
 
   gone = without_sender(
-    state.with(peers: state.peers.delete(peer.name), remote: state.remote.delete(peer.name)),
+    state.with(
+      peers: state.peers.delete(peer.name),
+      remote: state.remote.delete(peer.name),
+      addresses: state.addresses.delete(peer.name),
+      awaiting: state.awaiting.delete(peer.name),
+    ),
     peer.name,
   )
 
@@ -606,4 +619,63 @@ def unfound(state: Types.State, key: String) -> Types.State
   return state if state.kept.has_key?(key) or state.peers.has_key?(state.names.get(key).unwrap_or(""))
 
   state.with(found: state.found.delete(key), names: state.names.delete(key))
+end
+
+# The address of this node is known once it listens: each link is told it, the ones that are up now too.
+def advertised(state: Types.State, address: String) -> Types.State
+  current = state.with(advertise: address)
+  told_address(current, current.senders.keys)
+end
+
+def told_address(state: Types.State, names: List[String]) -> Types.State
+  return state if state.advertise.empty?
+
+  case Wire.encode(Types.Message.Address(state.advertise))
+    ok(frame) ->
+      for name in names
+        Link.tell_address(state.senders[name], frame)
+      end
+
+    error(_) -> nil
+  end
+
+  state
+end
+
+def addressed(state: Types.State, name: String, address: String) -> Types.State
+  return state if not state.peers.has_key?(name)
+
+  state.with(addresses: state.addresses.put(name, address))
+end
+
+# What a seed hands a node that joins: itself and each linked peer that told its address.
+def roster(state: Types.State) -> List[Types.Contact]
+  mine: List[Types.Contact] = []
+  if not state.advertise.empty?
+    mine = [Types.Contact(node: state.config.name, address: state.advertise)]
+  end
+
+  theirs = state.peers.keys.sort.select { |name| state.addresses.has_key?(name) }
+  mine + theirs.map { |name| Types.Contact(node: name, address: state.addresses[name]) }
+end
+
+# A join waits for the members of a seed that is linked; the wait ends with the link.
+def awaited(
+  state: Types.State,
+  name: String,
+  members: Channel[List[Types.Contact]],
+  reply: Channel[Bool],
+) -> Actor.Step[Types.State]
+  return answer(state, reply, false) if not state.peers.has_key?(name)
+
+  waiting = state.awaiting.get(name).unwrap_or([]).push(members)
+  answer(state.with(awaiting: state.awaiting.put(name, waiting)), reply, true)
+end
+
+def answered_join(state: Types.State, name: String, members: List[Types.Contact]) -> Types.State
+  for waiting in state.awaiting.get(name).unwrap_or([])
+    _ = waiting.send(members, 0)
+  end
+
+  state.with(awaiting: state.awaiting.delete(name))
 end

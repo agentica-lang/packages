@@ -100,8 +100,8 @@ def test_a_mailbox_has_one_to_255_bytes() -> Result[Void]
   Test.eq(kind_of(Wire.decode(bytes_of(empty_mailbox))), Types.PROTOCOL)
 end
 
-def test_a_kind_from_65_to_127_is_ignored_and_any_other_unknown_kind_is_refused() -> Result[Void]
-  try Test.eq(try Wire.decode(bytes_of("41a0")), Types.Message.Ignored(65))
+def test_a_kind_from_68_to_127_is_ignored_and_any_other_unknown_kind_is_refused() -> Result[Void]
+  try Test.eq(try Wire.decode(bytes_of("44a0")), Types.Message.Ignored(68))
   try Test.eq(try Wire.decode(bytes_of("7f")), Types.Message.Ignored(127))
   try Test.eq(kind_of(Wire.decode(bytes_of("00a0"))), Types.PROTOCOL)
   try Test.eq(kind_of(Wire.decode(bytes_of("3fa0"))), Types.PROTOCOL)
@@ -265,4 +265,26 @@ def test_a_groups_frame_with_a_pair_twice_is_refused_when_read() -> Result[Void]
   twice = "40a2" + "6776657273696f6e" + "01" + "6667726f757073" + "82" + entry + entry
   try Test.ok?(Wire.decode(bytes_of(once)))
   Test.eq(kind_of(Wire.decode(bytes_of(twice))), Types.PROTOCOL)
+end
+
+def test_an_address_an_ask_and_the_members_read_back_as_they_were_written() -> Result[Void]
+  address = Types.Message.Address("127.0.0.1:7000")
+  try Test.eq(try Wire.read(try Wire.encode(address), Types.MAX_FRAME_BYTES), address)
+  try Test.eq(
+    try Wire.read(try Wire.encode(Types.Message.AskMembers), Types.MAX_FRAME_BYTES),
+    Types.Message.AskMembers,
+  )
+
+  members = Types.Message.Members([Types.Contact(node: "beta", address: "[::1]:7000")])
+  try Test.eq(try Wire.read(try Wire.encode(members), Types.MAX_FRAME_BYTES), members)
+  Test.eq(try Wire.read(try Wire.encode(Types.Message.Members([])), Types.MAX_FRAME_BYTES), Types.Message.Members([]))
+end
+
+def test_an_address_or_a_member_that_is_not_valid_is_not_written() -> Result[Void]
+  try Test.eq(kind_of(Wire.encode(Types.Message.Address(""))), Types.PROTOCOL)
+  try Test.eq(kind_of(Wire.encode(Types.Message.Address("x" * 256))), Types.PROTOCOL)
+  bad_name = Types.Contact(node: "Beta", address: "127.0.0.1:7000")
+  try Test.eq(kind_of(Wire.encode(Types.Message.Members([bad_name]))), Types.PROTOCOL)
+  no_address = Types.Contact(node: "beta", address: "")
+  Test.eq(kind_of(Wire.encode(Types.Message.Members([no_address]))), Types.PROTOCOL)
 end

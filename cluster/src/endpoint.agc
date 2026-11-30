@@ -6,6 +6,13 @@ import Types from "types"
 ## The address as a key of the dials: `host:port`.
 def key(endpoint: Types.Endpoint) -> String = "#{endpoint.host}:#{endpoint.port}"
 
+## The address that a peer dials: `host:port`, with an IPv6 host in brackets.
+def address(host: String, port: Int) -> String
+  return "[#{host}]:#{port}" if host.include?(":")
+
+  "#{host}:#{port}"
+end
+
 ## Reads `host:port` or `name@host:port`. The port is 1 to 65535, and a name has the form of a node name.
 def parse(text: String) -> Result[Types.Endpoint]
   at = text.split("@")
