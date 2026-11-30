@@ -435,8 +435,10 @@ jobs:
           fi
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
           rustup default "$RUST_TOOLCHAIN"
+          export RUSTUP_TOOLCHAIN
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
           if [ "$SYSTEM" = linux ] && ! command -v cargo-zigbuild >/dev/null 2>&1; then
-            cargo install --locked cargo-zigbuild
+            cargo install --locked cargo-zigbuild@0.21.8
           fi
 
       - name: Build Rust staticlib
