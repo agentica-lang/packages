@@ -45,6 +45,9 @@ MAX_MAILBOX_BYTES = 255
 ## The most bytes of the address that a node advertises.
 MAX_ADDRESS_BYTES = 255
 
+## The most members that a seed hands to a node that joins.
+MAX_MEMBERS = 1024
+
 ## The most bytes of a frame before the handshake ends. The biggest frame of the handshake has less than 200, so a
 ## stranger cannot make a node read more before it proves the cookie.
 PRE_AUTH_MAX_FRAME_BYTES = 256
@@ -170,8 +173,9 @@ end
 ## peer: a second `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that
 ## answer, from the task that dialed, for the address that it dialed. `Found` is the whole answer of a lookup of the
 ## name, and `Own` the address of a dial that reached the node itself. `Advertise` is the address of this node once it
-## listens, and `Addressed` the one that a peer told. `Roster` asks for the members to hand a node that joins, `Await`
-## makes a join wait for the members of a seed, and `Answered` is what the seed handed.
+## listens, and `Addressed` the one that a peer told. `AskedMembers` is a node that joins and asks for the members,
+## `Await` makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what
+## the seed handed.
 enum Msg
   Linked(Peer, Channel[Bool])
   Closed(String, Int)
@@ -197,7 +201,8 @@ enum Msg
   Redial(String)
   Advertise(String)
   Addressed(String, String)
-  Roster(Channel[List[Contact]])
+  AskedMembers(String)
+  Unawait(String)
   Await(String, Channel[List[Contact]], Channel[Bool])
   Answered(String, List[Contact])
 end

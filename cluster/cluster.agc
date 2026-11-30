@@ -90,11 +90,12 @@ def join(node: Types.Node, seed: String, timeout_ms: Int = ASK_MS) -> Result[Lis
     .select { |parsed| parsed.ok? }
     .map { |parsed| parsed.unwrap! }
 
+  # All at once (a seed hands at most 1024), so the dials take one `connect_ms` and the time to pass them on.
   jobs = endpoints.map { |endpoint|
     Dialing(actor: node.actor.address, endpoint: endpoint, connect_ms: node.connect_ms)
   }
 
-  dialed: List[Result[String]] = Task.map(jobs, jobs.size.clamp(1, MAX_PEERS_AT_ONCE), node.connect_ms + ASK_MS, &dial)
+  dialed: List[Result[String]] = Task.map(jobs, jobs.size.clamp(1, Types.MAX_MEMBERS), node.connect_ms + ASK_MS, &dial)
   linked = dialed.select { |result| result.ok? }.map { |result| result.unwrap! }
   ok(([name] + linked).uniq.sort)
 end
@@ -325,7 +326,10 @@ def members_of(node: Types.Node, seed: String, timeout_ms: Int) -> Result[List[T
 
   case members.recv(left_until(deadline))
     ok(answer) -> ok(answer)
-    error(_) -> error("cluster: the seed did not hand its members in time", kind: Types.CLOSED)
+    error(_) ->
+      Channel.close(members)
+      _ = Actor.cast(node.actor.address, Types.Msg.Unawait(seed), 0)
+      error("cluster: the seed did not hand its members, or its link ended", kind: Types.CLOSED)
   end
 end
 

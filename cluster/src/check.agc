@@ -63,6 +63,7 @@ def advertise(options: Types.Options) -> Result[Void]
 
   parsed = try endpoint(options.advertise, options.insecure_plaintext)
   return refuse("advertise is host:port, with no name") if not parsed.node.empty?
+  return refuse("advertise is an address that peers can dial, not 0.0.0.0 or ::") if WILDCARDS.include?(parsed.host)
 
   ok()
 end
@@ -82,6 +83,7 @@ MAX_PENDING = 100_000
 MIN_HEARTBEAT_MS = 10
 MIN_DISCOVER_MS = 50
 MAX_PORT = 65_535
+WILDCARDS = ["0.0.0.0", "::"]
 
 def refuse[T](message: String) -> Result[T] = error("cluster: #{message}", kind: Types.ARGUMENT)
 

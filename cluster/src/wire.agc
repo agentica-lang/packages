@@ -244,6 +244,8 @@ def check_address(text: String) -> Result[Void]
 end
 
 def check_members(members: List[Types.Contact]) -> Result[Void]
+  return protocol("a seed hands at most #{Types.MAX_MEMBERS} members") if members.size > Types.MAX_MEMBERS
+
   for member in members
     return protocol("a member has a node name that is not valid") if not Names.node_name?(member.node)
 

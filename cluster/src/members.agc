@@ -100,7 +100,8 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
     Types.Msg.Watch(tell, reply) -> answer(state.with(watchers: state.watchers.push(tell)), reply, true)
     Types.Msg.Advertise(address) -> Actor.continue(advertised(state, address))
     Types.Msg.Addressed(name, address) -> Actor.continue(addressed(state, name, address))
-    Types.Msg.Roster(reply) -> answer(state, reply, roster(state))
+    Types.Msg.AskedMembers(name) -> Actor.continue(asked_members(state, name))
+    Types.Msg.Unawait(name) -> Actor.continue(unawaited(state, name))
     Types.Msg.Await(name, members, reply) -> awaited(state, name, members, reply)
     Types.Msg.Answered(name, members) -> Actor.continue(answered_join(state, name, members))
   end
@@ -227,6 +228,10 @@ end
 
 def forget(state: Types.State, peer: Types.Peer, id: Int, left: Bool) -> Types.State
   return state if peer.link.id != id
+
+  for waiting in state.awaiting.get(peer.name).unwrap_or([])
+    Channel.close(waiting)
+  end
 
   gone = without_sender(
     state.with(
@@ -648,6 +653,27 @@ def addressed(state: Types.State, name: String, address: String) -> Types.State
   state.with(addresses: state.addresses.put(name, address))
 end
 
+# A node that joins asked for the members: its writer says them, once. A list that does not fit in a frame leaves the
+# join to its time.
+def asked_members(state: Types.State, name: String) -> Types.State
+  return state if not state.senders.has_key?(name)
+
+  case Wire.encode(Types.Message.Members(roster(state)), state.config.max_frame_bytes)
+    ok(frame) -> Link.tell_members(state.senders[name], frame)
+    error(_) -> nil
+  end
+
+  state
+end
+
+# The joins that gave up closed their channel.
+def unawaited(state: Types.State, name: String) -> Types.State
+  open = state.awaiting.get(name).unwrap_or([]).select { |waiting| not waiting.closed? }
+  return state.with(awaiting: state.awaiting.delete(name)) if open.empty?
+
+  state.with(awaiting: state.awaiting.put(name, open))
+end
+
 # What a seed hands a node that joins: itself and each linked peer that told its address.
 def roster(state: Types.State) -> List[Types.Contact]
   mine: List[Types.Contact] = []
@@ -656,7 +682,7 @@ def roster(state: Types.State) -> List[Types.Contact]
   end
 
   theirs = state.peers.keys.sort.select { |name| state.addresses.has_key?(name) }
-  mine + theirs.map { |name| Types.Contact(node: name, address: state.addresses[name]) }
+  (mine + theirs.map { |name| Types.Contact(node: name, address: state.addresses[name]) }).take(Types.MAX_MEMBERS)
 end
 
 # A join waits for the members of a seed that is linked; the wait ends with the link.
