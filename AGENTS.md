@@ -95,7 +95,7 @@ md2html/             Markdown to safe HTML: md2html.agc is the API (to_html, par
                      escaping, the schemes, rel, images and the depth limit, work.feature the steps per character and per line, tree.feature
                      the tree; fixtures/measure.agc renders the long texts and counts their steps, as a step's budget
                      is too small for them
-native-gen/          the C header of an `extern module` block: cli.agc is the command, native_gen.agc the API
+native-gen/          the C header of an `extern module` block: cli.agc is the command, src/native_gen.agc the API
                      (`header`), src/header.agc the text of the header, src/codecs.agc the C values of the structs and
                      enums, src/collections.agc the Lists, Maps, Optionals and Results, src/types.agc the type
                      trees, src/names.agc the C names, src/scaffold.agc the files of `new`, src/rust.agc the

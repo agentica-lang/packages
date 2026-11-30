@@ -4,7 +4,7 @@
 ## before it is built, so only one golden header is committed and scenarios that run at once share no files.
 
 import BDD from "std/bdd"
-import NativeGen from "../native_gen"
+import NativeGen from "../src/native_gen"
 import Build from "../src/build"
 import Scaffold from "../src/scaffold"
 

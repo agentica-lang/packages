@@ -9,17 +9,17 @@ keywords: [native, c, rust, codegen]
 
 ## Install
 
-Needs Agentica 0.35.0 or later. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
+Needs Agentica 0.40.0 or later. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add native-gen https://github.com/agentica-lang/packages --tag native-gen-0.5.0 --subdir native-gen
+agentica add native-gen https://github.com/agentica-lang/packages --tag native-gen-0.6.0 --subdir native-gen
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-native-gen = { git = "https://github.com/agentica-lang/packages", tag = "native-gen-0.5.0", subdir = "native-gen" }
+native-gen = { git = "https://github.com/agentica-lang/packages", tag = "native-gen-0.6.0", subdir = "native-gen" }
 ```
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/native-gen/CHANGELOG.md).

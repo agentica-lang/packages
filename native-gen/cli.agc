@@ -16,7 +16,7 @@
 ## Exit 0 on success, 1 on an error of the file or a stale header, 2 on bad usage. An error is one line on stderr,
 ## `native-gen: [CODE] message`.
 
-import NativeGen from "native_gen"
+import NativeGen from "src/native_gen"
 import OP from "std/option_parser"
 import {Arg, Kind, Opt} from "std/option_parser"
 
