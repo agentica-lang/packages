@@ -1,4 +1,4 @@
-## The cases of the conformance suite (`conformance.agc` runs them). Each takes a fresh, empty backend, and gives `ok`
+## The cases of the conformance suite (`src/conformance.agc` runs them). Each takes a fresh, empty backend, and gives `ok`
 ## or the error that says what the backend did wrong.
 ##
 ## A case moves time with `Env.clock`. For a backend that follows the manual clock (`exact`), a case moves it to the

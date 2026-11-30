@@ -65,10 +65,10 @@ image/               images on libvips (a native module made with native-gen): s
                      codec and model of the transforms on Python's standard library, which also decodes what the
                      module writes), and pillow.py there writes pillow_resize.json, what Pillow 11.3.0 resizes
                      (installed with the hash of pillow-requirements.txt; CI reads the committed file)
-jobs/                jobs to produce and consume, with the backend swappable: jobs.agc is the API (the `Backend`
-                     record, enqueue, fetch, ack, nack, extend, counts, close, discard, json, decode, memory, drain,
-                     manual_clock), conformance.agc the suite that every backend passes (run_all),
-                     conformance/cases.agc its cases; src/types.agc the records, src/store.agc the jobs of the memory
+jobs/                jobs to produce and consume, with the backend swappable: src/jobs.agc is the API (the
+                     `Backend` record, enqueue, fetch, ack, nack, extend, counts, close, discard, json, decode, memory,
+                     drain, manual_clock), src/conformance.agc the suite that every backend passes (run_all),
+                     src/conformance/cases.agc its cases; src/types.agc the records, src/store.agc the jobs of the memory
                      backend and their rules (pure: each function takes the store and the time; it counts the live
                      leases of each group), src/memory.agc the actor that owns a store (the calls, the fetches that
                      wait, the close), src/parked.agc the fetches that wait (by queue and by deadline), src/settle.agc

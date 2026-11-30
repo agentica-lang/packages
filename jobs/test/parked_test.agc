@@ -1,4 +1,4 @@
-import Jobs from "../jobs"
+import Jobs from "../src/jobs"
 import Parked from "../src/parked"
 
 def main() -> Void

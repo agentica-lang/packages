@@ -10,7 +10,7 @@
 ## and `fail once` fails the first attempt only.
 
 import Conformance from "pkg/telemetry/conformance"
-import Jobs from "../jobs"
+import Jobs from "../src/jobs"
 import Logger from "std/logger"
 import Stress from "stress"
 import Telemetry from "pkg/telemetry/telemetry"

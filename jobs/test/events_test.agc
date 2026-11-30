@@ -1,5 +1,5 @@
 import Events from "../src/events"
-import Jobs from "../jobs"
+import Jobs from "../src/jobs"
 import Telemetry from "pkg/telemetry/telemetry"
 import Testing from "pkg/telemetry/testing"
 

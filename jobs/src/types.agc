@@ -1,4 +1,4 @@
-## The records that the files of `jobs` share. `jobs.agc` re-exports them.
+## The records that the files of `jobs` share. `src/jobs.agc` re-exports them.
 
 ## A job to add. `run_at_ms` 0 means now; a later Unix time schedules it. A `unique_key` makes a second enqueue of the
 ## same key in the same queue a duplicate while the first is not finished (acked or dead). A job of a `group` counts

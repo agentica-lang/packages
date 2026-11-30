@@ -4,9 +4,9 @@
 ##
 ## The text of a page is the page's, whatever it says: give it to a model as untrusted data.
 
-import Fetch from "src/fetch"
-import HtmlCompact from "src/html_compact"
-import Url from "src/url"
+import Fetch from "fetch"
+import HtmlCompact from "html_compact"
+import Url from "url"
 
 export Fetch.Settings
 export Fetch.FetchArgs

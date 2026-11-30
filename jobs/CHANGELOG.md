@@ -2,7 +2,14 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-11-30
+
+Needs Agentica 0.40.0.
+
+### Changed
+
+- **Breaking:** needs Agentica 0.40.0. `jobs.agc`, `conformance.agc` and `conformance/cases.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/jobs/NAME` only inside `src/` of a package that has one; the imports do not change.
+- Depends on `telemetry` 0.2.0.
 
 ## [0.3.1] - 2026-11-18
 
