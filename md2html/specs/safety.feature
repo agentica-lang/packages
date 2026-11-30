@@ -114,6 +114,12 @@ Feature: Safe output
       | <javascript:alert(1)>                   | <p>javascript:alert(1)</p> |
       | <JAVASCRIPT:alert(1)>                   | <p>JAVASCRIPT:alert(1)</p> |
       | [*x*](javascript:alert(1) \\"t\\")      | <p><em>x</em></p>          |
+      | [x](//evil.com)                         | <p>x</p>                   |
+      | [x](&colon;alert)                       | <p>x</p>                   |
+      | [x](javascript&colon;alert(1))          | <p>x</p>                   |
+      | [x](javascript&#58;alert(1))            | <p>x</p>                   |
+      | [x](java&Tab;script:alert(1))           | <p>x</p>                   |
+      | [x](<&Tab;javascript:alert(1)>)         | <p>x</p>                   |
 
   Scenario: A link is written with its rel, its title and its destination escaped
     Given the Markdown:
@@ -126,6 +132,26 @@ Feature: Safe output
       <p><a href="http://x.y" title="t&quot; onmouseover=&quot;z" rel="nofollow">a</a> <a href="http://x.y/%22q=1" rel="nofollow">b</a> <a href="https://e.f/g?h=1&amp;i=2" rel="nofollow">https://e.f/g?h=1&amp;i=2</a> <a href="mailto:me@ex.com" rel="nofollow">me@ex.com</a> <a href="mailto:c@d.e" rel="nofollow">c</a></p>
 
       """
+
+  Scenario: A tab before javascript: in a pointy destination is text
+    Given the Markdown:
+      """
+      [x](<	javascript:alert(1)>)
+      """
+    When I render it
+    Then the HTML is "<p>x</p>"
+
+  Scenario Outline: A percent escape and backslashes stay inside an http link, and a mailto autolink stops at a tag
+    Given the Markdown is "<markdown>"
+    When I render it
+    Then the HTML is "<html>"
+
+    Examples:
+      | markdown                     | html |
+      | [x](http://a/b%0Ac)          | <p><a href=\\"http://a/b%0Ac\\" rel=\\"nofollow\\">x</a></p> |
+      | [x](http:\\\\evil)           | <p><a href=\\"http:%5Cevil\\" rel=\\"nofollow\\">x</a></p> |
+      | [x](http:\\\\\\\\\\\\\\\\evil) | <p><a href=\\"http:%5C%5Cevil\\" rel=\\"nofollow\\">x</a></p> |
+      | <mailto:a@b.c?x=<script>>    | <p>&lt;mailto:a@b.c?x=&lt;script&gt;&gt;</p> |
 
   Scenario Outline: The rel of the options goes on every link
     Given the Markdown is "[a](https://x.y) <https://x.y>"

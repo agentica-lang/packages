@@ -105,11 +105,17 @@ def markdown(ctx: BDD.Context, _args: List[String]) -> BDD.Context = BDD.set(ctx
 
 def markdown_line(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.set(ctx, TEXT, JSON.from(args[0]))
 
-# The table has a header row, then one row for each part: its text and how many times it repeats.
+# The table has a header row, then one row for each part: its text and how many times it repeats. A third column,
+# `rise`, when there, makes the part runs of the text of each length from 1 to `rise`, each run ending with a space.
 def built_from(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   rows = BDD.table(ctx).drop(1)
   parts = rows.map do |row|
-    Part(text: row[0].replace(SPACE_MARK, " ").replace(LINE_MARK, "\n"), count: row[1].to_i!)
+    text = row[0].replace(SPACE_MARK, " ").replace(LINE_MARK, "\n")
+    if row.size > 2 and row[2].to_i! > 0
+      text = (1..row[2].to_i!).map { |i| text * i + " " }.join("")
+    end
+
+    Part(text: text, count: row[1].to_i!)
   end
 
   BDD.set(ctx, PARTS, JSON.from(parts))
