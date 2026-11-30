@@ -38,8 +38,8 @@ bond-channels/       Action Cable for Bond: channels.agc is the API (mount, hub,
                      memory per socket and the hub's fan-out by hand, bench/hub_fanout.agc the hub alone (steps and
                      time per frame)
 http-client/         an HTTP/1.1 client: src/http_client.agc is the API (new, request, get, post, ..., close);
-                     src/url.agc
-                     the URL against base_url (pure), src/pools.agc the manager task that starts one `pool` per origin
+                     src/url.agc the URL against base_url (pure), src/pools.agc the manager task that starts one
+                     `pool` per origin
                      (and closes those unused), src/link.agc the resource of a pool (a slot for one keep-alive
                      connection, run by a task of its own that opens and owns the connection and watches it while idle),
                      src/exchange.agc one request on a link (connect, send, read, the timeouts, when a connection is
