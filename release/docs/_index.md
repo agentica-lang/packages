@@ -13,16 +13,16 @@ It is a tool package, run with `agentica`. It does no change to the `agentica` c
 
 ## Install
 
-Needs Agentica 0.39.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
+Needs Agentica 0.40.0 or later. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add release https://github.com/agentica-lang/packages --tag release-0.2.0 --subdir release
+agentica add release https://github.com/agentica-lang/packages --tag release-0.3.0 --subdir release
 ```
 
 The dependency entry is:
 
 ```toml
-release = { git = "https://github.com/agentica-lang/packages", tag = "release-0.2.0", subdir = "release" }
+release = { git = "https://github.com/agentica-lang/packages", tag = "release-0.3.0", subdir = "release" }
 ```
 
 ## Build a release
@@ -54,7 +54,7 @@ The name comes from `agentica.toml`. The rest is in `[tool.release]`, a table th
 
 ```toml
 name = "app"
-agentica = "0.39.0"
+agentica = "0.40.0"
 
 [tool.release]
 version = "1.0.0"

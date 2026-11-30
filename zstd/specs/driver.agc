@@ -6,7 +6,7 @@
 ##   flips FRAME_HEX SHA256  ->  the frame with each of its bits flipped, one at a time: how many gave the data with that
 ##                               SHA-256 (hex), other data or an error, and the kinds of the errors
 
-import Zstd from "../zstd"
+import Zstd from "../src/zstd"
 
 def main() -> Void
   while true

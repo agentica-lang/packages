@@ -2,7 +2,7 @@
 ## project in `project/`, and the releases in `out/`.
 
 import BDD from "std/bdd"
-import Release from "../release"
+import Release from "../src/release"
 
 def main() -> Void
   BDD.run([

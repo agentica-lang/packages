@@ -5,10 +5,10 @@
 ## A failure is an error of kind `yaml.parse`, or `yaml.limit` when the text passes a limit of `YAML.Options`; its
 ## message starts with the line and the column, which are also in `details`.
 
-import Composer from "src/composer"
-import Parser from "src/parser"
-import Source from "src/source"
-import Types from "src/types"
+import Composer from "composer"
+import Parser from "parser"
+import Source from "source"
+import Types from "types"
 
 export Types.Options
 

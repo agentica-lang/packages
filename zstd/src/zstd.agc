@@ -1,4 +1,4 @@
-import Frame from "src/frame"
+import Frame from "frame"
 
 ## Decodes the frames of `data` into one `Bytes`. An `error` of kind `zstd.malformed` when the input is not valid,
 ## `zstd.unsupported` for a frame whose dictionary ID is not zero or whose window is over 2 GiB, and `zstd.too_large`

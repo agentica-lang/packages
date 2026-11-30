@@ -60,17 +60,17 @@ yaml.parse at 2:8: line 2, column 8: mapping values are not allowed here
 
 ## Install
 
-Needs Agentica 0.32.0 or later. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
+Needs Agentica 0.40.0 or later. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add yaml https://github.com/agentica-lang/packages --tag yaml-0.1.0 --subdir yaml
+agentica add yaml https://github.com/agentica-lang/packages --tag yaml-0.2.0 --subdir yaml
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-yaml = { git = "https://github.com/agentica-lang/packages", tag = "yaml-0.1.0", subdir = "yaml" }
+yaml = { git = "https://github.com/agentica-lang/packages", tag = "yaml-0.2.0", subdir = "yaml" }
 ```
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/yaml/CHANGELOG.md).

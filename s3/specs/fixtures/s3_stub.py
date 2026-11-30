@@ -115,10 +115,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def error(self, e):
         body = ('<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message>%s'
                 '<RequestId>STUB0001</RequestId></Error>' % (e.code, xml_escape(e.message), e.extra)).encode()
-        # the body of an upload that was refused may be unread: close, so the next request starts clean
+        # the body of an upload that was refused may be unread: read it before the answer (as a server that lingers
+        # does), because closing with unread bytes resets the connection and the client loses the answer
         unread = int(self.headers.get("Content-Length", "0") or 0) - self.read_so_far
-        if unread > 0:
-            self.close_connection = True
+        while unread > 0:
+            piece = self.rfile.read(min(unread, 1 << 20))
+            if not piece:
+                break
+            unread -= len(piece)
         self.reply(e.status, body, {"Content-Type": "application/xml"}, None if self.command != "HEAD" else 0)
 
     read_so_far = 0

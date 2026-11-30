@@ -11,17 +11,17 @@ Its first user is a server that never touches the bytes of a big upload: it hand
 
 ## Install
 
-The released version needs Agentica 0.35.0. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add s3 agentica-lang/packages --tag s3-0.1.0 --subdir s3
+agentica add s3 agentica-lang/packages --tag s3-0.2.0 --subdir s3
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-s3 = { git = "https://github.com/agentica-lang/packages", tag = "s3-0.1.0", subdir = "s3" }
+s3 = { git = "https://github.com/agentica-lang/packages", tag = "s3-0.2.0", subdir = "s3" }
 ```
 
 ## Example
@@ -85,17 +85,17 @@ S3.Options(timeout_ms: Int = 300000, transfer_timeout_ms: Int = 3600000, max_bod
 - `addressing` is `S3.Addressing.Path` or `S3.Addressing.Virtual`. `Path` addressing writes `https://host/bucket/key`, which every server accepts and the only one that works with an IP address. `Virtual` writes `https://bucket.host/key`, which AWS S3 prefers. The default port of the scheme is dropped from the signed `Host`, as clients send it.
 - `session_token` is for temporary credentials (STS).
 - A `Config` holds the secret key: do not log it.
-- `Options.timeout_ms` bounds a call whole and `transfer_timeout_ms` the calls that move a file or a stream. `max_body_bytes` (at most 64 MiB) is the largest answer that `get` keeps in memory. `tls` takes the context of a private CA or a self-signed certificate, and `connect_to` an IP that every request connects to, while the URL keeps its host (`Virtual` addressing on a local server, or a split-horizon name).
+- `Options.timeout_ms` bounds the time to the head of the answer and `transfer_timeout_ms` the same for the calls that move a file or a stream; a wait for body bytes ends after 120 s, and there is no limit on the whole call besides these. `max_body_bytes` (at most 64 MiB) is the largest answer that `get` keeps in memory and the largest body that `put` sends from memory (`http.too_large`; use `put_file` or `upload_file` for more). `tls` takes the context of a private CA or a self-signed certificate, and `connect_to` an IP that every request connects to, while the URL keeps its host (`Virtual` addressing on a local server, or a split-horizon name).
 
 ## API
 
 ### `S3.client(config, options = S3.Options()) -> Result[S3.Client]`
 
-Checks the config and makes the client, which owns a pool of keep-alive connections. A config that S3 would refuse (an endpoint with a path, no region, an empty key, a bucket that is not a DNS name of 3 to 63 characters) is an `error` of the kind `s3.invalid`, before any request.
+Checks the config and makes the client. Each request opens a connection of its own, because `std/http` keeps none between calls. A config that S3 would refuse (an endpoint with a path, no region, an empty key, a bucket that is not a DNS name of 3 to 63 characters) is an `error` of the kind `s3.invalid`, before any request.
 
 ### `S3.close(client) -> Void`
 
-Closes the connections of the client.
+Ends the use of the client. It holds no connection, so it does nothing; call it anyway, so that a later version may hold something.
 
 ### `S3.put(client, key, body, options = S3.PutOptions()) -> Result[S3.ObjectInfo]`
 

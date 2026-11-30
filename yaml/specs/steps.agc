@@ -3,7 +3,7 @@
 ## the value, or the kind of the error and where it points. In a text, `→` stands for a tab.
 
 import BDD from "std/bdd"
-import YAML from "../yaml"
+import YAML from "../src/yaml"
 
 def main() -> Void
   BDD.run([

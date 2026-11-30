@@ -9,16 +9,16 @@ keywords: [compression, zstd]
 
 ## Install
 
-Needs Agentica 0.37.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
+Needs Agentica 0.40.0 or later. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add zstd https://github.com/agentica-lang/packages --tag zstd-0.1.0 --subdir zstd
+agentica add zstd https://github.com/agentica-lang/packages --tag zstd-0.2.0 --subdir zstd
 ```
 
 The dependency entry is:
 
 ```toml
-zstd = { git = "https://github.com/agentica-lang/packages", tag = "zstd-0.1.0", subdir = "zstd" }
+zstd = { git = "https://github.com/agentica-lang/packages", tag = "zstd-0.2.0", subdir = "zstd" }
 ```
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/zstd/CHANGELOG.md).

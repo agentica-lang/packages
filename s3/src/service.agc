@@ -9,7 +9,7 @@ import Types from "types"
 MAX_BODY_BYTES = 67_108_864
 
 ## Makes a client. An `error` of the kind `s3.invalid` for a `Config` that `Address.target` refuses (see `S3.client`)
-## or an option that is not positive, and the error of `std/http` when it cannot make its client.
+## or an option that is not positive.
 def client(config: Types.Config, options: Types.Options = Types.Options()) -> Result[Types.Client]
   try Address.check(config)
   return Failure.invalid("the timeouts must be positive") if options.timeout_ms < 1 or options.transfer_timeout_ms < 1
@@ -18,14 +18,14 @@ def client(config: Types.Config, options: Types.Options = Types.Options()) -> Re
     return Failure.invalid("max_body_bytes must be from 1 to #{MAX_BODY_BYTES}")
   end
 
-  http = try HTTP.client(http_options(options, options.timeout_ms, options.max_body_bytes))
+  http = http_options(options, options.timeout_ms, options.max_body_bytes)
   transfer = http_options(options, options.transfer_timeout_ms, ANSWER_BYTES)
   ok(Types.Client(config: config, http: http, options: options, transfer: transfer))
 end
 
-## Closes the connections of a client.
-def close(client: Types.Client) -> Void
-  HTTP.close_client(client.http)
+## Ends the use of a client. `std/http` keeps no connections between calls, so there is nothing to close.
+def close(_client: Types.Client) -> Void
+  nil
 end
 
 private

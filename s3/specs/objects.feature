@@ -13,6 +13,12 @@ Feature: Objects
     When I delete "docs/a b/ñ report+1.txt"
     Then the object "docs/a b/ñ report+1.txt" is missing
 
+  Scenario: An answer over max_body_bytes is refused, and a smaller one is read
+    When I put "digits" with the text "0123456789"
+    Then the object "digits" reads as "0123456789"
+    When the client keeps at most 5 bytes of an answer
+    Then reading "digits" fails with "http.too_large" and status 0
+
   Scenario: A range reads part of an object
     When I put "digits" with the text "0123456789"
     Then the range 2 to 5 of "digits" reads as "2345"

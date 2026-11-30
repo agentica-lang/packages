@@ -3,7 +3,7 @@
 
 import BDD from "std/bdd"
 import HTTP from "std/http"
-import S3 from "../s3"
+import S3 from "../src/s3"
 import Request from "../src/request"
 import Xml from "../src/xml"
 
@@ -70,7 +70,12 @@ def config_of(ctx: BDD.Context) -> S3.Config
 end
 
 def options_of(ctx: BDD.Context) -> S3.Options
-  S3.Options(timeout_ms: 20_000, transfer_timeout_ms: 60_000, connect_to: text(ctx, "connect_to", ""))
+  S3.Options(
+    timeout_ms: 20_000,
+    transfer_timeout_ms: 60_000,
+    max_body_bytes: text(ctx, "max_body_bytes", "16777216").to_i!,
+    connect_to: text(ctx, "connect_to", ""),
+  )
 end
 
 def client_of(ctx: BDD.Context) -> S3.Client = S3.client(config_of(ctx), options_of(ctx)).unwrap!
@@ -152,10 +157,14 @@ end
 
 ## Asks a URL with no credentials: the status and the body of the answer.
 def fetch(method: String, url: String, body: Bytes) -> HTTP.Response
-  client = HTTP.client(HTTP.ClientOptions(timeout_ms: 20_000, max_body_bytes: 16_777_216)).unwrap!
-  response = HTTP.request(client, method, url, body, []).unwrap!
-  HTTP.close_client(client)
-  response
+  Request.whole(
+    HTTP.ClientOptions(timeout_ms: 20_000, max_body_bytes: 16_777_216),
+    16_777_216,
+    method,
+    url,
+    body,
+    [],
+  ).unwrap!
 end
 
 ## Aborts the multipart upload of the scenario when it ends, so that one that the scenario did not complete or abort

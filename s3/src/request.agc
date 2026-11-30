@@ -72,10 +72,48 @@ def send(
 ) -> Result[HTTP.Response]
   payload = Encoding.hex(OpenSSL.Digest.sha256(body))
   prepared = try prepare(client.config, method, key, query, headers, payload, Time.now().to_i)
-  response = try HTTP.request(client.http, method, prepared.url, body, prepared.headers)
+  response = try whole(client.http, client.options.max_body_bytes, method, prepared.url, body, prepared.headers)
   return Failure.refused(response.status, response.body) if response.status >= 300
 
   ok(response)
+end
+
+## A request on a connection of its own, answered whole: the body is read as it arrives, and an answer over `max_bytes`
+## is an `error` of the kind `http.too_large`. A body that ends cut (a timeout, a bad chunk) is the error of the stream.
+def whole(
+  options: HTTP.ClientOptions,
+  max_bytes: Int,
+  method: String,
+  url: String,
+  body: Bytes,
+  headers: List[HTTP.Header],
+) -> Result[HTTP.Response]
+  stream = try HTTP.open(method, url, body, headers, options)
+  pieces: List[Bytes] = []
+  held = 0
+  while true
+    case stream.body.recv(options.read_timeout_ms + WAIT_SLACK_MS)
+      ok(piece) ->
+        if piece.size > max_bytes - held
+          stream.body.close
+          Task.cancel(stream.done)
+          return error("http: the answer is larger than #{max_bytes} bytes", kind: "http.too_large")
+        end
+
+        held += piece.size
+        pieces = pieces.push(piece)
+      error(_) -> break
+    end
+  end
+
+  case Task.await(stream.done, WAIT_SLACK_MS)
+    Await.Done(finished) -> try finished
+    Await.TimedOut ->
+      Task.cancel(stream.done)
+      return error("network: operation timed out", kind: "net.timeout")
+  end
+
+  ok(HTTP.Response(status: stream.status, headers: stream.headers, body: Bytes.concat(pieces)))
 end
 
 ## A request whose body is the pieces of a channel, exactly `length` bytes, not signed (`UNSIGNED-PAYLOAD`).
@@ -118,6 +156,9 @@ end
 private
 
 ERROR_BODY_BYTES = 65_536
+# The wait for a piece outlasts the read timeout of the stream, so that the stream says what went wrong; the wait for
+# the end of the stream is this long too.
+WAIT_SLACK_MS = 5_000
 
 def query_of(query: List[Types.Param]) -> String
   return "" if query.empty?

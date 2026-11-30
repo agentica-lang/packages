@@ -1,7 +1,7 @@
 ## Parses 20,000 lines where each `:` could start a key but does not (a URL, a comment), and prints how long it took
 ## against a bound: the parse is linear in the text, so it takes well under a second.
 
-import YAML from "../../yaml"
+import YAML from "../../src/yaml"
 
 LINES = 20_000
 BOUND_MS = 3_000
