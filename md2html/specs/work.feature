@@ -28,8 +28,9 @@ Feature: The work grows in step with the text
       |           | ¶                           | 2000  | 32    |
       | >·>·>·>·x¶ | >·>·>·>·x¶                | 2000  | 1000  |
 
-  # The text of a paragraph goes through the inline tokenizer, grammy, which takes some 350 steps for each character of
-  # plain text and up to some 1400 for a character that is a token of its own.
+  # These bounds are the inline tokenizer's: the text of a paragraph goes through grammy, which takes some 350 steps
+  # for each character of plain text and up to some 1400 for a character that is a token of its own. The blocks alone
+  # take far fewer.
   Scenario Outline: Long and deep texts take a bounded work for each character
     Given the Markdown is built from:
       | text    | count    |
@@ -52,9 +53,12 @@ Feature: The work grows in step with the text
       | ····code¶   | 1      | ¶   | 100000 |     | 0      | 32    | 400   |
       | -·           | 1000   | x¶  | 1    | ¶    | 100000 | 1000  | 400   |
 
+  # Each text starts with `a ` so that a run such as `***` or a line of backticks is read inside a paragraph, not as a
+  # thematic break or a fence.
   Scenario Outline: Three times the unclosed inline markers take less than 3.5 times the work
     Given the Markdown is built from:
       | text   | count   |
+      | a·     | 1       |
       | <text> | <count> |
     And the depth limit is 32
     When the program renders it, and again with each count three times larger
@@ -90,6 +94,7 @@ Feature: The work grows in step with the text
   Scenario Outline: 100,000 unclosed inline markers take a bounded work for each character
     Given the Markdown is built from:
       | text   | count  |
+      | a·     | 1      |
       | <text> | 100000 |
     And the depth limit is 32
     When the program renders it and counts "<p>"
@@ -97,12 +102,55 @@ Feature: The work grows in step with the text
 
     Examples:
       | text | steps |
-      | *    | 100   |
-      | _    | 100   |
+      | *    | 400   |
+      | _    | 400   |
       | [    | 2000  |
       | ]    | 2000  |
-      | `    | 100   |
+      | `    | 400   |
       | <    | 2000  |
       | &    | 2000  |
       | \\   | 2000  |
       | *a·  | 2000  |
+
+  Scenario Outline: Three times the markers inside a deep text take less than 3.5 times the work
+    Given the Markdown is built from:
+      | text   | count   |
+      | <head> | <heads> |
+      | <body> | <count> |
+    And the depth limit is 32
+    When the program renders it, and again with each count three times larger
+    Then the larger text took less than 3.5 times the steps
+
+    Examples:
+      | head | heads | body | count |
+      |      | 0     | >·   | 5000  |
+      |      | 0     | -·   | 5000  |
+      |      | 0     | >·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·x¶ | 300   |
+      |      | 0     | -·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·-·x¶ | 300   |
+      | >·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·a·  | 1     | *    | 20000 |
+      | >·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·a·  | 1     | [    | 10000 |
+      | >·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·>·a·  | 1     | `    | 20000 |
+
+  Scenario Outline: Three times the links, emphasis and code spans take less than 3.5 times the work
+    Given the Markdown is built from:
+      | text    | count    | rise   |
+      | <one>   | <ones>   | 0      |
+      | <two>   | <twos>   | <rise> |
+      | <three> | <threes> | 0      |
+    And the depth limit is 32
+    When the program renders it, and again with each count three times larger
+    Then the larger text took less than 3.5 times the steps
+
+    Examples:
+      | one  | ones | two                | twos  | rise | three | threes |
+      |      | 0    | [a](b)·            | 3000  | 0    |       | 0      |
+      |      | 0    | ![a](b)·           | 3000  | 0    |       | 0      |
+      |      | 0    | [a](((((           | 3000  | 0    |       | 0      |
+      | [a]( | 1    | (                  | 20000 | 0    |       | 0      |
+      |      | 0    | *[a](b)*·          | 3000  | 0    |       | 0      |
+      |      | 0    | *a*·               | 5000  | 0    |       | 0      |
+      |      | 0    | **a*·              | 5000  | 0    |       | 0      |
+      |      | 0    | *a**·              | 5000  | 0    |       | 0      |
+      |      | 0    | `                  | 1     | 200  |       | 0      |
+      |      | 0    | [                  | 10000 | 0    | ](x)  | 1      |
+      |      | 0    | [a](b·"[a](b·'     | 2000  | 0    |       | 0      |
