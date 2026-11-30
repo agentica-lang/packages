@@ -1,0 +1,9 @@
+name = "md2html"
+agentica = "0.39.1"
+
+# Every bare `end` is followed by an empty line (AGENTS.md).
+[style]
+blank_line_after_end = true
+
+[dependencies]
+grammy = { git = "https://github.com/agentica-lang/agc-grammy", tag = "0.1.0" }

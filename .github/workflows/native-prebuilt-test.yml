@@ -118,3 +118,50 @@ jobs:
                  "windows-x86_64": ".dll"}
           assert answer["urls"] == {t: base + t + e for t, e in ext.items()}, answer["urls"]
           EOF
+
+  prebuilt-rust:
+    uses: ./.github/workflows/native-prebuilt.yml
+    with:
+      module: rust_twice
+      directory: .github/native-prebuilt-example/rust
+      agentica-commit: 45e6c4a8d0b71954da19c9c03b49fadc46fedc02
+      rust-crate: native/rust
+      rust-toolchain: '1.85.0'
+      dry-run: true
+
+  check-rust:
+    needs: prebuilt-rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ROW: ${{ needs.prebuilt-rust.outputs.prebuilt }}
+      SOURCE: ${{ needs.prebuilt-rust.outputs.source }}
+      API: ${{ needs.prebuilt-rust.outputs.api }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-prebuilt-rust_twice-{linux-x86_64,linux-arm64,macos-x86_64,macos-arm64,windows-x86_64}
+          path: ${{ runner.temp }}/built
+          merge-multiple: true
+
+      - name: Compare the row with the built files
+        env:
+          BUILT: ${{ runner.temp }}/built
+        run: |
+          python3 -I - <<'EOF'
+          import hashlib, os, re, tomllib
+          row = tomllib.loads(os.environ["ROW"])["prebuilt"]
+          print(row)
+          url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}"
+          assert row["url"] == url, row["url"]
+          assert row["source"] == os.environ["SOURCE"] and re.fullmatch(r"[0-9a-f]{16}", row["source"])
+          assert row["api"] == os.environ["API"] and re.fullmatch(r"[0-9]+\.[0-9]+", row["api"])
+          ext = {"linux-x86_64": ".so", "linux-arm64": ".so", "macos-x86_64": ".dylib", "macos-arm64": ".dylib",
+                 "windows-x86_64": ".dll"}
+          assert list(row["sha256"]) == list(ext), row["sha256"]
+          built = os.environ["BUILT"]
+          assert len(os.listdir(built)) == 5, os.listdir(built)
+          for target, digest in row["sha256"].items():
+              with open(f"{built}/librust_twice-{row['api']}-{target}{ext[target]}", "rb") as f:
+                  assert hashlib.sha256(f.read()).hexdigest() == digest, target
+          EOF

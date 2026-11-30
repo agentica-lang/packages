@@ -47,6 +47,16 @@ on:
         description: Compiler arguments after those of the build table, split at spaces with no quoting.
         type: string
         default: ''
+      rust-crate:
+        description: >-
+          A Cargo crate folder (relative to `directory`) with `crate-type = ["staticlib"]` to build and link before
+          `extra-args`.
+        type: string
+        default: ''
+      rust-toolchain:
+        description: The pinned Rust toolchain (such as `1.85.0`) used when `rust-crate` is set.
+        type: string
+        default: ''
       dry-run:
         description: Build and print the table, but upload nothing.
         type: boolean
@@ -85,6 +95,8 @@ jobs:
           VERSION: ${{ inputs.agentica-version }}
           SHA256: ${{ inputs.agentica-sha256 }}
           COMMIT: ${{ inputs.agentica-commit }}
+          RUST_CRATE: ${{ inputs.rust-crate }}
+          RUST_TOOLCHAIN: ${{ inputs.rust-toolchain }}
         run: |
           [[ "$MODULE" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "module must be a C identifier: $MODULE" >&2; exit 1; }
           if [ -n "$COMMIT" ]; then
@@ -95,6 +107,18 @@ jobs:
               echo "give agentica-version with agentica-sha256, or agentica-commit" >&2
               exit 1
             }
+          fi
+          if [ -n "$RUST_CRATE" ]; then
+            [ -n "$RUST_TOOLCHAIN" ] || { echo "give rust-toolchain with rust-crate" >&2; exit 1; }
+            case "$RUST_CRATE" in
+              /* | .. | ../* | */.. | */../*)
+                echo "rust-crate must be a relative path within directory: $RUST_CRATE" >&2
+                exit 1
+                ;;
+            esac
+          elif [ -n "$RUST_TOOLCHAIN" ]; then
+            echo "give rust-toolchain only with rust-crate" >&2
+            exit 1
           fi
 
       - name: Install the Agentica release
@@ -153,29 +177,66 @@ jobs:
 
       # One argument per line, relative to `directory`: the header goes to .native-prebuilt/include and the library to
       # .native-prebuilt/out under the name Agentica's own build gives it.
-      - name: Write the compiler arguments of each system
+      - name: Write the compiler arguments of each target
         working-directory: ${{ inputs.directory }}
         env:
           MODULE: ${{ inputs.module }}
+          RUST_CRATE: ${{ inputs.rust-crate }}
         run: |
           python3 -I - "$MODULE" "$RUNNER_TEMP/plan" <<'EOF'
-          import sys, tomllib
+          import os, sys, tomllib
           name, plan = sys.argv[1], sys.argv[2]
           with open("agentica.toml", "rb") as f:
               build = tomllib.load(f)["native"][name]["build"]
+
+          rust_crate = os.environ.get("RUST_CRATE", "")
+          rust_lib = ""
+          if rust_crate:
+              manifest_path = os.path.join(rust_crate, "Cargo.toml")
+              lock_path = os.path.join(rust_crate, "Cargo.lock")
+              if not os.path.isfile(manifest_path):
+                  sys.exit(f"missing {manifest_path}")
+              if not os.path.isfile(lock_path):
+                  sys.exit(f"missing {lock_path} (required for --locked)")
+              with open(manifest_path, "rb") as f:
+                  cargo = tomllib.load(f)
+              lib_table = cargo.get("lib", {})
+              if "staticlib" not in lib_table.get("crate-type", []):
+                  sys.exit(f'{manifest_path}: [lib].crate-type must include "staticlib"')
+              raw_name = lib_table.get("name") or cargo["package"]["name"]
+              rust_lib = f"lib{raw_name.replace('-', '_')}.a"
+
           common = ["-std=c11", "-O2", "-fvisibility=hidden", "-I.native-prebuilt/include"]
           common += ["-D" + d for d in build.get("defines", [])]
-          systems = {
-              "linux": (["-fPIC", "-shared", "-Wl,-z,defs"], f"lib{name}.so"),
-              "macos": (["-dynamiclib", f"-Wl,-install_name,@rpath/lib{name}.dylib"], f"lib{name}.dylib"),
-              "windows": (["-shared", "-static-libgcc"], f"{name}.dll"),
+          targets = {
+              "linux-x86_64": ("x86_64-unknown-linux-gnu", ["-fPIC", "-shared", "-Wl,-z,defs"], f"lib{name}.so", "linux"),
+              "linux-arm64": ("aarch64-unknown-linux-gnu", ["-fPIC", "-shared", "-Wl,-z,defs"], f"lib{name}.so", "linux"),
+              "macos-x86_64": ("x86_64-apple-darwin", ["-dynamiclib", f"-Wl,-install_name,@rpath/lib{name}.dylib"], f"lib{name}.dylib", "macos"),
+              "macos-arm64": ("aarch64-apple-darwin", ["-dynamiclib", f"-Wl,-install_name,@rpath/lib{name}.dylib"], f"lib{name}.dylib", "macos"),
+              "windows-x86_64": ("x86_64-pc-windows-gnu", ["-shared", "-static-libgcc"], f"{name}.dll", "windows"),
           }
-          for system, (flags, output) in systems.items():
-              args = common + flags + ["-o", ".native-prebuilt/out/" + output] + build["sources"]
-              args += ["-l" + lib for lib in build.get("libs", [])]
-              with open(f"{plan}/args-{system}", "w") as f:
+          if rust_lib:
+              with open(f"{plan}/exports.ver", "w") as f:
+                  f.write("{\n  global:\n    agentica_native_init;\n  local:\n    *;\n};\n")
+          rust_flags = {
+              "linux": (["-Wl,--version-script=.native-prebuilt/plan/exports.ver"], ["-lpthread", "-ldl", "-lm", "-lrt", "-lunwind"]),
+              "macos": (["-Wl,-exported_symbol,_agentica_native_init"], []),
+              "windows": (["-Wl,--exclude-libs,ALL"], ["-lws2_32", "-lbcrypt", "-lntdll", "-ladvapi32", "-luser32", "-luserenv"]),
+          }
+          for target, (rust_target, flags, output, system) in targets.items():
+              t_flags = list(flags)
+              extra_archives = []
+              extra_libs = []
+              if rust_lib:
+                  r_flags, r_libs = rust_flags[system]
+                  t_flags += r_flags
+                  extra_archives.append(f".native-prebuilt/cargo-target/{rust_target}/release/{rust_lib}")
+                  extra_libs += r_libs
+              args = common + t_flags + ["-o", ".native-prebuilt/out/" + output] + build["sources"] + extra_archives
+              args += ["-l" + lib for lib in build.get("libs", [])] + extra_libs
+              with open(f"{plan}/args-{target}", "w") as f:
                   f.write("".join(a + "\n" for a in args))
-              with open(f"{plan}/output-{system}", "w") as f:
+              with open(f"{plan}/output-{target}", "w") as f:
                   f.write(output + "\n")
           EOF
           head -n 100 "$RUNNER_TEMP"/plan/args-*
@@ -200,24 +261,29 @@ jobs:
             ext: .so
             zig_arch: x86_64
             zig_sha256: 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
+            rust_target: x86_64-unknown-linux-gnu
           - target: linux-arm64
             runner: ubuntu-24.04-arm
             system: linux
             ext: .so
             zig_arch: aarch64
             zig_sha256: 958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
+            rust_target: aarch64-unknown-linux-gnu
           - target: macos-x86_64
             runner: macos-15-intel
             system: macos
             ext: .dylib
+            rust_target: x86_64-apple-darwin
           - target: macos-arm64
             runner: macos-latest
             system: macos
             ext: .dylib
+            rust_target: aarch64-apple-darwin
           - target: windows-x86_64
             runner: windows-2025
             system: windows
             ext: .dll
+            rust_target: x86_64-pc-windows-gnu
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -261,6 +327,7 @@ jobs:
             rm "$archive"
           fi
           echo "CC=$dir/zig cc -target $ZIG_ARCH-linux-gnu.$VM_GLIBC" >> "$GITHUB_ENV"
+          echo "$dir" >> "$GITHUB_PATH"
 
       - name: Use Apple clang
         if: matrix.system == 'macos'
@@ -357,24 +424,60 @@ jobs:
             exit 1
           fi
 
+      - name: Install Rust
+        if: inputs.rust-crate != ''
+        env:
+          RUST_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          if ! command -v rustup >/dev/null 2>&1 && [ -n "${USERPROFILE:-}" ]; then
+            cargo_bin="$(cygpath -u "$USERPROFILE")/.cargo/bin"
+            export PATH="$cargo_bin:$PATH"
+            echo "$cargo_bin" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
+          rustup default "$RUST_TOOLCHAIN"
+          export RUSTUP_TOOLCHAIN
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+          if [ "$SYSTEM" = linux ] && ! command -v cargo-zigbuild >/dev/null 2>&1; then
+            cargo install --locked cargo-zigbuild@0.21.8
+          fi
+
+      - name: Build Rust staticlib
+        if: inputs.rust-crate != ''
+        working-directory: ${{ inputs.directory }}
+        env:
+          RUST_CRATE: ${{ inputs.rust-crate }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          export CARGO_TARGET_DIR=".native-prebuilt/cargo-target"
+          if [ "$SYSTEM" = linux ]; then
+            cargo zigbuild --release --locked --manifest-path "$RUST_CRATE/Cargo.toml" --target "$RUST_TARGET.$VM_GLIBC"
+          else
+            cargo build --release --locked --manifest-path "$RUST_CRATE/Cargo.toml" --target "$RUST_TARGET"
+          fi
+
       - name: Build ${{ env.FILE }}
         working-directory: ${{ inputs.directory }}
         env:
           SYSTEM: ${{ matrix.system }}
+          TARGET: ${{ matrix.target }}
           EXTRA_ARGS: ${{ inputs.extra-args }}
         run: |
           plan=.native-prebuilt/plan
           mkdir -p .native-prebuilt/include .native-prebuilt/out
           cp "$plan/agentica_native.h" .native-prebuilt/include/
           args=()
-          while IFS= read -r arg; do args+=("$arg"); done < "$plan/args-$SYSTEM"
+          while IFS= read -r arg; do args+=("$arg"); done < "$plan/args-$TARGET"
           # CC and EXTRA_ARGS are split at spaces, as Agentica splits CC, and never globbed.
           set -f
           # shellcheck disable=SC2086
           set -- $CC
           echo "$@" "${args[@]}" $EXTRA_ARGS
           "$@" "${args[@]}" $EXTRA_ARGS
-          output=".native-prebuilt/out/$(cat "$plan/output-$SYSTEM")"
+          output=".native-prebuilt/out/$(cat "$plan/output-$TARGET")"
           # As the release binaries of Agentica: strip removes the linker's signature on macOS, so sign it ad hoc.
           if [ "$SYSTEM" = macos ]; then
             strip -x "$output"
@@ -438,7 +541,7 @@ jobs:
               private=$(objdump -p "$FILE")
               dlls=$(awk '/DLL Name:/ { print tolower($3) }' <<< "$private" | sort -u)
               echo "imports: $(tr '\n' ' ' <<< "$dlls")"
-              allowed='^(kernel32|ntdll|user32|advapi32|ws2_32|bcrypt|ucrtbase)[.]dll$|^api-ms-win-[a-z0-9-]*[.]dll$'
+              allowed='^(kernel32|ntdll|user32|advapi32|ws2_32|bcrypt|bcryptprimitives|userenv|ucrtbase)[.]dll$|^api-ms-win-[a-z0-9-]*[.]dll$'
               bad=$(grep -vE "$allowed" <<< "$dlls" || true)
               [ -z "$bad" ] || die "imports DLLs that Windows does not provide: $bad"
               exports=$(sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' <<< "$private" | awk '/^[[:space:]]+\[/ { print $NF }')

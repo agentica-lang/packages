@@ -71,8 +71,33 @@ Adding the row does not change the source key, since the key covers only the `bu
 | `agentica-commit` | Instead of a release, a full commit SHA of `agentica-lang/agentica`, built in the job. |
 | `prepare` | A bash command run in `directory` before each build, such as a script that fetches a pinned source. `$PYTHON` names a Python 3 on every runner. |
 | `extra-args` | Compiler arguments after those of the `build` table, split at spaces with no quoting, such as `-DSTATIC third_party/lib.c`. |
+| `rust-crate` | A Cargo crate folder (relative to `directory`, typically under `native/`) with `crate-type = ["staticlib"]` and a committed `Cargo.lock` to build and link before `extra-args`. |
+| `rust-toolchain` | The pinned Rust toolchain (such as `1.85.0`) used when `rust-crate` is set. |
 | `dry-run` | `true` builds and prints the row, but uploads nothing. |
 
 The outputs are `source`, `api` and `prebuilt` (the row).
 
 Only `native/` and the `build` table make the source key. `prepare` must not change them (the run fails when a file there, ignored ones too, has other bytes after it), and a source it fetches, `extra-args` or a new toolchain gives new files only with a change to `native/`: write the pin of a fetched source (its version and hash) in a file of `native/`.
+
+## Rust staticlibs
+
+To ship a Rust library as a prebuilt native module, put the crate under `native/` (so the source key covers `Cargo.toml`, `Cargo.lock`, and its Rust sources) with `crate-type = ["staticlib"]` and `#[no_mangle] pub extern "C" fn` entry points, and write a small C shim that `build.sources` compiles against `agentica_native.h` and calls into the Rust functions:
+
+```toml
+# native/rust/Cargo.toml
+[package]
+name = "my_mod_rs"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+```
+
+```toml
+# agentica.toml
+[native.my_mod]
+build = { sources = ["native/my_mod.c"] }
+```
+
+Pass `rust-crate: native/rust` and `rust-toolchain: '1.85.0'` to `native-prebuilt.yml`. On each target the workflow builds the staticlib with `--release --locked` (`cargo zigbuild` against glibc 2.28 on Linux, `MACOSX_DEPLOYMENT_TARGET=12.0` on macOS, and `x86_64-pc-windows-gnu` on Windows), links it before `extra-args`, and hides the staticlib's symbols so only `agentica_native_init` is exported.
