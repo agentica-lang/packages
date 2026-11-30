@@ -3,6 +3,7 @@
 ## hand cannot nest the calls here past the stack.
 
 import Ast from "ast"
+import Url from "url"
 
 def blocks(list: List[Ast.Block], options: Ast.Options) -> String
   ctx = Ctx(options: options, limit: Ast.depth_limit(options))
@@ -21,6 +22,17 @@ end
 struct Ctx
   options: Ast.Options
   limit: Int
+end
+
+# Inlines nest as deep as a hand-built tree wants, so they are written with a stack of work, not with calls.
+enum Work
+  Node(Ast.Inline)
+  Raw(String)
+end
+
+struct Stack
+  items: List[Work]
+  count: Int
 end
 
 def escape(text: String) -> String
@@ -49,16 +61,16 @@ def write_block(start: Out, block: Ast.Block, tight: Bool, depth: Int, ctx: Ctx)
   case block
     Ast.Block.Paragraph(content) ->
       if tight
-        write_inlines(out, content)
+        write_inlines(out, content, ctx)
       else
         out = put(cr(out), open_tag("p", ctx))
-        put(write_inlines(out, content), "</p>\n")
+        put(write_inlines(out, content, ctx), "</p>\n")
       end
 
     Ast.Block.Heading(level, content) ->
       tag = "h#{[[level, 1].max.unwrap_or(1), 6].min.unwrap_or(6)}"
       out = put(cr(out), open_tag(tag, ctx))
-      put(write_inlines(out, content), "</#{tag}>\n")
+      put(write_inlines(out, content, ctx), "</#{tag}>\n")
     Ast.Block.ThematicBreak -> put(cr(out), "<hr#{class_attr("hr", ctx)} />\n")
     Ast.Block.Code(info, text) ->
       out = put(cr(out), open_tag("pre", ctx))
@@ -97,13 +109,103 @@ def write_items(start: Out, items: List[List[Ast.Block]], tight: Bool, depth: In
   end
 end
 
-def write_inlines(start: Out, list: List[Ast.Inline]) -> Out
-  list.reduce(start) do |out, inline|
-    case inline
-      Ast.Inline.Text(text) -> put(out, escape(text))
-      Ast.Inline.SoftBreak -> put(out, "\n")
+def write_inlines(start: Out, list: List[Ast.Inline], ctx: Ctx) -> Out
+  out = start
+  stack = push_all(Stack(items: [], count: 0), list)
+  while stack.count > 0
+    w = stack.items[stack.count - 1]
+    stack = stack.with(count: stack.count - 1)
+    case w
+      Work.Raw(text) -> out = put(out, text)
+      Work.Node(inline) ->
+        case inline
+          Ast.Inline.Text(text) -> out = put(out, escape(text))
+          Ast.Inline.Code(text) -> out = put(out, "#{open_tag("code", ctx)}#{escape(text)}</code>")
+          Ast.Inline.SoftBreak -> out = put(out, "\n")
+          Ast.Inline.HardBreak -> out = put(out, "<br#{class_attr("br", ctx)} />\n")
+          Ast.Inline.Emphasis(inner) ->
+            out = put(out, open_tag("em", ctx))
+            stack = push_all(push(stack, Work.Raw("</em>")), inner)
+          Ast.Inline.Strong(inner) ->
+            out = put(out, open_tag("strong", ctx))
+            stack = push_all(push(stack, Work.Raw("</strong>")), inner)
+          Ast.Inline.Link(dest, title, inner) ->
+            if Url.link?(dest)
+              out = put(out, link_tag(dest, title, ctx))
+              stack = push(stack, Work.Raw("</a>"))
+            end
+
+            stack = push_all(stack, inner)
+          Ast.Inline.Image(source, title, inner) ->
+            if ctx.options.images and Url.image?(source)
+              out = put(out, image_tag(source, title, inner, ctx))
+            else
+              stack = push_all(stack, inner)
+            end
+        end
     end
   end
+
+  out
+end
+
+# The stack with `list` on top, its first item last, so it is taken first.
+def push_all(stack: Stack, list: List[Ast.Inline]) -> Stack
+  list.reverse.reduce(stack) do |acc, inline| push(acc, Work.Node(inline)) end
+end
+
+# A slot past `count` is free: taking an item copies nothing.
+def push(stack: Stack, w: Work) -> Stack
+  return stack.with(items: stack.items.set(stack.count, w), count: stack.count + 1) if stack.count < stack.items.size
+
+  stack.with(items: stack.items.push(w), count: stack.count + 1)
+end
+
+def link_tag(dest: String, title: String, ctx: Ctx) -> String
+  attrs = " href=\"#{escape(Url.normalize(dest))}\""
+  if !title.empty?
+    attrs += " title=\"#{escape(title)}\""
+  end
+
+  if !ctx.options.rel.empty?
+    attrs += " rel=\"#{escape(ctx.options.rel)}\""
+  end
+
+  "<a#{attrs}#{class_attr("a", ctx)}>"
+end
+
+def image_tag(source: String, title: String, inner: List[Ast.Inline], ctx: Ctx) -> String
+  attrs = " src=\"#{escape(Url.normalize(source))}\" alt=\"#{escape(plain(inner))}\""
+  if !title.empty?
+    attrs += " title=\"#{escape(title)}\""
+  end
+
+  "<img#{attrs}#{class_attr("img", ctx)} />"
+end
+
+# The text of inlines without their markup, for the `alt` of an image.
+def plain(list: List[Ast.Inline]) -> String
+  parts: List[String] = []
+  stack = push_all(Stack(items: [], count: 0), list)
+  while stack.count > 0
+    w = stack.items[stack.count - 1]
+    stack = stack.with(count: stack.count - 1)
+    case w
+      Work.Raw(_) -> nil
+      Work.Node(inline) ->
+        case inline
+          Ast.Inline.Text(text) -> parts = parts.push(text)
+          Ast.Inline.Code(text) -> parts = parts.push(text)
+          Ast.Inline.SoftBreak, Ast.Inline.HardBreak -> parts = parts.push("\n")
+          Ast.Inline.Emphasis(inner) -> stack = push_all(stack, inner)
+          Ast.Inline.Strong(inner) -> stack = push_all(stack, inner)
+          Ast.Inline.Link(_, _, inner) -> stack = push_all(stack, inner)
+          Ast.Inline.Image(_, _, inner) -> stack = push_all(stack, inner)
+        end
+    end
+  end
+
+  parts.join("")
 end
 
 def open_tag(tag: String, ctx: Ctx) -> String = "<#{tag}#{class_attr(tag, ctx)}>"

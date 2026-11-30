@@ -5,3 +5,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - Add `md2html`: Markdown to safe HTML. `Md2html.parse` reads the CommonMark blocks (paragraphs, ATX and setext headings, thematic breaks, indented and fenced code, block quotes, nested lists) into a public tree, `Md2html.render` writes it with every text escaped and raw HTML as text, and `Md2html.to_html` does both; `Options` has CSS classes per tag and a depth limit, which `render` also holds to for a tree built by hand. Needs Agentica 0.39.1.
+- Read the inlines: emphasis, strong emphasis, code spans, links, images, autolinks, backslash escapes, entities and hard line breaks, with the `Inline` variants `Code`, `HardBreak`, `Emphasis`, `Strong`, `Link` and `Image`.
+- Write a link only to `http`, `https` and `mailto`, with `rel="nofollow"` or the new `Options.rel`; write images only with the new `Options.images` and from `http` or `https`.
+- Depend on grammy 0.1.0, which splits the inlines into tokens.

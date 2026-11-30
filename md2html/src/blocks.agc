@@ -14,6 +14,7 @@ import Inlines from "inlines"
 ## The blocks of `text`, with block quotes and list items nested `max_depth` deep at most.
 def parse(text: String, max_depth: Int) -> List[Ast.Block]
   st = State(
+    inlines: Inlines.parser(max_depth),
     frames: [Frame(kind: Kind.Document, depth: 0)],
     count: 1,
     leaf: Leaf.Nothing,
@@ -75,6 +76,7 @@ end
 # closing one copies nothing. `quotes[0...quote_count]` are the indexes of the open block quotes, and the frames from
 # `blank_from` up may have `blank` set.
 struct State
+  inlines: Inlines.Parser
   frames: List[Frame]
   count: Int
   leaf: Leaf
@@ -226,15 +228,16 @@ def open_blocks(m: Matched) -> State
     case atx(at)
       some(heading) ->
         st = begin_block(close_to(st, matched))
-        return add_block(st, Ast.Block.Heading(heading.level, Inlines.parse(heading.text)))
+        return add_block(st, Ast.Block.Heading(heading.level, Inlines.parse(st.inlines, heading.text)))
       none -> nil
     end
 
     if first == "`" or first == "~"
       size = Cursor.run_of(at, first, at.size)
       if size >= 3
-        info = Cursor.rest(Cursor.advance(at, size)).strip
-        if first == "~" or !info.include?("`")
+        raw_info = Cursor.rest(Cursor.advance(at, size)).strip
+        if first == "~" or !raw_info.include?("`")
+          info = Inlines.unescape(raw_info)
           st = begin_block(close_to(st, matched))
           return st.with(leaf: Leaf.Fence(first, size, ind, info, []))
         end
@@ -566,7 +569,10 @@ end
 def setext(st: State, level: Int) -> State
   case st.leaf
     Leaf.Paragraph(body) ->
-      add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Heading(level, Inlines.parse(body.join("\n").strip)))
+      add_block(
+        st.with(leaf: Leaf.Nothing),
+        Ast.Block.Heading(level, Inlines.parse(st.inlines, body.join("\n").strip)),
+      )
     Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> st
   end
 end
@@ -575,7 +581,7 @@ def close_leaf(st: State) -> State
   case st.leaf
     Leaf.Nothing -> st
     Leaf.Paragraph(body) ->
-      add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Paragraph(Inlines.parse(body.join("\n").strip)))
+      add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Paragraph(Inlines.parse(st.inlines, body.join("\n").strip)))
     Leaf.Fence(_, _, _, info, body) -> add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Code(info, code_text(body)))
     Leaf.Indented(body) ->
       # The blank lines at the end are not part of the code.
