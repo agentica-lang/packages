@@ -2,6 +2,11 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-11-30
+
+- **Breaking:** needs Agentica 0.40.0. `http_client.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/http-client/http_client` only inside `src/` of a package that has one; the import does not change.
+- Depends on `pool` 0.2.0 and `hpack` 0.2.0.
+
 ## [0.6.0] - 2026-11-30
 
 - Add `public_address`, the last argument of `HttpClient.new`: a seam for tests that replaces the rule of what `public_only` counts as public, so that a redirect to an address that is not public can be tested on loopback. It needs `public_only` (alone it is an `argument` error).

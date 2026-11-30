@@ -1,4 +1,4 @@
-import HttpClient from "../http_client"
+import HttpClient from "../src/http_client"
 
 private
 

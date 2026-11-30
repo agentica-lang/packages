@@ -10,19 +10,19 @@
 ## (`src/encoding.agc`). The request steps of the client change each request before it goes, and its response steps
 ## change each response it gives (`Request`).
 
-import Dial from "src/dial"
-import Encoding from "src/encoding"
-import Exchange from "src/exchange"
+import Dial from "dial"
+import Encoding from "encoding"
+import Exchange from "exchange"
 import HTTP from "std/http"
 import Pool from "pkg/pool/pool"
-import Pools from "src/pools"
-import ProtocolTypes from "src/protocol"
-import Redirect from "src/redirect"
-import {Hop} from "src/redirect"
-import Retry from "src/retry"
-import Sse from "src/sse"
+import Pools from "pools"
+import ProtocolTypes from "protocol"
+import Redirect from "redirect"
+import {Hop} from "redirect"
+import Retry from "retry"
+import Sse from "sse"
 import URI from "std/uri"
-import Url from "src/url"
+import Url from "url"
 
 export Exchange.Response
 export ProtocolTypes.Protocol
