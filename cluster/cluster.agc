@@ -5,6 +5,7 @@
 
 import Actor from "std/actor"
 import Check from "src/check"
+import Endpoint from "src/endpoint"
 import Listener from "src/listener"
 import Members from "src/members"
 import Names from "src/names"
@@ -30,6 +31,7 @@ export Types.Member
 def start(options: Types.Options) -> Result[Types.Node]
   endpoints = try Check.check(options)
   discovery = try Check.discovery(options)
+  try Check.advertise(options)
   counts: ATS[String, Int] = ATS.new()
   actor = Actor.start(Members.behaviour(options, counts))
   ready: Channel[Result[Int]] = Channel.new(1)
@@ -70,6 +72,32 @@ def connect(node: Types.Node, address: String) -> Result[String]
     error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
     ok(_) -> answer_of(reply, node.connect_ms)
   end
+end
+
+## Joins the cluster through `seed`, a member (`host:port` or `name@host:port`): it connects to the seed, asks it for
+## the members that it is linked with, and dials each one at the address that the member advertises (`advertise` of
+## its options). It gives the names of the peers that it linked to, the seed among them, in order; a member that cannot
+## be reached is left out, as is one at an address that plain TCP may not reach. It fails as `connect` does for the
+## seed, with `cluster.argument` (`timeout_ms` is less than 1) or with `cluster.closed` (the seed did not hand its
+## members within `timeout_ms`, or the node is stopped). The dials of the members take at most `connect_ms` more.
+def join(node: Types.Node, seed: String, timeout_ms: Int = ASK_MS) -> Result[List[String]]
+  return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
+
+  name = try connect(node, seed)
+  members = try members_of(node, name, timeout_ms)
+  endpoints = members.select { |member| member.node != node.name and member.node != name }
+    .map { |member| Check.endpoint("#{member.node}@#{member.address}", node.insecure_plaintext) }
+    .select { |parsed| parsed.ok? }
+    .map { |parsed| parsed.unwrap! }
+
+  # All at once (a seed hands at most 1024), so the dials take one `connect_ms` and the time to pass them on.
+  jobs = endpoints.map { |endpoint|
+    Dialing(actor: node.actor.address, endpoint: endpoint, connect_ms: node.connect_ms)
+  }
+
+  dialed: List[Result[String]] = Task.map(jobs, jobs.size.clamp(1, Types.MAX_MEMBERS), node.connect_ms + ASK_MS, &dial)
+  linked = dialed.select { |result| result.ok? }.map { |result| result.unwrap! }
+  ok(([name] + linked).uniq.sort)
 end
 
 ## Registers the mailbox `name` of this node: what a peer sends to it comes to `address`, as a `Delivery` that `wrap`
@@ -233,6 +261,13 @@ struct Goodbye
   timeout_ms: Int
 end
 
+# What the task that dials one member of a join needs.
+struct Dialing
+  actor: Address[Types.Msg]
+  endpoint: Types.Endpoint
+  connect_ms: Int
+end
+
 # What the task that writes to one peer needs: its mailboxes, in order. The node is only its address, since a task
 # takes data and not the node.
 struct Job
@@ -273,6 +308,36 @@ def peer_jobs(node: Types.Node, members: List[Types.Member], body: Bytes, timeou
   remote.map { |member| member.node }.uniq.map do |peer|
     mailboxes = remote.select { |member| member.node == peer }.map { |member| member.mailbox }
     Job(actor: node.actor.address, peer: peer, mailboxes: mailboxes, body: body, max_frame_bytes: node.max_frame_bytes, timeout_ms: timeout_ms)
+  end
+end
+
+# The members that the linked seed `seed` hands: the wait starts before the ask, so the answer cannot pass it by.
+def members_of(node: Types.Node, seed: String, timeout_ms: Int) -> Result[List[Types.Contact]]
+  deadline = Time.monotonic_ms() + timeout_ms
+  members: Channel[List[Types.Contact]] = Channel.new(1)
+  waiting = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Await(seed, members, reply) })
+  return error("cluster: the seed is not connected", kind: Types.CLOSED) if not waiting
+
+  socket = try ask(node, ->(reply: Channel[Optional[TCP.Socket]]) { Types.Msg.Route(seed, reply) })
+  case socket
+    some(link) -> try write(link, Wire.encode(Types.Message.AskMembers).unwrap!, left_until(deadline))
+    none -> return error("cluster: the seed is not connected", kind: Types.CLOSED)
+  end
+
+  case members.recv(left_until(deadline))
+    ok(answer) -> ok(answer)
+    error(_) ->
+      Channel.close(members)
+      _ = Actor.cast(node.actor.address, Types.Msg.Unawait(seed), 0)
+      error("cluster: the seed did not hand its members, or its link ended", kind: Types.CLOSED)
+  end
+end
+
+def dial(job: Dialing) -> Result[String]
+  reply: Channel[Result[String]] = Channel.new(1)
+  case Actor.cast(job.actor, Types.Msg.Dial(job.endpoint, reply))
+    error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
+    ok(_) -> answer_of(reply, job.connect_ms)
   end
 end
 
@@ -372,6 +437,11 @@ def up(
     error(e) -> abort(actor, acceptor, error(e.message, kind: e.kind))
     ok(port) ->
       _ = Actor.cast(actor.address, Types.Msg.Keep(plan.endpoints))
+      advertised = advertise_of(options, port)
+      if not advertised.empty?
+        _ = Actor.cast(actor.address, Types.Msg.Advertise(advertised))
+      end
+
       case plan.discovery
         some(endpoint) -> _ = Actor.cast(actor.address, Types.Msg.Discover(endpoint))
         none -> nil
@@ -390,6 +460,15 @@ def up(
         ),
       )
   end
+end
+
+# A node that listens on every address does not know which one its peers reach: it advertises only what its options
+# say.
+def advertise_of(options: Types.Options, port: Int) -> String
+  return options.advertise if not options.advertise.empty?
+  return "" if options.host == "0.0.0.0" or options.host == "::"
+
+  Endpoint.address(options.host, port)
 end
 
 def abort[T](actor: Actor.Ref[Types.State, Types.Msg], acceptor: Task[Void], failure: Result[T]) -> Result[T]

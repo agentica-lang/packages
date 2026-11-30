@@ -92,9 +92,23 @@ def publish(sender: Types.Sender, frame: Bytes) -> Void
   _ = sender.signal.send(1, 0)
 end
 
+## Gives the writer the frame of the address of this node, which it writes once.
+def tell_address(sender: Types.Sender, frame: Bytes) -> Void
+  sender.slot.put(ADDRESS, frame)
+  _ = sender.signal.send(1, 0)
+end
+
+## Gives the writer the members that a node that joins asked for, which it writes once.
+def tell_members(sender: Types.Sender, frame: Bytes) -> Void
+  sender.slot.put(MEMBERS, frame)
+  _ = sender.signal.send(1, 0)
+end
+
 private
 
 FRAME = "frame"
+ADDRESS = "address"
+MEMBERS = "members"
 IDLE_MS = 1000
 REGISTER_MS = 5000
 SILENT_HEARTBEATS = 3
@@ -199,6 +213,7 @@ def keep_reading(config: Types.Config, socket: TCP.Socket, peer: Types.Peer) -> 
   reading = true
   left = false
   owed: Optional[Types.Msg] = none
+  told: Optional[Types.Msg] = none
   while reading
     case read_message(socket, config.max_frame_bytes, 0, some(seen))
       ok(Types.Message.Bye(reason)) ->
@@ -207,11 +222,15 @@ def keep_reading(config: Types.Config, socket: TCP.Socket, peer: Types.Peer) -> 
       ok(Types.Message.Mail(mailbox, body)) -> deliver(config, peer, mailbox, body)
       ok(Types.Message.Groups(version, memberships)) -> owed = some(Types.Msg.Groups(peer.name, version, memberships))
       ok(Types.Message.Ping) -> pong(socket, config)
+      ok(Types.Message.Address(address)) -> told = some(Types.Msg.Addressed(peer.name, address))
+      ok(Types.Message.AskMembers) -> _ = Actor.cast(config.node, Types.Msg.AskedMembers(peer.name), 0)
+      ok(Types.Message.Members(members)) -> _ = Actor.cast(config.node, Types.Msg.Answered(peer.name, members), 0)
       ok(_) -> nil
       error(_) -> reading = false
     end
 
     owed = handed(config, owed)
+    told = handed(config, told)
   end
 
   Task.cancel(watcher)
@@ -268,7 +287,17 @@ def write_groups(args: Writer) -> Void
   end
 end
 
+# The address goes first, then the members that a join asked for, each once, then the newest groups.
 def write_latest(args: Writer) -> Bool
+  for key in [ADDRESS, MEMBERS]
+    case args.slot.get(key)
+      ok(frame) ->
+        args.slot.delete(key)
+        return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+      error(_) -> nil
+    end
+  end
+
   case args.slot.get(FRAME)
     ok(frame) -> written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
     error(_) -> true

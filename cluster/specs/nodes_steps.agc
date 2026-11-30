@@ -71,6 +71,13 @@ def steps() -> List[BDD.Step]
       &starts_retrying_left,
     ),
     BDD.step("{string} dials {int} times in {int} ms", &dials),
+    BDD.step(
+      "the node {string} starts with the cookie {string}, dials {string} and advertises {string}",
+      &starts_advertising,
+    ),
+    BDD.step("starting the node {string} that advertises {string} fails with {string}", &fails_advertise),
+    BDD.step("{string} joins the cluster through {string}", &enters),
+    BDD.step("{string} joins the cluster through the address {string} and it fails with {string}", &enter_fails),
     BDD.step("the node {string} starts again on the port of its first run with the cookie {string}", &starts_again),
     BDD.step(
       "the node {string} starts with the cookie {string} and finds nodes at {string}, port of {string}, each {int} ms",
@@ -179,6 +186,22 @@ end
 
 def connects(ctx: BDD.Context, args: List[String]) -> BDD.Context
   send(ctx, Request.Connect(Connect(from: args[0], to: args[1])))
+end
+
+def enters(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.Enter(Connect(from: args[0], to: args[1])))
+end
+
+def enter_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.Enter(Connect(from: args[0], to: args[0], address: args[1], kind: args[2])))
+end
+
+def starts_advertising(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.Start(Spec(name: args[0], cookie: args[1], dials: list_of(args[2]), advertise: args[3])))
+end
+
+def fails_advertise(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.StartFails(Spec(name: args[0], cookie: COOKIE, advertise: args[1]), args[2]))
 end
 
 def connect_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context

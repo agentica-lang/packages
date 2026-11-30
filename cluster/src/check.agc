@@ -53,6 +53,21 @@ def discovery(options: Types.Options) -> Result[Optional[Types.Endpoint]]
   ok(some(try endpoint(options.discover, options.insecure_plaintext)))
 end
 
+## Checks the address that the node advertises: `host:port` with no name, that plain TCP may reach.
+def advertise(options: Types.Options) -> Result[Void]
+  return ok() if options.advertise.empty?
+
+  if options.advertise.bytes.size > Types.MAX_ADDRESS_BYTES
+    return refuse("advertise has at most #{Types.MAX_ADDRESS_BYTES} bytes")
+  end
+
+  parsed = try endpoint(options.advertise, options.insecure_plaintext)
+  return refuse("advertise is host:port, with no name") if not parsed.node.empty?
+  return refuse("advertise is an address that peers can dial, not 0.0.0.0 or ::") if WILDCARDS.include?(parsed.host)
+
+  ok()
+end
+
 ## Reads an address of a peer, and checks that plain TCP may reach it.
 def endpoint(text: String, insecure_plaintext: Bool) -> Result[Types.Endpoint]
   parsed = try Endpoint.parse(text)
@@ -68,6 +83,7 @@ MAX_PENDING = 100_000
 MIN_HEARTBEAT_MS = 10
 MIN_DISCOVER_MS = 50
 MAX_PORT = 65_535
+WILDCARDS = ["0.0.0.0", "::"]
 
 def refuse[T](message: String) -> Result[T] = error("cluster: #{message}", kind: Types.ARGUMENT)
 

@@ -42,6 +42,12 @@ MAX_FRAME_BYTES = 1_048_572
 ## The most bytes of the name of a mailbox.
 MAX_MAILBOX_BYTES = 255
 
+## The most bytes of the address that a node advertises.
+MAX_ADDRESS_BYTES = 255
+
+## The most members that a seed hands to a node that joins.
+MAX_MEMBERS = 1024
+
 ## The most bytes of a frame before the handshake ends. The biggest frame of the handshake has less than 200, so a
 ## stranger cannot make a node read more before it proves the cookie.
 PRE_AUTH_MAX_FRAME_BYTES = 256
@@ -53,7 +59,8 @@ PROOF_BYTES = 32
 MIN_COOKIE_BYTES = 16
 
 ## What a node says: the four messages of the handshake (src/handshake.agc), then ping, pong and bye. A `Mail` goes
-## to the mailbox of the receiving node, with the Term CBOR bytes of the value. A frame of a kind that this version
+## to the mailbox of the receiving node, with the Term CBOR bytes of the value. `Address` is where the sender is
+## dialed, `AskMembers` asks a seed for its members and `Members` is its answer. A frame of a kind that this version
 ## does not know, but that is meant to be skipped, reads as `Ignored`.
 enum Message
   Hello(String, Bytes)
@@ -65,7 +72,16 @@ enum Message
   Bye(String)
   Mail(String, Bytes)
   Groups(Int, List[Membership])
+  Address(String)
+  AskMembers
+  Members(List[Contact])
   Ignored(Int)
+end
+
+## A node of the cluster and the address where it is dialed (`host:port`).
+struct Contact
+  node: String
+  address: String
 end
 
 ## A mailbox of a node that joined a group.
@@ -105,7 +121,9 @@ end
 ## nodes to connect to. Plain TCP is only allowed on this machine unless `insecure_plaintext` is true. `connect_ms` is
 ## the time that a connection has to finish its handshake, and `max_pending` how many connections may be in their
 ## handshake at once: a new one over that is closed at once. `discover` is a `host:port` whose host is a name with the
-## addresses of the nodes (the A and AAAA records), which the node looks up every `discover_ms` and dials.
+## addresses of the nodes (the A and AAAA records), which the node looks up every `discover_ms` and dials. `advertise`
+## is the `host:port` where the peers dial this node, as a seed hands it to a node that joins (empty: `host` and the
+## port that the node listens on).
 struct Options
   name: String
   cookie: String
@@ -115,6 +133,7 @@ struct Options
   discover: String = ""
   discover_ms: Int = 10_000
   left_ms: Int = 60_000
+  advertise: String = ""
   connect_ms: Int = 5000
   heartbeat_ms: Int = 1000
   reconnect_ms: Int = 500
@@ -153,7 +172,10 @@ end
 ## the node keeps it. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
 ## peer: a second `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that
 ## answer, from the task that dialed, for the address that it dialed. `Found` is the whole answer of a lookup of the
-## name, and `Own` the address of a dial that reached the node itself.
+## name, and `Own` the address of a dial that reached the node itself. `Advertise` is the address of this node once it
+## listens, and `Addressed` the one that a peer told. `AskedMembers` is a node that joins and asks for the members,
+## `Await` makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what
+## the seed handed.
 enum Msg
   Linked(Peer, Channel[Bool])
   Closed(String, Int)
@@ -177,6 +199,12 @@ enum Msg
   Groups(String, Int, List[Membership])
   Own(String)
   Redial(String)
+  Advertise(String)
+  Addressed(String, String)
+  AskedMembers(String)
+  Unawait(String)
+  Await(String, Channel[List[Contact]], Channel[Bool])
+  Answered(String, List[Contact])
 end
 
 ## A caller of `connect` that waits for a dial: where the answer goes, and the name that the address must answer under
@@ -199,7 +227,9 @@ end
 ## are the addresses where a dial reached this very node, with the time (`Time.monotonic_ms`) until which they are left
 ## alone. `groups` are the memberships of this node and `version` counts their changes; `remote` has what each peer
 ## said of its own, until its link ends, and `senders` the writer of each link. `left` are the addresses of the peers that
-## left, with the time until which discovery leaves them alone.
+## left, with the time until which discovery leaves them alone. `advertise` is the address of this node that its peers
+## are told, `addresses` the one that each peer told, until its link ends, and `awaiting` the joins that wait for the
+## members of a seed.
 struct State
   config: Config
   peers: Map[String, Peer]
@@ -217,6 +247,9 @@ struct State
   senders: Map[String, Sender]
   leaving: Bool
   left: Map[String, Int]
+  advertise: String
+  addresses: Map[String, String]
+  awaiting: Map[String, List[Channel[List[Contact]]]]
   delays: Map[String, Int]
   timers: Map[String, Task[Void]]
   refused: Int

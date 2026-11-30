@@ -99,6 +99,7 @@ def act(
     Request.Start(spec) -> start(nodes, spec)
     Request.StartFails(spec, kind) -> start_fails(nodes, spec, kind)
     Request.Connect(connect) -> failed_or_done(nodes, connect_once(nodes, connect))
+    Request.Enter(connect) -> failed_or_done(nodes, entered(nodes, connect))
     Request.ConnectBoth(a, b) -> failed_or_done(nodes, connect_both(nodes, a, b))
     Request.Peers(peers) -> failed_or_done(nodes, expect_peers(nodes, peers))
     Request.Refusals(refusals) -> failed_or_done(nodes, expect_refusals(nodes, refusals))
@@ -148,6 +149,7 @@ def options_of(nodes: Map[String, Cluster.Node], spec: Spec) -> Cluster.Options
     discover: discover_of(nodes, spec),
     discover_ms: spec.discover_ms,
     left_ms: spec.left_ms,
+    advertise: spec.advertise,
     insecure_plaintext: spec.insecure,
     max_frame_bytes: spec.max_frame_bytes,
   )
@@ -216,6 +218,21 @@ def connect_once(nodes: Map[String, Cluster.Node], connect: Connect) -> String
   end
 
   verdict(Cluster.connect(nodes[connect.from], target), connect.kind)
+end
+
+# A node joins the cluster through another one (or through `address`), and the answer must be `ok` or that kind.
+def entered(nodes: Map[String, Cluster.Node], connect: Connect) -> String
+  seed = address_of(nodes, connect.to, false)
+  if not connect.address.empty?
+    seed = connect.address
+  end
+
+  case Cluster.join(nodes[connect.from], seed)
+    ok(_) if connect.kind.empty? -> Protocol.OK
+    ok(names) -> "it joined and linked #{names}, and should have failed with #{connect.kind}"
+    error(e) if e.kind == connect.kind -> Protocol.OK
+    error(e) -> "the join failed: #{e.kind}: #{e.message}"
+  end
 end
 
 # The reply of a step that expects `ok` (a kind of `""`) or an error of that kind.

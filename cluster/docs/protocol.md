@@ -30,8 +30,11 @@ The format evolves by the major byte of the preamble and by new kinds from 64 to
 | 7 | pong | `{}` |
 | 8 | bye | `{reason: text}`: the node ends the link on purpose. The reason `leave` says that the node leaves the cluster: the reader drops it as left, and does not dial it for its `left_ms` |
 | 64 | groups | `{version: int, groups: [{group: text, mailbox: text}]}`: all the memberships of the sender, and the number of its last change |
+| 65 | address | `{address: text}`: the `host:port` where the sender is dialed (1 to 255 bytes) |
+| 66 | ask_members | `{}`: a node that joins asks its seed for the members |
+| 67 | members | `{members: [{node: text, address: text}]}`: the answer of the seed: itself and each peer that told its address, at most 1024 |
 
-A kind from 65 to 127 is ignored, so a later version can add a message that an older one skips. Any other kind that is not in the table is `cluster.protocol`.
+A kind from 68 to 127 is ignored, so a later version can add a message that an older one skips. Any other kind that is not in the table is `cluster.protocol`.
 
 A mailbox name has 1 to 255 bytes. A body that is not the CBOR of its kind, with bytes after the map, or a frame that has more or fewer bytes than its length says is `cluster.protocol`.
 
@@ -61,6 +64,7 @@ Rules for a node that reads these frames:
 - Each frame is written with one `TCP.send_bytes` (a frame is at most 1,048,572 bytes, under the 1 MiB that one write takes), which holds the writer lock of the socket for the whole call, so frames that several tasks write to one link (a `ping`, a `pong`, a `mail` from `Cluster.send` or `Cluster.group_send` and a `groups`) never interleave. A write that fails or times out may have sent half a frame, so the node closes the link.
 - A `mail` goes to the mailbox that it names; a frame of an ignored kind is skipped; a `bye` ends the link (as left, when its reason is `leave`; the other reasons end it as a closed link).
 - A node that has memberships writes `groups` to each peer when a link is kept, and again after each change. It always says all of them, with a number that grows by one at each change, so a frame that is lost or comes twice is harmless: a reader keeps the one with the highest number, and forgets what a peer said when its link ends (a new link starts from nothing). A `groups` that comes from a node that is not linked is not kept, and one that is not a valid body (a version under 1, a name that is not valid, or the same pair twice) is `cluster.protocol`. A node has one writer for each link, which sends the newest `groups` it has, so a change that a later one replaced before it was written is not sent. Every node of a cluster should have the same `max_frame_bytes`, since a frame over the limit of a reader ends the link there.
+- A node that knows its address (its `advertise`, or the `host` and port it listens on, unless that is `0.0.0.0` or `::`) writes `address` once on each link that it keeps, before any `groups`. The reader keeps it until the link ends. A node answers `ask_members` with `members`, through the writer of the link: itself, then each linked peer that told its address, ordered by name. A `members` of more than 1024 is `cluster.protocol`. A node of an older version skips `ask_members`, so a join through it waits for its time and fails.
 - Every heartbeat, a node that has heard nothing on a link for half of one writes a `ping`, and every `ping` is answered with a `pong`. Any bytes that arrive are a sign of life, so a link with traffic needs no ping. A link that is silent for 3 heartbeats is closed, and so is one where a `ping` cannot be written in 3 heartbeats. The heartbeat is a choice of each node (`heartbeat_ms`): a peer with a longer one is still answered, but it will take the link for silent if it pings less than every 3 heartbeats of the other.
 
 ## What the cookie does not give
@@ -70,6 +74,7 @@ The handshake proves that both ends know the cookie when the link opens. It does
 - After `welcome`, frames have no encryption and no integrity. A node between two real nodes can relay the handshake, and then read, change or add frames. On a network that you do not trust, wait for TLS (planned), or keep the nodes on a trusted network.
 - The cookie is one secret for the whole cluster. A node that has it can use any name.
 - A node that has the cookie can say that it leaves (a `bye` with the reason `leave`) under any name it may use, and its peers then leave that name alone. Since the frames after `welcome` have no integrity, a node on the path between two nodes can forge that `bye` too, with no cookie. Either way the peer stops dialing that name for its `left_ms`, which bounds what a forged leave does: after that the peers of the list are dialed again.
+- A seed hands the addresses that its peers told, as they told them, so a node that has the cookie can make a node that joins through it dial any address. The dial still needs the name that the member gave to answer, and plain TCP only goes off this machine with `insecure_plaintext`.
 - A stranger that saw one proof and the transcript behind it (the names and the nonces are in the clear) can try cookies offline. A random cookie of 32 bytes or more makes that hopeless; a short or guessable one does not.
 
 ## Example
