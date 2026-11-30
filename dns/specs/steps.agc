@@ -6,7 +6,7 @@
 ## of text, so the check is one string compare.
 
 import BDD from "std/bdd"
-import DNS from "../dns"
+import DNS from "../src/dns"
 import Types from "../src/types"
 import Wire from "../src/wire"
 

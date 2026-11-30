@@ -11,17 +11,17 @@ It tries the nameservers in order, each with its own timeout. It checks every an
 
 ## Install
 
-Needs Agentica 0.33.1 or later. Add it in a project with an `agentica.toml`:
+Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add dns https://github.com/agentica-lang/packages --tag dns-0.1.0 --subdir dns
+agentica add dns https://github.com/agentica-lang/packages --tag dns-0.2.0 --subdir dns
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-dns = { git = "https://github.com/agentica-lang/packages", tag = "dns-0.1.0", subdir = "dns" }
+dns = { git = "https://github.com/agentica-lang/packages", tag = "dns-0.2.0", subdir = "dns" }
 ```
 
 ## Example

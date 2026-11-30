@@ -3,7 +3,7 @@
 ## as the nodes of a cluster would in their own processes, on 127.0.0.1 with a port that the system picks.
 
 import Binary from "std/binary"
-import Cluster from "../cluster"
+import Cluster from "../src/cluster"
 import Protocol from "nodes_protocol"
 import {
   Connect, Dials, Drops, Flood, GroupPost, HoleVisit, Mailbox, Payload, Peers, Post, Received, Refusals, Request, Spec,

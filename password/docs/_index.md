@@ -11,17 +11,17 @@ It only hashes and checks. It stores nothing, and it does not read the bcrypt di
 
 ## Install
 
-The released version needs Agentica 0.35.0. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add password agentica-lang/packages --tag password-0.1.0 --subdir password
+agentica add password agentica-lang/packages --tag password-0.2.0 --subdir password
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-password = { git = "https://github.com/agentica-lang/packages", tag = "password-0.1.0", subdir = "password" }
+password = { git = "https://github.com/agentica-lang/packages", tag = "password-0.2.0", subdir = "password" }
 ```
 
 ## Example

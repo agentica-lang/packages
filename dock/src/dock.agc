@@ -1,9 +1,9 @@
 ## A TCP server: an accept loop, one task per client, and the clean-up when a client ends or crashes.
 
-import Connection from "src/connection"
-import Serving from "src/server"
-import Counters from "src/stats"
-import Types from "src/types"
+import Connection from "connection"
+import Serving from "server"
+import Counters from "stats"
+import Types from "types"
 
 export Types.Config
 export Types.Conn

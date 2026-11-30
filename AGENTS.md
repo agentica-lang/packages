@@ -112,7 +112,7 @@ native-gen/          the C header of an `extern module` block: cli.agc is the co
                      as the goldens, a step makes the others: kinds, shapes, lists, options, resources), the files
                      that fail (errors/) and cxx.sh, a CC that builds a module as C++; bench/wide the codecs of a
                      struct of 26 fields; the features need cc and c++
-cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): cluster.agc is the API (start, connect,
+cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): src/cluster.agc is the API (start, connect,
                      join, nodes, port, refused, register, send, group_join, group_leave, group_members, group_send, watch,
                      dropped, leave, stop, the error kinds), src/members.agc the actor of a node (its peers, mailboxes,
                      groups, dials in flight and reconnects, which of two links stays, the peers that left), src/listener.agc
@@ -130,12 +130,12 @@ cluster/             Agentica nodes that connect with a shared cookie (cluster-0
                      by JSON lines from specs/nodes_steps.agc); examples/ a node program set by environment variables (it
                      can join and leave), a Dockerfile and docker-compose files (not run by the tests); docs/protocol.md is the format for
                      another program
-dock/                a TCP server: dock.agc is the API (start, stop, wait, watch, stats, on_close, recv, send,
+dock/                a TCP server: src/dock.agc is the API (start, stop, wait, watch, stats, on_close, recv, send,
                      close); src/server.agc the supervisor task (listener, accept loop, monitors), src/connection.agc
                      the task of one client, src/outbox.agc its queue and writer, src/stats.agc the counters,
                      src/types.agc the records; test/dock_test.agc has the socket tests (real localhost sockets,
                      port 0)
-dns/                 a DNS client: dns.agc is the API (resolver, query, addresses, lookup, lookuper, system_servers,
+dns/                 a DNS client: src/dns.agc is the API (resolver, query, addresses, lookup, lookuper, system_servers,
                      encode_query, decode);
                      src/client.agc the servers in order, the checks of the answer and the CNAMEs, src/transport.agc one
                      query over TCP, TLS or HTTPS, src/resolv.agc the nameservers of a resolv.conf, src/wire.agc the messages, src/name.agc the names and their compression (the
@@ -145,7 +145,7 @@ dns/                 a DNS client: dns.agc is the API (resolver, query, addresse
                      against fixtures/dns_tcp_peer.agc (answers the hex bytes of a script, over TCP or, with TLS_CERT and
                      TLS_KEY, over TLS), specs/doh.feature against fixtures/doh_peer.agc (an HTTPS server with a script
                      by path; ca.pem signed server.pem for dns.test, key server.key, made for the specs only)
-password/            password hashing: password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
+password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's
                      scrypt, standard library only: it makes fixtures/golden.json, and says whether a digest of the package matches)

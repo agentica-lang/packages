@@ -4,13 +4,13 @@
 ## Start a node from `main` or from a supervisor: its actor and its tasks end with the task that started them.
 
 import Actor from "std/actor"
-import Check from "src/check"
-import Endpoint from "src/endpoint"
-import Listener from "src/listener"
-import Members from "src/members"
-import Names from "src/names"
-import Types from "src/types"
-import Wire from "src/wire"
+import Check from "check"
+import Endpoint from "endpoint"
+import Listener from "listener"
+import Members from "members"
+import Names from "names"
+import Types from "types"
+import Wire from "wire"
 
 export Types.PROTOCOL
 export Types.REFUSED

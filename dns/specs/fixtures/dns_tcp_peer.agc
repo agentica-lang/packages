@@ -49,10 +49,10 @@ end
 def hex(data: Bytes) -> String = OpenSSL.Digest.hexencode(data)
 
 def read_query(socket: TCP.Socket) -> Result[Query]
-  size = try Binary.read_u16_be(try read_exact(socket, 2), 0)
+  size = (try Binary.read_u16_be(try read_exact(socket, 2), 0)).to_i
   data = try read_exact(socket, size)
-  id = try Binary.read_u16_be(data, 0)
-  other = hex(try Binary.write_u16_be((id + 1) % 65_536))
+  id = (try Binary.read_u16_be(data, 0)).to_i
+  other = hex(Binary.write_u16_be(try ((id + 1) % 65_536).to_uint16))
   puts("query ID#{hex(data.drop(2))}")
   IO.flush()
   ok(Query(id: hex(data.take(2)), other: other, question: hex(data.drop(HEADER_BYTES))))
@@ -71,7 +71,7 @@ def bytes_of(query: Query, words: List[String]) -> Result[Bytes]
   OpenSSL.Digest.hexdecode(words.map { |w| word(query, w) }.join("").replace(" ", ""))
 end
 
-def framed(data: Bytes) -> Result[Bytes] = ok(Bytes.concat([try Binary.write_u16_be(data.size), data]))
+def framed(data: Bytes) -> Result[Bytes] = ok(Bytes.concat([Binary.write_u16_be(try data.size.to_uint16), data]))
 
 def drip(socket: TCP.Socket, pause_ms: Int, data: Bytes) -> Result[Void]
   for byte in data

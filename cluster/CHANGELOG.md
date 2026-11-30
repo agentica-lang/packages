@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-11-30
+
+- **Breaking:** needs Agentica 0.40.0. `cluster.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/cluster/cluster` only inside `src/` of a package that has one; the import does not change.
+
 ## [0.2.0] - 2026-11-30
 
 - `examples/node.agc` can join through a member (`JOIN`, `ADVERTISE`) and leave when its time is up (`LEAVE=1`).

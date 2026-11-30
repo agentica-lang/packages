@@ -1,7 +1,7 @@
 ## Password hashing with scrypt. A digest is one text, `scrypt$N$r$p$salt$key` (salt and key in base64), so it carries
 ## the cost that made it and `verify` still works after the cost is raised for new passwords.
 
-import Digest from "src/digest"
+import Digest from "digest"
 
 ## The fewest characters of a new password.
 MIN_LENGTH = 8

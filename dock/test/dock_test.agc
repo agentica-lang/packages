@@ -1,4 +1,4 @@
-import Dock from "../dock"
+import Dock from "../src/dock"
 import Outbox from "../src/outbox"
 import Serving from "../src/server"
 import Counters from "../src/stats"
