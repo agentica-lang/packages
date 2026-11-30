@@ -12,14 +12,14 @@ keywords: [metrics, events, observability]
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.1.0 --subdir telemetry
+agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.2.0 --subdir telemetry
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-telemetry = { git = "https://github.com/agentica-lang/packages", tag = "telemetry-0.1.0", subdir = "telemetry" }
+telemetry = { git = "https://github.com/agentica-lang/packages", tag = "telemetry-0.2.0", subdir = "telemetry" }
 ```
 
 ## An example

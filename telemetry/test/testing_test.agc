@@ -1,5 +1,5 @@
-import Telemetry from "../telemetry"
-import Testing from "../testing"
+import Telemetry from "../src/telemetry"
+import Testing from "../src/testing"
 
 private
 

@@ -4,8 +4,8 @@
 ##
 ## Errors have a kind: `conformance.name`, `conformance.measurement` and `conformance.metadata`.
 
-import Names from "src/names"
-import Types from "src/types"
+import Names from "names"
+import Types from "types"
 
 ## Checks one event, and gives a problem as an error.
 ## - The name is one to four dotted words of `a-z`, digits and `_`.

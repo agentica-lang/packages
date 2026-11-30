@@ -3,9 +3,9 @@
 
 import BDD from "std/bdd"
 import Regex from "std/regex"
-import Conformance from "../conformance"
-import Telemetry from "../telemetry"
-import Testing from "../testing"
+import Conformance from "../src/conformance"
+import Telemetry from "../src/telemetry"
+import Testing from "../src/testing"
 import Types from "../src/types"
 import {Acts, Body, Churn, Emit, Flood, Handler, Load, Request, Session, SpanRun, Watch} from "protocol"
 

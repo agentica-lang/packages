@@ -2,7 +2,7 @@
 ## tasks of the package that are running are the callers, their handlers and one hub. Each task attaches a handler as
 ## soon as its start returns, and every attach works.
 
-import Telemetry from "../telemetry"
+import Telemetry from "../src/telemetry"
 
 ## Runs the starts with `starters` tasks, and gives `ok` or what went wrong.
 def run(starters: Int) -> String

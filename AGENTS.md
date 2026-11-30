@@ -182,9 +182,10 @@ smtp/                an SMTP client: smtp.agc is the API (send, connect, send_me
                      the unit test of the message; specs/ has the features, whose peer is fixtures/smtp_peer.agc (an SMTP
                      server in Agentica written apart from the client, which writes the dialogue it saw; fixtures/tls/ are
                      test certificates made by make-certs.sh)
-telemetry/           events for numbers: telemetry.agc is the API (start, stop, execute, enabled?, span, attach, detach,
-                     handlers, dropped, flush); conformance.agc the check of an event against the conventions
-                     (check); testing.agc the helper for tests (capture, events, stop, session); src/hub.agc the hub (the one actor that writes the routes, starts the actor of each
+telemetry/           events for numbers: src/telemetry.agc is the API (start, stop, execute, enabled?, span, attach, detach,
+                     handlers, dropped, flush); src/conformance.agc the check of an event against the conventions
+                     (check); src/testing.agc the helper for tests (capture, events, stop, session); src/hub.agc
+                     the hub (the one actor that writes the routes, starts the actor of each
                      handler and detaches one that fails), src/handler.agc the actor of one handler (its bounded
                      queue), src/routes.agc the ATS tables that emitters read, src/names.agc the names and patterns
                      (pure), src/flush.agc the barrier, src/types.agc the records and messages; specs/ has the
