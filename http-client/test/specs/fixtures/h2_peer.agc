@@ -26,7 +26,7 @@ def serve(listener: TCP.Listener, pinged: Channel[Bool]) -> Result[Void]
   try handshake(replacement, "".bytes)
   third = try read_headers(replacement, 1)
   try expect_request(third, "head", "/third")
-  if (not third.any? { |field| field.name == "x-parity".bytes and field.value == hex("636166e9") })
+  if not third.any? { |field| field.name == "x-parity".bytes and field.value == hex("636166e9") }
     return error("expected Latin-1 request header")
   end
 
@@ -170,7 +170,7 @@ def serve_tls(listener: TCP.Listener, h2: Bool) -> Result[Void]
     try handshake(socket, "".bytes)
     fields = try read_headers(socket, 1)
     try expect_request(fields, "POST", "/tls")
-    if (not fields.any? { |field| field.name == "content-length".bytes and field.value == "0".bytes })
+    if not fields.any? { |field| field.name == "content-length".bytes and field.value == "0".bytes }
       return error("expected zero content length")
     end
 
@@ -698,7 +698,7 @@ def expect_request(headers: List[Hpack.Header], method: String, path: String) ->
     end
   end
 
-  if (not headers.any? { |h| h.name == ":method".bytes } or not headers.any? { |h| h.name == ":path".bytes })
+  if not headers.any? { |h| h.name == ":method".bytes } or not headers.any? { |h| h.name == ":path".bytes }
     return error("missing request pseudo-header")
   end
 

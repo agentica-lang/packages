@@ -1,6 +1,6 @@
 import BDD from "std/bdd"
 import H2Peer from "fixtures/h2_peer"
-import HttpClient from "../../http_client"
+import HttpClient from "../../src/http_client"
 import HTTP from "std/http"
 
 def flow(ctx: BDD.Context, _args: List[String]) -> BDD.Context = checked(ctx, flow_check())

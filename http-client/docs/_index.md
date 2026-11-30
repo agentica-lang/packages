@@ -9,17 +9,17 @@ keywords: [http, http2, client, sse]
 
 ## Install
 
-The released version needs Agentica 0.35.0. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+The released version needs Agentica 0.40.0. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add http-client agentica-lang/packages --tag http-client-0.6.0 --subdir http-client
+agentica add http-client agentica-lang/packages --tag http-client-0.7.0 --subdir http-client
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock` (with its `pool` and `hpack` dependencies):
 
 ```toml
 [dependencies]
-http-client = { git = "https://github.com/agentica-lang/packages", tag = "http-client-0.6.0", subdir = "http-client" }
+http-client = { git = "https://github.com/agentica-lang/packages", tag = "http-client-0.7.0", subdir = "http-client" }
 ```
 
 ## Example
@@ -75,7 +75,7 @@ HttpClient.get_events(client: Client, url: String, params: List[URI.Pair] = [], 
 HttpClient.close(client: Client, drain_ms: Int = 5000) -> Void
 ```
 
-- The API is the module `http_client.agc` (`pkg/http-client/http_client`); the modules under `src/` are internal and may change in any release.
+- The API is the module `src/http_client.agc` (`pkg/http-client/http_client`); the other modules under `src/` are internal and may change in any release.
 - A `url` that starts with `http://` or `https://` is used as it is; any other is a path (or a `?query`) joined to `base_url`. A URL with user info is refused.
 - The `headers` of a call go over the client's headers of the same name. std/http adds `Host` and `Content-Length`.
 - `params` (`URI.Pair` of `std/uri`) go in the query, encoded as a form (`URI.encode_www_form`): after the query of the URL, the client's first, then the call's.
