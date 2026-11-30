@@ -106,7 +106,13 @@ def whole(
     end
   end
 
-  try Task.await(stream.done, WAIT_SLACK_MS)
+  case Task.await(stream.done, WAIT_SLACK_MS)
+    Await.Done(finished) -> try finished
+    Await.TimedOut ->
+      Task.cancel(stream.done)
+      return error("network: operation timed out", kind: "net.timeout")
+  end
+
   ok(HTTP.Response(status: stream.status, headers: stream.headers, body: Bytes.concat(pieces)))
 end
 
