@@ -10,14 +10,20 @@ def main() -> Void
     BDD.step("a software authenticator for {string}", &given_authenticator),
     BDD.step("a registered passkey for user {string} named {string}", &given_registered_passkey),
     BDD.step("I register a passkey for user {string} named {string}", &when_register),
+    BDD.step("I register a passkey with authenticator RP id {string}", &when_register_wrong_rp_hash),
     BDD.step("I start registration for user {string} named {string}", &when_start_registration),
+    BDD.step("I start registration with user id {string} for {string} named {string}", &when_start_with_uuid),
     BDD.step(
       "I start a second registration for user {string} excluding the registered passkey",
       &when_start_excluding,
     ),
-    BDD.step("I authenticate with the registered passkey", &when_authenticate),
+    BDD.step("I authenticate with the registered passkey at counter {int}", &when_authenticate),
+    BDD.step("I update the stored passkey from the authentication outcome", &when_update_passkey),
+    BDD.step("I authenticate from origin {string}", &when_authenticate_wrong_origin),
+    BDD.step("I authenticate with authenticator RP id {string}", &when_authenticate_wrong_rp_hash),
     BDD.step("I authenticate with a mismatched ceremony state", &when_authenticate_mismatched_state),
-    BDD.step("I authenticate with a tampered signature", &when_authenticate_tampered_sig),
+    BDD.step("I authenticate with a signature from a different key", &when_authenticate_wrong_key),
+    BDD.step("I start authentication with no passkeys", &when_start_auth_empty),
     BDD.step("registration succeeds and returns a passkey with a credential id", &then_registration_ok),
     BDD.step("authentication succeeds with the same credential id and user verification", &then_auth_ok),
     BDD.step("the registration options exclude the registered credential id", &then_excludes_cred),
@@ -72,6 +78,13 @@ def get_cred(ctx: BDD.Context) -> Authenticator.Credential
   JSON.decode(raw, Authenticator.Credential).unwrap!
 end
 
+def finish_auth_result(ctx: BDD.Context, rp: Webauthn.RelyingParty, resp: String, state_json: String) -> BDD.Context
+  case Webauthn.finish_authentication(rp, resp, state_json)
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(outcome) -> BDD.set(ctx, KEY_OUTCOME, JSON.from(JSON.encode(outcome)))
+  end
+end
+
 def given_rp(ctx: BDD.Context, args: List[String]) -> BDD.Context
   c1 = BDD.set(ctx, KEY_RP_ID, JSON.from(args[0]))
   c2 = BDD.set(c1, KEY_RP_ORIGIN, JSON.from(args[1]))
@@ -98,26 +111,48 @@ def given_registered_passkey(ctx: BDD.Context, args: List[String]) -> BDD.Contex
   BDD.set(c1, KEY_CRED_ID, JSON.from(cred_id))
 end
 
-def when_register(ctx: BDD.Context, args: List[String]) -> BDD.Context
+def run_register(
+  ctx: BDD.Context,
+  user_name: String,
+  display_name: String,
+  rp_id_override: Optional[String],
+) -> BDD.Context
   rp = get_rp(ctx)
   cred = get_cred(ctx)
-  case Webauthn.start_registration(rp, OpenSSL.Random.uuid(), args[0], args[1])
+  case Webauthn.start_registration(rp, OpenSSL.Random.uuid(), user_name, display_name)
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
     ok(start) ->
-      resp = Authenticator.register(cred, start.options_json).unwrap!
-      case Webauthn.finish_registration(rp, resp, start.state_json)
+      case Authenticator.register(cred, start.options_json, rp_id_override)
         error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
-        ok(passkey) ->
-          cred_id = Webauthn.credential_id(passkey).unwrap!
-          c1 = BDD.set(ctx, KEY_PASSKEY, JSON.from(passkey))
-          BDD.set(c1, KEY_CRED_ID, JSON.from(cred_id))
+        ok(resp) ->
+          case Webauthn.finish_registration(rp, resp, start.state_json)
+            error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+            ok(passkey) ->
+              cred_id = Webauthn.credential_id(passkey).unwrap!
+              c1 = BDD.set(ctx, KEY_PASSKEY, JSON.from(passkey))
+              BDD.set(c1, KEY_CRED_ID, JSON.from(cred_id))
+          end
       end
   end
+end
+
+def when_register(ctx: BDD.Context, args: List[String]) -> BDD.Context = run_register(ctx, args[0], args[1], none)
+
+def when_register_wrong_rp_hash(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  run_register(ctx, "alice", "Alice", some(args[0]))
 end
 
 def when_start_registration(ctx: BDD.Context, args: List[String]) -> BDD.Context
   rp = get_rp(ctx)
   case Webauthn.start_registration(rp, OpenSSL.Random.uuid(), args[0], args[1])
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(start) -> BDD.set(ctx, KEY_OPTIONS, JSON.from(start.options_json))
+  end
+end
+
+def when_start_with_uuid(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  case Webauthn.start_registration(rp, args[0], args[1], args[2])
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
     ok(start) -> BDD.set(ctx, KEY_OPTIONS, JSON.from(start.options_json))
   end
@@ -130,16 +165,59 @@ def when_start_excluding(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(ctx, KEY_OPTIONS, JSON.from(start.options_json))
 end
 
-def when_authenticate(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+def when_authenticate(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  cred = get_cred(ctx)
+  work_dir = BDD.get(ctx, KEY_WORK_DIR).unwrap!.string.unwrap!
+  passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
+  counter = args[0].to_i!
+  case Webauthn.start_authentication(rp, [passkey])
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(start) ->
+      case Authenticator.authenticate(cred, start.options_json, counter, work_dir)
+        error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+        ok(resp) -> finish_auth_result(ctx, rp, resp, start.state_json)
+      end
+  end
+end
+
+def when_update_passkey(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
+  raw = BDD.get(ctx, KEY_OUTCOME).unwrap!.string.unwrap!
+  outcome = JSON.decode(raw, Webauthn.AuthenticationOutcome).unwrap!
+  updated = Webauthn.update_passkey(passkey, outcome).unwrap!
+  BDD.set(ctx, KEY_PASSKEY, JSON.from(updated))
+end
+
+def when_authenticate_wrong_origin(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  base_cred = get_cred(ctx)
+  wrong_cred = Authenticator.Credential(
+    key_pem_path: base_cred.key_pem_path,
+    cred_id_b64: base_cred.cred_id_b64,
+    x_b64: base_cred.x_b64,
+    y_b64: base_cred.y_b64,
+    origin: args[0],
+  )
+
+  work_dir = BDD.get(ctx, KEY_WORK_DIR).unwrap!.string.unwrap!
+  passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
+  start = Webauthn.start_authentication(rp, [passkey]).unwrap!
+  case Authenticator.authenticate(wrong_cred, start.options_json, 1, work_dir)
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(resp) -> finish_auth_result(ctx, rp, resp, start.state_json)
+  end
+end
+
+def when_authenticate_wrong_rp_hash(ctx: BDD.Context, args: List[String]) -> BDD.Context
   rp = get_rp(ctx)
   cred = get_cred(ctx)
   work_dir = BDD.get(ctx, KEY_WORK_DIR).unwrap!.string.unwrap!
   passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
   start = Webauthn.start_authentication(rp, [passkey]).unwrap!
-  resp = Authenticator.authenticate(cred, start.options_json, 1, work_dir).unwrap!
-  case Webauthn.finish_authentication(rp, resp, start.state_json)
+  case Authenticator.authenticate(cred, start.options_json, 1, work_dir, some(args[0]))
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
-    ok(outcome) -> BDD.set(ctx, KEY_OUTCOME, JSON.from(JSON.encode(outcome)))
+    ok(resp) -> finish_auth_result(ctx, rp, resp, start.state_json)
   end
 end
 
@@ -150,32 +228,36 @@ def when_authenticate_mismatched_state(ctx: BDD.Context, _args: List[String]) ->
   passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
   start_one = Webauthn.start_authentication(rp, [passkey]).unwrap!
   start_two = Webauthn.start_authentication(rp, [passkey]).unwrap!
-  resp = Authenticator.authenticate(cred, start_one.options_json, 1, work_dir).unwrap!
-  case Webauthn.finish_authentication(rp, resp, start_two.state_json)
+  case Authenticator.authenticate(cred, start_one.options_json, 1, work_dir)
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
-    ok(outcome) -> BDD.set(ctx, KEY_OUTCOME, JSON.from(JSON.encode(outcome)))
+    ok(resp) -> finish_auth_result(ctx, rp, resp, start_two.state_json)
   end
 end
 
-def when_authenticate_tampered_sig(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+def when_authenticate_wrong_key(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   rp = get_rp(ctx)
   cred = get_cred(ctx)
   work_dir = BDD.get(ctx, KEY_WORK_DIR).unwrap!.string.unwrap!
+  other_dir = "#{work_dir}/other"
+  Dir.mkdir_private(other_dir).unwrap!
+  other_cred = Authenticator.create(other_dir, rp.origin).unwrap!
   passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
   start = Webauthn.start_authentication(rp, [passkey]).unwrap!
-  resp = Authenticator.authenticate(cred, start.options_json, 1, work_dir).unwrap!
-  root = JSON.parse(resp).unwrap!
-  sig = root.get("response").unwrap!.get("signature").unwrap!.string.unwrap!
-  prefix = case sig.start_with?("A")
-    true -> "B"
-    _ -> "A"
-  end
-
-  bad_sig = prefix + sig.slice(1, sig.length - 1)
-  bad_resp = resp.replace(sig, bad_sig)
-  case Webauthn.finish_authentication(rp, bad_resp, start.state_json)
+  case Authenticator.authenticate(cred, start.options_json, 1, work_dir, none, some(other_cred.key_pem_path))
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
-    ok(outcome) -> BDD.set(ctx, KEY_OUTCOME, JSON.from(JSON.encode(outcome)))
+    ok(resp) ->
+      _ = Path.remove("#{other_dir}/key.pem")
+      _ = Path.remove("#{other_dir}/pub.der")
+      _ = Path.remove(other_dir)
+      finish_auth_result(ctx, rp, resp, start.state_json)
+  end
+end
+
+def when_start_auth_empty(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  case Webauthn.start_authentication(rp, [])
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(start) -> BDD.set(ctx, KEY_OPTIONS, JSON.from(start.options_json))
   end
 end
 

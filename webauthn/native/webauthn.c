@@ -31,6 +31,7 @@ typedef struct {
   bool backup_eligible;
   bool backup_state;
   bool needs_update;
+  WebauthnBuf result_json;
   WebauthnBuf error;
 } WebauthnAuthResult;
 
@@ -65,14 +66,18 @@ extern WebauthnAuthResult webauthn_rs_finish_authentication(
   const char *credential_ptr, size_t credential_len,
   const char *state_ptr, size_t state_len);
 
+extern WebauthnStrResult webauthn_rs_update_passkey(
+  const char *passkey_ptr, size_t passkey_len,
+  const char *result_ptr, size_t result_len);
+
 extern WebauthnStrResult webauthn_rs_credential_id(const char *passkey_ptr, size_t passkey_len);
 
 static ng_str as_str(WebauthnBuf buf) {
-  return (ng_str){(const char *)buf.ptr, buf.len};
+  return (ng_str){buf.ptr ? (const char *)buf.ptr : "", buf.len};
 }
 
 static an_term fail_buf(an_env *env, WebauthnBuf err) {
-  an_term out = an_error(env, (const char *)err.ptr, err.len);
+  an_term out = an_error(env, err.ptr ? (const char *)err.ptr : "", err.len);
   webauthn_rs_free_buf(err);
   return out;
 }
@@ -165,6 +170,7 @@ an_term webauthn_finish_authentication(
   );
   if (!res.ok) {
     webauthn_rs_free_buf(res.cred_id);
+    webauthn_rs_free_buf(res.result_json);
     return fail_buf(env, res.error);
   }
   webauthn_AuthenticationOutcome outcome = {
@@ -174,9 +180,26 @@ an_term webauthn_finish_authentication(
     res.backup_eligible,
     res.backup_state,
     res.needs_update,
+    as_str(res.result_json),
   };
   an_term out = webauthn_result_AuthenticationOutcome_ok(env, outcome);
   webauthn_rs_free_buf(res.cred_id);
+  webauthn_rs_free_buf(res.result_json);
+  webauthn_rs_free_buf(res.error);
+  return out;
+}
+
+an_term webauthn_update_passkey(an_env *env, ng_str passkey_json, ng_str result_json) {
+  WebauthnStrResult res = webauthn_rs_update_passkey(
+    passkey_json.data, passkey_json.len,
+    result_json.data, result_json.len
+  );
+  if (!res.ok) {
+    webauthn_rs_free_buf(res.data);
+    return fail_buf(env, res.error);
+  }
+  an_term out = webauthn_result_String_ok(env, as_str(res.data));
+  webauthn_rs_free_buf(res.data);
   webauthn_rs_free_buf(res.error);
   return out;
 }

@@ -219,9 +219,9 @@ jobs:
               with open(f"{plan}/exports.ver", "w") as f:
                   f.write("{\n  global:\n    agentica_native_init;\n  local:\n    *;\n};\n")
           rust_flags = {
-              "linux": (["-Wl,--version-script=.native-prebuilt/plan/exports.ver"], ["-lpthread", "-ldl", "-lm", "-lrt"]),
+              "linux": (["-Wl,--version-script=.native-prebuilt/plan/exports.ver"], ["-lpthread", "-ldl", "-lm", "-lrt", "-lunwind"]),
               "macos": (["-Wl,-exported_symbol,_agentica_native_init"], []),
-              "windows": (["-Wl,--exclude-libs,ALL"], ["-lws2_32", "-lbcrypt", "-lntdll", "-ladvapi32", "-luser32"]),
+              "windows": (["-Wl,--exclude-libs,ALL"], ["-lws2_32", "-lbcrypt", "-lntdll", "-ladvapi32", "-luser32", "-luserenv"]),
           }
           for target, (rust_target, flags, output, system) in targets.items():
               t_flags = list(flags)
@@ -541,7 +541,7 @@ jobs:
               private=$(objdump -p "$FILE")
               dlls=$(awk '/DLL Name:/ { print tolower($3) }' <<< "$private" | sort -u)
               echo "imports: $(tr '\n' ' ' <<< "$dlls")"
-              allowed='^(kernel32|ntdll|user32|advapi32|ws2_32|bcrypt|ucrtbase)[.]dll$|^api-ms-win-[a-z0-9-]*[.]dll$'
+              allowed='^(kernel32|ntdll|user32|advapi32|ws2_32|bcrypt|userenv|ucrtbase)[.]dll$|^api-ms-win-[a-z0-9-]*[.]dll$'
               bad=$(grep -vE "$allowed" <<< "$dlls" || true)
               [ -z "$bad" ] || die "imports DLLs that Windows does not provide: $bad"
               exports=$(sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' <<< "$private" | awk '/^[[:space:]]+\[/ { print $NF }')

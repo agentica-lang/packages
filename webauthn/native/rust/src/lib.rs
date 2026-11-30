@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
 use std::str;
@@ -96,6 +97,7 @@ pub struct WebauthnAuthResult {
     pub backup_eligible: bool,
     pub backup_state: bool,
     pub needs_update: bool,
+    pub result_json: WebauthnBuf,
     pub error: WebauthnBuf,
 }
 
@@ -109,6 +111,7 @@ impl WebauthnAuthResult {
             backup_eligible: false,
             backup_state: false,
             needs_update: false,
+            result_json: WebauthnBuf::empty(),
             error: WebauthnBuf::from_string(msg.to_string()),
         }
     }
@@ -120,11 +123,13 @@ impl WebauthnAuthResult {
 /// `buf` must have been produced by this library and not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn webauthn_rs_free_buf(buf: WebauthnBuf) {
-    if !buf.ptr.is_null() && buf.len > 0 {
-        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-            buf.ptr, buf.len,
-        )));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !buf.ptr.is_null() && buf.len > 0 {
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
+                buf.ptr, buf.len,
+            )));
+        }
+    }));
 }
 
 /// Read a UTF-8 string from a raw pointer and byte length.
@@ -157,7 +162,7 @@ fn build_webauthn(rp_id: &str, rp_origin: &str, rp_name: &str) -> Result<Webauth
 fn encode_cred_id(cred_id: &CredentialID) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let bytes: &[u8] = cred_id.as_ref();
-    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    let mut out = String::with_capacity(bytes.len().saturating_mul(4).div_ceil(3));
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -286,6 +291,17 @@ fn finish_authentication_inner(
         .map_err(|e| format!("finish_authentication failed: {e}"))
 }
 
+fn update_passkey_inner(passkey_json: &str, result_json: &str) -> Result<String, String> {
+    let mut passkey: Passkey =
+        serde_json::from_str(passkey_json).map_err(|e| format!("invalid passkey JSON: {e}"))?;
+    let auth_result: AuthenticationResult = serde_json::from_str(result_json)
+        .map_err(|e| format!("invalid authentication result JSON: {e}"))?;
+    if passkey.update_credential(&auth_result).is_none() {
+        return Err("credential_id does not match passkey".to_string());
+    }
+    serde_json::to_string(&passkey).map_err(|e| format!("failed to encode passkey: {e}"))
+}
+
 fn credential_id_inner(passkey_json: &str) -> Result<String, String> {
     let passkey: Passkey =
         serde_json::from_str(passkey_json).map_err(|e| format!("invalid passkey JSON: {e}"))?;
@@ -313,28 +329,32 @@ pub unsafe extern "C" fn webauthn_rs_start_registration(
     exclude_ptr: *const u8,
     exclude_len: usize,
 ) -> WebauthnStartResult {
-    let result: Result<_, String> = (|| {
-        let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
-        let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
-        let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
-        let user_id = read_str(user_id_ptr, user_id_len, "user_id")?;
-        let user_name = read_str(user_name_ptr, user_name_len, "user_name")?;
-        let display_name = read_str(display_name_ptr, display_name_len, "display_name")?;
-        let exclude = read_str(exclude_ptr, exclude_len, "exclude_passkeys")?;
-        start_registration_inner(
-            rp_id,
-            rp_origin,
-            rp_name,
-            user_id,
-            user_name,
-            display_name,
-            exclude,
-        )
-    })();
-
-    match result {
-        Ok((options, state)) => WebauthnStartResult::ok(options, state),
-        Err(e) => WebauthnStartResult::err(e),
+    match catch_unwind(AssertUnwindSafe(|| {
+        let result: Result<_, String> = (|| {
+            let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
+            let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
+            let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
+            let user_id = read_str(user_id_ptr, user_id_len, "user_id")?;
+            let user_name = read_str(user_name_ptr, user_name_len, "user_name")?;
+            let display_name = read_str(display_name_ptr, display_name_len, "display_name")?;
+            let exclude = read_str(exclude_ptr, exclude_len, "exclude_passkeys")?;
+            start_registration_inner(
+                rp_id,
+                rp_origin,
+                rp_name,
+                user_id,
+                user_name,
+                display_name,
+                exclude,
+            )
+        })();
+        match result {
+            Ok((options, state)) => WebauthnStartResult::ok(options, state),
+            Err(e) => WebauthnStartResult::err(e),
+        }
+    })) {
+        Ok(res) => res,
+        Err(_) => WebauthnStartResult::err("internal panic"),
     }
 }
 
@@ -355,18 +375,22 @@ pub unsafe extern "C" fn webauthn_rs_finish_registration(
     state_ptr: *const u8,
     state_len: usize,
 ) -> WebauthnStrResult {
-    let result: Result<_, String> = (|| {
-        let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
-        let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
-        let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
-        let credential = read_str(credential_ptr, credential_len, "credential_json")?;
-        let state = read_str(state_ptr, state_len, "state_json")?;
-        finish_registration_inner(rp_id, rp_origin, rp_name, credential, state)
-    })();
-
-    match result {
-        Ok(passkey_json) => WebauthnStrResult::ok(passkey_json),
-        Err(e) => WebauthnStrResult::err(e),
+    match catch_unwind(AssertUnwindSafe(|| {
+        let result: Result<_, String> = (|| {
+            let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
+            let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
+            let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
+            let credential = read_str(credential_ptr, credential_len, "credential_json")?;
+            let state = read_str(state_ptr, state_len, "state_json")?;
+            finish_registration_inner(rp_id, rp_origin, rp_name, credential, state)
+        })();
+        match result {
+            Ok(passkey_json) => WebauthnStrResult::ok(passkey_json),
+            Err(e) => WebauthnStrResult::err(e),
+        }
+    })) {
+        Ok(res) => res,
+        Err(_) => WebauthnStrResult::err("internal panic"),
     }
 }
 
@@ -385,17 +409,21 @@ pub unsafe extern "C" fn webauthn_rs_start_authentication(
     passkeys_ptr: *const u8,
     passkeys_len: usize,
 ) -> WebauthnStartResult {
-    let result: Result<_, String> = (|| {
-        let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
-        let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
-        let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
-        let passkeys = read_str(passkeys_ptr, passkeys_len, "passkeys")?;
-        start_authentication_inner(rp_id, rp_origin, rp_name, passkeys)
-    })();
-
-    match result {
-        Ok((options, state)) => WebauthnStartResult::ok(options, state),
-        Err(e) => WebauthnStartResult::err(e),
+    match catch_unwind(AssertUnwindSafe(|| {
+        let result: Result<_, String> = (|| {
+            let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
+            let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
+            let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
+            let passkeys = read_str(passkeys_ptr, passkeys_len, "passkeys")?;
+            start_authentication_inner(rp_id, rp_origin, rp_name, passkeys)
+        })();
+        match result {
+            Ok((options, state)) => WebauthnStartResult::ok(options, state),
+            Err(e) => WebauthnStartResult::err(e),
+        }
+    })) {
+        Ok(res) => res,
+        Err(_) => WebauthnStartResult::err("internal panic"),
     }
 }
 
@@ -416,29 +444,63 @@ pub unsafe extern "C" fn webauthn_rs_finish_authentication(
     state_ptr: *const u8,
     state_len: usize,
 ) -> WebauthnAuthResult {
-    let result: Result<_, String> = (|| {
-        let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
-        let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
-        let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
-        let credential = read_str(credential_ptr, credential_len, "credential_json")?;
-        let state = read_str(state_ptr, state_len, "state_json")?;
-        let auth = finish_authentication_inner(rp_id, rp_origin, rp_name, credential, state)?;
-        let cred_id = encode_cred_id(auth.cred_id());
-        Ok((cred_id, auth))
-    })();
+    match catch_unwind(AssertUnwindSafe(|| {
+        let result: Result<_, String> = (|| {
+            let rp_id = read_str(rp_id_ptr, rp_id_len, "rp.id")?;
+            let rp_origin = read_str(rp_origin_ptr, rp_origin_len, "rp.origin")?;
+            let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
+            let credential = read_str(credential_ptr, credential_len, "credential_json")?;
+            let state = read_str(state_ptr, state_len, "state_json")?;
+            let auth = finish_authentication_inner(rp_id, rp_origin, rp_name, credential, state)?;
+            let cred_id = encode_cred_id(auth.cred_id());
+            let result_json = serde_json::to_string(&auth)
+                .map_err(|e| format!("failed to encode authentication result: {e}"))?;
+            Ok((cred_id, result_json, auth))
+        })();
+        match result {
+            Ok((cred_id, result_json, auth)) => WebauthnAuthResult {
+                ok: true,
+                cred_id: WebauthnBuf::from_string(cred_id),
+                counter: i64::from(auth.counter()),
+                user_verified: auth.user_verified(),
+                backup_eligible: auth.backup_eligible(),
+                backup_state: auth.backup_state(),
+                needs_update: auth.needs_update(),
+                result_json: WebauthnBuf::from_string(result_json),
+                error: WebauthnBuf::empty(),
+            },
+            Err(e) => WebauthnAuthResult::err(e),
+        }
+    })) {
+        Ok(res) => res,
+        Err(_) => WebauthnAuthResult::err("internal panic"),
+    }
+}
 
-    match result {
-        Ok((cred_id, auth)) => WebauthnAuthResult {
-            ok: true,
-            cred_id: WebauthnBuf::from_string(cred_id),
-            counter: i64::from(auth.counter()),
-            user_verified: auth.user_verified(),
-            backup_eligible: auth.backup_eligible(),
-            backup_state: auth.backup_state(),
-            needs_update: auth.needs_update(),
-            error: WebauthnBuf::empty(),
-        },
-        Err(e) => WebauthnAuthResult::err(e),
+/// Update a serialized passkey JSON string using an authentication result JSON string.
+///
+/// # Safety
+/// All pointer/length pairs must reference valid UTF-8 byte slices for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn webauthn_rs_update_passkey(
+    passkey_ptr: *const u8,
+    passkey_len: usize,
+    result_ptr: *const u8,
+    result_len: usize,
+) -> WebauthnStrResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let result: Result<_, String> = (|| {
+            let passkey_json = read_str(passkey_ptr, passkey_len, "passkey_json")?;
+            let result_json = read_str(result_ptr, result_len, "result_json")?;
+            update_passkey_inner(passkey_json, result_json)
+        })();
+        match result {
+            Ok(updated) => WebauthnStrResult::ok(updated),
+            Err(e) => WebauthnStrResult::err(e),
+        }
+    })) {
+        Ok(res) => res,
+        Err(_) => WebauthnStrResult::err("internal panic"),
     }
 }
 
@@ -451,14 +513,18 @@ pub unsafe extern "C" fn webauthn_rs_credential_id(
     passkey_ptr: *const u8,
     passkey_len: usize,
 ) -> WebauthnStrResult {
-    let result: Result<_, String> = (|| {
-        let passkey_json = read_str(passkey_ptr, passkey_len, "passkey_json")?;
-        credential_id_inner(passkey_json)
-    })();
-
-    match result {
-        Ok(id) => WebauthnStrResult::ok(id),
-        Err(e) => WebauthnStrResult::err(e),
+    match catch_unwind(AssertUnwindSafe(|| {
+        let result: Result<_, String> = (|| {
+            let passkey_json = read_str(passkey_ptr, passkey_len, "passkey_json")?;
+            credential_id_inner(passkey_json)
+        })();
+        match result {
+            Ok(id) => WebauthnStrResult::ok(id),
+            Err(e) => WebauthnStrResult::err(e),
+        }
+    })) {
+        Ok(res) => res,
+        Err(_) => WebauthnStrResult::err("internal panic"),
     }
 }
 
@@ -603,11 +669,12 @@ mod tests {
             "{err_state}"
         );
 
-        // Tampered signature
+        // Tampered signature (flip a byte inside the r/s payload, preserving DER header)
         let mut val = serde_json::to_value(&auth_cred).unwrap();
         let sig = val["response"]["signature"].as_str().unwrap().to_string();
         let mut flipped = sig.into_bytes();
-        flipped[0] = if flipped[0] == b'A' { b'B' } else { b'A' };
+        let idx = flipped.len() / 2;
+        flipped[idx] = if flipped[idx] == b'A' { b'B' } else { b'A' };
         val["response"]["signature"] =
             serde_json::Value::String(String::from_utf8(flipped).unwrap());
         auth_cred = serde_json::from_value(val).unwrap();
@@ -624,5 +691,46 @@ mod tests {
             err_sig.contains("finish_authentication failed"),
             "{err_sig}"
         );
+    }
+
+    #[test]
+    fn update_passkey_applies_authentication_result() {
+        let mut auth = SoftPasskey::new(true);
+        let rp_id = "example.com";
+        let rp_origin = "https://example.com";
+        let origin_url = Url::parse(rp_origin).unwrap();
+        let user_id = Uuid::new_v4().to_string();
+
+        let (reg_opts_json, reg_state_json) = start_registration_inner(
+            rp_id, rp_origin, "Example", &user_id, "alice", "Alice", "[]",
+        )
+        .unwrap();
+        let ccr: CreationChallengeResponse = serde_json::from_str(&reg_opts_json).unwrap();
+        let reg_cred = auth.do_registration(origin_url.clone(), ccr).unwrap();
+        let passkey_json = finish_registration_inner(
+            rp_id,
+            rp_origin,
+            "Example",
+            &serde_json::to_string(&reg_cred).unwrap(),
+            &reg_state_json,
+        )
+        .unwrap();
+
+        let passkeys_json = serde_json::to_string(&vec![passkey_json.clone()]).unwrap();
+        let (auth_opts_json, auth_state_json) =
+            start_authentication_inner(rp_id, rp_origin, "Example", &passkeys_json).unwrap();
+        let rcr: RequestChallengeResponse = serde_json::from_str(&auth_opts_json).unwrap();
+        let auth_cred = auth.do_authentication(origin_url, rcr).unwrap();
+        let outcome = finish_authentication_inner(
+            rp_id,
+            rp_origin,
+            "Example",
+            &serde_json::to_string(&auth_cred).unwrap(),
+            &auth_state_json,
+        )
+        .unwrap();
+        let result_json = serde_json::to_string(&outcome).unwrap();
+        let updated = update_passkey_inner(&passkey_json, &result_json).unwrap();
+        assert!(!updated.is_empty());
     }
 }

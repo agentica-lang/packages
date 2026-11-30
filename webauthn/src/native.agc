@@ -27,6 +27,7 @@ struct AuthenticationOutcome
   backup_eligible: Bool
   backup_state: Bool
   needs_update: Bool
+  result_json: String
 end
 
 extern module "webauthn"
@@ -48,6 +49,8 @@ extern module "webauthn"
     credential_json: String,
     state_json: String,
   ) -> Result[AuthenticationOutcome]
+  ## Updates a stored passkey JSON string with counter and backup flags from `outcome`.
+  def update_passkey(passkey_json: String, result_json: String) -> Result[String]
   ## Extracts the base64url credential ID from a stored passkey JSON string.
   def credential_id(passkey_json: String) -> Result[String]
 end

@@ -25,3 +25,8 @@ end
 def start_authentication(rp: Native.RelyingParty, passkeys: List[String]) -> Result[Native.AuthenticationStart]
   Native.start_authentication(rp, JSON.encode(passkeys))
 end
+
+## Updates a stored `passkey_json` string with the counter and backup flags from `outcome`.
+def update_passkey(passkey_json: String, outcome: Native.AuthenticationOutcome) -> Result[String]
+  Native.update_passkey(passkey_json, outcome.result_json)
+end

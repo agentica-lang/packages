@@ -33,12 +33,16 @@ def create(work_dir: String, origin: String) -> Result[Credential]
 end
 
 ## Produces a RegisterPublicKeyCredential JSON string for `options_json`.
-def register(cred: Credential, options_json: String) -> Result[String]
+def register(cred: Credential, options_json: String, rp_id_override: Optional[String] = none) -> Result[String]
   root = try JSON.parse(options_json)
   pub = try root.get("publicKey")
   challenge = try (try pub.get("challenge")).string
   rp = try pub.get("rp")
-  rp_id = try (try rp.get("id")).string
+  rp_id = case rp_id_override
+    some(id) -> id
+    none -> try (try rp.get("id")).string
+  end
+
   client_data = encode_map({
     "type": JSON.from("webauthn.create"),
     "challenge": JSON.from(challenge),
@@ -73,11 +77,27 @@ def register(cred: Credential, options_json: String) -> Result[String]
 end
 
 ## Produces a PublicKeyCredential assertion JSON string for `options_json` with `counter`.
-def authenticate(cred: Credential, options_json: String, counter: Int, work_dir: String) -> Result[String]
+def authenticate(
+  cred: Credential,
+  options_json: String,
+  counter: Int,
+  work_dir: String,
+  rp_id_override: Optional[String] = none,
+  key_pem_override: Optional[String] = none,
+) -> Result[String]
   root = try JSON.parse(options_json)
   pub = try root.get("publicKey")
   challenge = try (try pub.get("challenge")).string
-  rp_id = try (try pub.get("rpId")).string
+  rp_id = case rp_id_override
+    some(id) -> id
+    none -> try (try pub.get("rpId")).string
+  end
+
+  signing_key = case key_pem_override
+    some(path) -> path
+    none -> cred.key_pem_path
+  end
+
   client_data = encode_map({
     "type": JSON.from("webauthn.get"),
     "challenge": JSON.from(challenge),
@@ -98,7 +118,7 @@ def authenticate(cred: Credential, options_json: String, counter: Int, work_dir:
   msg_path = "#{work_dir}/msg.bin"
   sig_path = "#{work_dir}/sig.bin"
   try write_file_bytes(msg_path, signed_payload)
-  try run_openssl(["dgst", "-sha256", "-sign", cred.key_pem_path, "-out", sig_path, msg_path])
+  try run_openssl(["dgst", "-sha256", "-sign", signing_key, "-out", sig_path, msg_path])
   sig = try read_file_bytes(sig_path)
   response = JSON.from({
     "clientDataJSON": JSON.from(b64u(client_data_bytes)),

@@ -43,7 +43,7 @@ enum { WEBAUTHN_RegistrationStart_options_json = 0, WEBAUTHN_RegistrationStart_s
 enum { WEBAUTHN_AuthenticationStart_options_json = 0, WEBAUTHN_AuthenticationStart_state_json = 1 };
 
 /* The fields of AuthenticationOutcome, in declared order. */
-enum { WEBAUTHN_AuthenticationOutcome_credential_id = 0, WEBAUTHN_AuthenticationOutcome_counter = 1, WEBAUTHN_AuthenticationOutcome_user_verified = 2, WEBAUTHN_AuthenticationOutcome_backup_eligible = 3, WEBAUTHN_AuthenticationOutcome_backup_state = 4, WEBAUTHN_AuthenticationOutcome_needs_update = 5 };
+enum { WEBAUTHN_AuthenticationOutcome_credential_id = 0, WEBAUTHN_AuthenticationOutcome_counter = 1, WEBAUTHN_AuthenticationOutcome_user_verified = 2, WEBAUTHN_AuthenticationOutcome_backup_eligible = 3, WEBAUTHN_AuthenticationOutcome_backup_state = 4, WEBAUTHN_AuthenticationOutcome_needs_update = 5, WEBAUTHN_AuthenticationOutcome_result_json = 6 };
 
 /* The structs and enums as C values. A String or Bytes in them is borrowed, a term lasts for the call: keep them
    in C locals. _get reads a term into OUT; false when it is not one, and then the call has failed with the path of
@@ -76,6 +76,7 @@ typedef struct {
   bool backup_eligible;
   bool backup_state;
   bool needs_update;
+  ng_str result_json;
 } webauthn_AuthenticationOutcome;
 an_term webauthn_AuthenticationOutcome_make(an_env *env, const webauthn_AuthenticationOutcome *value);
 
@@ -108,6 +109,9 @@ an_term webauthn_start_authentication(an_env *env, webauthn_RelyingParty rp, ng_
 
 /* Verifies the authentication assertion against the ceremony state. */
 an_term webauthn_finish_authentication(an_env *env, webauthn_RelyingParty rp, ng_str credential_json, ng_str state_json);
+
+/* Updates a stored passkey JSON string with counter and backup flags from `outcome`. */
+an_term webauthn_update_passkey(an_env *env, ng_str passkey_json, ng_str result_json);
 
 /* Extracts the base64url credential ID from a stored passkey JSON string. */
 an_term webauthn_credential_id(an_env *env, ng_str passkey_json);
@@ -256,13 +260,14 @@ an_term webauthn_AuthenticationStart_make(an_env *env, const webauthn_Authentica
 }
 
 an_term webauthn_AuthenticationOutcome_make(an_env *env, const webauthn_AuthenticationOutcome *value) {
-  an_term fields[6];
+  an_term fields[7];
   fields[0] = an_string(env, value->credential_id.data, value->credential_id.len);
   fields[1] = an_int(env, value->counter);
   fields[2] = an_bool(env, value->user_verified);
   fields[3] = an_bool(env, value->backup_eligible);
   fields[4] = an_bool(env, value->backup_state);
   fields[5] = an_bool(env, value->needs_update);
+  fields[6] = an_string(env, value->result_json.data, value->result_json.len);
   return an_struct(env, WEBAUTHN_TYPE_AuthenticationOutcome, fields);
 }
 
@@ -332,6 +337,15 @@ static an_term webauthn_native_finish_authentication(an_env *env, int argc, cons
   return webauthn_finish_authentication(env, a0, a1, a2);
 }
 
+static an_term webauthn_native_update_passkey(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_str a0;
+  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
+  ng_str a1;
+  if (!an_get_string(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
+  return webauthn_update_passkey(env, a0, a1);
+}
+
 static an_term webauthn_native_credential_id(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_str a0;
@@ -344,6 +358,7 @@ static const an_function webauthn_native_functions[] = {
   {"finish_registration", "(RelyingParty, String, String) -> Result[String]", webauthn_native_finish_registration, AN_DIRTY},
   {"start_authentication", "(RelyingParty, String) -> Result[AuthenticationStart]", webauthn_native_start_authentication, AN_DIRTY},
   {"finish_authentication", "(RelyingParty, String, String) -> Result[AuthenticationOutcome]", webauthn_native_finish_authentication, AN_DIRTY},
+  {"update_passkey", "(String, String) -> Result[String]", webauthn_native_update_passkey, AN_SHORT},
   {"credential_id", "(String) -> Result[String]", webauthn_native_credential_id, AN_SHORT},
 };
 
@@ -351,10 +366,10 @@ static const an_type webauthn_native_types[] = {
   {"RelyingParty", AN_STRUCT, "id: String, origin: String, name: String"},
   {"RegistrationStart", AN_STRUCT, "options_json: String, state_json: String"},
   {"AuthenticationStart", AN_STRUCT, "options_json: String, state_json: String"},
-  {"AuthenticationOutcome", AN_STRUCT, "credential_id: String, counter: Int, user_verified: Bool, backup_eligible: Bool, backup_state: Bool, needs_update: Bool"},
+  {"AuthenticationOutcome", AN_STRUCT, "credential_id: String, counter: Int, user_verified: Bool, backup_eligible: Bool, backup_state: Bool, needs_update: Bool, result_json: String"},
 };
 
 /* Ends the module's one .c file: the tables and agentica_native_init. LOAD is NULL or a const char *(*)(void)
    that runs once at the first call, and refuses the module with the message it returns. */
-#define WEBAUTHN_NATIVE_MODULE(LOAD) AN_MODULE_TABLES("webauthn", webauthn_native_functions, 5, webauthn_native_types, 4, NULL, 0, LOAD)
+#define WEBAUTHN_NATIVE_MODULE(LOAD) AN_MODULE_TABLES("webauthn", webauthn_native_functions, 6, webauthn_native_types, 4, NULL, 0, LOAD)
 #endif
