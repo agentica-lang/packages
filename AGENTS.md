@@ -213,6 +213,10 @@ web-fetch/           a page of the public web for a model (agc-agent's `web_fetc
                      cleaning of HTML (pure); test/ has the unit tests of the URL and the cleaning, and fetch_test.agc
                      against a peer on 127.0.0.1 (std/http, made public by the `public_address` seam) and a bare
                      listener that proves no connection was made (also on [::1], for a redirect to a private address)
+xml/                 a safe XML writer: xml.agc is the API (to_s, element, text, attr; Element, Node, Attr);
+                     src/tree.agc the records, src/writer.agc the writer (a stack of frames, so any depth),
+                     src/rules.agc the characters and names XML 1.0 allows, src/errors.agc the kinds; test/ has
+                     the unit tests (escaping, refusals, namespaces, depth, and a sitemap and an Atom golden)
 yaml/                a YAML 1.2 parser: yaml.agc is the API (parse, parse_all, Options); src/scanner.agc the scalars,
                      anchors and tags, src/parser.agc the documents and collections (a tree of src/types.agc nodes),
                      src/composer.agc the tree to JSON (aliases, keys), src/schema.agc the core schema, src/source.agc
