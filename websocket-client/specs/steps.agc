@@ -5,7 +5,7 @@
 import BDD from "std/bdd"
 import Binary from "std/binary"
 import HTTP from "std/http"
-import WebSocket from "../websocket"
+import WebSocket from "../src/websocket"
 
 def steps() -> List[BDD.Step]
   [
@@ -486,7 +486,7 @@ end
 
 def peer_saw_close(ctx: BDD.Context, args: List[String]) -> BDD.Context
   line = BDD.read_line(ctx, PEER_MS).unwrap!
-  code = OpenSSL.Digest.hexencode(Binary.write_u16_be(args[0].to_i!).unwrap!)
+  code = OpenSSL.Digest.hexencode(Binary.write_u16_be(args[0].to_i!.to_uint16.unwrap!))
   prefix = "frame op=8 fin=true masked=true payload=#{code}"
   BDD.assert(ctx, line.start_with?(prefix), "the peer saw \"#{line}\", expected a close frame with #{prefix}")
 end

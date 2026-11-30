@@ -2,7 +2,17 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-11-30
+
+Needs Agentica 0.40.0.
+
+### Changed
+
+- **Breaking:** needs Agentica 0.40.0. `websocket.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/websocket-client/websocket` only inside `src/` of a package that has one; the import does not change.
+
+### Fixed
+
+- The frame code type-checks on Agentica 0.40, where `Binary.write_u16_be` takes a `UInt16` and `read_u16_be` gives one; the frames on the wire do not change.
 
 ## [0.3.0] - 2026-11-13
 

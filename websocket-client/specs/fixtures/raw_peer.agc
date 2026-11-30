@@ -112,11 +112,11 @@ def read_frame(socket: TCP.Socket) -> Result[Frame]
   head = try read_exact(socket, 2)
   length = head[1] % 128
   if length == 126
-    length = try Binary.read_u16_be(try read_exact(socket, 2), 0)
+    length = (try Binary.read_u16_be(try read_exact(socket, 2), 0)).to_i
   end
 
   if length == 127
-    length = try Binary.read_u64_be(try read_exact(socket, 8), 0)
+    length = try Binary.read_i64_be(try read_exact(socket, 8), 0)
   end
 
   masked = head[1] >= 128
@@ -150,7 +150,7 @@ def filled(first: Bytes, size: Int) -> Bytes
   return Bytes.concat([first, Bytes.from_list([size]).unwrap!, payload]) if size < 126
 
   if size < 65_536
-    return Bytes.concat([first, Bytes.from_list([126]).unwrap!, Binary.write_u16_be(size).unwrap!, payload])
+    return Bytes.concat([first, Bytes.from_list([126]).unwrap!, Binary.write_u16_be(size.to_uint16.unwrap!), payload])
   end
 
   Bytes.concat([first, Bytes.from_list([127]).unwrap!, Binary.write_i64_be(size), payload])
