@@ -86,11 +86,13 @@ jobs/                jobs to produce and consume, with the backend swappable: jo
                      test/events_test.agc (the steps of the events with no handler) have the unit tests
 md2html/             Markdown to safe HTML: md2html.agc is the API (to_html, parse, render, Options, Block, Inline);
                      src/blocks.agc the blocks, line by line with a stack of open containers, src/cursor.agc a
-                     position in a line in characters and columns (tabs), src/inlines.agc the text of a block,
-                     src/render.agc the HTML, src/ast.agc the tree, the options and the depth limit (all pure);
+                     position in a line in characters and columns (tabs), src/inlines.agc the inlines (grammy
+                     tokens, then the CommonMark delimiter and bracket stacks by hand), src/entities.agc the
+                     HTML entity names, src/url.agc the allowed schemes and percent-encoding, src/render.agc
+                     the HTML, src/ast.agc the tree, the options and the depth limit (all pure);
                      specs/ has the features: commonmark.feature runs the CommonMark spec examples of
                      fixtures/commonmark.json (with its list of skipped examples and why), safety.feature the
-                     escaping and the depth limit, work.feature the steps per character and per line, tree.feature
+                     escaping, the schemes, rel, images and the depth limit, work.feature the steps per character and per line, tree.feature
                      the tree; fixtures/measure.agc renders the long texts and counts their steps, as a step's budget
                      is too small for them
 native-gen/          the C header of an `extern module` block: cli.agc is the command, native_gen.agc the API
