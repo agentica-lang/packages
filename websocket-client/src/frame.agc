@@ -79,7 +79,7 @@ def encode(opcode: Int, payload: Bytes, key: Bytes) -> Bytes
   if size >= 65536
     length = Bytes.concat([Bytes.from_list([128 + 127]).unwrap!, Binary.write_i64_be(size)])
   elsif size >= 126
-    length = Bytes.concat([Bytes.from_list([128 + 126]).unwrap!, Binary.write_u16_be(size).unwrap!])
+    length = Bytes.concat([Bytes.from_list([128 + 126]).unwrap!, Binary.write_u16_be(size.to_uint16.unwrap!)])
   else
     length = Bytes.from_list([128 + size]).unwrap!
   end
@@ -136,10 +136,10 @@ def complete(head: Head, tail: Bytes) -> Head
   length = head.length
   used = 0
   if head.length == 126
-    length = Binary.read_u16_be(tail, 0).unwrap!
+    length = Binary.read_u16_be(tail, 0).unwrap!.to_i
     used = 2
   elsif head.length == 127
-    length = Binary.read_u64_be(tail, 0).unwrap_or(-1)
+    length = Binary.read_i64_be(tail, 0).unwrap_or(-1)
     used = 8
   end
 
@@ -221,7 +221,7 @@ def parse_close(payload: Bytes) -> Closing
 
   return Closing.Invalid(Problem(code: CLOSE_PROTOCOL, reason: "a close frame of one byte")) if payload.size == 1
 
-  code = Binary.read_u16_be(payload, 0).unwrap!
+  code = Binary.read_u16_be(payload, 0).unwrap!.to_i
   return Closing.Invalid(Problem(code: CLOSE_PROTOCOL, reason: "invalid close code #{code}")) if not valid_code?(code)
 
   case String.from_bytes(payload.drop(2))
@@ -237,7 +237,7 @@ def close_payload(code: Int, reason: String) -> Result[Bytes]
 
   return error("the close reason is at most #{REASON_BYTES} bytes") if reason.bytes.size > REASON_BYTES
 
-  ok(Bytes.concat([Binary.write_u16_be(code).unwrap!, reason.bytes]))
+  ok(Bytes.concat([Binary.write_u16_be(code.to_uint16.unwrap!), reason.bytes]))
 end
 
 ## True for a close code that a peer may send: 1000 to 1014 except 1004 to 1006, and 3000 to 4999.

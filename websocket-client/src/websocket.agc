@@ -17,9 +17,9 @@
 ## pong, drops a pong, and answers a close frame with its code before it returns the `Close`. A frame that breaks the
 ## protocol makes `receive` close the connection with the right code and return an `error`; none of this crashes.
 
-import Connection from "src/connection"
-import Frame from "src/frame"
-import Types from "src/types"
+import Connection from "connection"
+import Frame from "frame"
+import Types from "types"
 
 export Types.Client
 export Types.Handshake

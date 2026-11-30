@@ -194,8 +194,8 @@ telemetry/           events for numbers: src/telemetry.agc is the API (start, st
                      specs/stress.agc and specs/starts.agc the tasks that attach, detach, emit and start together;
                      test/cost_test.agc holds the steps of `execute` and of a span to a bound (System.Profile.steps,
                      no clock), test/names_test.agc the pure names and test/testing_test.agc a session in a unit test
-websocket-client/    a WebSocket client (RFC 6455): websocket.agc is the API (connect, handshake, send_text, send_binary, send_ping,
-                     send_pong, receive, close); src/frame.agc the frames (pure), src/handshake.agc the URL, the request
+websocket-client/    a WebSocket client (RFC 6455): src/websocket.agc is the API (connect, handshake, send_text,
+                     send_binary, send_ping, send_pong, receive, close); src/frame.agc the frames (pure), src/handshake.agc the URL, the request
                      and the check of the answer (pure), src/connection.agc the socket, src/types.agc the records;
                      test/ has the unit tests of the two pure modules; specs/ has the features, whose peers are
                      fixtures/server.agc (the server of std/http, ws and wss; fixtures/cert.pem and key.pem are a
