@@ -15,6 +15,8 @@ RAW = "fixtures/raw_peer.agc"
 PEER_START_MS = 60_000
 WAIT_MS = 30_000
 QUIET_MS = 500
+# How long a bare listener waits for a connection that may still be coming.
+CONNECT_WAIT_MS = 200
 # How long the resolver answers a name whose address is `hang`: longer than any scenario.
 HANG_MS = 60_000
 # A started request's task stays until it is cancelled or the driver ends, as a caller's task would.
@@ -44,6 +46,7 @@ struct Driver
   outcomes: Map[String, Outcome]
   stop: Channel[Bool]
   asked: ATS[String, Int]
+  listeners: Map[String, TCP.Listener] = {}
 end
 
 struct Handled
@@ -121,6 +124,25 @@ def run(driver: Driver, req: Request) -> Handled
       address = "http://127.0.0.1:#{TCP.local_port(listener)}"
       TCP.close_listener(listener)
       done(driver.with(peers: driver.peers.put(name, address)))
+    Request.Listener(listening) ->
+      case TCP.listen(listening.host, 0)
+        ok(listener) ->
+          host = listening.host
+          if host.include?(":")
+            host = "[#{host}]"
+          end
+
+          address = "http://#{host}:#{TCP.local_port(listener)}"
+          done(
+            driver.with(
+              peers: driver.peers.put(listening.name, address),
+              listeners: driver.listeners.put(listening.name, listener),
+            ),
+          )
+        error(e) -> failed(driver, "cannot listen on #{listening.host}: #{e.message}")
+      end
+
+    Request.Connections(reads) -> connections(driver, reads)
     Request.Read(reads) -> read_requests(driver, reads)
     Request.Asked(count) ->
       times = driver.asked.to_map.values.sum
@@ -152,6 +174,27 @@ def run(driver: Driver, req: Request) -> Handled
   end
 end
 
+# A connect that has completed waits in the queue of the listener at once; the wait only lets a late one finish.
+def connections(driver: Driver, reads: Reads) -> Handled
+  case driver.listeners.get(reads.name)
+    none -> failed(driver, "no listener #{reads.name}")
+    some(listener) ->
+      count = 0
+      while true
+        case TCP.accept(listener, CONNECT_WAIT_MS)
+          ok(socket) ->
+            TCP.close(socket)
+            count += 1
+          error(_) -> break
+        end
+      end
+
+      return done(driver) if count == reads.count
+
+      failed(driver, "the listener #{reads.name} got #{count} connections")
+  end
+end
+
 def done(driver: Driver) -> Handled = Handled(driver: driver, reply: Protocol.OK)
 
 def failed(driver: Driver, text: String) -> Handled = Handled(driver: driver, reply: text)
@@ -177,6 +220,7 @@ def make_client(driver: Driver, setup: Setup) -> Handled
   headers: List[HTTP.Header] = []
   names: Map[String, List[String]] = {}
   tls: Optional[TLS.Context] = none
+  public_address: Optional[Fn[String, Bool]] = none
   params: List[URI.Pair] = []
   request_steps: List[Fn[HttpClient.Request, Result[HttpClient.Request]]] = []
   response_steps: List[Fn[HttpClient.Response, Result[HttpClient.Response]]] = []
@@ -198,6 +242,9 @@ def make_client(driver: Driver, setup: Setup) -> Handled
     elsif row[0] == "resolve"
       pair = row[1].split("=")
       names = names.put(pair[0], pair[1].split(","))
+    elsif row[0] == "public_address"
+      public = row[1].split(",")
+      public_address = some(->(address: String) { public.include?(address) })
     elsif row[0] == "ca"
       tls = some(TLS.client_context(TLS.ClientOptions(ca_file: row[1])).unwrap!)
     else
@@ -232,6 +279,7 @@ def make_client(driver: Driver, setup: Setup) -> Handled
     resolver: resolver,
     dns_cache_ms: settings.get("dns_cache_ms").unwrap_or(10_000),
     public_only: settings.get("public_only").unwrap_or(0) == 1,
+    public_address: public_address,
     tls: tls,
   )
 

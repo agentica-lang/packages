@@ -137,3 +137,31 @@ Feature: Resolving and filtering addresses
     And "r3" fails with the kind "http_client.timeout.connect"
     And "r3" ended within 900 ms
     And "other" has the body "hello"
+
+  # The rule of public addresses is a seam (`public_address`) for these scenarios, which have only loopback addresses:
+  # here 127.0.0.1 counts as public, and [::1] and 127.0.0.2 do not. A bare listener on [::1] proves that no
+  # connection was made.
+  Scenario: With public_only a redirect is checked at its hop, and one to an address that is not public gets no connection
+    Given the server "a" listens
+    And a bare listener "b" on "::1"
+    And a client of "a" with:
+      | setting        | value     |
+      | public_only    | 1         |
+      | public_address | 127.0.0.1 |
+    When "ok" sends "GET" to "/redirect/302?to=/hello"
+    And "v6" sends "GET" to "/redirect/302?to={b}/one"
+    And "v4" sends "GET" to "/redirect/302?to=http://127.0.0.2:{a:port}/hello"
+    Then "ok" has the body "hello"
+    And "v6" fails with the kind "http_client.address_denied"
+    And "v4" fails with the kind "http_client.address_denied"
+    And the listener "b" got 0 connections
+
+  Scenario: Without public_only the same redirect reaches the bare listener, so the listener sees a connection
+    Given the server "a" listens
+    And a bare listener "b" on "::1"
+    And a client of "a" with:
+      | setting            | value |
+      | connect_timeout_ms | 500   |
+      | timeout_ms         | 1000  |
+    When "r" sends "GET" to "/redirect/302?to={b}/one"
+    Then the listener "b" got 1 connections
