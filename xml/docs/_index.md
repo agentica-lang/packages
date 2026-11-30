@@ -7,7 +7,7 @@ keywords: [xml, sitemap, atom, rss, feed, writer]
 
 `xml` writes XML for the files an app serves to others: a sitemap, an Atom or RSS feed, an OPML list. You build a tree of elements, attributes and texts, and `Xml.to_s` writes it. It is written in Agentica, with no C.
 
-It never writes broken XML. Every text and attribute value is escaped, so what a user typed cannot become markup, and a name or a character that XML 1.0 does not allow is an error, so no app writes its own checker. This is the writer; a reader is planned.
+It writes well-formed XML 1.0, or fails. Every text and attribute value is escaped, so what a user typed cannot become markup, and a name or a character that XML 1.0 does not allow is an error, so no app writes its own checker. Namespaces are not checked: a prefix with no `xmlns` attribute is written as it is, and a namespace-aware reader will refuse it. This is the writer; a reader is planned.
 
 ## Install
 
@@ -177,7 +177,7 @@ An attribute. `Xml.attr` builds one.
 Xml.element(name: String, attributes: List[Xml.Attr] = [], children: List[Xml.Node] = []) -> Xml.Node
 ```
 
-An element as a child of another: `Xml.Node.Element(Xml.Element(...))`.
+An element as a child of another: `Xml.Node.Element(Xml.Element(...))`. It returns a `Node`; the root of `Xml.to_s` is built with `Xml.Element(...)`.
 
 ### Xml.text(value)
 

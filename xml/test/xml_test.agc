@@ -158,6 +158,61 @@ def test_names_are_checked() -> Result[Void]
   ok()
 end
 
+# Edges of each range of NameStartChar and NameChar: the first code point in, and the one next to it out.
+def test_names_are_checked_at_the_edges_of_their_ranges() -> Result[Void]
+  starts = [
+    0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x2FF, 0x370, 0x37D, 0x37F, 0x1FFF, 0x200C, 0x200D, 0x2070, 0x218F, 0x2C00, 0x2FEF,
+    0x3001, 0xD7FF, 0xF900, 0xFDCF, 0xFDF0, 0xFFFD, 0x10000, 0xEFFFF,
+  ]
+
+  for point in starts
+    name = code(point)
+    try must(Xml.to_s(bare(name, []), declaration: false).ok?, "start refused U+#{format("%04x", point)}")
+    try must(Xml.to_s(bare("a#{name}", []), declaration: false).ok?, "char refused U+#{format("%04x", point)}")
+  end
+
+  middles = [0xB7, 0x300, 0x36F, 0x203F, 0x2040]
+  for point in middles
+    try must(Xml.to_s(bare("a#{code(point)}", []), declaration: false).ok?, "char refused U+#{format("%04x", point)}")
+    try refused(Xml.to_s(bare(code(point), [])), "xml.invalid_name")
+  end
+
+  outside = [
+    0xD7,
+    0xF7,
+    0x2FF + 0x1,
+    0x37E,
+    0x2000,
+    0x200B,
+    0x200E,
+    0x206F,
+    0x2190,
+    0x2BFF,
+    0x2FF0,
+    0x3000,
+    0xFDD0,
+    0xFDEF,
+    0xFFFE,
+    0xF0000,
+  ]
+
+  for point in outside
+    try refused(Xml.to_s(bare(code(point), [])), "xml.invalid_name")
+    try refused(Xml.to_s(bare("a#{code(point)}", [])), "xml.invalid_name")
+  end
+
+  ok()
+end
+
+def test_the_first_problem_in_document_order_is_the_error() -> Result[Void]
+  late_name = bare("a", [Xml.text("x#{code(1)}"), Xml.element("1b")])
+  try refused(Xml.to_s(late_name), "xml.invalid_char")
+  early_name = bare("a", [Xml.element("1b"), Xml.text("x#{code(1)}")])
+  try refused(Xml.to_s(early_name), "xml.invalid_name")
+  twice = Xml.Element(name: "a", attributes: [Xml.attr("k", "1"), Xml.attr("k", "x#{code(1)}")])
+  refused(Xml.to_s(twice), "xml.duplicate_attribute")
+end
+
 def test_an_attribute_written_twice_is_refused() -> Result[Void]
   root = Xml.Element(name: "a", attributes: [Xml.attr("k", "1"), Xml.attr("j", "2"), Xml.attr("k", "3")])
   refused(Xml.to_s(root), "xml.duplicate_attribute")

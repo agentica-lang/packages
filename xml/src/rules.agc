@@ -51,5 +51,5 @@ end
 def check_name(names: Names, name: String, what: String) -> Result[Void]
   return ok() if Regex.match?(name, names.pattern)
 
-  Errors.invalid_name("#{what} name \"#{name}\" is not a valid XML name")
+  Errors.invalid_name("#{what} name #{name.inspect} is not a valid XML name")
 end

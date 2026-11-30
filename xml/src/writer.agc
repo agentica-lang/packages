@@ -17,26 +17,26 @@ def write(root: Tree.Element, declaration: Bool) -> Result[String]
   parts = parts.push(try open_tag(names, root))
   stack = Stack(items: [], count: 0)
   if !root.children.empty?
-    stack = push(stack, Frame(element: root, next: 0))
+    stack = push(stack, Frame(element: root, index: 0))
   end
 
   while stack.count > 0
     frame = stack.items[stack.count - 1]
-    if frame.next == frame.element.children.size
+    if frame.index == frame.element.children.size
       parts = parts.push("</#{frame.element.name}>")
       stack = stack.with(count: stack.count - 1)
       next
     end
 
-    stack = stack.with(items: stack.items.set(stack.count - 1, frame.with(next: frame.next + 1)))
-    case frame.element.children[frame.next]
+    stack = stack.with(items: stack.items.set(stack.count - 1, frame.with(index: frame.index + 1)))
+    case frame.element.children[frame.index]
       Tree.Node.Text(value) ->
         try Rules.check_text(value, "the text of <#{frame.element.name}>")
         parts = parts.push(escape_text(value))
       Tree.Node.Element(child) ->
         parts = parts.push(try open_tag(names, child))
         if !child.children.empty?
-          stack = push(stack, Frame(element: child, next: 0))
+          stack = push(stack, Frame(element: child, index: 0))
         end
     end
   end
@@ -48,7 +48,7 @@ private
 
 struct Frame
   element: Tree.Element
-  next: Int
+  index: Int
 end
 
 struct Stack
