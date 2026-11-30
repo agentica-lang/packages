@@ -2,7 +2,7 @@
 ## long texts, so this program renders them: it reads one JSON line (a `Request`), builds the text, renders it and
 ## writes one JSON line (a `Reply`) with the steps it took.
 
-import Md2html from "../../md2html"
+import Md2html from "../../src/md2html"
 
 struct Part
   text: String

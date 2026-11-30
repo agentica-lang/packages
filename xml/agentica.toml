@@ -1,5 +1,5 @@
 name = "xml"
-agentica = "0.39.1"
+agentica = "0.40.0"
 
 # Every bare `end` is followed by an empty line (AGENTS.md).
 [style]

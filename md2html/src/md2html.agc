@@ -2,9 +2,9 @@
 ## and raw HTML is shown as text, so the output can go in a page as it is. `Md2html.parse` gives the tree, which an app
 ## may walk or change, and `Md2html.render` writes it.
 
-import Ast from "src/ast"
-import Blocks from "src/blocks"
-import Render from "src/render"
+import Ast from "ast"
+import Blocks from "blocks"
+import Render from "render"
 
 export Ast.Block
 export Ast.Inline

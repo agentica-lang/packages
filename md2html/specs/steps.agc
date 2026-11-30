@@ -4,7 +4,7 @@
 ## and `¶` a line break.
 
 import BDD from "std/bdd"
-import Md2html from "../md2html"
+import Md2html from "../src/md2html"
 
 def main() -> Void
   BDD.run([

@@ -1,6 +1,6 @@
 ## Passkey registration and authentication over webauthn-rs.
 
-import Native from "src/native"
+import Native from "native"
 
 export Native.RelyingParty
 export Native.RegistrationStart

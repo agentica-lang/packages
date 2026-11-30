@@ -2,8 +2,8 @@
 ## escaped, and a name or a character that XML 1.0 does not allow is an error, never broken XML. A namespace is a
 ## prefixed name and an `xmlns` attribute; nothing resolves it.
 
-import Tree from "src/tree"
-import Writer from "src/writer"
+import Tree from "tree"
+import Writer from "writer"
 
 export Tree.Attr
 export Tree.Element
