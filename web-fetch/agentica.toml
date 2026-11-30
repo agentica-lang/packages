@@ -1,0 +1,9 @@
+name = "web-fetch"
+agentica = "0.39.1"
+
+# Every bare `end` is followed by an empty line (AGENTS.md).
+[style]
+blank_line_after_end = true
+
+[dependencies]
+http-client = { git = "https://github.com/agentica-lang/packages", subdir = "http-client", tag = "http-client-0.5.0" }
