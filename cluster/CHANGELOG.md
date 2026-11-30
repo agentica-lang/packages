@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-30
 
 - `examples/node.agc` can join through a member (`JOIN`, `ADVERTISE`) and leave when its time is up (`LEAVE=1`).
 - Add `Cluster.join(node, seed)` and `Options.advertise`: a node joins through one member, which hands it the members and the address that each advertises, and dials them. Three new frame kinds (`address`, `ask_members`, `members`, 65 to 67) that a node of 0.1.0 skips; a join through such a seed fails with `cluster.closed`. `timeout_ms` bounds the ask and the dials.
