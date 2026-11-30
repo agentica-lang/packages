@@ -18,11 +18,11 @@
 ## call, `Prop.of(User.codec, JSON.schema(User))` makes values of a struct or enum, and `Prop.exhaustive` tries every
 ## case up to a size.
 
-import Checks from "src/check"
-import Exhaustive from "src/exhaustive"
-import Gens from "src/gen"
-import Laws from "src/laws"
-import Schema from "src/schema"
+import Checks from "check"
+import Exhaustive from "exhaustive"
+import Gens from "gen"
+import Laws from "laws"
+import Schema from "schema"
 
 export Checks.Config
 export Checks.check

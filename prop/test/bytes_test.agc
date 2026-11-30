@@ -1,5 +1,5 @@
-import Prop from "../prop"
-import {Gen, Pair} from "../prop"
+import Prop from "../src/prop"
+import {Gen, Pair} from "../src/prop"
 
 struct Frame
   tag: Int

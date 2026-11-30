@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** needs Agentica 0.40.0. The API module moved to `src/prop.agc`, because Agentica 0.40 resolves `pkg/prop/prop` only inside `src/` of a package that has one; the imports do not change.
+- `Prop.of` makes the members of a struct in the order of the schema, which is the order of the fields, as the maps of Agentica 0.35 and later keep their keys in insertion order; a seed makes other values of a struct than before.
+
 ## [0.4.2] - 2026-11-16
 
 Needs Agentica 0.31.0; CI runs it on Agentica 0.33.0.

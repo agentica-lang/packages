@@ -6,8 +6,9 @@
 ##
 ## The first argument is the agentica binary to run the examples with (a name on PATH, or a path); the rest are package
 ## folders. Each block of the .md pages under PACKAGE/docs (subfolders too) whose fence is ```` ```agentica ```` or
-## ```` ```agc ```` is written to PACKAGE/_doc_examples/ (removed at the end), with `"pkg/PACKAGE/` turned into `"../`,
-## so it imports the package as a user does and resolves the package's own dependencies.
+## ```` ```agc ```` is written to PACKAGE/_doc_examples/ (removed at the end), with `"pkg/PACKAGE/` turned into
+## `"../src/` when the module is a file of its `src/` folder (where Agentica 0.40 looks for it) and into `"../` when
+## it is not, so it imports the package as a user does and resolves the package's own dependencies.
 ##
 ## - A block with `def main` runs and must exit 0. When the next block (after blank lines only) is an
 ##   ```` ```output ```` block, its stdout must be that text. A ```` ```text ```` block is never compared.
@@ -242,6 +243,19 @@ def mode_of(info: String) -> Result[String]
   return error("unknown fence info #{info.inspect}; write {mode=\"run\"}, {mode=\"check\"} or {mode=\"fragment\"}")
 end
 
+# The names of the modules in the `src/` folder of `package`, which an import reaches as `pkg/PACKAGE/NAME`.
+def src_modules(package: String) -> List[String]
+  none_found: List[String] = []
+  found: List[String] = []
+  for name in Dir.list("#{package}/src").unwrap_or(none_found)
+    if name.end_with?(".agc")
+      found = found.push(name.slice(0, name.size - 4))
+    end
+  end
+
+  return found
+end
+
 # Runs the examples of `package` in its examples folder, removed at the end, and gives one line per failure.
 def run_package(agentica: String, package: String, examples: List[Example]) -> List[String]
   folder = "#{package}/#{FOLDER}"
@@ -252,12 +266,14 @@ def run_package(agentica: String, package: String, examples: List[Example]) -> L
     return ["#{package}: cannot make #{folder}: #{made.message}"]
   end
 
+  mods = src_modules(package)
+
   failures: List[String] = []
   index = 0
   for example in examples
     index += 1
     if example.mode != "fragment"
-      problem = run_one(agentica, package, folder, "example_#{index}.agc", example)
+      problem = run_one(agentica, package, mods, folder, "example_#{index}.agc", example)
       if !problem.empty?
         failures = failures.push("#{example.page}:#{example.line}: #{problem}")
       end
@@ -273,8 +289,13 @@ def run_package(agentica: String, package: String, examples: List[Example]) -> L
 end
 
 # Why `example` fails, or "".
-def run_one(agentica: String, package: String, folder: String, name: String, example: Example) -> String
-  text = example.text.replace("\"pkg/#{package}/", "\"../")
+def run_one(agentica: String, package: String, mods: List[String], folder: String, name: String, example: Example) -> String
+  text = example.text
+  for module in mods
+    text = text.replace("\"pkg/#{package}/#{module}\"", "\"../src/#{module}\"")
+  end
+
+  text = text.replace("\"pkg/#{package}/", "\"../")
   written = File.write_text("#{folder}/#{name}", text)
   if !written.ok?
     return "cannot write the example: #{written.message}"
