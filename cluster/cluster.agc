@@ -84,18 +84,18 @@ def join(node: Types.Node, seed: String, timeout_ms: Int = ASK_MS) -> Result[Lis
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
   name = try connect(node, seed)
-  members = try members_of(node, name, timeout_ms)
+  deadline = Time.monotonic_ms() + timeout_ms
+  members = try members_of(node, name, deadline)
   endpoints = members.select { |member| member.node != node.name and member.node != name }
     .map { |member| Check.endpoint("#{member.node}@#{member.address}", node.insecure_plaintext) }
     .select { |parsed| parsed.ok? }
     .map { |parsed| parsed.unwrap! }
 
-  # All at once (a seed hands at most 1024), so the dials take one `connect_ms` and the time to pass them on.
   jobs = endpoints.map { |endpoint|
-    Dialing(actor: node.actor.address, endpoint: endpoint, connect_ms: node.connect_ms)
+    Dialing(actor: node.actor.address, endpoint: endpoint, connect_ms: node.connect_ms, deadline: deadline)
   }
 
-  dialed: List[Result[String]] = Task.map(jobs, jobs.size.clamp(1, Types.MAX_MEMBERS), node.connect_ms + ASK_MS, &dial)
+  dialed: List[Result[String]] = Task.map(jobs, jobs.size.clamp(1, MAX_DIALS_AT_ONCE), left_until(deadline), &dial)
   linked = dialed.select { |result| result.ok? }.map { |result| result.unwrap! }
   ok(([name] + linked).uniq.sort)
 end
@@ -244,6 +244,7 @@ private
 
 ASK_MS = 5000
 MAX_PEERS_AT_ONCE = 64
+MAX_DIALS_AT_ONCE = 32
 MIN_STOP_MS = 100
 POLL_MS = 10
 
@@ -266,6 +267,7 @@ struct Dialing
   actor: Address[Types.Msg]
   endpoint: Types.Endpoint
   connect_ms: Int
+  deadline: Int
 end
 
 # What the task that writes to one peer needs: its mailboxes, in order. The node is only its address, since a task
@@ -312,13 +314,17 @@ def peer_jobs(node: Types.Node, members: List[Types.Member], body: Bytes, timeou
 end
 
 # The members that the linked seed `seed` hands: the wait starts before the ask, so the answer cannot pass it by.
-def members_of(node: Types.Node, seed: String, timeout_ms: Int) -> Result[List[Types.Contact]]
-  deadline = Time.monotonic_ms() + timeout_ms
+def members_of(node: Types.Node, seed: String, deadline: Int) -> Result[List[Types.Contact]]
   members: Channel[List[Types.Contact]] = Channel.new(1)
-  waiting = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Await(seed, members, reply) })
+  waiting = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Await(seed, members, reply) }, left_until(deadline))
   return error("cluster: the seed is not connected", kind: Types.CLOSED) if not waiting
 
-  socket = try ask(node, ->(reply: Channel[Optional[TCP.Socket]]) { Types.Msg.Route(seed, reply) })
+  socket = try ask(
+    node,
+    ->(reply: Channel[Optional[TCP.Socket]]) { Types.Msg.Route(seed, reply) },
+    left_until(deadline),
+  )
+
   case socket
     some(link) -> try write(link, Wire.encode(Types.Message.AskMembers).unwrap!, left_until(deadline))
     none -> return error("cluster: the seed is not connected", kind: Types.CLOSED)
@@ -333,11 +339,22 @@ def members_of(node: Types.Node, seed: String, timeout_ms: Int) -> Result[List[T
   end
 end
 
+# A dial that the time of the join does not reach is not started; one that is still running when the time is up is not
+# waited for, and its link may still come up.
 def dial(job: Dialing) -> Result[String]
+  return error("cluster: the time of the join is up", kind: Types.CLOSED) if Time.monotonic_ms() >= job.deadline
+
   reply: Channel[Result[String]] = Channel.new(1)
-  case Actor.cast(job.actor, Types.Msg.Dial(job.endpoint, reply))
+  case Actor.cast(job.actor, Types.Msg.Dial(job.endpoint, reply), left_until(job.deadline))
     error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
-    ok(_) -> answer_of(reply, job.connect_ms)
+    ok(_) -> waited_answer(reply, job)
+  end
+end
+
+def waited_answer(reply: Channel[Result[String]], job: Dialing) -> Result[String]
+  case reply.recv([job.connect_ms + ASK_MS, left_until(job.deadline)].min.unwrap!)
+    ok(answer) -> answer
+    error(_) -> error("cluster: no answer in the time of the join", kind: Types.UNREACHABLE)
   end
 end
 

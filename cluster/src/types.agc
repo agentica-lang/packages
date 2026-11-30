@@ -102,6 +102,7 @@ struct Sender
   task: Task[Void]
   signal: Channel[Int]
   slot: ATS[String, Bytes]
+  once: Channel[Bytes]
 end
 
 ## What a peer said of its groups: the number of its last change, and all its memberships.

@@ -30,6 +30,7 @@ struct Writer
   socket: TCP.Socket
   signal: Channel[Int]
   slot: ATS[String, Bytes]
+  once: Channel[Bytes]
   wait_ms: Int
 end
 
@@ -77,13 +78,16 @@ def mark(nonce: Bytes) -> String = "#{DIAL}#{OpenSSL.Digest.hexencode(nonce)}"
 
 ## The writer of a link: one task that sends the newest frame of groups whenever there is one, so what a peer is told
 ## costs the node one task and one frame for each link, whatever the number of changes. A frame that a later one
-## replaced before it was written is not sent.
+## replaced before it was written is not sent, and one that was sent is not sent again. The address goes first, then
+## the answers to joins, which wait in a queue in order, then the groups.
 def sender(config: Types.Config, peer: Types.Peer) -> Types.Sender
   signal: Channel[Int] = Channel.new(1)
   slot: ATS[String, Bytes] = ATS.new()
+  once: Channel[Bytes] = Channel.new(ONCE_FRAMES)
   wait_ms = SILENT_HEARTBEATS * config.heartbeat_ms
-  task = Task.spawn(&write_groups, Writer(socket: peer.socket, signal: signal, slot: slot, wait_ms: wait_ms))
-  Types.Sender(task: task, signal: signal, slot: slot)
+  writer = Writer(socket: peer.socket, signal: signal, slot: slot, once: once, wait_ms: wait_ms)
+  task = Task.spawn(&write_groups, writer)
+  Types.Sender(task: task, signal: signal, slot: slot, once: once)
 end
 
 ## Gives the writer a frame that replaces the one that it has not sent yet.
@@ -92,23 +96,25 @@ def publish(sender: Types.Sender, frame: Bytes) -> Void
   _ = sender.signal.send(1, 0)
 end
 
-## Gives the writer the frame of the address of this node, which it writes once.
+## Gives the writer the frame of the address of this node, which it writes first, once. A link is told it once: when
+## it is kept, or when the node starts to listen.
 def tell_address(sender: Types.Sender, frame: Bytes) -> Void
   sender.slot.put(ADDRESS, frame)
   _ = sender.signal.send(1, 0)
 end
 
-## Gives the writer the members that a node that joins asked for, which it writes once.
+## Gives the writer the members that a node that joins asked for, which it writes once, after the ones before. A queue
+## that is full drops them, which leaves that join to its time.
 def tell_members(sender: Types.Sender, frame: Bytes) -> Void
-  sender.slot.put(MEMBERS, frame)
+  _ = sender.once.send(frame, 0)
   _ = sender.signal.send(1, 0)
 end
 
 private
 
 FRAME = "frame"
+ONCE_FRAMES = 16
 ADDRESS = "address"
-MEMBERS = "members"
 IDLE_MS = 1000
 REGISTER_MS = 5000
 SILENT_HEARTBEATS = 3
@@ -279,29 +285,38 @@ end
 
 def write_groups(args: Writer) -> Void
   alive = true
+  sent = "".bytes
   while alive
     case args.signal.recv(IDLE_MS)
-      ok(_) -> alive = write_latest(args)
+      ok(_) ->
+        alive = write_once(args)
+        latest = args.slot.get(FRAME).unwrap_or(sent)
+        if alive and latest != sent
+          alive = written(args, TCP.send_bytes(args.socket, latest, args.wait_ms))
+          sent = latest
+        end
+
       error(_) -> nil
     end
   end
 end
 
-# The address goes first, then the members that a join asked for, each once, then the newest groups.
-def write_latest(args: Writer) -> Bool
-  for key in [ADDRESS, MEMBERS]
-    case args.slot.get(key)
-      ok(frame) ->
-        args.slot.delete(key)
-        return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
-      error(_) -> nil
+def write_once(args: Writer) -> Bool
+  case args.slot.get(ADDRESS)
+    ok(frame) ->
+      args.slot.delete(ADDRESS)
+      return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+    error(_) -> nil
+  end
+
+  while true
+    case args.once.recv(0)
+      ok(frame) -> return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+      error(_) -> return true
     end
   end
 
-  case args.slot.get(FRAME)
-    ok(frame) -> written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
-    error(_) -> true
-  end
+  true
 end
 
 def written(args: Writer, result: Result[Void]) -> Bool
