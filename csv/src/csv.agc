@@ -5,9 +5,9 @@
 ## a closing quote (`"a" b`) are errors. A byte order mark at the start of the text is dropped. A malformed text is a
 ## `csv.malformed` error that names its line, and a bad argument is `csv.invalid`.
 
-import Errors from "src/errors"
-import Rows from "src/reader"
-import Writer from "src/writer"
+import Errors from "errors"
+import Rows from "reader"
+import Writer from "writer"
 
 export Rows.Reader
 export Rows.Feed

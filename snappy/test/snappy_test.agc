@@ -1,5 +1,5 @@
 import Prop from "pkg/prop/prop"
-import Snappy from "../snappy"
+import Snappy from "../src/snappy"
 
 private
 

@@ -1,7 +1,7 @@
 ## The steps of the features. The peer is `fixtures/csv_peer.py` (Python's `csv` module); the fixed cases are RFC 4180.
 
 import BDD from "std/bdd"
-import Csv from "../csv"
+import Csv from "../src/csv"
 
 def main() -> Void
   BDD.run([

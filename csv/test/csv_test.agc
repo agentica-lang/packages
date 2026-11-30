@@ -1,5 +1,5 @@
 import Prop from "pkg/prop/prop"
-import Csv from "../csv"
+import Csv from "../src/csv"
 import Scan from "../src/scan"
 
 private

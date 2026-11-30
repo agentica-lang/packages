@@ -2,7 +2,7 @@
 ## and decodes the blocks that the codec writes; each step checks what the codec says against what the peer says.
 
 import BDD from "std/bdd"
-import Snappy from "../snappy"
+import Snappy from "../src/snappy"
 
 def main() -> Void
   BDD.run([

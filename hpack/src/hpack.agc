@@ -1,6 +1,6 @@
-import Table from "src/table"
-import Types from "src/types"
-import Wire from "src/wire"
+import Table from "table"
+import Types from "types"
+import Wire from "wire"
 
 export Types.Header
 
