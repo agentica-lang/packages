@@ -1,10 +1,10 @@
 ## The steps of `smtp.feature`: a scenario starts the SMTP peer of `fixtures/smtp_peer.agc` (written without the code
-## under test), and the client of `smtp.agc` runs in the step itself, against the port that the peer reports. The peer
+## under test), and the client of `src/smtp.agc` runs in the step itself, against the port that the peer reports. The peer
 ## writes the dialogue to its stdout, and the steps read it once the connection has ended, so every assertion about what
 ## the server saw is an assertion about its transcript.
 
 import BDD from "std/bdd"
-import Smtp from "../smtp"
+import Smtp from "../src/smtp"
 
 def main() -> Void
   BDD.run([

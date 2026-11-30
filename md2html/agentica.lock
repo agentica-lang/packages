@@ -3,6 +3,6 @@ version = 1
 [[package]]
 name = "grammy"
 git = "https://github.com/agentica-lang/agc-grammy"
-tag = "0.1.0"
-commit = "ec4330854722162cb2853416ed89b65857713d94"
-hash = "sha256:90076fc2c374e6cde90871bc08adccc8a1e3c49758d3f43e9ffcc240ac927132"
+tag = "0.2.0"
+commit = "48841f7933e65c6432ce20eb8170605eece4ab8b"
+hash = "sha256:c5315b485ad3bde11bb9cdc0537ec86db90c1a8fe41edf77f2373230c2b9eaf1"

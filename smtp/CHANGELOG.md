@@ -2,6 +2,14 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-11-30
+
+Needs Agentica 0.40.0.
+
+### Changed
+
+- **Breaking:** needs Agentica 0.40.0. `smtp.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/smtp/smtp` only inside `src/` of a package that has one; the import does not change.
+
 ## [0.2.0] - 2026-11-25
 
 ### Added

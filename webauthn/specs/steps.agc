@@ -2,7 +2,7 @@
 
 import BDD from "std/bdd"
 import Authenticator from "fixtures/authenticator"
-import Webauthn from "../webauthn"
+import Webauthn from "../src/webauthn"
 
 def main() -> Void
   BDD.run([

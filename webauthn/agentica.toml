@@ -1,5 +1,5 @@
 name = "webauthn"
-agentica = "0.39.1"
+agentica = "0.40.0"
 
 [style]
 blank_line_after_end = true
