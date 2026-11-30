@@ -211,7 +211,8 @@ web-fetch/           a page of the public web for a model (agc-agent's `web_fetc
                      failure, code_of, method_of, check_url, canonical_url, compact_html); src/fetch.agc the request
                      and its shaping, src/url.agc the URL check before any lookup (pure), src/html_compact.agc the
                      cleaning of HTML (pure); test/ has the unit tests of the URL and the cleaning, and fetch_test.agc
-                     against a peer on 127.0.0.1 (std/http) and a bare listener that proves no connection was made
+                     against a peer on 127.0.0.1 (std/http, made public by the `public_address` seam) and a bare
+                     listener that proves no connection was made (also on [::1], for a redirect to a private address)
 yaml/                a YAML 1.2 parser: yaml.agc is the API (parse, parse_all, Options); src/scanner.agc the scalars,
                      anchors and tags, src/parser.agc the documents and collections (a tree of src/types.agc nodes),
                      src/composer.agc the tree to JSON (aliases, keys), src/schema.agc the core schema, src/source.agc

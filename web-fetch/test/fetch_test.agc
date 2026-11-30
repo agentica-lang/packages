@@ -1,6 +1,7 @@
 # `WebFetch.fetch` against a peer on 127.0.0.1 that records the paths it is asked for. The real settings reach public
 # addresses only, so a listener on 127.0.0.1 never gets a connection. The tests that fetch from the peer turn the
-# address rule off in the code of the test (`public_only: false`). The cases are those of agc-agent's `web_fetch`.
+# peer's address (127.0.0.1) into a public one in the code of the test (`public_address`); every other address stays
+# refused. The cases are those of agc-agent's `web_fetch`, and a redirect to a private address.
 
 import HTTP from "std/http"
 import WebFetch from "../web_fetch"
@@ -43,6 +44,9 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
         body: "ok".bytes,
       )
     "/redirect" -> HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: "/text")], body: "".bytes)
+    "/to" ->
+      location = request.target.split("?").drop(1).join("?")
+      HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: location)], body: "".bytes)
     "/loop" -> HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: "/loop")], body: "".bytes)
     "/slow" ->
       _ = gate.recv(5000)
@@ -100,7 +104,28 @@ def failure(settings: WebFetch.Settings, request: WebFetch.FetchArgs) -> Result[
   end
 end
 
-def local() -> WebFetch.Settings = WebFetch.Settings(public_only: false, timeout_ms: 2000)
+def peer_public(address: String) -> Bool = address == "127.0.0.1"
+
+def local() -> WebFetch.Settings = WebFetch.Settings(public_address: some(&peer_public), timeout_ms: 2000)
+
+# A redirect is checked at its hop: with only the peer's 127.0.0.1 public, a redirect to [::1] or to 127.0.0.2 is
+# refused, and a bare listener on [::1] gets no connection. It needs IPv6 on the loopback; without it the test fails.
+def test_a_redirect_to_a_private_address_is_refused() -> Result[Void]
+  peer = try start_peer()
+  listener = try TCP.listen("::1", 0)
+  following = local().with(follow_redirects: true)
+  base = "http://127.0.0.1:#{peer.port}"
+  followed = try get(following, "#{base}/to?/text")
+  try Test.eq(followed.body, "one two three")
+  for target in ["http://[::1]:#{TCP.local_port(listener)}/text", "http://127.0.0.2:#{peer.port}/text"]
+    failed = try failure(following, args("#{base}/to?#{target}"))
+    try Test.eq("#{target} #{failed.error_code}", "#{target} #{WebFetch.PRIVATE_ADDRESS}")
+  end
+
+  try connected(listener)
+  TCP.close_listener(listener)
+  stop_peer(peer)
+end
 
 # The real settings: the peer on 127.0.0.1 is refused however the URL spells it, user info is a bad URL, and the peer
 # never hears of any of it.

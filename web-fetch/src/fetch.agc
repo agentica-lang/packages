@@ -6,8 +6,9 @@
 ## lead elsewhere, and a redirect is dialed the same way, hop by hop. That is the `public_only` filter of the http
 ## client; `WebUrl` refuses beforehand what the system would read as this machine. A call that reaches no public
 ## address fails with `web_fetch_private_address`. There is no setting that allows private addresses: a local target
-## goes elsewhere (in agc-agent, `bash`, with its own approval). `Settings.public_only` and `resolver` exist so that a
-## test can reach its peer on 127.0.0.1 or choose what a name resolves to; `compactor` lets it replace the compaction.
+## goes elsewhere (in agc-agent, `bash`, with its own approval). The address rule is always on: `Settings.public_address`
+## and `resolver` exist so that a test can count its peer on 127.0.0.1 as public or choose what a name resolves to;
+## `compactor` lets it replace the compaction.
 ##
 ## A body is read up to `max(max_bytes, max_parse_bytes)` bytes and cut at `max_bytes` (a page of HTML is read up to
 ## `max_parse_bytes`); there is no file for the rest. HTML is given as compact text (`HtmlCompact`), plain text with its
@@ -44,8 +45,10 @@ struct Settings
   compact_timeout_ms: Int = 5_000
   ## The longest text given back; none is `max_bytes`.
   max_chars: Optional[Int] = none
-  ## A seam for tests, never read from a config or the model's input: off, any address is reached.
-  public_only: Bool = true
+  ## Seams for tests, never read from a config or the model's input. `public_address` says which addresses count as
+  ## public in place of the rule of http-client (none: that rule), so a test can reach its peer on 127.0.0.1 and still
+  ## see every other address refused, at every hop.
+  public_address: Optional[Fn[String, Bool]] = none
   resolver: Optional[Fn[String, Result[List[String]]]] = none
   compactor: Optional[Fn[String, String]] = none
 end
@@ -151,7 +154,8 @@ def fetch_url(settings: Settings, url: String, args: FetchArgs) -> Result[Page]
     max_body_bytes: settings.max_parse_bytes,
     dns_cache_ms: 0,
     resolver: settings.resolver,
-    public_only: settings.public_only,
+    public_only: true,
+    public_address: settings.public_address,
   )
 
   result = exchange(settings, client, method, checked, headers, body)

@@ -39,7 +39,7 @@ end
 
 `fetch` reaches public addresses only. The host is resolved and every address that is not public (loopback, private, link-local, reserved, and the IPv4 forms inside IPv6) is dropped; the connection goes to an address that was checked, so a second DNS answer cannot lead elsewhere, and a redirect is dialed the same way, hop by hop. That is the `public_only` filter of http-client. Before any lookup, `check_url` refuses what the system would read as this machine: `localhost` and `*.localhost`, a host that ends in a number but is not a plain dotted quad (`127.1`, `2130706433`, `0x7f.0.0.1`), user info, and a host or port that no URL has.
 
-`Settings.public_only`, `resolver` and `compactor` are seams for tests: a test turns the address rule off to reach its peer on 127.0.0.1, picks what a name resolves to, or replaces the compaction. Never set them from a config or from the input of a model.
+The address rule cannot be turned off. `Settings.public_address`, `resolver` and `compactor` are seams for tests: a test makes its peer on 127.0.0.1 count as public (and every other address stays refused, at every hop), picks what a name resolves to, or replaces the compaction. Never set them from a config or from the input of a model.
 
 ## Untrusted pages
 
@@ -146,7 +146,7 @@ a "More" /more
 
 ### `WebFetch.Settings`
 
-The limits of a call: `timeout_ms` (10 s; the whole request gets three times that), `follow_redirects` (false) and `max_redirects` (5), `max_bytes` (16384, the most bytes of a body kept), `max_parse_bytes` (2000000, how much of an HTML page is read for the compaction), `compact_chars` and `compact_timeout_ms` (the compaction runs in a task of its own; past either limit the page is plain text), and `max_chars` (the longest text given back, `max_bytes` when none). `public_only`, `resolver` and `compactor` are the test seams above.
+The limits of a call: `timeout_ms` (10 s; the whole request gets three times that), `follow_redirects` (false) and `max_redirects` (5), `max_bytes` (16384, the most bytes of a body kept), `max_parse_bytes` (2000000, how much of an HTML page is read for the compaction), `compact_chars` and `compact_timeout_ms` (the compaction runs in a task of its own; past either limit the page is plain text), and `max_chars` (the longest text given back, `max_bytes` when none). `public_address`, `resolver` and `compactor` are the test seams above.
 
 ### `WebFetch.FetchArgs`
 
