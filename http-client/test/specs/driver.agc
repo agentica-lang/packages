@@ -92,6 +92,10 @@ def main() -> Void
     line = IO.gets
   end
 
+  for name in driver.listeners.keys
+    TCP.close_listener(driver.listeners[name])
+  end
+
   stop.close
 end
 
@@ -189,9 +193,11 @@ def connections(driver: Driver, reads: Reads) -> Handled
         end
       end
 
-      return done(driver) if count == reads.count
+      TCP.close_listener(listener)
+      left = driver.with(listeners: driver.listeners.delete(reads.name))
+      return done(left) if count == reads.count
 
-      failed(driver, "the listener #{reads.name} got #{count} connections")
+      failed(left, "the listener #{reads.name} got #{count} connections")
   end
 end
 

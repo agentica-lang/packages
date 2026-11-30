@@ -46,3 +46,10 @@ def test_a_proxy_is_refused_with_a_resolver_or_public_only_and_the_dns_cache_is_
 end
 
 def nowhere(_host: String) -> Result[List[String]] = ok([])
+
+# The seam of `public_only` needs `public_only`: alone it would change nothing, so it is refused.
+def test_public_address_needs_public_only() -> Result[Void]
+  rule = some(->(_address: String) { true })
+  try Test.eq(made(HttpClient.new(public_address: rule)), "argument")
+  Test.eq(made(HttpClient.new(public_only: true, public_address: rule)), "ok")
+end

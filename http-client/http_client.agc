@@ -126,16 +126,20 @@ def new(
   resolver: Optional[Fn[String, Result[List[String]]]] = none,
   dns_cache_ms: Int = 10_000,
   public_only: Bool = false,
-  public_address: Optional[Fn[String, Bool]] = none,
   proxy: String = "",
   tls: Optional[TLS.Context] = none,
   protocol: ProtocolTypes.Protocol = ProtocolTypes.Protocol.Http1,
+  public_address: Optional[Fn[String, Bool]] = none,
 ) -> Result[Client]
   if pool_timeout_ms < 1 or idle_ms < 1 or pool_timeout_ms > MAX_MS or idle_ms > MAX_MS
     return argument("pool_timeout_ms and idle_ms must be 1 to #{MAX_MS}")
   end
 
   return argument("pool_size must be at least 1") if pool_size < 1
+  if public_address.some? and not public_only
+    return argument("public_address is the rule of public_only: give it with public_only")
+  end
+
   return argument("dns_cache_ms must be 0 to #{MAX_MS}") if dns_cache_ms < 0 or dns_cache_ms > MAX_MS
   if not proxy.empty? and (resolver.some? or public_only)
     return argument("a proxy resolves the host itself: give no resolver and no public_only with it")
