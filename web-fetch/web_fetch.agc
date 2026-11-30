@@ -13,6 +13,7 @@ export Fetch.FetchArgs
 export Fetch.Page
 export Fetch.Failure
 export Fetch.fetch
+export Fetch.get
 export Fetch.failure
 export Fetch.code_of
 export Fetch.method_of

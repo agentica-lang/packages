@@ -39,8 +39,8 @@ prop = { git = "https://github.com/agentica-lang/packages", tag = "prop-0.4.2", 
 | `md2html` (`md2html-0.1.0`) | Markdown to safe HTML: a CommonMark subset read into a public tree and written with every text escaped, raw HTML as text, links only to http, https and mailto with a chosen `rel`, images off by default, CSS classes per tag and a depth limit (`md2html/md2html`). [Docs](https://www.agentica-lang.com/packages/md2html/) |
 | `release` (`release-0.2.0`) | Builds an app into a folder that runs on another machine, as `mix release` does: the `agentica` binary, the compiled program, a launcher and a manifest with the sha256 of every file; `tar` packs it and `inspect` checks it (`release/cli.agc`). [Docs](https://www.agentica-lang.com/packages/release/) |
 | `cluster` (`cluster-0.2.0`) | Connect Agentica nodes with a shared cookie (a static list, DNS discovery or a seed to join, reconnect with backoff): messages to named mailboxes, groups, heartbeats, a clean leave, and `node_up`, `node_down` and `node_left` events. [Docs](https://www.agentica-lang.com/packages/cluster/) |
-| `cache` (planned) | Cache strategies (CLOCK, sampled LRU, TinyLFU) behind the `Cache` facade of `std/cache` |
 | `web-fetch` (unreleased) | Fetch a page of the public web for a model and clean it to compact text: public addresses only, checked at every hop, limits on time and size, and HTML cleaned of scripts, styles and hidden nodes (`web-fetch/web_fetch`). [Docs](https://www.agentica-lang.com/packages/web-fetch/) |
+| `cache` (planned) | Cache strategies (CLOCK, sampled LRU, TinyLFU) behind the `Cache` facade of `std/cache` |
 
 ## Tags
 

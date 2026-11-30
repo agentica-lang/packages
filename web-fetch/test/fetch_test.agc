@@ -89,11 +89,9 @@ def connected(listener: TCP.Listener) -> Result[Void]
   end
 end
 
-def args(url: String) -> WebFetch.FetchArgs
-  WebFetch.FetchArgs(url: url, method: none, headers: none, body: none, json: none)
-end
+def args(url: String) -> WebFetch.FetchArgs = WebFetch.FetchArgs(url: url)
 
-def get(settings: WebFetch.Settings, url: String) -> Result[WebFetch.Page] = WebFetch.fetch(settings, args(url))
+def get(settings: WebFetch.Settings, url: String) -> Result[WebFetch.Page] = WebFetch.get(url, settings)
 
 def failure(settings: WebFetch.Settings, request: WebFetch.FetchArgs) -> Result[WebFetch.Failure]
   case WebFetch.fetch(settings, request)

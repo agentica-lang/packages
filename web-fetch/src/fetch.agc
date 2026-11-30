@@ -54,10 +54,10 @@ end
 ## of a JSON value, not both).
 struct FetchArgs
   url: String
-  method: Optional[String]
-  headers: Optional[Map[String, String]]
-  body: Optional[String]
-  json: Optional[String]
+  method: Optional[String] = none
+  headers: Optional[Map[String, String]] = none
+  body: Optional[String] = none
+  json: Optional[String] = none
 end
 
 ## What a good call gives.
@@ -82,6 +82,9 @@ end
 ## Fetches `args.url` (stripped) as `settings` allow: the page, shaped for a model, or an error whose kind
 ## `code_of` maps to one of the error codes.
 def fetch(settings: Settings, args: FetchArgs) -> Result[Page] = fetch_url(settings, args.url.strip, args)
+
+## A `GET` of `url` with `settings`.
+def get(url: String, settings: Settings = Settings()) -> Result[Page] = fetch(settings, FetchArgs(url: url))
 
 ## What a failed call of `args` gives: its error code and a reason that names the method and the URL.
 def failure(args: FetchArgs, e: Error) -> Failure = failure_of(args, args.url.strip, e)

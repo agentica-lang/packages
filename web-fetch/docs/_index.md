@@ -28,10 +28,9 @@ web-fetch = { git = "https://github.com/agentica-lang/packages", tag = "web-fetc
 import WebFetch from "pkg/web-fetch/web_fetch"
 
 def main() -> Void
-  request = WebFetch.FetchArgs(url: "https://example.com/", method: none, headers: none, body: none, json: none)
-  case WebFetch.fetch(WebFetch.Settings(timeout_ms: 8_000, follow_redirects: true), request)
+  case WebFetch.get("https://example.com/", WebFetch.Settings(timeout_ms: 8_000, follow_redirects: true))
     ok(page) -> puts("#{page.status} #{page.processor_used}: #{page.body}")
-    error(e) -> puts(WebFetch.failure(request, e).error)
+    error(e) -> puts(WebFetch.code_of(e))
   end
 end
 ```
@@ -52,13 +51,36 @@ The text of a page is the page's, whatever it says. Give it to a model as data, 
 
 Makes the request of `args` (its URL stripped) within the limits of `settings`, and gives the page shaped for a model: HTML as compact text, plain text with its whitespace normalized, JSON as it is. A body over `max_bytes` is cut and the page says so. An error has a kind that `code_of` maps to an error code; `failure` makes the text of it.
 
+### `WebFetch.get(url, settings = WebFetch.Settings()) -> Result[WebFetch.Page]`
+
+A `GET` of `url`: `fetch` with a `FetchArgs` of the URL alone.
+
 ### `WebFetch.failure(args, error) -> WebFetch.Failure`
 
 What a failed call of `args` gives: the error code, and a reason that names the method and the URL.
 
 ### `WebFetch.code_of(error) -> String`
 
-The error code of a failure: `PRIVATE_ADDRESS` (`web_fetch_private_address`), `INVALID_URL`, `TIMEOUT`, `INVALID_REQUEST` or `FAILED`.
+The error code of a failure. The codes are the constants `WebFetch.PRIVATE_ADDRESS` (`web_fetch_private_address`), `INVALID_URL` (`web_fetch_invalid_url`), `TIMEOUT` (`web_fetch_timeout`), `INVALID_REQUEST` (`web_fetch_invalid_request`) and `FAILED` (`web_fetch_failed`). A URL that names this machine fails before any lookup, so this example makes no connection:
+
+```agentica
+import WebFetch from "pkg/web-fetch/web_fetch"
+
+def main() -> Void
+  request = WebFetch.FetchArgs(url: "http://localhost:8080/admin", method: some("post"))
+  case WebFetch.fetch(WebFetch.Settings(), request)
+    ok(_) -> puts("fetched")
+    error(e) ->
+      puts(WebFetch.code_of(e) == WebFetch.PRIVATE_ADDRESS)
+      puts(WebFetch.failure(request, e).error)
+  end
+end
+```
+
+```output
+true
+POST http://localhost:8080/admin failed: web_fetch: localhost is a local or private address
+```
 
 ### `WebFetch.method_of(args) -> String`
 
@@ -128,7 +150,7 @@ The limits of a call: `timeout_ms` (10 s; the whole request gets three times tha
 
 ### `WebFetch.FetchArgs`
 
-A request: `url`, and optional `method`, `headers`, `body` (text) and `json` (the text of a JSON value, not with `body`). A header that the client sets itself (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`), a name that is not an HTTP token, or a value with a control character is refused before any connection.
+A request: `url`, and optional `method`, `headers`, `body` (text) and `json` (all `none` by default) (the text of a JSON value, not with `body`). A header that the client sets itself (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`), a name that is not an HTTP token, or a value with a control character is refused before any connection.
 
 ### `WebFetch.Page`
 
