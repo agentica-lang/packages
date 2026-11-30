@@ -85,7 +85,7 @@ jobs/                jobs to produce and consume, with the backend swappable: sr
                      compares the backend with on random calls; test/jobs_test.agc, test/store_test.agc (the guarantees
                      of the store: leases, expiry, unique keys, batches, the last error), test/model_test.agc and
                      test/events_test.agc (the steps of the events with no handler) have the unit tests
-md2html/             Markdown to safe HTML: md2html.agc is the API (to_html, parse, render, Options, Block, Inline);
+md2html/             Markdown to safe HTML: src/md2html.agc is the API (to_html, parse, render, Options, Block, Inline);
                      src/blocks.agc the blocks, line by line with a stack of open containers, src/cursor.agc a
                      position in a line in characters and columns (tabs), src/inlines.agc the inlines (grammy
                      tokens, then the CommonMark delimiter and bracket stacks by hand), src/entities.agc the
@@ -178,7 +178,7 @@ s3/                  an S3 client (AWS S3, MinIO, rustfs): s3.agc is the API (cl
                      the features, whose peers are fixtures/s3_stub.py (an S3 server on Python's standard library that checks
                      every signature; with S3_TEST_ENDPOINT the specs run on a real server instead) and fixtures/sigv4_peer.py
                      (an independent signer that writes random requests: the differential check of specs/signing.feature)
-smtp/                an SMTP client: smtp.agc is the API (send, connect, send_message, quit, close, error_code,
+smtp/                an SMTP client: src/smtp.agc is the API (send, connect, send_message, quit, close, error_code,
                      error_summary, loopback?; it exports the Message, Field and Envelope of the message module), src/message.agc the message (headers, addresses, encoded words, bodies, all pure); test/ has
                      the unit test of the message; specs/ has the features, whose peer is fixtures/smtp_peer.agc (an SMTP
                      server in Agentica written apart from the client, which writes the dialogue it saw; fixtures/tls/ are
@@ -202,8 +202,8 @@ websocket-client/    a WebSocket client (RFC 6455): src/websocket.agc is the API
                      fixtures/server.agc (the server of std/http, ws and wss; fixtures/cert.pem and key.pem are a
                      self-signed pair for localhost) and fixtures/raw_peer.agc (a TCP server that writes the hex
                      frames of a script and prints the frames it reads)
-webauthn/            passkey registration and authentication over `webauthn-rs`: webauthn.agc is the API (start_registration,
-                     finish_registration, start_authentication, finish_authentication, credential_id); src/native.agc
+webauthn/            passkey registration and authentication over `webauthn-rs`: src/webauthn.agc is the API
+                     (start_registration, finish_registration, start_authentication, finish_authentication, credential_id); src/native.agc
                      the `extern module` block and its types (`RelyingParty`, `RegistrationStart`, `AuthenticationStart`,
                      `AuthenticationOutcome`); native/webauthn.c the C shim over native/webauthn_native.h (from native-gen)
                      and native/rust/ the staticlib over `webauthn-rs` (with `danger-allow-state-serialisation`, pure Rust
@@ -215,7 +215,7 @@ web-fetch/           a page of the public web for a model (agc-agent's `web_fetc
                      cleaning of HTML (pure); test/ has the unit tests of the URL and the cleaning, and fetch_test.agc
                      against a peer on 127.0.0.1 (std/http, made public by the `public_address` seam) and a bare
                      listener that proves no connection was made (also on [::1], for a redirect to a private address)
-xml/                 a safe XML writer: xml.agc is the API (to_s, element, text, attr; Element, Node, Attr);
+xml/                 a safe XML writer: src/xml.agc is the API (to_s, element, text, attr; Element, Node, Attr);
                      src/tree.agc the records, src/writer.agc the writer (a stack of frames, so any depth),
                      src/rules.agc the characters and names XML 1.0 allows, src/errors.agc the kinds; test/ has
                      the unit tests (escaping, refusals, namespaces, depth, and a sitemap and an Atom golden)

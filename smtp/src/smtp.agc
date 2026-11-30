@@ -11,7 +11,7 @@
 ## STARTTLS is required: a server that does not offer it gets no message, and no password, unless the options say
 ## `Security.Plain` for a host on this machine.
 
-import Mail from "src/message"
+import Mail from "message"
 
 export Mail.Message
 export Mail.Field

@@ -1,4 +1,4 @@
-## Native bindings for webauthn-rs. webauthn.agc wraps and re-exports this module.
+## Native bindings for webauthn-rs. src/webauthn.agc wraps and re-exports this module.
 
 ## Relying party configuration for WebAuthn ceremonies.
 struct RelyingParty

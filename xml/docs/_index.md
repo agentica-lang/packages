@@ -14,17 +14,17 @@ It writes well-formed XML 1.0, or fails. Every text and attribute value is escap
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add xml agentica-lang/packages --tag xml-0.1.0 --subdir xml
+agentica add xml agentica-lang/packages --tag xml-0.2.0 --subdir xml
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-xml = { git = "https://github.com/agentica-lang/packages", tag = "xml-0.1.0", subdir = "xml" }
+xml = { git = "https://github.com/agentica-lang/packages", tag = "xml-0.2.0", subdir = "xml" }
 ```
 
-It needs Agentica 0.39.1 or later.
+It needs Agentica 0.40.0 or later.
 
 ## A sitemap
 

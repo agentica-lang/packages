@@ -1,4 +1,4 @@
-import Smtp from "../smtp"
+import Smtp from "../src/smtp"
 
 def main() -> Void
   Test.run([
