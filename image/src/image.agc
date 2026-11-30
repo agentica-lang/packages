@@ -1,6 +1,6 @@
 ## Images on libvips: decode, encode, and the pixels as one `Bytes` buffer.
 
-import Vips from "src/libvips"
+import Vips from "libvips"
 
 export Vips.Image
 export Vips.Format

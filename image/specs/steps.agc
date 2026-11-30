@@ -2,7 +2,7 @@
 ## PNG next to the raw pixels it holds (little endian), and a ramp of floats.
 
 import BDD from "std/bdd"
-import Image from "../image"
+import Image from "../src/image"
 
 struct GoldenInput
   width: Int
