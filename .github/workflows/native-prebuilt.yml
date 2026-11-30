@@ -215,8 +215,11 @@ jobs:
               "macos-arm64": ("aarch64-apple-darwin", ["-dynamiclib", f"-Wl,-install_name,@rpath/lib{name}.dylib"], f"lib{name}.dylib", "macos"),
               "windows-x86_64": ("x86_64-pc-windows-gnu", ["-shared", "-static-libgcc"], f"{name}.dll", "windows"),
           }
+          if rust_lib:
+              with open(f"{plan}/exports.ver", "w") as f:
+                  f.write("{\n  global:\n    agentica_native_init;\n  local:\n    *;\n};\n")
           rust_flags = {
-              "linux": (["-Wl,--exclude-libs,ALL"], ["-lpthread", "-ldl", "-lm", "-lrt"]),
+              "linux": (["-Wl,--version-script=.native-prebuilt/plan/exports.ver"], ["-lpthread", "-ldl", "-lm", "-lrt"]),
               "macos": (["-Wl,-exported_symbol,_agentica_native_init"], []),
               "windows": (["-Wl,--exclude-libs,ALL"], ["-lws2_32", "-lbcrypt", "-lntdll", "-ladvapi32", "-luser32"]),
           }
