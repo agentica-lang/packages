@@ -14,9 +14,9 @@ Feature: A node that leaves
     And "alpha" has the peers "" within 3000 ms
 
   Scenario: A node that leaves hears no event of its own
-    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
-    And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    Given the node "beta" starts with the cookie "the-cookie-of-the-cluster"
     And "beta" watches the peers coming and going
+    And the node "alpha" starts with the cookie "the-cookie-of-the-cluster" and dials "beta"
     And "beta" has the peers "alpha" within 5000 ms
     When the node "beta" leaves
     Then "alpha" has the peers "" within 3000 ms

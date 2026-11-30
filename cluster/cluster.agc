@@ -189,13 +189,13 @@ def dropped(node: Types.Node) -> Int = node.counts.get(Types.DROPPED).unwrap_or(
 ## and not `Event.NodeDown`, and leaves it alone for its `left_ms`: no dial of the list and no address of discovery
 ## until then (a node that left comes back by dialing a peer). The node does not dial anyone while it leaves, and its
 ## own watchers hear nothing. It waits at most `timeout_ms` for the peers to be told and for the links to end, and then
-## stops, as `stop` does. A peer that cannot be told sees the link end as a `stop` would (`node_down`). It fails with
+## stops, as `stop` does, with at least 100 ms for that (so the call can take `timeout_ms` and 100 ms). A peer that cannot be told sees the link end as a `stop` would (`node_down`). It fails with
 ## `cluster.argument` (`timeout_ms` is less than 1) or `cluster.closed` (the node is stopped).
 def leave(node: Types.Node, timeout_ms: Int = ASK_MS) -> Result[Void]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
   deadline = Time.monotonic_ms() + timeout_ms
-  departed = ask(node, ->(reply: Channel[Bool]) { Types.Msg.Depart(reply) })
+  departed = ask(node, ->(reply: Channel[Bool]) { Types.Msg.Depart(reply) }, [ASK_MS, timeout_ms].min.unwrap!)
   if departed.ok?
     say_goodbye_to_all(node, deadline)
   end
@@ -244,8 +244,8 @@ struct Job
   timeout_ms: Int
 end
 
-def ask[R](node: Types.Node, make: Fn[Channel[R], Types.Msg]) -> Result[R]
-  case Actor.call(node.actor.address, ASK_MS, make)
+def ask[R](node: Types.Node, make: Fn[Channel[R], Types.Msg], wait_ms: Int = ASK_MS) -> Result[R]
+  case Actor.call(node.actor.address, wait_ms, make)
     ok(answer) -> ok(answer)
     error(_) -> error("cluster: the node is stopped or too busy", kind: Types.CLOSED)
   end

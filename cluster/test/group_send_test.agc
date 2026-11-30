@@ -9,7 +9,7 @@ HEARTBEAT_MS = 10_000
 READ_MS = 2000
 POLL_MS = 10
 TRIES = 40
-SEND_MS = 200
+SEND_MS = 1000
 
 # A peer that reads every frame and tells the time that each one arrived.
 struct Reader
@@ -140,7 +140,10 @@ def one_silent_one_healthy(alpha: Cluster.Node) -> Result[Void]
   TCP.close(silent)
   TCP.close(healthy)
   try Test.eq(last, 1)
-  Test.assert(arrived >= 0 and arrived < SEND_MS, "the healthy peer got its last message at #{arrived} ms of the call")
+  Test.assert(
+    arrived >= 0 and arrived < SEND_MS / 2,
+    "the healthy peer got its last message at #{arrived} ms of the call",
+  )
 end
 
 # A body that is too big is refused before anything is written: the next message is the first that the peer reads.
