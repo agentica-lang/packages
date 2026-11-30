@@ -28,7 +28,7 @@ The format evolves by the major byte of the preamble and by new kinds from 64 to
 | 5 | mail | `{mailbox: text, body: bytes}`: `body` is the `Term.encode` of the value, which the mailbox of the receiving node decodes |
 | 6 | ping | `{}` |
 | 7 | pong | `{}` |
-| 8 | bye | `{reason: text}`: the node ends the link on purpose. The reason `leave` says that the node leaves the cluster: the reader drops it as left, and does not dial it again |
+| 8 | bye | `{reason: text}`: the node ends the link on purpose. The reason `leave` says that the node leaves the cluster: the reader drops it as left, and does not dial it for its `left_ms` |
 | 64 | groups | `{version: int, groups: [{group: text, mailbox: text}]}`: all the memberships of the sender, and the number of its last change |
 
 A kind from 65 to 127 is ignored, so a later version can add a message that an older one skips. Any other kind that is not in the table is `cluster.protocol`.
@@ -69,6 +69,7 @@ The handshake proves that both ends know the cookie when the link opens. It does
 
 - After `welcome`, frames have no encryption and no integrity. A node between two real nodes can relay the handshake, and then read, change or add frames. On a network that you do not trust, wait for TLS (planned), or keep the nodes on a trusted network.
 - The cookie is one secret for the whole cluster. A node that has it can use any name.
+- A node that has the cookie can say that it leaves (a `bye` with the reason `leave`) under any name it may use, and its peers then leave that name alone. `left_ms` bounds what a forged leave does: after that the peers of the list are dialed again.
 - A stranger that saw one proof and the transcript behind it (the names and the nonces are in the clear) can try cookies offline. A random cookie of 32 bytes or more makes that hopeless; a short or guessable one does not.
 
 ## Example

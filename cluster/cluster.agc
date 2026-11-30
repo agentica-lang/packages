@@ -186,17 +186,23 @@ end
 def dropped(node: Types.Node) -> Int = node.counts.get(Types.DROPPED).unwrap_or(0)
 
 ## Leaves the cluster on purpose and stops the node: it tells each peer, which then drops it with `Event.NodeLeft`
-## and not `Event.NodeDown`, and does not dial it again (a peer that left is not chased: it comes back by dialing).
-## The node does not dial anyone while it leaves, and its own watchers hear nothing. It waits at most `timeout_ms` for
-## each peer to be told and for the links to end, and then stops, as `stop` does. A peer that cannot be told sees the
-## links end as a `stop` would (`node_down`). It fails with `cluster.argument` (`timeout_ms` is less than 1).
+## and not `Event.NodeDown`, and leaves it alone for its `left_ms`: no dial of the list and no address of discovery
+## until then (a node that left comes back by dialing a peer). The node does not dial anyone while it leaves, and its
+## own watchers hear nothing. It waits at most `timeout_ms` for the peers to be told and for the links to end, and then
+## stops, as `stop` does. A peer that cannot be told sees the link end as a `stop` would (`node_down`). It fails with
+## `cluster.argument` (`timeout_ms` is less than 1) or `cluster.closed` (the node is stopped).
 def leave(node: Types.Node, timeout_ms: Int = ASK_MS) -> Result[Void]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
   deadline = Time.monotonic_ms() + timeout_ms
-  _ = ask(node, ->(reply: Channel[Bool]) { Types.Msg.Depart(reply) })
-  say_goodbye_to_all(node, deadline)
-  stop(node, [deadline - Time.monotonic_ms(), MIN_STOP_MS].max.unwrap!)
+  departed = ask(node, ->(reply: Channel[Bool]) { Types.Msg.Depart(reply) })
+  if departed.ok?
+    say_goodbye_to_all(node, deadline)
+  end
+
+  stopped = stop(node, [deadline - Time.monotonic_ms(), MIN_STOP_MS].max.unwrap!)
+  _ = try departed
+  stopped
 end
 
 ## Stops the node: the listener, the links, the connections that are being dialed and the actor. It waits at most
