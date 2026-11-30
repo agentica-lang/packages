@@ -1,0 +1,25 @@
+version = 1
+
+[[package]]
+name = "hpack"
+git = "https://github.com/agentica-lang/packages"
+subdir = "hpack"
+tag = "hpack-0.1.0"
+commit = "eb28472b4578a0554428e1e925492cc35f615dd0"
+hash = "sha256:af0102fa1d841dfd14718875a734f2519fc213debeb9ce168ec74279b6bdb653"
+
+[[package]]
+name = "http-client"
+git = "https://github.com/agentica-lang/packages"
+subdir = "http-client"
+tag = "http-client-0.6.0"
+commit = "caf677b183f6dc476423235e414dbb70291180e4"
+hash = "sha256:41c1a9501424c74fe45eda986173ee0d153672dfb227e0e0739d9029c23664b5"
+
+[[package]]
+name = "pool"
+git = "https://github.com/agentica-lang/packages"
+subdir = "pool"
+tag = "pool-0.1.3"
+commit = "6af323a4646d79c3dd5dff0459e042a6ef7e14ec"
+hash = "sha256:fcdfab562a80d352e8cc90e1bea3d4e4aa27ff365db8c939b1c90422c1b62aad"
