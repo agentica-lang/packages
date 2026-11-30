@@ -1,4 +1,4 @@
-import Prop from "../prop"
+import Prop from "../src/prop"
 
 private
 

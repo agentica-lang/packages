@@ -156,7 +156,7 @@ pool/                a generic pool of resources: pool.agc is the API (start, wi
                      fake resources with counters that a step program drives by JSON lines (specs/protocol.agc,
                      specs/steps.agc); test/pool_test.agc has the unit test of `Pool.timeout?`; bench/checkout.agc
                      the checkouts per second
-prop/                property-based testing: prop.agc is the API (check, eq, assume, the generators, the laws, of,
+prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
                      the law helpers, src/schema.agc `Prop.of`, src/exhaustive.agc the bounded check; test/*_test.agc

@@ -363,7 +363,7 @@ end
 ```
 
 ```output
-[User(name: "mdRY", age: 423), User(name: "TeL%;yAb+", age: -973)]
+[User(name: "`XX8IX\n", age: 938), User(name: "R", age: -877)]
 ```
 
 ## Shrinking
