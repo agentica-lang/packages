@@ -14,11 +14,11 @@
 
 import Analysis from "std/analysis"
 import Toml from "std/toml"
-import Build from "src/build"
-import CHeader from "src/header"
-import Names from "src/names"
-import RustSide from "src/rust"
-import Scaffold from "src/scaffold"
+import Build from "build"
+import CHeader from "header"
+import Names from "names"
+import RustSide from "rust"
+import Scaffold from "scaffold"
 
 ## The header of the one `extern module` block of the file at `path`. Its C names start with `prefix`, by default the
 ## last part of the block's library name up to its first `.` (`stats` for "stats" and for "native/stats.so").

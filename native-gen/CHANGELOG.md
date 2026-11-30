@@ -2,11 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-11-30
+
+Needs Agentica 0.40.0.
 
 ### Changed
 
-- **Breaking:** needs Agentica 0.40.0 (was 0.35.0), for `List[Float32]` in `extern module` blocks (Native API 1.6). CI runs 0.40.0-beta.2 until the release.
+- **Breaking:** needs Agentica 0.40.0 (was 0.35.0), for `List[Float32]` in `extern module` blocks (Native API 1.6), and the API module moved to `src/native_gen.agc`, as Agentica 0.40 resolves `pkg/native-gen/native_gen` only inside `src/` (the import does not change; `cli.agc` stays where it is).
 
 ### Added
 
