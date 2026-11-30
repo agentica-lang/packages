@@ -84,6 +84,13 @@ jobs/                jobs to produce and consume, with the backend swappable: jo
                      compares the backend with on random calls; test/jobs_test.agc, test/store_test.agc (the guarantees
                      of the store: leases, expiry, unique keys, batches, the last error), test/model_test.agc and
                      test/events_test.agc (the steps of the events with no handler) have the unit tests
+md2html/             Markdown to safe HTML: md2html.agc is the API (to_html, parse, render, Options, Block, Inline);
+                     src/blocks.agc the blocks, line by line with a stack of open containers, src/cursor.agc a
+                     position in a line in characters and columns (tabs), src/inlines.agc the text of a block,
+                     src/render.agc the HTML, src/ast.agc the tree and the options (all pure); specs/ has the
+                     features: commonmark.feature runs the CommonMark spec examples of fixtures/commonmark.json (with
+                     its list of skipped examples), safety.feature the escaping, the depth limit and the work per
+                     line, tree.feature the tree
 native-gen/          the C header of an `extern module` block: cli.agc is the command, native_gen.agc the API
                      (`header`), src/header.agc the text of the header, src/codecs.agc the C values of the structs and
                      enums, src/collections.agc the Lists, Maps, Optionals and Results, src/types.agc the type
