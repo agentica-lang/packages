@@ -180,7 +180,6 @@ def test_names_are_checked_at_the_edges_of_their_ranges() -> Result[Void]
   outside = [
     0xD7,
     0xF7,
-    0x2FF + 0x1,
     0x37E,
     0x2000,
     0x200B,

@@ -8,13 +8,12 @@ import Tree from "tree"
 DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 
 def write(root: Tree.Element, declaration: Bool) -> Result[String]
-  names = Rules.names()
   parts: List[String] = []
   if declaration
     parts = parts.push(DECLARATION)
   end
 
-  parts = parts.push(try open_tag(names, root))
+  parts = parts.push(try open_tag(root))
   stack = Stack(items: [], count: 0)
   if !root.children.empty?
     stack = push(stack, Frame(element: root, index: 0))
@@ -34,7 +33,7 @@ def write(root: Tree.Element, declaration: Bool) -> Result[String]
         try Rules.check_text(value, "the text of <#{frame.element.name}>")
         parts = parts.push(escape_text(value))
       Tree.Node.Element(child) ->
-        parts = parts.push(try open_tag(names, child))
+        parts = parts.push(try open_tag(child))
         if !child.children.empty?
           stack = push(stack, Frame(element: child, index: 0))
         end
@@ -66,9 +65,9 @@ def push(stack: Stack, frame: Frame) -> Stack
 end
 
 # The tag that opens `element`, closed with `/>` when it has no children.
-def open_tag(names: Rules.Names, element: Tree.Element) -> Result[String]
-  try Rules.check_name(names, element.name, "element")
-  attributes = try attributes_text(names, element)
+def open_tag(element: Tree.Element) -> Result[String]
+  try Rules.check_name(element.name, "element")
+  attributes = try attributes_text(element)
   end_mark = ">"
   if element.children.empty?
     end_mark = "/>"
@@ -77,13 +76,13 @@ def open_tag(names: Rules.Names, element: Tree.Element) -> Result[String]
   ok("<#{element.name}#{attributes}#{end_mark}")
 end
 
-def attributes_text(names: Rules.Names, element: Tree.Element) -> Result[String]
+def attributes_text(element: Tree.Element) -> Result[String]
   return ok("") if element.attributes.empty?
 
   seen: Set[String] = Set.new([])
   parts: List[String] = []
   for attribute in element.attributes
-    try Rules.check_name(names, attribute.name, "attribute")
+    try Rules.check_name(attribute.name, "attribute")
     if seen.include?(attribute.name)
       return Errors.duplicate_attribute("attribute \"#{attribute.name}\" is written twice on <#{element.name}>")
     end
