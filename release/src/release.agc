@@ -3,9 +3,9 @@
 ## `build` makes the folder, `tar` packs it, and `inspect` checks a folder or an archive against its manifest. The
 ## command line is `cli.agc`. Native libraries stored by path are refused until Agentica can move them.
 
-import Build from "src/build"
-import Layout from "src/layout"
-import Verify from "src/verify"
+import Build from "build"
+import Layout from "layout"
+import Verify from "verify"
 
 export Build.Options
 export Build.Built

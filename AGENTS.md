@@ -163,13 +163,13 @@ prop/                property-based testing: src/prop.agc is the API (check, eq,
                      the law helpers, src/schema.agc `Prop.of`, src/exhaustive.agc the bounded check; test/*_test.agc
                      are the unit tests (the API is plain function calls)
 release/             builds an app into a folder that runs elsewhere (a tool package: `agentica release/cli.agc build|tar|inspect`):
-                     release.agc is the API (build, tar, inspect); src/config.agc the project's agentica.toml and
+                     src/release.agc is the API (build, tar, inspect); src/config.agc the project's agentica.toml and
                      `[tool.release]`, src/natives.agc the native libraries that may travel, src/names.agc the rules
                      for a name and a path, src/layout.agc the folder, the launcher and the manifest (all pure),
                      src/build.agc the build (in a `.partial` folder, renamed when whole), src/verify.agc inspect and
                      tar, src/files.agc and src/shell.agc the files and the programs it runs; specs/ builds
                      specs/fixtures/hello and runs it alone from another folder; cli.agc is run by one scenario
-s3/                  an S3 client (AWS S3, MinIO, rustfs): s3.agc is the API (client, close, put, put_file, get, get_range,
+s3/                  an S3 client (AWS S3, MinIO, rustfs): src/s3.agc is the API (client, close, put, put_file, get, get_range,
                      get_file, open, head, delete, the presign_* functions, the multipart calls, upload_file); src/sigv4.agc
                      the signing (pure), src/encoding.agc the percent-encoding and dates (pure), src/address.agc the URL, host and
                      path of a key and the checks of a Config (pure), src/xml.agc and src/failure.agc the answers' XML and the
@@ -219,7 +219,7 @@ xml/                 a safe XML writer: src/xml.agc is the API (to_s, element, t
                      src/tree.agc the records, src/writer.agc the writer (a stack of frames, so any depth),
                      src/rules.agc the characters and names XML 1.0 allows, src/errors.agc the kinds; test/ has
                      the unit tests (escaping, refusals, namespaces, depth, and a sitemap and an Atom golden)
-yaml/                a YAML 1.2 parser: yaml.agc is the API (parse, parse_all, Options); src/scanner.agc the scalars,
+yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_all, Options); src/scanner.agc the scalars,
                      anchors and tags, src/parser.agc the documents and collections (a tree of src/types.agc nodes),
                      src/composer.agc the tree to JSON (aliases, keys), src/schema.agc the core schema, src/source.agc
                      the bytes and the errors (all pure); specs/ has the features; specs/fetch-suite.sh (run by

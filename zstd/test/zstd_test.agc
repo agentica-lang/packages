@@ -1,4 +1,4 @@
-import Zstd from "../zstd"
+import Zstd from "../src/zstd"
 import Xxh64 from "../src/xxh64"
 
 private

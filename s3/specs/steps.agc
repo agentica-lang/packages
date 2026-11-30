@@ -3,7 +3,7 @@
 
 import BDD from "std/bdd"
 import HTTP from "std/http"
-import S3 from "../s3"
+import S3 from "../src/s3"
 import Signing from "signing"
 import World from "world"
 
@@ -24,6 +24,7 @@ def main() -> Void
     BDD.step("the range {int} to the end of {string} reads as {string}", &tail_reads_as),
     BDD.step("I delete {string}", &delete),
     BDD.step("the object {string} is missing", &is_missing),
+    BDD.step("the client keeps at most {int} bytes of an answer", &keeps_at_most),
     BDD.step("reading {string} fails with {string} and status {int}", &reading_fails),
     BDD.step("putting {string} fails with {string} and status {int}", &putting_fails),
     BDD.step("a file {string} of {int} bytes", &file_of),
@@ -159,6 +160,8 @@ def is_missing(ctx: BDD.Context, args: List[String]) -> BDD.Context
   S3.close(client)
   BDD.assert(ctx, got == "#{S3.NO_SUCH_KEY} 404" and described == got, "get: #{got}, head: #{described}")
 end
+
+def keeps_at_most(ctx: BDD.Context, args: List[String]) -> BDD.Context = World.set_text(ctx, "max_body_bytes", args[0])
 
 def reading_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
   World.fails_with(ctx, read_object(ctx, args[0]), args[1], args[2].to_i!)

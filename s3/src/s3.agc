@@ -1,10 +1,10 @@
 ## An S3 client in Agentica: SigV4 requests, presigned URLs and multipart uploads, for AWS S3, MinIO and rustfs.
 
-import Service from "src/service"
-import Multipart from "src/multipart"
-import Objects from "src/objects"
-import Presigned from "src/presigned"
-import Types from "src/types"
+import Service from "service"
+import Multipart from "multipart"
+import Objects from "objects"
+import Presigned from "presigned"
+import Types from "types"
 
 export Types.Addressing
 export Types.Config

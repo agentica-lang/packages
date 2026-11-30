@@ -8,7 +8,7 @@
 ## agentica specs/fixtures/suite.agc .cache/yaml-test-suite-COMMIT
 ## ```
 
-import YAML from "../../yaml"
+import YAML from "../../src/yaml"
 
 def main() -> Void
   folder = System.args()[0]

@@ -9,7 +9,7 @@
 ##
 ## Exit 0 on success, 1 on an error, 2 on bad usage. An error is one line on stderr, `release: message`.
 
-import Release from "release"
+import Release from "src/release"
 import OP from "std/option_parser"
 import {Arg, Kind, Opt} from "std/option_parser"
 

@@ -60,10 +60,10 @@ struct Options
   connect_to: String = ""
 end
 
-## The signing and the connections of one `Config`. Make it with `S3.client` and close it with `S3.close`.
+## The signing and the options of one `Config`. Make it with `S3.client`; `S3.close` ends its use.
 struct Client
   config: Config
-  http: HTTP.Client
+  http: HTTP.ClientOptions
   options: Options
   transfer: HTTP.ClientOptions
 end

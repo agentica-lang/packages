@@ -2,12 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-30
 
-CI runs it on Agentica 0.35.0; the minimum stays 0.32.0.
+Needs Agentica 0.40.0.
 
 ### Changed
 
+- **Breaking:** needs Agentica 0.40.0. `yaml.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/yaml/yaml` only inside `src/` of a package that has one; the import does not change.
 - The specs compare parsed `JSON.Value`s with `==` (which ignores the order of keys in 0.35), and still check that `1` and `1.0` differ. The package code is unchanged.
 
 ## [0.1.0] - 2026-11-18
