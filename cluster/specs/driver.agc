@@ -6,7 +6,7 @@ import Binary from "std/binary"
 import Cluster from "../cluster"
 import Protocol from "nodes_protocol"
 import {
-  Connect, Drops, Flood, GroupPost, HoleVisit, Mailbox, Payload, Peers, Post, Received, Refusals, Request, Spec,
+  Connect, Dials, Drops, Flood, GroupPost, HoleVisit, Mailbox, Payload, Peers, Post, Received, Refusals, Request, Spec,
 } from "nodes_protocol"
 import {Expected, Joining, Stranger, Visit} from "nodes_protocol"
 import Types from "../src/types"
@@ -102,7 +102,9 @@ def act(
     Request.ConnectBoth(a, b) -> failed_or_done(nodes, connect_both(nodes, a, b))
     Request.Peers(peers) -> failed_or_done(nodes, expect_peers(nodes, peers))
     Request.Refusals(refusals) -> failed_or_done(nodes, expect_refusals(nodes, refusals))
+    Request.Dials(dials) -> failed_or_done(nodes, expect_dials(nodes, dials))
     Request.Stop(name) -> stop(nodes, name)
+    Request.Depart(name) -> depart(nodes, name)
     Request.Visit(visit) -> failed_or_done(nodes, visited(nodes, visit))
     Request.Hole(name) -> failed_or_done(nodes, open_hole(holes, name))
     Request.ConnectHole(visit) -> failed_or_done(nodes, connect_hole(nodes, holes, visit))
@@ -145,6 +147,7 @@ def options_of(nodes: Map[String, Cluster.Node], spec: Spec) -> Cluster.Options
     port: port_of(nodes, spec),
     discover: discover_of(nodes, spec),
     discover_ms: spec.discover_ms,
+    left_ms: spec.left_ms,
     insecure_plaintext: spec.insecure,
     max_frame_bytes: spec.max_frame_bytes,
   )
@@ -187,6 +190,13 @@ def start_fails(nodes: Map[String, Cluster.Node], spec: Spec, kind: String) -> H
       else
         failed(nodes, "the start failed with #{e.kind} and not #{kind}")
       end
+  end
+end
+
+def depart(nodes: Map[String, Cluster.Node], name: String) -> Handled
+  case Cluster.leave(nodes[name], STOP_MS)
+    ok(_) -> done(nodes)
+    error(e) -> failed(nodes, "the node did not leave: #{e.message}")
   end
 end
 
@@ -270,6 +280,19 @@ def expect_refusals(nodes: Map[String, Cluster.Node], refusals: Refusals) -> Str
 
   Protocol.OK
 end
+
+# The connections that the node dialed in the window: each one is counted when its handshake starts.
+def expect_dials(nodes: Map[String, Cluster.Node], dials: Dials) -> String
+  node = nodes[dials.node]
+  before = dialed(node)
+  Task.sleep(dials.window_ms)
+  count = dialed(node) - before
+  return "#{dials.node} dialed #{count} times" if count != dials.count
+
+  Protocol.OK
+end
+
+def dialed(node: Cluster.Node) -> Int = node.counts.get(Types.DIALS).unwrap_or(0)
 
 # The stranger writes its bytes on a plain socket and reads until the node closes it.
 def visited(nodes: Map[String, Cluster.Node], visit: Visit) -> String
@@ -697,5 +720,6 @@ def event_line(event: Cluster.Event) -> String
   case event
     Cluster.Event.NodeUp(name) -> "node_up #{name}"
     Cluster.Event.NodeDown(name) -> "node_down #{name}"
+    Cluster.Event.NodeLeft(name) -> "node_left #{name}"
   end
 end

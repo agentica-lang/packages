@@ -4,7 +4,7 @@
 import BDD from "std/bdd"
 import Protocol from "nodes_protocol"
 import {
-  Connect, Drops, Flood, GroupPost, HoleVisit, Mailbox, Payload, Peers, Post, Received, Refusals, Request, Spec,
+  Connect, Dials, Drops, Flood, GroupPost, HoleVisit, Mailbox, Payload, Peers, Post, Received, Refusals, Request, Spec,
 } from "nodes_protocol"
 import {Expected, Joining, Stranger, Visit} from "nodes_protocol"
 
@@ -39,6 +39,7 @@ def steps() -> List[BDD.Step]
     BDD.step("{string} still has the peers {string} {int} ms later", &still_has_peers),
     BDD.step("{string} has refused {int} handshakes", &refused),
     BDD.step("the node {string} stops", &stops),
+    BDD.step("the node {string} leaves", &departs),
     BDD.step("a stranger writes {string} to {string} and is disconnected within {int} ms", &stranger_text),
     BDD.step(
       "a stranger sends {string} a frame of {int} bytes before the handshake and is disconnected",
@@ -65,6 +66,11 @@ def steps() -> List[BDD.Step]
       "the node {string} starts with the cookie {string}, dials {string} and retries every {int} ms",
       &starts_retrying,
     ),
+    BDD.step(
+      "the node {string} starts with the cookie {string}, dials {string}, retries every {int} ms and leaves a node that left alone for {int} ms",
+      &starts_retrying_left,
+    ),
+    BDD.step("{string} dials {int} times in {int} ms", &dials),
     BDD.step("the node {string} starts again on the port of its first run with the cookie {string}", &starts_again),
     BDD.step(
       "the node {string} starts with the cookie {string} and finds nodes at {string}, port of {string}, each {int} ms",
@@ -204,6 +210,8 @@ def refused(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def stops(ctx: BDD.Context, args: List[String]) -> BDD.Context = send(ctx, Request.Stop(args[0]))
+
+def departs(ctx: BDD.Context, args: List[String]) -> BDD.Context = send(ctx, Request.Depart(args[0]))
 
 def stranger_text(ctx: BDD.Context, args: List[String]) -> BDD.Context
   text = args[0].replace("\\r", "\r").replace("\\n", "\n")
@@ -383,6 +391,22 @@ end
 def starts_retrying(ctx: BDD.Context, args: List[String]) -> BDD.Context
   spec = Spec(name: args[0], cookie: args[1], dials: list_of(args[2]), reconnect_ms: args[3].to_i!)
   send(ctx, Request.Start(spec))
+end
+
+def starts_retrying_left(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  spec = Spec(
+    name: args[0],
+    cookie: args[1],
+    dials: list_of(args[2]),
+    reconnect_ms: args[3].to_i!,
+    left_ms: args[4].to_i!,
+  )
+
+  send(ctx, Request.Start(spec))
+end
+
+def dials(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.Dials(Dials(node: args[0], count: args[1].to_i!, window_ms: args[2].to_i!)))
 end
 
 def starts_again(ctx: BDD.Context, args: List[String]) -> BDD.Context

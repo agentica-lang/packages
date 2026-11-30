@@ -27,7 +27,12 @@ struct Link
   back: Channel[Types.Peer]
 end
 
-def fixture(retry_ms: Int = 500, retry_max_ms: Int = 30_000, discover_ms: Int = 10_000) -> Fixture
+def fixture(
+  retry_ms: Int = 500,
+  retry_max_ms: Int = 30_000,
+  discover_ms: Int = 10_000,
+  left_ms: Int = 60_000,
+) -> Fixture
   options = Types.Options(
     name: "zeta",
     cookie: "the-cookie-of-the-cluster",
@@ -35,6 +40,7 @@ def fixture(retry_ms: Int = 500, retry_max_ms: Int = 30_000, discover_ms: Int = 
     reconnect_ms: retry_ms,
     reconnect_max_ms: retry_max_ms,
     discover_ms: discover_ms,
+    left_ms: left_ms,
   )
 
   counts: ATS[String, Int] = ATS.new()
@@ -443,5 +449,58 @@ def test_the_members_of_a_peer_end_with_its_link() -> Result[Void]
   Task.cancel(linked.link)
   try Actor.cast(fix.actor.address, Types.Msg.Closed("beta", linked.link.id))
   try Test.eq(try members_of(fix, "workers"), [])
+  finish(fix)
+end
+
+def depart(fix: Fixture) -> Result[Bool] = Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Depart(reply) })
+
+# A node that leaves answers the dial that waits, refuses a link that comes in, and dials nobody.
+def test_a_node_that_leaves_takes_no_link_and_dials_nobody() -> Result[Void]
+  fix = fixture()
+  waiting = dial(fix, "")
+  held = accepted(fix.listener, 300)
+  try Test.eq(held.size, 1)
+  try Test.eq(try depart(fix), true)
+  try Test.eq(kind_of(try waiting.recv(1000)), Types.CLOSED)
+  linked = try peer(fix, "beta", "beta", "")
+  refused = Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) })
+  Task.cancel(linked.link)
+  try Test.eq(refused, ok(false))
+  try Test.eq(kind_of(try dial(fix, "beta").recv(500)), Types.CLOSED)
+  # The link of this test opened a connection of its own.
+  try Test.eq(connections(fix.listener, 300), 1)
+  try Actor.cast(fix.actor.address, Types.Msg.Keep([Types.Endpoint(host: "127.0.0.1", port: fix.port)]))
+  try found(fix)
+  try Test.eq(connections_within(fix.listener, 3 * RETRY_MS), 0)
+  for socket in held
+    TCP.close(socket)
+  end
+
+  finish(fix)
+end
+
+# The address that the name gave for a peer that left is skipped by discovery until `left_ms` ends.
+def test_discovery_skips_the_address_of_a_peer_that_left_until_its_time_ends() -> Result[Void]
+  fix = fixture(60_000, 60_000, 10_000, 3 * RETRY_MS)
+  address = "127.0.0.1:#{fix.port}"
+  try found(fix)
+  held = accepted(fix.listener, 500)
+  try Test.eq(held.size, 1)
+  linked = try peer(fix, "beta", "beta", "")
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) }), true)
+  try Actor.cast(fix.actor.address, Types.Msg.Dialed(address, ok("beta")))
+  # The link of this test opened a connection of its own.
+  try Test.eq(connections(fix.listener, 300), 1)
+  Task.cancel(linked.link)
+  try Actor.cast(fix.actor.address, Types.Msg.Left("beta", linked.link.id))
+  try found(fix)
+  try Test.eq(connections_within(fix.listener, RETRY_MS), 0)
+  Task.sleep(3 * RETRY_MS)
+  try found(fix)
+  try Test.eq(connections_within(fix.listener, 3 * RETRY_MS), 1)
+  for socket in held
+    TCP.close(socket)
+  end
+
   finish(fix)
 end

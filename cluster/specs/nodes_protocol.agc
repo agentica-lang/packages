@@ -23,6 +23,7 @@ struct Spec
   discover: String = ""
   discover_port_of: String = ""
   discover_ms: Int = 10_000
+  left_ms: Int = 60_000
   insecure: Bool = false
   again: Bool = false
   max_frame_bytes: Int = 1_048_572
@@ -45,6 +46,13 @@ struct Peers
   names: List[String]
   within_ms: Int
   hold_ms: Int = 0
+end
+
+## How many connections a node must dial in `window_ms`, counted from the request.
+struct Dials
+  node: String
+  count: Int
+  window_ms: Int
 end
 
 ## How many handshakes a node must have refused within `within_ms`.
@@ -161,7 +169,9 @@ enum Request
   ConnectBoth(String, String)
   Peers(Peers)
   Refusals(Refusals)
+  Dials(Dials)
   Stop(String)
+  Depart(String)
   Visit(Visit)
   Hole(String)
   ConnectHole(HoleVisit)
