@@ -3,8 +3,8 @@
 ## suite run it in the step itself, since a case makes its own backend and ends it.
 
 import BDD from "std/bdd"
-import Conformance from "../conformance"
-import Jobs from "../jobs"
+import Conformance from "../src/conformance"
+import Jobs from "../src/jobs"
 import Model from "model"
 import {
   Add, Backoff, Batch, Clocking, Crowd, Extension, Mode, Park, Request, Run, Settings, Take, Unpark,

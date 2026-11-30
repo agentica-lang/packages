@@ -5,7 +5,7 @@ Fetch a page of the public web for a model and clean it to compact text: public 
 Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.1.0 --subdir web-fetch
+agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.2.0 --subdir web-fetch
 ```
 
 The docs: https://www.agentica-lang.com/packages/web-fetch/

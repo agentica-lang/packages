@@ -8,10 +8,10 @@
 ##
 ## `Jobs.memory` starts an actor that is a child of the task that calls it: make it in `main`.
 
-import Events from "src/events"
-import Inline from "src/inline"
-import Memory from "src/memory"
-import Types from "src/types"
+import Events from "events"
+import Inline from "inline"
+import Memory from "memory"
+import Types from "types"
 
 export Types.Backend
 export Types.Caps

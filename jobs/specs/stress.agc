@@ -13,7 +13,7 @@
 ## With a `wait_ms` the consumers fetch with a wait, so many fetches are parked at once and compete for each job.
 
 import Conformance from "pkg/telemetry/conformance"
-import Jobs from "../jobs"
+import Jobs from "../src/jobs"
 import Telemetry from "pkg/telemetry/telemetry"
 import Testing from "pkg/telemetry/testing"
 

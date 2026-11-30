@@ -1,4 +1,4 @@
-import Jobs from "../jobs"
+import Jobs from "../src/jobs"
 import Settle from "../src/settle"
 
 private

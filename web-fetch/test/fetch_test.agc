@@ -4,7 +4,7 @@
 # refused. The cases are those of agc-agent's `web_fetch`, and a redirect to a private address.
 
 import HTTP from "std/http"
-import WebFetch from "../web_fetch"
+import WebFetch from "../src/web_fetch"
 
 private
 
@@ -362,6 +362,7 @@ def test_a_cancelled_call_closes_its_connection() -> Result[Void]
   end
 
   try Test.eq(ended, "net.eof")
+  _ = Task.await(call, 3000)
   TCP.close(socket)
   TCP.close_listener(listener)
   ok()
