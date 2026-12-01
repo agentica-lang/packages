@@ -163,8 +163,8 @@ def cancel(link: Link, params: JSON.Value) -> Void
   cancel_key(link, link.prefix + key_of(id.unwrap!))
 end
 
-# A cancel that races the end of its request may leave its row behind; a transport clears the rows of a session that
-# ends.
+# A cancel that races the end of its request may leave its row behind (ATS has no update of a present key only): one
+# key, which a later request with the same id finds cancelled.
 def cancel_key(link: Link, key: String) -> Void
   if link.running.has_key?(key)
     link.running.put(key, true)
