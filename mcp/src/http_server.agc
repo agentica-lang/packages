@@ -4,8 +4,9 @@
 ## answer gets 202. The server sends no messages of its own yet, so a GET is 405.
 ##
 ## Before the session, each request passes two checks: an `Origin` header that is not in `origins` is 403 (a browser
-## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. The requests of all the sessions
-## run at once, each in the task of its connection.
+## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. There is no CORS, so a browser
+## page can call only from the origin of the server. A session that is idle for `idle_ms` ends. The requests of all
+## the sessions run at once, each in the task of its connection.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
@@ -17,25 +18,32 @@ import {Message} from "jsonrpc"
 struct HttpOptions
   ## The path of the endpoint.
   path: String = "/mcp"
-  ## The `Origin` values that may call, such as `https://app.example.com`. A request with no `Origin`, from a program
-  ## and not a browser, is served.
+  ## The `Origin` values that may call, such as `http://localhost:8080` for a page of the server itself. A request
+  ## with no `Origin`, from a program and not a browser, is served.
   origins: List[String] = []
   ## Answers each request as an SSE stream of one event instead of JSON.
   stream: Bool = false
+  ## The largest body of `serve_http`; a server that mounts the endpoint sets its own (`HTTP.ServerOptions`).
   max_body_bytes: Int = 4_194_304
-  ## The most sessions at once; an `initialize` past it gets 503.
+  ## The most sessions at once; an `initialize` past it, when no session is idle, gets 503.
   max_sessions: Int = 1000
+  ## How long a session lives with no request (30 minutes unless given); after it the session is 404.
+  idle_ms: Int = 1_800_000
 end
 
 ## A check of each request, before it is served: an `error` refuses it with 401 and the error's message.
 type Auth = Fn[HTTP.Request, Result[Void]]
 
-## The check of `Authorization: Bearer TOKEN`, in constant time.
+## The check of `Authorization: Bearer TOKEN`: the scheme in any case, the token in constant time. An empty token
+## refuses every request.
 def bearer(token: String) -> Auth
-  wanted = "Bearer #{token}".bytes
   ->(request: HTTP.Request) {
     given = HTTP.header_values(request.headers, "authorization").join(",")
-    return ok() if OpenSSL.HMAC.secure_compare(given.bytes, wanted)
+    scheme = given.slice(0, [given.length, 7].min.unwrap!)
+    sent = given.slice(scheme.length, given.length - scheme.length)
+    if scheme.downcase == "bearer " and not token.empty? and OpenSSL.HMAC.secure_compare(sent.bytes, token.bytes)
+      return ok()
+    end
 
     error("a bearer token is needed")
   }
@@ -48,12 +56,12 @@ def http_app(
   auth: Optional[Auth] = none,
 ) -> Result[HTTP.App]
   ready = try Offer.check(registry)
-  sessions: ATS[String, String] = ATS.new()
+  sessions: ATS[String, Seen] = ATS.new()
   ok(->(request: HTTP.Request, body: HTTP.RequestBody) { ok(answer(ready, options, auth, sessions, request, body)) })
 end
 
 ## The app that serves `mcp` on `path` and `rest` on every other path: an MCP endpoint in another app, such as a Bond
-## app (`Bond.handle_answer`).
+## app (`Bond.handle_stream`). `path` is the `path` of the options of `mcp`.
 def mount(mcp: HTTP.App, path: String, rest: HTTP.App) -> HTTP.App
   ->(request: HTTP.Request, body: HTTP.RequestBody) {
     return mcp.call(request, body) if request.path == path
@@ -80,11 +88,16 @@ private
 SESSION = "mcp-session-id"
 VERSION = "mcp-protocol-version"
 
+struct Seen
+  version: String
+  at_ms: Int
+end
+
 def answer(
   registry: Offer.Registry,
   options: HttpOptions,
   auth: Optional[Auth],
-  sessions: ATS[String, String],
+  sessions: ATS[String, Seen],
   request: HTTP.Request,
   body: HTTP.RequestBody,
 ) -> HTTP.Answer
@@ -100,7 +113,7 @@ def answer(
 
   case request.method
     "POST" -> post(registry, options, sessions, request, body)
-    "DELETE" -> delete(sessions, request)
+    "DELETE" -> delete(options, sessions, request)
     _ -> empty(405, [HTTP.Header(name: "Allow", value: "POST, DELETE")])
   end
 end
@@ -108,12 +121,17 @@ end
 def post(
   registry: Offer.Registry,
   options: HttpOptions,
-  sessions: ATS[String, String],
+  sessions: ATS[String, Seen],
   request: HTTP.Request,
   body: HTTP.RequestBody,
 ) -> HTTP.Answer
-  accept = header(request, "accept")
-  return empty(406, []) if not accept.include?("application/json") or not accept.include?("text/event-stream")
+  accepted = HTTP.header_values(request.headers, "accept")
+    .join(",")
+    .downcase
+    .split(",")
+    .map { |t| t.split(";")[0].strip }
+
+  return empty(406, []) if not accepted.include?("application/json") or not accepted.include?("text/event-stream")
 
   data = HTTP.read_all(body, options.max_body_bytes)
   return HTTP.body_refusal(data.message) if not data.ok?
@@ -131,8 +149,8 @@ def post(
   id = header(request, SESSION)
   return empty(400, []) if id.empty?
 
-  known = sessions.get(id)
-  return empty(404, []) if not known.ok?
+  known = live(options, sessions, id)
+  return empty(404, []) if known.none?
 
   version = known.unwrap!
   asked = header(request, VERSION)
@@ -149,9 +167,10 @@ end
 def opened(
   registry: Offer.Registry,
   options: HttpOptions,
-  sessions: ATS[String, String],
+  sessions: ATS[String, Seen],
   message: Message,
 ) -> HTTP.Answer
+  sweep(options, sessions)
   return empty(503, []) if sessions.size >= options.max_sessions
 
   handled = Dispatch.handle(registry, Dispatch.Session(), message)
@@ -159,17 +178,50 @@ def opened(
   return replied(options, [], reply) if handled.session.version.empty?
 
   id = OpenSSL.Random.hex(16)
-  sessions.put(id, handled.session.version)
+  sessions.put(id, Seen(version: handled.session.version, at_ms: Time.monotonic_ms()))
+  if sessions.size > options.max_sessions
+    sessions.delete(id)
+    return empty(503, [])
+  end
+
   replied(options, [HTTP.Header(name: "Mcp-Session-Id", value: id)], reply)
 end
 
-def delete(sessions: ATS[String, String], request: HTTP.Request) -> HTTP.Answer
+def delete(options: HttpOptions, sessions: ATS[String, Seen], request: HTTP.Request) -> HTTP.Answer
   id = header(request, SESSION)
   return empty(400, []) if id.empty?
-  return empty(404, []) if not sessions.has_key?(id)
+  return empty(404, []) if live(options, sessions, id).none?
 
   sessions.delete(id)
   empty(200, [])
+end
+
+# Ends the sessions that are idle, once there is no room for another.
+def sweep(options: HttpOptions, sessions: ATS[String, Seen]) -> Void
+  return if sessions.size < options.max_sessions
+
+  now = Time.monotonic_ms()
+  for key in sessions.keys
+    next if sessions.get(key).unwrap_or(Seen(version: "", at_ms: now)).at_ms >= now - options.idle_ms
+
+    sessions.delete(key)
+  end
+end
+
+# The version of a session that is still live, which this request keeps live; an idle one ends here.
+def live(options: HttpOptions, sessions: ATS[String, Seen], id: String) -> Optional[String]
+  found = sessions.get(id)
+  return none if not found.ok?
+
+  now = Time.monotonic_ms()
+  seen = found.unwrap!
+  if now - seen.at_ms > options.idle_ms
+    sessions.delete(id)
+    return none
+  end
+
+  sessions.put(id, seen.with(at_ms: now))
+  some(seen.version)
 end
 
 def initialize?(message: Message) -> Bool

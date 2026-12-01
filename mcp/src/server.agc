@@ -1,4 +1,5 @@
-## An MCP server: what it offers is a registry of plain functions (`registry`, then `tool`, `resource` and `prompt`),
+## An MCP server: what it offers is a registry of plain functions (`registry`, then `tool`, `resource`, `template`
+## and `prompt`),
 ## served over stdio with `serve_stdio`, or over Streamable HTTP with `serve_http`, `http_app` and `mount`
 ## (`src/http_server.agc`).
 ##

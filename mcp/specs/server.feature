@@ -135,6 +135,10 @@ Feature: A server on stdio
       | note://days/a/b/c.txt              | -32002         |
       | note://days//morning.txt           | -32002         |
       | note://day/monday/morning.txt      | -32002         |
+      | note://days/%41b/c%20d.txt         | Ab c d         |
+      | note://days/a%2Fb/c.txt            | -32002         |
+      | note://days/../c.txt               | -32002         |
+      | note://days/a?x/c.txt              | -32002         |
 
   Scenario: Prompts are listed and got with their arguments
     Given the Python client of the spec server

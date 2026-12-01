@@ -40,6 +40,9 @@ Feature: A server on Streamable HTTP
       | POST   | /mcp   | Mcp-Session-Id       | nope             | 404    |
       | POST   | /mcp   | MCP-Protocol-Version | 2025-03-26       | 400    |
       | POST   | /mcp   | Accept               | application/json | 406    |
+      | POST   | /mcp   | Accept               | application/jsonx, text/event-stream | 406 |
+      | POST   | /mcp   | Accept               | Application/JSON, text/event-stream;q=0.9 | 200 |
+      | DELETE | /mcp   | Mcp-Session-Id       |                  | 400    |
       | DELETE | /mcp   | Mcp-Session-Id       | nope             | 404    |
       | GET    | /mcp   | X-None               |                  | 405    |
       | POST   | /mcp   | X-None               |                  | 200    |
@@ -89,6 +92,44 @@ Feature: A server on Streamable HTTP
       | https://evil.example.com | secret | 403    |
       | https://app.example.com  | wrong  | 401    |
       | https://app.example.com  |        | 401    |
+
+  Scenario: The scheme of the bearer token is read in any case
+    Given the spec server on HTTP with:
+      | setting | value  |
+      | token   | secret |
+    And the Python HTTP client
+    When the HTTP client sends a ping as "POST" to "/mcp" with the header "Authorization" set to "bearer secret"
+    Then the HTTP status is 400
+    When the HTTP client sends a ping as "POST" to "/mcp" with the header "Authorization" set to "Bearer secre"
+    Then the HTTP status is 401
+
+  Scenario: A session idle for idle_ms ends
+    Given the spec server on HTTP with:
+      | setting | value |
+      | idle_ms | 300   |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/list"
+    Then the HTTP status is 200
+    When 500 ms pass
+    And the HTTP client asks "tools/list"
+    Then the HTTP status is 404
+
+  Scenario: Idle sessions make room for a new one
+    Given the spec server on HTTP with:
+      | setting      | value |
+      | max_sessions | 1     |
+      | idle_ms      | 300   |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And 500 ms pass
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 200
+    When the HTTP client asks "tools/list"
+    Then the HTTP status is 404
 
   Scenario: An initialize past max_sessions is 503
     Given the spec server on HTTP with:

@@ -109,6 +109,10 @@ def main() -> Void
       "the HTTP client sends a ping as {string} to {string} with the header {string} set to {string}",
       &ping_as,
     ),
+    BDD.step("{int} ms pass") do |ctx, args|
+      Task.sleep(args[0].to_i!)
+      ctx
+    end,
     BDD.step("the HTTP client sends the raw request:") do |ctx, _args|
       http_step(ctx, JSON.parse(BDD.doc_string(ctx)).unwrap!)
     end,
@@ -533,7 +537,14 @@ end
 
 # The spec server on HTTP, from a table of settings (`token`, `origin`, `stream`, `max_sessions`); it prints its port.
 def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
-  names = {"token": "PEER_TOKEN", "origin": "MCP_ORIGIN", "stream": "MCP_STREAM", "max_sessions": "MCP_MAX_SESSIONS"}
+  names = {
+    "token": "PEER_TOKEN",
+    "origin": "MCP_ORIGIN",
+    "stream": "MCP_STREAM",
+    "max_sessions": "MCP_MAX_SESSIONS",
+    "idle_ms": "MCP_IDLE_MS",
+  }
+
   env = {"MCP_HTTP": "1"}
   for row in table.drop(1)
     env = env.put(names[row[0]], row[1])

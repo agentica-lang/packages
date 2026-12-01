@@ -1,5 +1,7 @@
-## What a server offers: its tools, resources and prompts, each a plain function, gathered in a `Registry` that is
-## built once with `tool`, `resource` and `prompt` and then served. Pure.
+## What a server offers: its tools, resources, resource templates and prompts, each a plain function, gathered in a
+## `Registry` that is built once with `tool`, `resource`, `template` and `prompt` and then served. Pure.
+
+import URI from "std/uri"
 
 ## The kind of the error of a registry that cannot be served.
 INVALID = "mcp.registry"
@@ -37,8 +39,10 @@ struct Resource
   read: Fn[String, Result[Body]]
 end
 
-## Resources named by a URI template of level 1 (RFC 6570), such as `note://days/{day}`: each `{name}` stands for a
-## part of the URI with no `/`, and `read` gets the parts by name.
+## Resources named by a URI template of level 1 (RFC 6570), such as `note://days/{day}.txt`: each `{name}` (letters,
+## digits and `_`) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part
+## is never empty, `.` or `..`, and has no `/`, `?` or `#`; it is still text from the client. Two names must have text
+## between them, and a part ends at the first text that follows it.
 struct Template
   uri_template: String
   name: String
@@ -147,7 +151,7 @@ def read(registry: Registry, uri: String) -> Optional[Found]
   none
 end
 
-## The parts of `uri` named by `uri_template`, or none when it does not match.
+## The parts of `uri` named by `uri_template`, decoded, or none when it does not match.
 def matched(uri_template: String, uri: String) -> Optional[Map[String, String]]
   parts: Map[String, String] = {}
   rest = uri
@@ -165,8 +169,11 @@ def matched(uri_template: String, uri: String) -> Optional[Map[String, String]]
       stop = rest.index_of(literal).unwrap_or(-1)
     end
 
-    value = rest.slice(0, [stop, 0].max.unwrap!)
-    return none if stop <= 0 or value.include?("/")
+    raw = rest.slice(0, [stop, 0].max.unwrap!)
+    return none if stop <= 0 or raw.include?("?") or raw.include?("#")
+
+    value = URI.decode_uri_component(raw).unwrap_or("")
+    return none if value.empty? or value == "." or value == ".." or value.include?("/")
 
     parts = parts.put(halves[0], value)
     rest = rest.slice(stop + literal.length, rest.length - stop - literal.length)
@@ -200,6 +207,10 @@ def check(registry: Registry) -> Result[Registry]
   try unique("tool", registry.tools.map { |t| t.name })
   try unique("resource", registry.resources.map { |r| r.uri })
   try unique("resource template", registry.templates.map { |t| t.uri_template })
+  for template in registry.templates.map { |t| t.uri_template }
+    return error("mcp: a bad URI template #{template.inspect}", kind: INVALID) if not template?(template)
+  end
+
   try unique("prompt", registry.prompts.map { |p| p.name })
   return error("mcp: page_size must be at least 1", kind: INVALID) if registry.page_size < 1
 
@@ -209,8 +220,26 @@ end
 private
 
 NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+PART_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 
 def text_part(value: String) -> JSON.Value = JSON.object({"type": JSON.from("text"), "text": JSON.from(value)})
+
+# A template that `matched` reads: names of letters, digits and `_`, each once, with text between two of them.
+def template?(uri_template: String) -> Bool
+  pieces = uri_template.split("{")
+  return false if pieces[0].include?("}")
+
+  names: List[String] = []
+  for piece in pieces.drop(1)
+    halves = piece.split("}")
+    return false if halves.size != 2 or halves[1].include?("}") or names.include?(halves[0])
+    return false if halves[0].empty? or not halves[0].split("").all? { |c| PART_CHARS.include?(c) }
+
+    names = names.push(halves[0])
+  end
+
+  pieces.drop(1).take(pieces.size - 2).all? { |piece| not piece.split("}")[1].empty? }
+end
 
 def tool_name?(name: String) -> Bool
   return false if name.empty? or name.length > MAX_NAME

@@ -152,7 +152,7 @@ A resource: `read` gets the URI and gives a `Body`, `Body.Text(String)` or `Body
 
 `Template(uri_template: String, name: String, description: String = "", mime_type: String = "", read: Fn[Map[String, String], Result[Body]])`
 
-Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`: each `{name}` stands for a part of the URI with no `/`, and `read` gets the parts by name. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
+Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`. Each `{name}` (letters, digits and `_`, once each) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part is never empty, `.` or `..`, and has no `/`, `?` or `#`, but it is still text from the client: check it before it names a file or a key. Two names need text between them, and a part ends at the first text that follows it (`{a}.txt` does not match `a.txt.txt`). A template that breaks these rules is an `mcp.registry` error. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
 
 ```agentica
 import Server from "pkg/mcp/server"
@@ -195,7 +195,10 @@ Serves the registry alone on Streamable HTTP, at `options.path`, and returns at 
 
 - Each message is a POST whose `Accept` takes `application/json` and `text/event-stream` (else 406). A request is answered with JSON, or with an SSE stream of one event when `options.stream` is set; a notification or an answer gets 202. A body that is no message gets 400 with the JSON-RPC error.
 - `initialize` starts a session: its answer gives the id in `Mcp-Session-Id`, which each later request must carry (400 without it, 404 for an unknown one). An `MCP-Protocol-Version` that is not the agreed one is 400. A DELETE ends the session. The server sends no messages of its own yet, so a GET is 405.
-- Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401.
+- Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401. The server sends no CORS headers, so a browser page can call it only from its own origin; the check keeps out the pages of other sites and DNS rebinding.
+- A session ends with its DELETE, or when it has had no request for `options.idle_ms`; then it is 404, and a client starts a new one. A session is not tied to who opened it: anyone with its id (32 random hex digits) and past `auth` can use it.
+
+Bind to `127.0.0.1` unless the server must be reached from other machines, and then set `auth`.
 
 ```agentica {mode="check"}
 import HTTP from "std/http"
@@ -219,15 +222,15 @@ end
 
 ### Server.HttpOptions
 
-`HttpOptions(path: String = "/mcp", origins: List[String] = [], stream: Bool = false, max_body_bytes: Int = 4194304, max_sessions: Int = 1000)`
+`HttpOptions(path: String = "/mcp", origins: List[String] = [], stream: Bool = false, max_body_bytes: Int = 4194304, max_sessions: Int = 1000, idle_ms: Int = 1800000)`
 
-How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body; and the most sessions at once, past which an `initialize` gets 503. Sessions live until their DELETE.
+How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body of `serve_http` (a server that mounts the endpoint sets its own in `HTTP.ServerOptions`); the most sessions at once, past which an `initialize` gets 503 unless an idle session can end; and how long a session lives with no request (30 minutes).
 
 ### Server.Auth and Server.bearer
 
 `type Auth = Fn[HTTP.Request, Result[Void]]` checks each request before it is served: an `error` is a 401 with its message.
 
-`bearer(token: String) -> Auth` checks `Authorization: Bearer TOKEN`, in constant time.
+`bearer(token: String) -> Auth` checks `Authorization: Bearer TOKEN`: the scheme in any case, the token in constant time. An empty token refuses every request.
 
 ```agentica
 import HTTP from "std/http"
@@ -252,7 +255,7 @@ false
 
 `mount(mcp: HTTP.App, path: String, rest: HTTP.App) -> HTTP.App`
 
-`http_app` is the endpoint as an `HTTP.App`, for a server that serves other things too: it answers 404 off `options.path`. `mount` sends the requests on `path` to it and every other request to `rest`, such as a [Bond](https://github.com/agentica-lang/bond) app (the package does not depend on Bond, so this example is not run here):
+`http_app` is the endpoint as an `HTTP.App`, for a server that serves other things too: it answers 404 off `options.path`, so the `path` of `mount` is the same. `mount` sends the requests on `path` to it and every other request to `rest`, such as a [Bond](https://github.com/agentica-lang/bond) app (the package does not depend on Bond, so this example is not run here):
 
 ```agentica {mode="fragment"}
 import Bond from "pkg/bond/bond"

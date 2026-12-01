@@ -8,7 +8,7 @@
 ##
 ## With MCP_HTTP set it serves Streamable HTTP on 127.0.0.1, port 0, prints the port and serves until stdin ends:
 ## `/mcp` is the endpoint and any other path answers `the rest` (a mount). PEER_TOKEN is the bearer token, MCP_ORIGIN
-## the one allowed Origin, MCP_STREAM=1 answers with SSE and MCP_MAX_SESSIONS limits the sessions.
+## the one allowed Origin, MCP_STREAM=1 answers with SSE, MCP_MAX_SESSIONS limits the sessions and MCP_IDLE_MS ends the idle ones.
 
 import HTTP from "std/http"
 import Server from "../../src/server"
@@ -62,6 +62,7 @@ def serve_http(registry: Server.Registry) -> Result[Void]
     origins: [System.env("MCP_ORIGIN").unwrap_or("")].select { |o| not o.empty? },
     stream: System.env("MCP_STREAM").unwrap_or("") == "1",
     max_sessions: System.env("MCP_MAX_SESSIONS").unwrap_or("1000").to_i.unwrap_or(1000),
+    idle_ms: System.env("MCP_IDLE_MS").unwrap_or("60000").to_i.unwrap_or(60000),
   )
 
   token = System.env("PEER_TOKEN").unwrap_or("")
