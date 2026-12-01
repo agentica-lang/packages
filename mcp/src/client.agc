@@ -89,6 +89,7 @@ end
 ## Stops the client and its server process.
 def stop(client: Client) -> Void
   _ = Actor.stop(client.actor, CALL_MARGIN_MS)
+  client.notices.close
 end
 
 private
@@ -349,7 +350,11 @@ def exchange(
   while true
     left = deadline - Time.monotonic_ms()
     if left <= 0
-      _ = Process.send(process, line(Notices.cancelled(id, "timed out")), SLICE_MS)
+      # `initialize` is never cancelled.
+      if method != Lifecycle.INITIALIZE
+        _ = Process.send(process, line(Notices.cancelled(id, "timed out")), SLICE_MS)
+      end
+
       return error("mcp: no answer to #{method} in time", kind: UNAVAILABLE)
     end
 

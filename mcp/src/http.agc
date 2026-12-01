@@ -86,8 +86,9 @@ def exchange(
   while true
     case Task.await(asked, SLICE_MS)
       Await.Done(result) ->
+        # Before the DELETE that follows a timeout.
         if timed_out?(result, deadline)
-          Task.spawn do tell_cancelled(link, id, "timed out") end
+          tell_cancelled(link, id, "timed out")
         end
 
         return result
@@ -106,7 +107,7 @@ end
 
 ## Reads the GET stream of the session for the notices it carries, until the server refuses it (a 4xx, such as the
 ## 404 of a session that ended). A stream that ends is opened again after its last event id; one that cannot be
-## opened, or gets a 5xx, is tried again after a wait that doubles, up to MAX_RELISTEN_MS.
+## opened, or gets a 5xx, 408 or 429, is tried again after a wait that doubles, up to MAX_RELISTEN_MS.
 def listen(link: Link, watch: Notices.Watch) -> Result[Void]
   last = ""
   pause = RELISTEN_MS
@@ -117,7 +118,7 @@ def listen(link: Link, watch: Notices.Watch) -> Result[Void]
     end
 
     opened = HTTP.open("GET", link.url, "".bytes, headers, options(LISTEN_MS))
-    if opened.ok? and opened.unwrap!.status < 500
+    if opened.ok? and not retried?(opened.unwrap!.status)
       http = opened.unwrap!
       if http.status != 200 or not header(http, "content-type").downcase.start_with?("text/event-stream")
         finish(http)
@@ -127,7 +128,7 @@ def listen(link: Link, watch: Notices.Watch) -> Result[Void]
       stop = heard(link, http, watch, last)
       finish(http)
       last = stop.last
-      pause = [stop.retry_ms, RELISTEN_MS].max.unwrap!
+      pause = [[stop.retry_ms, RELISTEN_MS].max.unwrap!, MAX_RELISTEN_MS].min.unwrap!
     else
       if opened.ok?
         finish(opened.unwrap!)
@@ -435,6 +436,9 @@ def heard(link: Link, http: HTTP.Stream, watch: Notices.Watch, before: String) -
 
   Stop(last: last, retry_ms: SSE.retry_ms(parser).unwrap_or(-1))
 end
+
+# A status worth trying again: a server error, a timeout (408) or too many requests (429).
+def retried?(status: Int) -> Bool = status >= 500 or status == 408 or status == 429
 
 def timed_out?(result: Result[JSON.Value], deadline: Int) -> Bool
   case result

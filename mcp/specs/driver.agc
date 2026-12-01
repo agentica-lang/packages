@@ -31,6 +31,7 @@ def main() -> Void
 
         output(Mcp.call(client.unwrap!, request.name, arguments(request.text), canceller))
       "notices" -> ok(JSON.from(notices(client.unwrap!)))
+      "closed" -> ok(JSON.from(client.unwrap!.notices.closed?))
       _ ->
         Mcp.stop(client.unwrap!)
         ok(JSON.from(true))

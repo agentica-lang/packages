@@ -111,6 +111,7 @@ Feature: A client of a server on Streamable HTTP
     When I call "work"
     Then the call gives "done"
     And the notices are "progress 1.0/2.0 half way, log info peer \"working\", changed tools"
+    And the client answered the ping of the HTTP server with an empty result
 
   Scenario: A call that the caller cancels fails at once, the server is told, and the session is kept
     Given a client of the HTTP server

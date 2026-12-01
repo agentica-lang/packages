@@ -14,7 +14,7 @@ and answers on the sixth resume.
 `work`, not listed, sends on its SSE stream its progress (when the call gives a `progressToken`) and a log line,
 then answers `done`.
 With `X-Peer-Live: 1` on `initialize` the session says that its tools may change, and a GET without `Last-Event-ID`
-gets one `tools/list_changed` with the id `SESSION-get-1` and `retry: 60000`; otherwise it gets 405. DELETE ends the
+gets one `tools/list_changed` with the id `SESSION-get-1` and `retry: 60000`, then a `ping`; otherwise it gets 405. DELETE ends the
 session. `X-Peer-Version` on `initialize` is the
 protocol version it answers, and so the one of the session.
 `X-Peer-Init-Delay: N:SECONDS` delays the Nth initialize by that many seconds.
@@ -94,7 +94,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.session() is None:
                 return None
             changed = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
-            return self.events([(f"{session}-get-1", changed, 60000)])
+            ping = {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"}
+            return self.events([(f"{session}-get-1", changed, 60000), ("", ping)])
         if self.session() is None:
             return None
         with LOCK:

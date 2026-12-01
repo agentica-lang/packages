@@ -221,6 +221,10 @@ def main() -> Void
       got = reply(asked).value
       BDD.assert(asked, got == want, "the notices are #{JSON.encode(got)}")
     end,
+    BDD.step("the notices are closed") do |ctx, _args|
+      asked = ask(ctx, Request(op: "closed"))
+      BDD.assert(asked, reply(asked).value == JSON.from(true), "the notices are open")
+    end,
     BDD.step("the server was told that the call of {string} was cancelled") do |ctx, args|
       told_cancelled(ctx, seen(ctx), args[0])
     end,

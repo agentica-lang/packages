@@ -46,6 +46,7 @@ Feature: A client of a server on stdio
     When I call "grandchild"
     And I stop the client
     Then the process the call named ends within 5000 ms
+    And the notices are closed
 
   Scenario: A server that crashed starts again on the next use
     Given a stdio server
