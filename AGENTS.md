@@ -145,7 +145,7 @@ dns/                 a DNS client: src/dns.agc is the API (resolver, query, addr
                      against fixtures/dns_tcp_peer.agc (answers the hex bytes of a script, over TCP or, with TLS_CERT and
                      TLS_KEY, over TLS), specs/doh.feature against fixtures/doh_peer.agc (an HTTPS server with a script
                      by path; ca.pem signed server.pem for dns.test, key server.key, made for the specs only)
-mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is the client API (start, tools, call, stop),
+mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is the client API (start, tools, call, canceller, cancel, stop),
                      src/server.agc the server API (registry, tool, context_tool, resource, template, prompt,
                      serve_stdio), src/http_server.agc
                      the server on Streamable HTTP (serve_http, http_app, mount, bearer), src/registry.agc
@@ -153,10 +153,11 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      src/context.agc what a tool handler can do (progress, log,
                      cancelled?), src/dispatch.agc the server's answer to each message (pure but
                      for the handlers), src/client.agc the actor of one server (stdio process or HTTP session),
+                     src/notices.agc the notices a server tells and the cancels a client sends,
                      src/http.agc Streamable HTTP, src/sse.agc the reading of server-sent events, src/jsonrpc.agc the
                      JSON-RPC 2.0 messages, src/lifecycle.agc `initialize` and the protocol version, src/tools.agc the
                      tool records (the last four pure); test/ has the unit tests (messages, versions, events, registry
-                     checks); specs/ has stdio.feature and http.feature, whose program under test is specs/driver.agc
+                     checks, notices); specs/ has stdio.feature and http.feature, whose program under test is specs/driver.agc
                      (one client driven by JSON lines, specs/protocol.agc), and whose servers are fixtures/stdio_peer.py
                      and fixtures/http_peer.py; server.feature runs fixtures/server.agc under fixtures/stdio_client.py
                      and under the client of the package, and http_server.feature runs it on HTTP under

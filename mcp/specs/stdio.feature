@@ -46,6 +46,7 @@ Feature: A client of a server on stdio
     When I call "grandchild"
     And I stop the client
     Then the process the call named ends within 5000 ms
+    And the notices are closed
 
   Scenario: A server that crashed starts again on the next use
     Given a stdio server
@@ -62,6 +63,30 @@ Feature: A client of a server on stdio
     When I call "echo" with "back"
     Then the call gives "back"
     And the server started 2 times
+
+  Scenario: The progress and log lines of a call, and the lists that changed, come as notices
+    Given a stdio server
+    When I call "work"
+    Then the call gives "done"
+    And the notices are "progress 1.0/2.0 half way, log info peer \"working\", changed tools"
+
+  Scenario: A call that the caller cancels fails at once, the server is told, and it is kept
+    Given a stdio server
+    When I call "hang", cancelling it after 300 ms
+    Then the call fails with "mcp.cancelled" in under 2000 ms
+    When I call "echo" with "back"
+    Then the call gives "back"
+    And the server started 1 time
+    And the server was told that the call of "hang" was cancelled
+
+  Scenario: A call cancelled while the server starts is not sent
+    Given a stdio server that starts after 1000 ms, with a timeout of 3000 ms
+    When I call "hang", cancelling it after 200 ms
+    Then the call fails with "mcp.cancelled" in under 2500 ms
+    And the server got 0 "tools/call" requests
+    When I call "echo" with "back"
+    Then the call gives "back"
+    And the server started 1 time
 
   Scenario: A broken answer to the call fails it at once
     Given a stdio server

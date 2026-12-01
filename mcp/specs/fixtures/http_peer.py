@@ -11,7 +11,11 @@ the answer. The tools: `echo` (JSON), `cut` (an SSE stream that closes after one
 session) and `once` (ends the session, then sends one event with an id and closes the stream: its resume gets 404);
 `poll`, not listed, closes each stream after one event with a new id and `retry: 200`, as a 2025-11-25 server may,
 and answers on the sixth resume.
-A GET without `Last-Event-ID` gets 405, and DELETE ends the session. `X-Peer-Version` on `initialize` is the
+`work`, not listed, sends on its SSE stream its progress (when the call gives a `progressToken`) and a log line,
+then answers `done`.
+With `X-Peer-Live: 1` on `initialize` the session says that its tools may change, and a GET without `Last-Event-ID`
+gets one `tools/list_changed` with the id `SESSION-get-1` and `retry: 60000`, then a `ping`; otherwise it gets 405. DELETE ends the
+session. `X-Peer-Version` on `initialize` is the
 protocol version it answers, and so the one of the session.
 `X-Peer-Init-Delay: N:SECONDS` delays the Nth initialize by that many seconds.
 """
@@ -27,6 +31,7 @@ VERSION = "2025-06-18"
 TOOLS = ["echo", "cut", "big", "hang", "expire", "once"]
 LOCK = threading.Lock()
 SESSIONS = {}
+LIVE = set()
 PENDING = {}
 POLLS = 6
 POLL_RETRY_MS = 200
@@ -78,8 +83,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.empty(401)
         last = self.headers.get("Last-Event-ID")
-        if last is None or "text/event-stream" not in self.headers.get("Accept", ""):
+        if "text/event-stream" not in self.headers.get("Accept", ""):
             return self.empty(405)
+        if last is None:
+            session = self.headers.get("Mcp-Session-Id")
+            with LOCK:
+                live = session in LIVE
+            if not live:
+                return self.empty(405)
+            if self.session() is None:
+                return None
+            changed = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+            ping = {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"}
+            return self.events([(f"{session}-get-1", changed, 60000), ("", ping)])
         if self.session() is None:
             return None
         with LOCK:
@@ -101,6 +117,8 @@ class Handler(BaseHTTPRequestHandler):
             session = f"session-{number}"
             version = self.headers.get("X-Peer-Version", VERSION)
             SESSIONS[session] = version
+            if self.headers.get("X-Peer-Live") == "1":
+                LIVE.add(session)
         delay = self.headers.get("X-Peer-Init-Delay")
         if delay:
             nth, seconds = delay.split(":")
@@ -108,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(float(seconds))
         result = {
             "protocolVersion": version,
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {"listChanged": True} if session in LIVE else {}},
             "serverInfo": {"name": "peer", "version": "1"},
         }
         try:
@@ -135,6 +153,16 @@ class Handler(BaseHTTPRequestHandler):
                     PENDING[f"{session}-poll-{step}"] = (f"{session}-poll-{step + 1}", progress, POLL_RETRY_MS)
                 PENDING[f"{session}-poll-{POLLS}"] = (f"{session}-poll-{POLLS + 1}", answer(message, text_result("polled")))
             return self.events([(f"{session}-poll-1", progress, POLL_RETRY_MS)])
+        if name == "work":
+            events = []
+            token = params.get("_meta", {}).get("progressToken")
+            if token is not None:
+                progress = {"progressToken": token, "progress": 1, "total": 2, "message": "half way"}
+                events.append(("", {"jsonrpc": "2.0", "method": "notifications/progress", "params": progress}))
+            log = {"level": "info", "logger": "peer", "data": "working"}
+            events.append(("", {"jsonrpc": "2.0", "method": "notifications/message", "params": log}))
+            events.append(("", answer(message, text_result("done"))))
+            return self.events(events)
         if name == "big":
             return self.events([("", answer(message, text_result("x" * 100000)))])
         if name == "hang":

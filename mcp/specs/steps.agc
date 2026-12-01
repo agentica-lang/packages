@@ -212,6 +212,25 @@ def main() -> Void
     BDD.step("I call {string} with {string}") do |ctx, args|
       ask(ctx, Request(op: "call", name: args[0], text: args[1]))
     end,
+    BDD.step("I call {string}, cancelling it after {int} ms") do |ctx, args|
+      ask(ctx, Request(op: "call", name: args[0], cancel_ms: args[1].to_i!))
+    end,
+    BDD.step("the notices are {string}") do |ctx, args|
+      asked = ask(ctx, Request(op: "notices"))
+      want = JSON.from(args[0].split(", ").sort)
+      got = reply(asked).value
+      BDD.assert(asked, got == want, "the notices are #{JSON.encode(got)}")
+    end,
+    BDD.step("the notices are closed") do |ctx, _args|
+      asked = ask(ctx, Request(op: "closed"))
+      BDD.assert(asked, reply(asked).value == JSON.from(true), "the notices are open")
+    end,
+    BDD.step("the server was told that the call of {string} was cancelled") do |ctx, args|
+      told_cancelled(ctx, seen(ctx), args[0])
+    end,
+    BDD.step("the HTTP server was told that the call of {string} was cancelled") do |ctx, args|
+      told_cancelled(ctx, http_seen(ctx).map { |r| r.body }, args[0])
+    end,
     BDD.step("I stop the client") do |ctx, _args| ask(ctx, Request(op: "stop")) end,
     BDD.step("the tools are {string}") do |ctx, args| expect_value(ctx, JSON.from(args[0].split(", "))) end,
     BDD.step("there are {int} tools", &tool_count),
@@ -498,6 +517,24 @@ def ping_answer(ctx: BDD.Context, args: List[String]) -> BDD.Context
   bodies = http_seen(ctx).map { |r| r.body }.select { |body| text_at(body, "id") == "srv-1" }
   want = JSON.parse("{\"jsonrpc\": \"2.0\", \"id\": \"srv-1\", \"result\": {}}")
   BDD.assert(ctx, bodies.size == 1 and ok(bodies[0]) == want, "the answers were #{bodies.inspect}")
+end
+
+# A `notifications/cancelled` names the request id of the call of `name`.
+def told_cancelled(ctx: BDD.Context, bodies: List[JSON.Value], name: String) -> BDD.Context
+  calls = bodies.select do |b|
+    params = JSON.get(b, "params").unwrap_or(JSON.null())
+    text_at(b, "method") == "tools/call" and text_at(params, "name") == name
+  end
+
+  ids = calls.map { |c| JSON.get(c, "id").unwrap_or(JSON.null()) }
+  told = bodies.select { |b| text_at(b, "method") == "notifications/cancelled" }
+    .map do |b| JSON.get(JSON.get(b, "params").unwrap_or(JSON.null()), "requestId").unwrap_or(JSON.null()) end
+
+  BDD.assert(
+    ctx,
+    ids.size == 1 and told == ids,
+    "the calls #{JSON.encode(JSON.array(ids))}, the cancels #{JSON.encode(JSON.array(told))}",
+  )
 end
 
 def calls_of(ctx: BDD.Context, args: List[String]) -> BDD.Context
