@@ -6,6 +6,9 @@ Usage: python3 http_client.py URL. Each line on its stdin is one step, and it pr
   messages of the SSE body are its `notes`. With `"cancel_after_ms": N` it sends `notifications/cancelled` for the
   request N ms after it, while it waits, and with `"delete_after_ms": N` it ends the session then; with
   `"leave_after_first": 1` it closes the connection after the first SSE event and prints {"status"};
+- `{"get": true, "last_event_id": L, "count": N, "during": STEP}` opens the GET stream (after L when given), runs
+  STEP once it is open, and prints {"status", "message": {"notes", "ids", "primed"}}: the first N messages and their
+  event ids, or those that came before a second without one, and the id of the first event, which has no data;
 - `{"notify": M}` POSTs a notification and prints {"status"};
 - `{"verb": V, "body": B, "headers": H, "path": P}` sends a raw request (to the path of URL unless P is given) and
   prints {"status", "body"}.
@@ -32,7 +35,7 @@ def broken(why):
     sys.exit(1)
 
 
-def send(verb, body, headers, path=None):
+def connect(verb, body, headers, path=None):
     every = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
     if os.environ.get("PEER_TOKEN"):
         every["Authorization"] = f"Bearer {os.environ['PEER_TOKEN']}"
@@ -46,7 +49,11 @@ def send(verb, body, headers, path=None):
     every.update(headers)
     connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
     connection.request(verb, path or URL.path, body=body, headers=every)
-    response = connection.getresponse()
+    return connection, connection.getresponse()
+
+
+def send(verb, body, headers, path=None):
+    connection, response = connect(verb, body, headers, path)
     data = response.read().decode()
     connection.close()
     return response, data
@@ -55,7 +62,7 @@ def send(verb, body, headers, path=None):
 def events(data):
     messages = []
     for block in data.replace("\r\n", "\n").split("\n\n"):
-        name, lines = "message", []
+        name, lines, event_id = "message", [], None
         for line in block.split("\n"):
             field, _, value = line.partition(":")
             value = value[1:] if value.startswith(" ") else value
@@ -63,8 +70,10 @@ def events(data):
                 name = value
             elif field == "data":
                 lines.append(value)
-        if lines and name == "message":
-            messages.append("\n".join(lines))
+            elif field == "id":
+                event_id = value
+        if lines and name == "message" and any(lines):
+            messages.append((event_id, "\n".join(lines)))
     return messages
 
 
@@ -98,7 +107,7 @@ def request(step):
     if kind == "application/json":
         answer = json.loads(data)
     elif kind == "text/event-stream":
-        found = [json.loads(text) for text in events(data)]
+        found = [json.loads(text) for _, text in events(data)]
         answer = next((m for m in found if m.get("id") == request_id), None)
         notes = [m for m in found if m is not answer]
         if answer is None and not ("cancel_after_ms" in step or "delete_after_ms" in step):
@@ -130,7 +139,54 @@ def leave_after_first(message):
     return {"status": response.status}
 
 
+def stream(step):
+    headers = {"Accept": "text/event-stream"}
+    if "last_event_id" in step:
+        headers["Last-Event-ID"] = str(step["last_event_id"])
+    connection, response = connect("GET", None, headers)
+    connection.sock.settimeout(1)
+    if response.status != 200:
+        connection.close()
+        return {"status": response.status}
+    during = []
+    if "during" in step:
+        thread = threading.Thread(target=lambda: during.append(guarded(step["during"])))
+        thread.start()
+    block, found, primed = "", [], None
+    try:
+        while len(found) < step["count"] or primed is None:
+            line = response.readline().decode()
+            if not line:
+                break
+            block += line
+            if line in ("\n", "\r\n"):
+                if primed is None and "\ndata:\n" in "\n" + block:
+                    primed = block.split("\n")[0].removeprefix("id: ")
+                found += events(block)
+                block = ""
+    except OSError:
+        pass
+    response.close()
+    connection.close()
+    if "during" in step:
+        thread.join()
+        if "broken" in during[0]:
+            broken(during[0]["broken"])
+    notes = [json.loads(text) for _, text in found]
+    ids = [event_id for event_id, _ in found]
+    return {"status": 200, "message": {"notes": notes, "ids": ids, "primed": primed}}
+
+
+def guarded(step):
+    try:
+        return run(step)
+    except SystemExit:
+        return {"broken": "the step during the stream broke"}
+
+
 def run(step):
+    if "get" in step:
+        return stream(step)
     if "method" in step:
         return request(step)
     if "notify" in step:

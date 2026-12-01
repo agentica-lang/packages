@@ -2,7 +2,8 @@
 ## starts a session, whose id the answer gives in `Mcp-Session-Id`; each later request carries it, and a DELETE ends
 ## it. A request is answered with JSON, or with an SSE stream: of one event when `stream` is set, and of the
 ## notifications of its handler and then the answer once the handler sends one. A notification or an answer gets 202.
-## The server sends no messages outside a request yet, so a GET is 405.
+## A GET opens the stream of a session, which tells the changes of a live registry and resumes after `Last-Event-ID`;
+## the server of a registry that is not live has nothing to send outside a request, so a GET is 405.
 ##
 ## Before the session, each request passes two checks: an `Origin` header that is not in `origins` is 403 (a browser
 ## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. No CORS headers are sent, so a
@@ -67,7 +68,15 @@ def http_app(
     return error("mcp: max_sessions and idle_ms must be at least 1", kind: OPTIONS)
   end
 
-  sessions = Sessions(versions: ATS.new(), seen: ATS.new(), owners: ATS.new(), levels: ATS.new(), running: ATS.new())
+  sessions = Sessions(
+    versions: ATS.new(),
+    seen: ATS.new(),
+    owners: ATS.new(),
+    levels: ATS.new(),
+    running: ATS.new(),
+    streams: ATS.new(),
+    starts: ATS.new(),
+  )
 
   ok(->(request: HTTP.Request, body: HTTP.RequestBody) { ok(answer(ready, options, auth, sessions, request, body)) })
 end
@@ -100,16 +109,21 @@ private
 SESSION = "mcp-session-id"
 # How often a stream with nothing to send looks whether its client left.
 LOOK_MS = 200
+# How often a GET stream looks for changes.
+POLL_MS = 100
 VERSION = "mcp-protocol-version"
 
 # The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
-# level of log messages it wants; and the requests in flight (`session|id`), true once cancelled.
+# level of log messages it wants; the requests in flight (`session|id`), true once cancelled; and the number of its
+# last GET stream, the one that sends, and the last change of the registry when it opened.
 struct Sessions
   versions: ATS[String, String]
   seen: ATS[String, Int]
   owners: ATS[String, String]
   levels: ATS[String, String]
   running: ATS[String, Bool]
+  streams: ATS[String, Int]
+  starts: ATS[String, Int]
 end
 
 def answer(
@@ -134,7 +148,8 @@ def answer(
   case request.method
     "POST" -> post(registry, options, sessions, who, request, body)
     "DELETE" -> delete(options, sessions, who, request)
-    _ -> empty(405, [HTTP.Header(name: "Allow", value: "POST, DELETE")])
+    "GET" if registry.live.some? -> get(registry, options, sessions, who, request)
+    _ -> empty(405, [HTTP.Header(name: "Allow", value: allowed(registry))])
   end
 end
 
@@ -268,7 +283,7 @@ def handled_in(
   link: Dispatch.Link,
   message: Message,
 ) -> Dispatch.Handled
-  handled = Dispatch.guarded(registry, session, message, link)
+  handled = Dispatch.guarded(Offer.current(registry), session, message, link)
   if handled.session.level != session.level and sessions.versions.has_key?(id)
     sessions.levels.put(id, handled.session.level)
     if not sessions.versions.has_key?(id)
@@ -291,13 +306,14 @@ def opened(
   return empty(503, []) if sessions.versions.size >= options.max_sessions
 
   quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "-|")
-  handled = Dispatch.handle(registry, Dispatch.Session(), message, quiet)
+  handled = Dispatch.handle(Offer.current(registry), Dispatch.Session(), message, quiet)
   reply = handled.reply.unwrap!
   return replied(options, [], reply) if handled.session.version.empty?
 
   id = OpenSSL.Random.hex(16)
   sessions.seen.put(id, Time.monotonic_ms())
   sessions.owners.put(id, who)
+  sessions.starts.put(id, Offer.last_change(registry))
   sessions.versions.put(id, handled.session.version)
   if sessions.versions.size > options.max_sessions
     ended(sessions, id)
@@ -350,11 +366,86 @@ def live(options: HttpOptions, sessions: Sessions, id: String, who: String) -> O
   some(version.unwrap!)
 end
 
+def allowed(registry: Offer.Registry) -> String
+  return "GET, POST, DELETE" if registry.live.some?
+
+  "POST, DELETE"
+end
+
+# The GET stream of a session: the changes of the registry after `Last-Event-ID`, of those it keeps, or else from the
+# next one. A new GET stream of the session ends the one before it.
+def get(
+  registry: Offer.Registry,
+  options: HttpOptions,
+  sessions: Sessions,
+  who: String,
+  request: HTTP.Request,
+) -> HTTP.Answer
+  return empty(406, []) if not accepted_types(request).include?("text/event-stream")
+
+  id = header(request, SESSION)
+  return empty(400, []) if id.empty?
+  version = live(options, sessions, id, who)
+  return empty(404, []) if version.none?
+
+  asked = header(request, VERSION)
+  return empty(400, []) if not asked.empty? and asked != version.unwrap!
+
+  number = sessions.streams.add(id, 1)
+  if not sessions.versions.has_key?(id)
+    sessions.streams.delete(id)
+    return empty(404, [])
+  end
+
+  last = Offer.last_change(registry)
+  asked_after = header(request, "last-event-id").to_i.unwrap_or(sessions.starts.get(id).unwrap_or(last))
+  after = [[asked_after, 0].max.unwrap!, last].min.unwrap!
+  body: Channel[Bytes] = Channel.new(16)
+  Task.spawn do pump(registry, options, sessions, id, number, after, body) end
+  HTTP.Answer.Stream(HTTP.StreamResponse(status: 200, headers: sse_headers([]), body: body))
+end
+
+# Sends an event with the id `after` and no data first, so that a client can resume from it; then the changes after
+# `after` as they come, until the session ends or idles out, the client leaves, or another GET stream of the session
+# takes over.
+def pump(
+  registry: Offer.Registry,
+  options: HttpOptions,
+  sessions: Sessions,
+  id: String,
+  number: Int,
+  after: Int,
+  body: Channel[Bytes],
+) -> Void
+  at = after
+  _ = body.send("id: #{after}\ndata:\n\n".bytes, 60_000)
+
+  while sessions.streams.get(id).unwrap_or(0) == number and not body.closed?
+    if sessions.seen.get(id).unwrap_or(0) < Time.monotonic_ms() - options.idle_ms
+      ended(sessions, id)
+      break
+    end
+
+    for change in Offer.changes(registry, at)
+      note = event_bytes(JsonRpc.notification(change.method))
+      break if not body.send("id: #{change.number}\n".bytes + note, 60_000).ok?
+
+      at = change.number
+    end
+
+    Task.sleep(POLL_MS)
+  end
+
+  body.close
+end
+
 def ended(sessions: Sessions, id: String) -> Void
   sessions.versions.delete(id)
   sessions.seen.delete(id)
   sessions.owners.delete(id)
   sessions.levels.delete(id)
+  sessions.streams.delete(id)
+  sessions.starts.delete(id)
   link = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running)
   for key in sessions.running.keys.select { |k| k.start_with?("#{id}|") }
     Dispatch.cancel_key(link, key)

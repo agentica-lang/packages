@@ -65,6 +65,9 @@ def main() -> Void
     BDD.step("the Python client of the spec server, with pages of {int}") do |ctx, args|
       python_client(ctx, {"PAGE_SIZE": args[0]})
     end,
+    BDD.step("the Python client of the spec server, with a live registry") do |ctx, _args|
+      python_client(ctx, {"MCP_LIVE": "1"})
+    end,
     BDD.step("the Python client of the spec server, without initialize") do |ctx, _args|
       python_client(ctx, {"PEER_SKIP_INIT": "1"})
     end,
@@ -122,6 +125,29 @@ def main() -> Void
       typed = JSON.string(field(ctx, LAST_HTTP, "type")).unwrap_or("")
       BDD.assert(ctx, typed == args[0], "the HTTP answer came as #{typed.inspect}")
     end,
+    BDD.step("the HTTP client opens the GET stream from {string} for {int} messages") do |ctx, args|
+      fields = {"get": JSON.from(true), "count": JSON.from(args[1].to_i!)}
+      if not args[0].empty?
+        fields = fields.put("last_event_id", JSON.from(args[0]))
+      end
+
+      http_step(ctx, JSON.object(fields))
+    end,
+    BDD.step("the HTTP client opens the GET stream for {int} messages while it asks {string} with:") do |ctx, args|
+      streamed_while(ctx, ["", args[0], args[1]])
+    end,
+    BDD.step(
+      "the HTTP client opens the GET stream from {string} for {int} messages while it asks {string} with:",
+    ) do |ctx, args| streamed_while(ctx, args) end,
+    BDD.step("the stream opened at {string}") do |ctx, args|
+      primed = JSON.string(field(ctx, ANSWER, "primed")).unwrap_or("none")
+      BDD.assert(ctx, primed == args[0], "the stream opened at #{primed.inspect}")
+    end,
+    BDD.step("the event ids are {string}") do |ctx, args|
+      none_yet: List[JSON.Value] = []
+      ids = JSON.list(field(ctx, ANSWER, "ids")).unwrap_or(none_yet).map { |id| JSON.string(id).unwrap_or("") }
+      BDD.assert(ctx, ids.join(", ") == args[0], "the event ids are #{ids.inspect}")
+    end,
     BDD.step("{int} ms pass") do |ctx, args|
       Task.sleep(args[0].to_i!)
       ctx
@@ -164,6 +190,11 @@ def main() -> Void
     BDD.step("the client sends the line:") do |ctx, _args| client_line(ctx, "RAW #{BDD.doc_string(ctx)}") end,
     BDD.step("the welcome is:") do |ctx, _args| same_json(ctx, field(ctx, WELCOME, "result"), BDD.doc_string(ctx)) end,
     BDD.step("the server agreed on the version {string}", &agreed_version),
+    BDD.step("the welcome says the tools may change") do |ctx, _args|
+      tools = JSON.get(JSON.get(field(ctx, WELCOME, "result"), "capabilities").unwrap_or(JSON.null()), "tools")
+      changes = JSON.get(tools.unwrap_or(JSON.null()), "listChanged").unwrap_or(JSON.null())
+      BDD.assert(ctx, changes == JSON.from(true), "the tools are #{JSON.encode(tools.unwrap_or(JSON.null()))}")
+    end,
     BDD.step("the result is:") do |ctx, _args| same_json(ctx, field(ctx, ANSWER, "result"), BDD.doc_string(ctx)) end,
     BDD.step("the result is a tool failure that starts with {string}", &tool_failure),
     BDD.step("the answer is the error {string}", &error_code),
@@ -576,6 +607,7 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
     "max_sessions": "MCP_MAX_SESSIONS",
     "idle_ms": "MCP_IDLE_MS",
     "users": "MCP_USERS",
+    "live": "MCP_LIVE",
   }
 
   env = {"MCP_HTTP": "1"}
@@ -654,4 +686,16 @@ end
 def asked_then(ctx: BDD.Context, args: List[String], after: String) -> JSON.Value
   params = JSON.parse(BDD.doc_string(ctx)).unwrap!
   JSON.object({"method": JSON.from(args[0]), "params": params, after: JSON.from(args[1].to_i!)})
+end
+
+# The GET stream from `args[0]` (from the next change when empty) for `args[1]` messages, while the request `args[2]`
+# with the doc string as its params runs.
+def streamed_while(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  during = JSON.object({"method": JSON.from(args[2]), "params": JSON.parse(BDD.doc_string(ctx)).unwrap!})
+  fields = {"get": JSON.from(true), "count": JSON.from(args[1].to_i!), "during": during}
+  if not args[0].empty?
+    fields = fields.put("last_event_id", JSON.from(args[0]))
+  end
+
+  http_step(ctx, JSON.object(fields))
 end

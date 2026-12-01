@@ -221,16 +221,21 @@ end
 
 def capabilities(registry: Registry.Registry) -> JSON.Value
   fields: Map[String, JSON.Value] = {"logging": JSON.object({})}
-  if not registry.tools.empty?
-    fields = fields.put("tools", JSON.object({}))
+  offers = JSON.object({})
+  if registry.live.some?
+    offers = JSON.object({"listChanged": JSON.from(true)})
   end
 
-  if not registry.resources.empty? or not registry.templates.empty?
-    fields = fields.put("resources", JSON.object({}))
+  if registry.live.some? or not registry.tools.empty?
+    fields = fields.put("tools", offers)
   end
 
-  if not registry.prompts.empty?
-    fields = fields.put("prompts", JSON.object({}))
+  if registry.live.some? or not registry.resources.empty? or not registry.templates.empty?
+    fields = fields.put("resources", offers)
+  end
+
+  if registry.live.some? or not registry.prompts.empty?
+    fields = fields.put("prompts", offers)
   end
 
   JSON.object(fields)

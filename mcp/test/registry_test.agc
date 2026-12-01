@@ -53,7 +53,52 @@ def test_http_options_that_cannot_be_served_are_refused() -> Result[Void]
   Test.eq(HttpServer.http_app(registry).ok?, true)
 end
 
+def test_a_live_registry_refuses_an_edit_that_cannot_be_served() -> Result[Void]
+  try Test.eq(kind_of(Registry.change(Registry.registry("s", "1"), ->(r: Registry.Registry) { r })), Registry.INVALID)
+  live = try Registry.live(with_tools(["a"]))
+  twice = ->(r: Registry.Registry) { r.with(tools: r.tools + r.tools) }
+  try Test.eq(kind_of(Registry.change(live, twice)), Registry.INVALID)
+  try Test.eq(Registry.current(live).tools.size, 1)
+  try Test.eq(Registry.last_change(live), 0)
+  try Registry.change(live, ->(r: Registry.Registry) { r.with(tools: []) })
+  try Test.eq(Registry.changes(live, 0).map { |c| c.method }, ["notifications/tools/list_changed"])
+  crash = ->(r: Registry.Registry) { r.with(tools: [r.tools[5]]) }
+  try Test.eq(kind_of(Registry.change(live, crash)), Registry.INVALID)
+  try Test.eq(Registry.current(live).tools.size, 0)
+  Registry.close(live)
+  Test.eq(kind_of(Registry.change(live, ->(r: Registry.Registry) { r })), Registry.INVALID)
+end
+
 private
+
+def test_changes_no_longer_kept_come_back_as_a_change_of_each_list() -> Result[Void]
+  live = try Registry.live(with_tools(["a"]))
+  read = ->(_uri: String) { ok(Registry.Body.Text("")) }
+  try Registry.change(
+    live,
+    ->(r: Registry.Registry) { Registry.resource(r, Registry.Resource(uri: "n://a", name: "a", read: read)) },
+  )
+
+  toggles = [with_tools([]).tools, with_tools(["a"]).tools]
+  for i in 1..120
+    try Registry.change(live, ->(r: Registry.Registry) { r.with(tools: toggles[i % 2]) })
+  end
+
+  from_start = Registry.changes(live, 0)
+  try Test.eq(
+    from_start.take(4).map { |c| "#{c.number} #{c.method}" },
+    [
+      "20 notifications/tools/list_changed",
+      "20 notifications/resources/list_changed",
+      "20 notifications/prompts/list_changed",
+      "21 notifications/tools/list_changed",
+    ],
+  )
+
+  try Test.eq([from_start.size, Registry.changes(live, 30).size, Registry.changes(live, 30)[0].number], [103, 90, 31])
+  Registry.close(live)
+  ok()
+end
 
 def with_tools(names: List[String]) -> Registry.Registry
   registry = Registry.registry("s", "1")
