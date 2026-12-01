@@ -36,7 +36,7 @@ def test_template_parts_are_decoded_and_never_leave_their_segment() -> Result[Vo
   try Test.eq(Registry.matched("x://{a}.txt", "x://%41b.txt").unwrap!, {"a": "Ab"})
   for uri in [
     "x://%2F.txt", "x://...txt", "x://%2E%2E.txt", "x://a?b.txt", "x://%zz.txt", "x://..%5C..%5Cetc.txt",
-    "x://%00.txt", "x://%0A.txt", "x://%7F.txt",
+    "x://%00.txt", "x://%0A.txt", "x://%7F.txt", "x://%C2%85.txt", "x://%E2%80%A8.txt",
   ]
     try Test.eq([uri, Registry.matched("x://{a}.txt", uri).some?.to_s], [uri, "false"])
   end

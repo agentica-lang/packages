@@ -5,8 +5,8 @@
 ##
 ## Before the session, each request passes two checks: an `Origin` header that is not in `origins` is 403 (a browser
 ## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. No CORS headers are sent, so a
-## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle for `idle_ms` ends. The requests of all
-## the sessions run at once, each in the task of its connection.
+## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle
+## for `idle_ms` ends. The requests of all the sessions run at once, each in the task of its connection.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
@@ -213,7 +213,8 @@ def sweep(options: HttpOptions, sessions: Sessions) -> Void
   end
 end
 
-# The version of a session that is still live, which this request keeps live; an idle one ends here. The time is
+# The version of a session that is still live, which this request keeps live; an idle one ends here. A session at
+# the idle limit may still end in a `sweep` while one of its requests is answered. The time is
 # written after the version is read, so a session that ends meanwhile is seen gone on the second read.
 def live(options: HttpOptions, sessions: Sessions, id: String) -> Optional[String]
   version = sessions.versions.get(id)

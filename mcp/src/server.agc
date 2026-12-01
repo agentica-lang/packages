@@ -1,7 +1,6 @@
 ## An MCP server: what it offers is a registry of plain functions (`registry`, then `tool`, `resource`, `template`
-## and `prompt`),
-## served over stdio with `serve_stdio`, or over Streamable HTTP with `serve_http`, `http_app` and `mount`
-## (`src/http_server.agc`).
+## and `prompt`), served over stdio with `serve_stdio`, or over Streamable HTTP with `serve_http`, `http_app` and
+## `mount` (`src/http_server.agc`).
 ##
 ## On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`). The
 ## requests are served one at a time, in the order they come.
