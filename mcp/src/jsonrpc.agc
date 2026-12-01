@@ -111,10 +111,19 @@ def decode(text: String) -> Result[Message]
     some(name) ->
       method_name = try text_of(name, "method")
       params = try params_at(json)
+      return invalid("a request with a null id") if id.none? and present(json, "id").some?
       return ok(Message.Notification(Note(method: method_name, params: params))) if id.none?
 
       ok(Message.Request(Call(id: id.unwrap!, method: method_name, params: params)))
     none -> answer(json, id)
+  end
+end
+
+## Whether `text` is an object with the id `id` and no method: the answer to that request, even one `decode` refuses.
+def claims?(text: String, id: Int) -> Bool
+  case JSON.parse(text)
+    ok(json) -> JSON.get(json, "id") == ok(JSON.from(id)) and present(json, "method").none?
+    error(_) -> false
   end
 end
 

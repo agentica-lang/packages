@@ -150,7 +150,13 @@ def json_answer(link: Link, http: HTTP.Stream, id: Int, method: String, deadline
   pieces: List[Bytes] = []
   size = 0
   while true
-    case try next_piece(http, method, deadline)
+    next = next_piece(http, method, deadline)
+    if not next.ok?
+      finish(http)
+      return error(next.message, kind: UNAVAILABLE)
+    end
+
+    case next.unwrap!
       some(piece) ->
         size = size + piece.size
         if size > link.max_bytes
@@ -215,6 +221,8 @@ def read_events(link: Link, http: HTTP.Stream, id: Int, method: String, before: 
       case JsonRpc.decode(event.data)
         ok(Message.Response(answer)) if answer.id == some(Id.Number(id)) -> return ok(Read.Answer(answer))
         ok(Message.Request(call)) -> finish(try post(link, Lifecycle.answer(call), method, deadline))
+        error(e) if JsonRpc.claims?(event.data, id) ->
+          return error("mcp: a bad answer to #{method}: #{e.message}", kind: UNAVAILABLE, cause: e)
         _ -> nil
       end
     end

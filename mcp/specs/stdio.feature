@@ -93,6 +93,11 @@ Feature: A client of a server on stdio
     When I list the tools
     Then the call fails with "mcp.unavailable"
 
+  Scenario: A server that refuses initialize is unavailable, not a refused call
+    Given a stdio server in the mode "refuse"
+    When I call "echo" with "hello"
+    Then the call fails with "mcp.unavailable"
+
   Scenario Outline: The protocol version of the server decides whether the client goes on
     Given a stdio server that speaks the version "<version>"
     When I call "echo" with "hello"

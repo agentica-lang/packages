@@ -9,8 +9,8 @@ tool error), `greeting` (the variable PEER_GREETING), `image` (an image part), `
 `sampling/createMessage`), a notification and a line that is no JSON.
 
 Each start adds a line to the file PEER_STARTS, and each line the client sends goes to PEER_SEEN, when they are set.
-PEER_MODE: `loop` gives the same next cursor for ever, `endless` a new one each time, and `shuffle` answers a call
-first with another id.
+PEER_MODE: `loop` gives the same next cursor for ever, `endless` a new one each time, `shuffle` answers a call
+first with another id, and `refuse` answers `initialize` with the error -32602.
 """
 
 import json
@@ -53,6 +53,9 @@ def tool(name):
 
 
 def initialize(request_id):
+    if MODE == "refuse":
+        error = {"code": -32602, "message": "Unsupported protocol version"}
+        return send({"jsonrpc": "2.0", "id": request_id, "error": error})
     version = os.environ.get("PEER_VERSION", "2025-06-18")
     answer(request_id, {
         "protocolVersion": version,

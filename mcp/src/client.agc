@@ -107,7 +107,7 @@ def wait_ms(client: Client) -> Int = client.options.start_ms + client.options.ti
 def flat[T](result: Result[Result[T]]) -> Result[T]
   case result
     ok(inner) -> inner
-    error(e) -> error("mcp: #{e.message}", kind: "mcp.unavailable", cause: e)
+    error(e) -> error("mcp: #{e.message}", kind: UNAVAILABLE, cause: e)
   end
 end
 
@@ -253,8 +253,9 @@ def hello(state: State) -> JSON.Value
 end
 
 def greeted(process: Process, id: Int, params: JSON.Value, deadline: Int) -> Result[Void]
-  result = try exchange(process, id, Lifecycle.INITIALIZE, params, deadline)
-  _ = try unavailable_version(Lifecycle.read_welcome(result))
+  # A server that refuses `initialize` is unavailable, as over HTTP, not a refused call.
+  result = try as_unavailable(exchange(process, id, Lifecycle.INITIALIZE, params, deadline))
+  _ = try as_unavailable(Lifecycle.read_welcome(result))
   initialized = line(JsonRpc.notification(Lifecycle.INITIALIZED))
   down(Process.send(process, initialized, wait(deadline)), Lifecycle.INITIALIZED)
 end
@@ -283,28 +284,20 @@ def exchange(process: Process, id: Int, method: String, params: JSON.Value, dead
   try down(Process.send(process, line(JsonRpc.request(id, method, params)), wait(deadline)), method)
   while true
     left = deadline - Time.monotonic_ms()
-    return error("mcp: no answer to #{method} in time", kind: "mcp.unavailable") if left <= 0
+    return error("mcp: no answer to #{method} in time", kind: UNAVAILABLE) if left <= 0
 
     text = try down(Process.read_line(process, left), method)
     case JsonRpc.decode(text)
       ok(Message.Response(answer)) if answer.id == some(Id.Number(id)) -> return JsonRpc.outcome(answer)
       ok(Message.Request(call)) ->
         try down(Process.send(process, line(Lifecycle.answer(call)), wait(deadline)), method)
-      error(e) if ours?(text, id) ->
+      error(e) if JsonRpc.claims?(text, id) ->
         return error("mcp: a bad answer to #{method}: #{e.message}", kind: UNAVAILABLE, cause: e)
       _ -> nil
     end
   end
 
-  error("mcp: not reached", kind: "mcp.unavailable")
-end
-
-# A line that names our id but is no answer: waiting longer would not bring one.
-def ours?(text: String, id: Int) -> Bool
-  case JSON.parse(text)
-    ok(json) -> JSON.get(json, "id") == ok(JSON.from(id))
-    error(_) -> false
-  end
+  error("mcp: not reached", kind: UNAVAILABLE)
 end
 
 def wait(deadline: Int) -> Int = [deadline - Time.monotonic_ms(), 1].max.unwrap!
@@ -312,13 +305,13 @@ def wait(deadline: Int) -> Int = [deadline - Time.monotonic_ms(), 1].max.unwrap!
 def down[T](result: Result[T], method: String) -> Result[T]
   case result
     ok(value) -> ok(value)
-    error(e) -> error("mcp: the server stopped answering (#{method}): #{e.message}", kind: "mcp.unavailable", cause: e)
+    error(e) -> error("mcp: the server stopped answering (#{method}): #{e.message}", kind: UNAVAILABLE, cause: e)
   end
 end
 
 def line(message: Message) -> String = "#{JsonRpc.encode(message)}\n"
 
-def unavailable_version[T](result: Result[T]) -> Result[T]
+def as_unavailable[T](result: Result[T]) -> Result[T]
   case result
     ok(value) -> ok(value)
     error(e) -> error(e.message, kind: UNAVAILABLE, cause: e)
@@ -328,7 +321,7 @@ end
 def unavailable[T](server: Server, result: Result[T]) -> Result[T]
   case result
     ok(value) -> ok(value)
-    error(e) -> error("mcp: cannot start #{server.name}: #{e.message}", kind: "mcp.unavailable", cause: e)
+    error(e) -> error("mcp: cannot start #{server.name}: #{e.message}", kind: UNAVAILABLE, cause: e)
   end
 end
 

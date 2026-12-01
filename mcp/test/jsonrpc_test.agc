@@ -52,6 +52,7 @@ def test_what_is_not_a_message_is_refused_with_its_code() -> Result[Void]
     "{\"jsonrpc\": \"1.0\", \"id\": 1, \"method\": \"ping\"}",
     "{\"jsonrpc\": \"2.0\", \"id\": 1.5, \"method\": \"ping\"}",
     "{\"jsonrpc\": \"2.0\", \"id\": true, \"method\": \"ping\"}",
+    "{\"jsonrpc\": \"2.0\", \"id\": null, \"method\": \"ping\"}",
     "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": 3}",
     "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"ping\", \"params\": 3}",
     "{\"jsonrpc\": \"2.0\", \"id\": 1}",
@@ -65,6 +66,18 @@ def test_what_is_not_a_message_is_refused_with_its_code() -> Result[Void]
   end
 
   ok()
+end
+
+# A line that names the id of our request and no method is its answer, even when it is broken.
+def test_an_answer_is_claimed_by_its_id_and_no_method() -> Result[Void]
+  try Test.eq(JsonRpc.claims?("{\"id\": 2, \"result\": null}", 2), true)
+  try Test.eq(
+    JsonRpc.claims?("{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"roots/list\", \"params\": 1}", 2),
+    false,
+  )
+
+  try Test.eq(JsonRpc.claims?("{\"id\": 3}", 2), false)
+  Test.eq(JsonRpc.claims?("not json", 2), false)
 end
 
 def test_initialize_reads_back_as_written() -> Result[Void]
