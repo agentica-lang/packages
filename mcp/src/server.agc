@@ -28,7 +28,6 @@ export HttpServer.bearer
 export HttpServer.http_app
 export HttpServer.mount
 export HttpServer.serve_http
-export Offer.Change
 export Offer.Live
 export Offer.change
 export Offer.close
@@ -79,11 +78,10 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
         if in_order?(message)
           handled = Dispatch.guarded(Offer.current(ready), session, message, link)
           session = handled.session
+          reply(lines, handled.reply)
           if not session.version.empty?
             busy.put("initialized", 1)
           end
-
-          reply(lines, handled.reply)
         else
           while busy.get("requests").unwrap_or(0) >= MAX_RUNNING
             Task.sleep(5)

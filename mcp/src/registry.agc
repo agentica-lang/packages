@@ -236,11 +236,13 @@ end
 ## A failed tool result that says why.
 def failure(message: String) -> ToolResult = ToolResult(content: [text_part(message)], is_error: true)
 
-## A registry that can be served: tool names that follow the rules, and no name or URI twice.
 ## The registry, held by a task of its own so that `change` can change it while it is served; a transport serves what
-## it holds at each request, and tells its clients what changed. A registry that cannot be served is an
-## `mcp.registry` error.
+## it holds at each request, and tells its clients what changed. Call it from the task that serves, such as `main`:
+## the holder ends with it. A registry that cannot be served is an `mcp.registry` error; a live one is given back as
+## it is.
 def live(registry: Registry) -> Result[Registry]
+  return ok(registry) if registry.live.some?
+
   ready = try check(registry.with(live: none))
   asks: Channel[Ask] = Channel.new(16)
   count: ATS[String, Int] = ATS.new()
@@ -262,8 +264,8 @@ def change(registry: Registry, edit: Fn[Registry, Registry]) -> Result[Void]
   reply.recv(60_000).unwrap_or(error("mcp: the registry did not answer", kind: INVALID))
 end
 
-## Stops the task that holds a live registry, as at the end of a test: what it held is no longer served, and `change`
-## fails. A registry that is not live is left as it is.
+## Stops the task that holds a live registry, as at the end of a test: then `change` fails, and the registry is served
+## as `live` got it. A registry that is not live is left as it is.
 def close(registry: Registry) -> Void
   case registry.live
     some(holder) ->
@@ -273,7 +275,8 @@ def close(registry: Registry) -> Void
   end
 end
 
-## What the registry holds now: itself, unless it is live.
+## What the registry holds now: itself, unless it is live; after `close`, the registry as `live` got it. Every
+## request asks the holder, so an edit makes them wait until it ends.
 def current(registry: Registry) -> Registry
   return registry if registry.live.none?
 
@@ -304,6 +307,7 @@ end
 ## The number of the last change of a live registry, 0 before one.
 def last_change(registry: Registry) -> Int = registry.live.map { |l| l.count.get(CHANGES).unwrap_or(0) }.unwrap_or(0)
 
+## A registry that can be served: tool names that follow the rules, and no name or URI twice.
 def check(registry: Registry) -> Result[Registry]
   for name in registry.tools.map { |t| t.name }
     return error("mcp: a bad tool name #{name.inspect}", kind: INVALID) if not tool_name?(name)
@@ -327,6 +331,7 @@ private
 NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
 PART_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 CHANGES = "changes"
+EDIT_MS = 5000
 
 enum Ask
   Get(Channel[Registry])
@@ -340,7 +345,7 @@ def hold(asks: Channel[Ask], count: ATS[String, Int], log: ATS[Int, String], reg
     case asks.recv(3_600_000)
       ok(Ask.Get(reply)) -> _ = reply.send(held, 1000)
       ok(Ask.Change(edit, reply)) ->
-        changed = check(edit.call(held).with(live: none))
+        changed = edited(held, edit)
         if changed.ok?
           logged(count, log, held, changed.unwrap!)
           held = changed.unwrap!
@@ -378,18 +383,35 @@ def note(count: ATS[String, Int], log: ATS[Int, String], list: String) -> Void
   log.delete(number - KEEP_CHANGES)
 end
 
+# An edit runs in a task of its own, for at most EDIT_MS: one that crashes or hangs is an error, and the holder goes
+# on with what it held.
+def edited(held: Registry, edit: Fn[Registry, Registry]) -> Result[Registry]
+  attempt = Task.spawn do check(edit.call(held).with(live: none)) end
+  case Task.await(attempt, EDIT_MS)
+    Await.Done(result) -> result
+    Await.TimedOut ->
+      Task.cancel(attempt)
+      error("mcp: the edit took more than #{EDIT_MS} ms", kind: INVALID)
+  end
+end
+
 def tool_lines(registry: Registry) -> List[String]
-  registry.tools.map { |t| "#{t.name} #{t.description} #{JSON.encode(t.input_schema)}" }
+  registry.tools.map { |t| line([t.name, t.description, JSON.encode(t.input_schema)]) }
 end
 
 def resource_lines(registry: Registry) -> List[String]
-  resources = registry.resources.map { |r| "#{r.uri} #{r.name} #{r.description} #{r.mime_type}" }
-  resources + registry.templates.map { |t| "#{t.uri_template} #{t.name} #{t.description} #{t.mime_type}" }
+  resources = registry.resources.map { |r| line([r.uri, r.name, r.description, r.mime_type]) }
+  resources + registry.templates.map { |t| line([t.uri_template, t.name, t.description, t.mime_type]) }
 end
 
 def prompt_lines(registry: Registry) -> List[String]
-  registry.prompts.map { |p| "#{p.name} #{p.description} #{p.arguments.map { |a| a.name }.join(",")}" }
+  registry.prompts.map do |p|
+    arguments = p.arguments.map { |a| line([a.name, a.description, a.required.to_s]) }
+    line([p.name, p.description] + arguments)
+  end
 end
+
+def line(fields: List[String]) -> String = JSON.encode(JSON.array(fields.map { |f| JSON.from(f) }))
 
 def text_part(value: String) -> JSON.Value = JSON.object({"type": JSON.from("text"), "text": JSON.from(value)})
 

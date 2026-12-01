@@ -7,8 +7,8 @@ Usage: python3 http_client.py URL. Each line on its stdin is one step, and it pr
   request N ms after it, while it waits, and with `"delete_after_ms": N` it ends the session then; with
   `"leave_after_first": 1` it closes the connection after the first SSE event and prints {"status"};
 - `{"get": true, "last_event_id": L, "count": N, "during": STEP}` opens the GET stream (after L when given), runs
-  STEP once it is open, and prints {"status", "message": {"notes", "ids"}}: the first N messages and their event ids,
-  or those that came before a second without one;
+  STEP once it is open, and prints {"status", "message": {"notes", "ids", "primed"}}: the first N messages and their
+  event ids, or those that came before a second without one, and the id of the first event, which has no data;
 - `{"notify": M}` POSTs a notification and prints {"status"};
 - `{"verb": V, "body": B, "headers": H, "path": P}` sends a raw request (to the path of URL unless P is given) and
   prints {"status", "body"}.
@@ -72,7 +72,7 @@ def events(data):
                 lines.append(value)
             elif field == "id":
                 event_id = value
-        if lines and name == "message":
+        if lines and name == "message" and any(lines):
             messages.append((event_id, "\n".join(lines)))
     return messages
 
@@ -152,14 +152,16 @@ def stream(step):
     if "during" in step:
         thread = threading.Thread(target=lambda: during.append(guarded(step["during"])))
         thread.start()
-    block, found = "", []
+    block, found, primed = "", [], None
     try:
-        while len(found) < step["count"]:
+        while len(found) < step["count"] or primed is None:
             line = response.readline().decode()
             if not line:
                 break
             block += line
             if line in ("\n", "\r\n"):
+                if primed is None and "\ndata:\n" in "\n" + block:
+                    primed = block.split("\n")[0].removeprefix("id: ")
                 found += events(block)
                 block = ""
     except OSError:
@@ -171,7 +173,8 @@ def stream(step):
         if "broken" in during[0]:
             broken(during[0]["broken"])
     notes = [json.loads(text) for _, text in found]
-    return {"status": 200, "message": {"notes": notes, "ids": [event_id for event_id, _ in found]}}
+    ids = [event_id for event_id, _ in found]
+    return {"status": 200, "message": {"notes": notes, "ids": ids, "primed": primed}}
 
 
 def guarded(step):

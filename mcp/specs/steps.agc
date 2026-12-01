@@ -139,6 +139,10 @@ def main() -> Void
     BDD.step(
       "the HTTP client opens the GET stream from {string} for {int} messages while it asks {string} with:",
     ) do |ctx, args| streamed_while(ctx, args) end,
+    BDD.step("the stream opened at {string}") do |ctx, args|
+      primed = JSON.string(field(ctx, ANSWER, "primed")).unwrap_or("none")
+      BDD.assert(ctx, primed == args[0], "the stream opened at #{primed.inspect}")
+    end,
     BDD.step("the event ids are {string}") do |ctx, args|
       none_yet: List[JSON.Value] = []
       ids = JSON.list(field(ctx, ANSWER, "ids")).unwrap_or(none_yet).map { |id| JSON.string(id).unwrap_or("") }

@@ -62,6 +62,9 @@ def test_a_live_registry_refuses_an_edit_that_cannot_be_served() -> Result[Void]
   try Test.eq(Registry.last_change(live), 0)
   try Registry.change(live, ->(r: Registry.Registry) { r.with(tools: []) })
   try Test.eq(Registry.changes(live, 0).map { |c| c.method }, ["notifications/tools/list_changed"])
+  crash = ->(r: Registry.Registry) { r.with(tools: [r.tools[5]]) }
+  try Test.eq(kind_of(Registry.change(live, crash)), Registry.INVALID)
+  try Test.eq(Registry.current(live).tools.size, 0)
   Registry.close(live)
   Test.eq(kind_of(Registry.change(live, ->(r: Registry.Registry) { r })), Registry.INVALID)
 end

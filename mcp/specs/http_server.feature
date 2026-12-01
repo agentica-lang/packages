@@ -166,6 +166,7 @@ Feature: A server on Streamable HTTP
       {"name": "grow", "arguments": {}}
       """
     Then the event ids are "1"
+    And the stream opened at "0"
     And the notifications are:
       """
       [{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}]
@@ -183,6 +184,20 @@ Feature: A server on Streamable HTTP
       {"name": "grow", "arguments": {}}
       """
     Then the event ids are "2"
+
+  Scenario: The first GET stream of a session starts at the session start, so a change before it is not lost
+    Given the spec server on HTTP with:
+      | setting | value |
+      | live    | 1     |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call" with:
+      """
+      {"name": "grow", "arguments": {}}
+      """
+    And the HTTP client opens the GET stream from "" for 1 messages
+    Then the stream opened at "0"
+    And the event ids are "1"
 
   Scenario Outline: A session belongs to who opened it
     Given the spec server on HTTP with:
