@@ -145,6 +145,14 @@ dns/                 a DNS client: src/dns.agc is the API (resolver, query, addr
                      against fixtures/dns_tcp_peer.agc (answers the hex bytes of a script, over TCP or, with TLS_CERT and
                      TLS_KEY, over TLS), specs/doh.feature against fixtures/doh_peer.agc (an HTTPS server with a script
                      by path; ca.pem signed server.pem for dns.test, key server.key, made for the specs only)
+mcp/                 the Model Context Protocol (client now, server planned: packages#333): src/mcp.agc is the client API
+                     (start, tools, call, stop), src/client.agc the actor of one server (stdio process or HTTP session),
+                     src/http.agc Streamable HTTP, src/sse.agc the reading of server-sent events, src/jsonrpc.agc the
+                     JSON-RPC 2.0 messages, src/lifecycle.agc `initialize` and the protocol version, src/tools.agc the
+                     tool records (the last four pure); test/ has the unit tests (messages, versions, events); specs/
+                     has stdio.feature and http.feature, whose program under test is specs/driver.agc (one client driven
+                     by JSON lines, specs/protocol.agc), and whose servers are fixtures/stdio_peer.py and
+                     fixtures/http_peer.py (Python, standard library only)
 password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's
