@@ -1,6 +1,6 @@
 ---
 title: mcp
-description: The Model Context Protocol in Agentica. A client for MCP servers on stdio or Streamable HTTP, and a server of tools, resources and prompts on stdio.
+description: The Model Context Protocol in Agentica. A client for MCP servers on stdio or Streamable HTTP, and a server of tools, resources and prompts on both.
 category: Web and HTTP
 keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 ---
@@ -11,7 +11,7 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 Not released yet. The package grows one piece at a time ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and `mcp-0.1.0` comes when it has both a client and a server. Today it has:
 
-- the server: tools, resources and prompts declared as plain functions, served over stdio (`pkg/mcp/server`); Streamable HTTP, progress, logging and cancellation come next;
+- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); progress, logging and cancellation come next;
 - the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them;
 - the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-11-25, 2025-06-18 or 2025-03-26) and `notifications/initialized`.
 
@@ -86,7 +86,7 @@ end
 
 ## API of the server
 
-`import Server from "pkg/mcp/server"`. The handlers run one request at a time, in the order the requests come. On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) ends the whole server, as it ends any program.
+`import Server from "pkg/mcp/server"`. On stdio the handlers run one request at a time, in the order the requests come; on HTTP the requests run at once, each in the task of its connection. On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) ends the whole server, as it ends any program.
 
 ### Server.registry
 
@@ -96,7 +96,7 @@ A server with nothing in it yet: its name and version, as `initialize` gives the
 
 ### Server.Registry
 
-`Registry(server: String, version: String, description: String = "", instructions: String = "", tools, resources, prompts, page_size: Int = 100)`
+`Registry(server: String, version: String, description: String = "", instructions: String = "", tools, resources, templates, prompts, page_size: Int = 100)`
 
 What a server offers. Build it with `registry` and the functions below; set the other fields with `with`: `registry.with(page_size: 20, description: "Notes of the team.")`. `page_size` is how many items a page of a list holds, and `description` is for people, in `serverInfo` (2025-11-25).
 
@@ -146,6 +146,31 @@ Adds a resource. An unknown URI is the error -32002, and an `error` of `read` -3
 
 A resource: `read` gets the URI and gives a `Body`, `Body.Text(String)` or `Body.Binary(Bytes)`; bytes are sent as base64.
 
+### Server.template and Server.Template
+
+`template(registry: Registry, template: Template) -> Registry`
+
+`Template(uri_template: String, name: String, description: String = "", mime_type: String = "", read: Fn[Map[String, String], Result[Body]])`
+
+Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`. Each `{name}` (letters, digits and `_`, once each) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part is never empty, `.` or `..`, and has no `/`, `\`, `?`, `#` or control character, but it is still text from the client: check it before it names a file or a key. Two names need text between them, and a part ends at the first text that follows it (`{a}.txt` does not match `a.txt.txt`). A template that breaks these rules is an `mcp.registry` error. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
+
+```agentica
+import Server from "pkg/mcp/server"
+
+def day(parts: Map[String, String]) -> Result[Server.Body] = ok(Server.Body.Text("notes of #{parts["day"]}"))
+
+def main() -> Void
+  registry = Server.registry("notes", "1.0.0")
+    |> Server.template(Server.Template(uri_template: "note://days/{day}.txt", name: "day", read: &day))
+
+  puts(registry.templates[0].read.call({"day": "monday"}).unwrap!)
+end
+```
+
+```output
+Body.Text("notes of monday")
+```
+
 ### Server.prompt
 
 `prompt(registry: Registry, prompt: Prompt) -> Registry`
@@ -161,6 +186,97 @@ Adds a prompt. A required argument that is missing is the error -32602, and an `
 `serve_stdio(registry: Registry) -> Result[Void]`
 
 Serves the registry on stdin and stdout until stdin ends. A registry with a bad tool name, or a name or URI twice, is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
+
+### Server.serve_http
+
+`serve_http(registry: Registry, host: String, port: Int, options: HttpOptions = HttpOptions(), auth: Optional[Auth] = none) -> Result[HTTP.Server]`
+
+Serves the registry alone on Streamable HTTP, at `options.path`, and returns at once, as `HTTP.serve` does (port 0 picks a free one, `HTTP.local_port` tells which). The server belongs to the task that calls it. A registry that cannot be served is an `mcp.registry` error.
+
+- Each message is a POST whose `Accept` takes `application/json` and `text/event-stream` (else 406). A request is answered with JSON, or with an SSE stream of one event when `options.stream` is set; a notification or an answer gets 202. A body that is no message gets 400 with the JSON-RPC error.
+- `initialize` starts a session: its answer gives the id in `Mcp-Session-Id`, which each later request must carry (400 without it, 404 for an unknown one). An `MCP-Protocol-Version` that is not the agreed one is 400. A DELETE ends the session. The server sends no messages of its own yet, so a GET is 405.
+- Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401. A browser sends `Origin` with every POST, so a browser page can call only from an origin listed in `origins` (none unless given), and only from its own origin, since no CORS headers are sent. The check keeps out the pages of other sites and DNS rebinding.
+- A session ends with its DELETE, or when it has had no request for `options.idle_ms`; then it is 404, and a client starts a new one. A session is not tied to who opened it: anyone with its id (32 random hex digits) and past `auth` can use it.
+
+Bind to `127.0.0.1` unless the server must be reached from other machines, and then set `auth`.
+
+```agentica {mode="check"}
+import HTTP from "std/http"
+import Server from "pkg/mcp/server"
+
+struct Echo
+  text: String
+end
+
+def echo(args: Echo) -> Result[Server.ToolResult] = ok(Server.text(args.text))
+
+def main() -> Void
+  registry = Server.registry("notes", "1.0.0")
+    |> Server.tool("echo", "Gives the text back.", JSON.schema(Echo), Echo.codec, &echo)
+
+  options = Server.HttpOptions(origins: ["https://app.example.com"])
+  server = Server.serve_http(registry, "127.0.0.1", 8080, options, some(Server.bearer("secret"))).unwrap!
+  HTTP.wait(server).unwrap!
+end
+```
+
+### Server.HttpOptions
+
+`HttpOptions(path: String = "/mcp", origins: List[String] = [], stream: Bool = false, max_body_bytes: Int = 4194304, max_sessions: Int = 1000, idle_ms: Int = 1800000)`
+
+How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body of `serve_http` (a server that mounts the endpoint sets its own in `HTTP.ServerOptions`); the most sessions at once, past which an `initialize` gets 503 unless an idle session can end (it looks through all the sessions to find one, so keep `max_sessions` in the thousands); and how long a session lives with no request (30 minutes). `max_sessions` or `idle_ms` under 1 is an `mcp.options` error.
+
+### Server.Auth and Server.bearer
+
+`type Auth = Fn[HTTP.Request, Result[Void]]` checks each request before it is served: an `error` is a 401 with its message.
+
+`bearer(token: String) -> Auth` checks `Authorization: Bearer TOKEN`: the scheme in any case, the token in constant time. An empty token refuses every request.
+
+```agentica
+import HTTP from "std/http"
+import Server from "pkg/mcp/server"
+
+def main() -> Void
+  check = Server.bearer("secret")
+  good = HTTP.Request(method: "POST", target: "/mcp", path: "/mcp", headers: [HTTP.Header(name: "authorization", value: "Bearer secret")], body: "".bytes)
+  puts(check.call(good).ok?)
+  puts(check.call(good.with(headers: [])).ok?)
+end
+```
+
+```output
+true
+false
+```
+
+### Server.http_app and Server.mount
+
+`http_app(registry: Registry, options: HttpOptions = HttpOptions(), auth: Optional[Auth] = none) -> Result[HTTP.App]`
+
+`mount(mcp: HTTP.App, path: String, rest: HTTP.App) -> HTTP.App`
+
+`http_app` is the endpoint as an `HTTP.App`, for a server that serves other things too: it answers 404 off `options.path`, so the `path` of `mount` is the same. `mount` sends the requests on `path` to it and every other request to `rest`, such as a [Bond](https://github.com/agentica-lang/bond) app (the package does not depend on Bond, so this example is not run here):
+
+```agentica {mode="fragment"}
+import Bond from "pkg/bond/bond"
+import HTTP from "std/http"
+import Server from "pkg/mcp/server"
+
+def hello(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.text(conn, 200, "hello"))
+
+def bonded(site: Bond.App, request: HTTP.Request, body: HTTP.RequestBody) -> Result[HTTP.Answer]
+  data = try HTTP.read_all(body, 1_048_576)
+  ok(HTTP.Answer.Stream(Bond.handle_stream(site, request.with(body: data))))
+end
+
+def main() -> Void
+  site = Bond.app() |> Bond.get("/", &hello)
+  rest = ->(request: HTTP.Request, body: HTTP.RequestBody) { bonded(site, request, body) }
+  mcp = Server.http_app(Server.registry("notes", "1.0.0")).unwrap!
+  server = HTTP.serve("127.0.0.1", 8080, Server.mount(mcp, "/mcp", rest)).unwrap!
+  HTTP.wait(server).unwrap!
+end
+```
 
 ## API of the client
 
@@ -292,5 +408,7 @@ The modules `pkg/mcp/sse` and `pkg/mcp/tools` belong to the client and may chang
 |---|---|
 | `mcp.unavailable` | the server did not start, exited, could not be reached, answered nothing in time, speaks another protocol version or broke the protocol: it is stopped, and the next use starts it again |
 | `mcp.rpc` | the server answered with a JSON-RPC error; its code is the `code` of the error |
+| `mcp.registry` | a registry that cannot be served: a bad tool name or URI template, a name or URI twice, a `page_size` under 1 |
+| `mcp.options` | `HttpOptions` that cannot be served (`Server.OPTIONS`) |
 
 A tool that fails says so in `Output.is_error`, not as an error.

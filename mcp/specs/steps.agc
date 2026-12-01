@@ -10,6 +10,9 @@ private
 
 STDIO_PEER = "specs/fixtures/stdio_peer.py"
 STDIO_CLIENT = "specs/fixtures/stdio_client.py"
+HTTP_CLIENT = "specs/fixtures/http_client.py"
+SERVER_URL = "server_url"
+LAST_HTTP = "last_http"
 SPEC_SERVER = "specs/fixtures/server.agc"
 PEER_MS = 30_000
 ANSWER = "answer"
@@ -77,6 +80,51 @@ def main() -> Void
       id = field(ctx, ANSWER, "id")
       BDD.assert(ctx, id == JSON.from(args[0].to_i!), "the answer has the id #{JSON.encode(id)}")
     end,
+    BDD.step("the spec server on HTTP") do |ctx, _args| spec_on_http(ctx, [["setting", "value"]]) end,
+    BDD.step("the spec server on HTTP with:") do |ctx, _args| spec_on_http(ctx, BDD.table(ctx)) end,
+    BDD.step("the Python HTTP client") do |ctx, _args| python_http_client(ctx, [["setting", "value"]]) end,
+    BDD.step("the Python HTTP client with:") do |ctx, _args| python_http_client(ctx, BDD.table(ctx)) end,
+    BDD.step("a client of the spec server on HTTP with the token {string}") do |ctx, args|
+      url = JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!
+      start(ctx, Mcp.Server(name: "spec", url: url, headers: {"Authorization": "Bearer #{args[0]}"}), Mcp.Options())
+    end,
+    BDD.step("the HTTP client initializes") do |ctx, _args|
+      hello = (
+        "{\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}"
+      )
+
+      http_step(ctx, JSON.object({"method": JSON.from("initialize"), "params": JSON.parse(hello).unwrap!}))
+    end,
+    BDD.step("the HTTP client asks {string}") do |ctx, args|
+      http_step(ctx, JSON.object({"method": JSON.from(args[0])}))
+    end,
+    BDD.step("the HTTP client asks {string} with:") do |ctx, args|
+      params = JSON.parse(BDD.doc_string(ctx)).unwrap!
+      http_step(ctx, JSON.object({"method": JSON.from(args[0]), "params": params}))
+    end,
+    BDD.step("the HTTP client sends the notification {string}") do |ctx, args|
+      http_step(ctx, JSON.object({"notify": JSON.from(args[0])}))
+    end,
+    BDD.step(
+      "the HTTP client sends a ping as {string} to {string} with the header {string} set to {string}",
+      &ping_as,
+    ),
+    BDD.step("{int} ms pass") do |ctx, args|
+      Task.sleep(args[0].to_i!)
+      ctx
+    end,
+    BDD.step("the HTTP client sends the raw request:") do |ctx, _args|
+      http_step(ctx, JSON.parse(BDD.doc_string(ctx)).unwrap!)
+    end,
+    BDD.step("the HTTP status is {int}") do |ctx, args|
+      status = field(ctx, LAST_HTTP, "status")
+      BDD.assert(
+        ctx,
+        status == JSON.from(args[0].to_i!),
+        "the HTTP answer is #{JSON.string(BDD.get(ctx, LAST_HTTP).unwrap!).unwrap!}",
+      )
+    end,
+    BDD.step("the HTTP answer has a session id and came as {string}", &session_answer),
     BDD.step("the client asks {string}") do |ctx, args| client_asks(ctx, args[0], none) end,
     BDD.step("the client asks {string} with:") do |ctx, args|
       client_asks(ctx, args[0], some(JSON.parse(BDD.doc_string(ctx)).unwrap!))
@@ -89,6 +137,7 @@ def main() -> Void
     BDD.step("the result is a tool failure that starts with {string}", &tool_failure),
     BDD.step("the answer is the error {string}", &error_code),
     BDD.step("the names in the result are {string}", &result_names),
+    BDD.step("the read gives {string}", &read_gives),
     BDD.step("the result has no next cursor", &no_cursor),
     BDD.step("an HTTP server", &http_server),
     BDD.step("a client of the HTTP server") do |ctx, _args| http_client(ctx, [["setting", "value"]]) end,
@@ -473,7 +522,7 @@ end
 def result_names(ctx: BDD.Context, args: List[String]) -> BDD.Context
   result = field(ctx, ANSWER, "result")
   items: List[JSON.Value] = []
-  for key in ["tools", "resources", "prompts"]
+  for key in ["tools", "resources", "resourceTemplates", "prompts"]
     items = items + JSON.list(JSON.get(result, key).unwrap_or(JSON.array([]))).unwrap!
   end
 
@@ -484,4 +533,84 @@ end
 def no_cursor(ctx: BDD.Context, args: List[String]) -> BDD.Context
   result = field(ctx, ANSWER, "result")
   BDD.assert(ctx, not JSON.get(result, "nextCursor").ok?, "the result is #{JSON.encode(result)}")
+end
+
+# The spec server on HTTP, from a table of settings (`token`, `origin`, `stream`, `max_sessions`); it prints its port.
+def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
+  names = {
+    "token": "PEER_TOKEN",
+    "origin": "MCP_ORIGIN",
+    "stream": "MCP_STREAM",
+    "max_sessions": "MCP_MAX_SESSIONS",
+    "idle_ms": "MCP_IDLE_MS",
+  }
+
+  env = {"MCP_HTTP": "1"}
+  for row in table.drop(1)
+    env = env.put(names[row[0]], row[1])
+  end
+
+  args = [Path.resolve(SPEC_SERVER).unwrap!]
+  server = Process.spawn_captured("agentica", args, Process.Options(env: env)).unwrap!
+  port = Process.read_line(server, PEER_MS).unwrap!.strip
+  kept = BDD.keep(ctx, "spec server") do |_request| ok(JSON.from(Process.pid(server).unwrap_or(0))) end
+  BDD.set(kept, SERVER_URL, JSON.from("http://127.0.0.1:#{port}/mcp"))
+end
+
+# The Python HTTP client of the spec server, from a table of settings (`token`, `origin`).
+def python_http_client(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
+  env: Map[String, String] = {}
+  for row in table.drop(1)
+    env = env.put("PEER_#{row[0].upcase}", row[1])
+  end
+
+  url = JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!
+  peer = Process.spawn_captured("python3", [Path.resolve(HTTP_CLIENT).unwrap!, url], Process.Options(env: env)).unwrap!
+  BDD.keep(ctx, "http client") do |request|
+    try Process.send(peer, "#{JSON.encode(request)}\n", PEER_MS)
+    ok(JSON.from(try Process.read_line(peer, PEER_MS)))
+  end
+end
+
+# A step of the HTTP client: its line is kept, and the message it read, so that the steps of the answer apply.
+def http_step(ctx: BDD.Context, step: JSON.Value) -> BDD.Context
+  line = BDD.call(ctx, "http client", step).unwrap_or(JSON.from("{}"))
+  kept = BDD.set(ctx, LAST_HTTP, line)
+  message = JSON.get(JSON.parse(JSON.string(line).unwrap_or("{}")).unwrap_or(JSON.null()), "message")
+  BDD.set(kept, ANSWER, JSON.from(JSON.encode(message.unwrap_or(JSON.null()))))
+end
+
+def session_answer(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  session = JSON.string(field(ctx, LAST_HTTP, "session")).unwrap_or("")
+  typed = JSON.string(field(ctx, LAST_HTTP, "type")).unwrap_or("")
+  line = JSON.string(BDD.get(ctx, LAST_HTTP).unwrap!).unwrap!
+  BDD.assert(ctx, not session.empty? and typed == args[0], "the HTTP answer is #{line}")
+end
+
+# A raw request with the body of a `ping` (for a POST), one header set, on a path of the server.
+def ping_as(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  fields = {
+    "verb": JSON.from(args[0]),
+    "path": JSON.from(args[1]),
+    "headers": JSON.object({args[2]: JSON.from(args[3])}),
+  }
+
+  if args[0] == "POST"
+    fields = fields.put("body", JSON.from("{\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"ping\"}"))
+  end
+
+  http_step(ctx, JSON.object(fields))
+end
+
+# The text of a resource read, or the code of its error.
+def read_gives(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  answer = JSON.parse(JSON.string(BDD.get(ctx, ANSWER).unwrap!).unwrap!).unwrap!
+  failed = JSON.get(answer, "error")
+  contents = JSON.get(JSON.get(answer, "result").unwrap_or(JSON.null()), "contents").unwrap_or(JSON.array([]))
+  got = text_at(JSON.at(contents, 0).unwrap_or(JSON.null()), "text")
+  if failed.ok?
+    got = JSON.encode(JSON.get(failed.unwrap!, "code").unwrap_or(JSON.null()))
+  end
+
+  BDD.assert(ctx, got == args[0], "the read gave #{JSON.encode(answer)}")
 end

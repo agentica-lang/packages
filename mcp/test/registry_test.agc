@@ -1,3 +1,4 @@
+import HttpServer from "../src/http_server"
 import Registry from "../src/registry"
 
 struct Nothing
@@ -23,6 +24,35 @@ def test_bad_names_and_names_twice_are_refused() -> Result[Void]
   Test.eq(kind_of(Registry.check(Registry.registry("s", "1").with(page_size: 0))), Registry.INVALID)
 end
 
+def test_bad_uri_templates_are_refused() -> Result[Void]
+  for template in ["x://{a", "x://{}", "x://{a}{b}", "x://{+a}", "x://{a}/{a}", "x://a}", "x://{a}}"]
+    try Test.eq([template, kind_of(Registry.check(with_template(template)))], [template, Registry.INVALID])
+  end
+
+  Test.eq(Registry.check(with_template("x://{a}/{b_2}.txt")).ok?, true)
+end
+
+def test_template_parts_are_decoded_and_never_leave_their_segment() -> Result[Void]
+  try Test.eq(Registry.matched("x://{a}.txt", "x://%41b.txt").unwrap!, {"a": "Ab"})
+  for uri in [
+    "x://%2F.txt", "x://...txt", "x://%2E%2E.txt", "x://a?b.txt", "x://%zz.txt", "x://..%5C..%5Cetc.txt",
+    "x://%00.txt", "x://%0A.txt", "x://%7F.txt", "x://%C2%85.txt", "x://%E2%80%A8.txt",
+  ]
+    try Test.eq([uri, Registry.matched("x://{a}.txt", uri).some?.to_s], [uri, "false"])
+  end
+
+  ok()
+end
+
+def test_http_options_that_cannot_be_served_are_refused() -> Result[Void]
+  registry = Registry.registry("s", "1")
+  for options in [HttpServer.HttpOptions(max_sessions: 0), HttpServer.HttpOptions(idle_ms: 0)]
+    try Test.eq(kind_of(HttpServer.http_app(registry, options)), HttpServer.OPTIONS)
+  end
+
+  Test.eq(HttpServer.http_app(registry).ok?, true)
+end
+
 private
 
 def with_tools(names: List[String]) -> Registry.Registry
@@ -41,4 +71,10 @@ def kind_of[T](result: Result[T]) -> String
     ok(_) -> "ok"
     error(e) -> e.kind
   end
+end
+
+def with_template(uri_template: String) -> Registry.Registry
+  read = ->(_parts: Map[String, String]) { ok(Registry.Body.Text("")) }
+  Registry.registry("s", "1")
+    |> Registry.template(Registry.Template(uri_template: uri_template, name: "t", read: read))
 end

@@ -146,7 +146,8 @@ dns/                 a DNS client: src/dns.agc is the API (resolver, query, addr
                      TLS_KEY, over TLS), specs/doh.feature against fixtures/doh_peer.agc (an HTTPS server with a script
                      by path; ca.pem signed server.pem for dns.test, key server.key, made for the specs only)
 mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is the client API (start, tools, call, stop),
-                     src/server.agc the server API (registry, tool, resource, prompt, serve_stdio), src/registry.agc
+                     src/server.agc the server API (registry, tool, resource, template, prompt, serve_stdio), src/http_server.agc
+                     the server on Streamable HTTP (serve_http, http_app, mount, bearer), src/registry.agc
                      what a server offers and its checks, src/dispatch.agc the server's answer to each message (pure but
                      for the handlers), src/client.agc the actor of one server (stdio process or HTTP session),
                      src/http.agc Streamable HTTP, src/sse.agc the reading of server-sent events, src/jsonrpc.agc the
@@ -155,7 +156,8 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      checks); specs/ has stdio.feature and http.feature, whose program under test is specs/driver.agc
                      (one client driven by JSON lines, specs/protocol.agc), and whose servers are fixtures/stdio_peer.py
                      and fixtures/http_peer.py; server.feature runs fixtures/server.agc under fixtures/stdio_client.py
-                     and under the client of the package (the peers are Python, standard library only)
+                     and under the client of the package, and http_server.feature runs it on HTTP under
+                     fixtures/http_client.py and the client of the package (the peers are Python, standard library only)
 password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's

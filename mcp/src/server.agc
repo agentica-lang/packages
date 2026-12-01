@@ -1,13 +1,22 @@
-## An MCP server: what it offers is a registry of plain functions (`registry`, then `tool`, `resource` and `prompt`),
-## served over stdio with `serve_stdio`.
+## An MCP server: what it offers is a registry of plain functions (`registry`, then `tool`, `resource`, `template`
+## and `prompt`), served over stdio with `serve_stdio`, or over Streamable HTTP with `serve_http`, `http_app` and
+## `mount` (`src/http_server.agc`).
 ##
 ## On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`). The
 ## requests are served one at a time, in the order they come.
 
 import Dispatch from "dispatch"
+import HttpServer from "http_server"
 import JsonRpc from "jsonrpc"
 import Offer from "registry"
 
+export HttpServer.Auth
+export HttpServer.HttpOptions
+export HttpServer.OPTIONS
+export HttpServer.bearer
+export HttpServer.http_app
+export HttpServer.mount
+export HttpServer.serve_http
 export Offer.Argument
 export Offer.Body
 export Offer.Prompt
@@ -15,12 +24,14 @@ export Offer.PromptMessage
 export Offer.Registry
 export Offer.Resource
 export Offer.Role
+export Offer.Template
 export Offer.ToolResult
 export Offer.failure
 export Offer.json
 export Offer.prompt
 export Offer.registry
 export Offer.resource
+export Offer.template
 export Offer.text
 export Offer.tool
 
