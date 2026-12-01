@@ -7,7 +7,7 @@ Feature: A server on stdio
     Given the Python client of the spec server, asking for the version "2025-06-18"
     Then the welcome is:
       """
-      {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
+      {"protocolVersion": "2025-06-18", "capabilities": {"logging": {}, "tools": {}, "resources": {}, "prompts": {}},
        "serverInfo": {"name": "spec-server", "version": "1.0.0", "description": "The server of the specs."},
        "instructions": "Use echo to test."}
       """
@@ -31,7 +31,7 @@ Feature: A server on stdio
     When the client asks "tools/list"
     Then the names in the result are "echo, add, fail"
     When the client asks for the next page of "tools/list"
-    Then the names in the result are "shout"
+    Then the names in the result are "shout, count, wait"
     And the result has no next cursor
     When the client asks "tools/list" with:
       """
@@ -84,6 +84,76 @@ Feature: A server on stdio
       {"content": [{"type": "text", "text": "HI"}], "isError": false}
       """
     And the server wrote "shouting hi" to stderr
+
+  Scenario: A tool tells its progress and logs at the level the client asked for
+    Given the Python client of the spec server
+    When the client asks "tools/call" keeping the notifications, with:
+      """
+      {"name": "count", "arguments": {"n": 2}, "_meta": {"progressToken": "t1"}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "counted 2"}], "isError": false}
+      """
+    And the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": "t1", "progress": 1.0, "total": 2.0, "message": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": "t1", "progress": 2.0, "total": 2.0, "message": "step 2"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 2"}}]
+      """
+    When the client asks "logging/setLevel" with:
+      """
+      {"level": "debug"}
+      """
+    And the client asks "tools/call" keeping the notifications, with:
+      """
+      {"name": "count", "arguments": {"n": 1}}
+      """
+    Then the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/message",
+        "params": {"level": "debug", "data": "detail 1", "logger": "count"}}]
+      """
+    When the client asks "logging/setLevel" with:
+      """
+      {"level": "loud"}
+      """
+    Then the answer is the error "-32602"
+
+  Scenario: A handler that crashes is an internal error, and the server goes on
+    Given the Python client of the spec server, keeping its stderr
+    When the client asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": -1}}
+      """
+    Then the answer is the error "-32603"
+    And the server wrote "mcp: the handler of tools/call failed" to stderr
+    When the client asks "ping"
+    Then the result is:
+      """
+      {}
+      """
+
+  Scenario: A cancelled request stops, and gets no answer
+    Given the Python client of the spec server
+    When the client sends, without waiting:
+      """
+      {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "wait", "arguments": {}}}
+      """
+    And the client sends, without waiting:
+      """
+      {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99, "reason": "no longer needed"}}
+      """
+    And the client reads for 1000 ms
+    Then the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "waiting"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
+      """
 
   Scenario: Resources are listed and read, as text or as base64
     Given the Python client of the spec server
@@ -191,7 +261,7 @@ Feature: A server on stdio
   Scenario: The client of the package uses the server of the package
     Given a stdio server running the spec server
     When I list the tools
-    Then the tools are "echo, add, fail, shout"
+    Then the tools are "echo, add, fail, shout, count, wait"
     When I call "echo" with "hello"
     Then the call gives "hello"
     When I call "fail"

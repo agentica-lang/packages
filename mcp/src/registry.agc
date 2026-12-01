@@ -2,6 +2,7 @@
 ## `Registry` that is built once with `tool`, `resource`, `template` and `prompt` and then served. Pure.
 
 import URI from "std/uri"
+import {Context} from "context"
 
 ## The kind of the error of a registry that cannot be served.
 INVALID = "mcp.registry"
@@ -16,12 +17,13 @@ struct ToolResult
   is_error: Bool = false
 end
 
-## A tool: `input_schema` describes the arguments (`JSON.schema(Args)`), and `call` takes them as JSON.
+## A tool: `input_schema` describes the arguments (`JSON.schema(Args)`), and `call` takes the context of the request
+## and the arguments as JSON.
 struct Tool
   name: String
   description: String
   input_schema: JSON.Value
-  call: Fn[JSON.Value, Result[ToolResult]]
+  call: Fn[Context, JSON.Value, Result[ToolResult]]
 end
 
 ## What a resource holds.
@@ -114,9 +116,22 @@ def tool[T](
   codec: Codec[T],
   handler: Fn[T, Result[ToolResult]],
 ) -> Registry
-  call = ->(arguments: JSON.Value) {
+  context_tool(registry, name, description, schema, codec, ->(_context: Context, args: T) { handler.call(args) })
+end
+
+## Like `tool`, for a handler that takes the context of the request too: to tell its progress, log to the client, or
+## stop when the client cancels it.
+def context_tool[T](
+  registry: Registry,
+  name: String,
+  description: String,
+  schema: JSON.Value,
+  codec: Codec[T],
+  handler: Fn[Context, T, Result[ToolResult]],
+) -> Registry
+  call = ->(context: Context, arguments: JSON.Value) {
     case codec.decode(arguments)
-      ok(value) -> handler.call(value)
+      ok(value) -> handler.call(context, value)
       error(e) -> ok(failure("invalid arguments for #{name}: #{e.message}"))
     end
   }

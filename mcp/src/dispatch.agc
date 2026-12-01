@@ -5,7 +5,11 @@
 ## as its cursor. An unknown tool or prompt, a missing required argument and a cursor that is not one are
 ## `INVALID_PARAMS`, an unknown resource `RESOURCE_NOT_FOUND`,
 ## and a failed resource or prompt handler `INTERNAL_ERROR`; a failed tool is a tool result with `isError`.
+##
+## A tool handler gets the context of its request (`src/context.agc`), whose notifications go out through the `Link`
+## of the transport. `notifications/cancelled` marks a request in flight, and a cancelled request gets no answer.
 
+import Context from "context"
 import JsonRpc from "jsonrpc"
 import Lifecycle from "lifecycle"
 import Registry from "registry"
@@ -14,9 +18,19 @@ import {Call, Id, Message} from "jsonrpc"
 ## The code of an unknown resource.
 RESOURCE_NOT_FOUND = -32002
 
-## Where a session is: the version agreed by `initialize`, `""` before it.
+## Where a session is: the version agreed by `initialize`, `""` before it, and the lowest level of the log messages
+## the client wants (`logging/setLevel`).
 struct Session
   version: String = ""
+  level: String = "info"
+end
+
+## How a session reaches its client while a request runs: `send` sends a notification, and `running` holds the
+## requests in flight, by `prefix` and their id, true once cancelled.
+struct Link
+  send: Fn[Message, Void]
+  running: ATS[String, Bool]
+  prefix: String = ""
 end
 
 ## The session after a message, and the answer to send, if any.
@@ -25,11 +39,42 @@ struct Handled
   reply: Optional[Message]
 end
 
-def handle(registry: Registry.Registry, session: Session, message: Message) -> Handled
+def handle(registry: Registry.Registry, session: Session, message: Message, link: Link) -> Handled
   case message
-    Message.Request(call) -> request(registry, session, call)
-    Message.Notification(_) -> Handled(session: session, reply: none)
+    Message.Request(call) -> request(registry, session, call, link)
+    Message.Notification(note) ->
+      if note.method == "notifications/cancelled"
+        cancel(link, note.params.unwrap_or(JSON.object({})))
+      end
+
+      Handled(session: session, reply: none)
     Message.Response(_) -> Handled(session: session, reply: none)
+  end
+end
+
+## Marks a request in flight before it runs in a task of its own, so that a cancellation read meanwhile reaches it.
+def started(link: Link, message: Message) -> Void
+  case message
+    Message.Request(call) -> _ = link.running.put_new(running_key(link, call), false)
+    _ -> nil
+  end
+end
+
+## Marks the request of `message` cancelled, while it is in flight: as when the client that waits for its answer
+## leaves.
+def abandon(link: Link, message: Message) -> Void
+  case message
+    Message.Request(call) -> cancel_key(link, running_key(link, call))
+    _ -> nil
+  end
+end
+
+## Like `handle`, in a task of its own: a handler that crashes is the answer `INTERNAL_ERROR`, and the server goes on.
+def guarded(registry: Registry.Registry, session: Session, message: Message, link: Link) -> Handled
+  task = Task.spawn do ok(handle(registry, session, message, link)) end
+  case Task.await(task)
+    ok(handled) -> handled
+    error(e) -> crashed(session, message, link, e)
   end
 end
 
@@ -41,9 +86,31 @@ def refused(text: String, e: Error) -> Message
   Message.Response(JsonRpc.Answer(id: id_of(text), outcome: failed))
 end
 
+## Marks the request of `key` cancelled while it is in flight. A cancel that races the end of its request may leave
+## its row behind (ATS has no update of a present key only): one key, which a later request with the same id finds
+## cancelled.
+def cancel_key(link: Link, key: String) -> Void
+  if link.running.has_key?(key)
+    link.running.put(key, true)
+  end
+end
+
 private
 
-def request(registry: Registry.Registry, session: Session, call: Call) -> Handled
+# The request runs as `key` in `running`, from `started` or from here, and leaves it on every path; a request that
+# was cancelled meanwhile gets no answer.
+def request(registry: Registry.Registry, session: Session, call: Call, link: Link) -> Handled
+  key = running_key(link, call)
+  _ = link.running.put_new(key, false)
+  handled = served(registry, session, call, link, key)
+  cancelled = link.running.get(key).unwrap_or(false)
+  link.running.delete(key)
+  return handled.with(reply: none) if cancelled
+
+  handled
+end
+
+def served(registry: Registry.Registry, session: Session, call: Call, link: Link, key: String) -> Handled
   return initialize(registry, call) if call.method == Lifecycle.INITIALIZE and session.version.empty?
 
   if call.method != Lifecycle.PING and session.version.empty?
@@ -51,10 +118,13 @@ def request(registry: Registry.Registry, session: Session, call: Call) -> Handle
   end
 
   params = call.params.unwrap_or(JSON.object({}))
+  return set_level(session, call.id, params) if call.method == "logging/setLevel"
+
+  context = Context.context(token_of(params), session.level, key, link.running, link.send)
   result = case call.method
     "ping" -> ok(JSON.object({}))
     "tools/list" -> listed(registry, params, "tools", registry.tools.map { |t| tool_json(t) })
-    "tools/call" -> call_tool(registry, params)
+    "tools/call" -> call_tool(registry, params, context)
     "resources/list" -> listed(registry, params, "resources", registry.resources.map { |r| resource_json(r) })
     "resources/read" -> read_resource(registry, params)
     "resources/templates/list" ->
@@ -66,6 +136,58 @@ def request(registry: Registry.Registry, session: Session, call: Call) -> Handle
   end
 
   answered(session, call.id, result)
+end
+
+def crashed(session: Session, message: Message, link: Link, e: Error) -> Handled
+  case message
+    Message.Request(call) ->
+      key = running_key(link, call)
+      cancelled = link.running.get(key).unwrap_or(false)
+      link.running.delete(key)
+      IO.warn("mcp: the handler of #{call.method} failed: #{e.message}")
+      return Handled(session: session, reply: none) if cancelled
+
+      answered(session, call.id, error("the handler failed", code: JsonRpc.INTERNAL_ERROR))
+    _ -> Handled(session: session, reply: none)
+  end
+end
+
+def set_level(session: Session, id: Id, params: JSON.Value) -> Handled
+  level = text_at(params, "level")
+  return answered(session, id, bad_params("an unknown level #{level.inspect}")) if not Context.LEVELS.include?(level)
+
+  answered(session.with(level: level), id, ok(JSON.object({})))
+end
+
+# Marks the request of `requestId` cancelled, when it is in flight.
+def cancel(link: Link, params: JSON.Value) -> Void
+  id = case JSON.get(params, "requestId")
+    ok(value) if JSON.kind(value) == "string" -> some(Id.Text(JSON.string(value).unwrap!))
+    ok(value) if JSON.kind(value) == "int" -> some(Id.Number(JSON.int(value).unwrap!))
+    _ -> none
+  end
+
+  return if id.none?
+
+  cancel_key(link, link.prefix + key_of(id.unwrap!))
+end
+
+def running_key(link: Link, call: Call) -> String = link.prefix + key_of(call.id)
+
+def key_of(id: Id) -> String
+  case id
+    Id.Number(n) -> "n#{n}"
+    Id.Text(text) -> "s#{text}"
+  end
+end
+
+# The `progressToken` of `_meta`, a string or an integer.
+def token_of(params: JSON.Value) -> Optional[JSON.Value]
+  meta = JSON.get(params, "_meta").unwrap_or(JSON.null())
+  case JSON.get(meta, "progressToken")
+    ok(value) if JSON.kind(value) == "string" or JSON.kind(value) == "int" -> some(value)
+    _ -> none
+  end
 end
 
 def answered(session: Session, id: Id, result: Result[JSON.Value]) -> Handled
@@ -98,7 +220,7 @@ def initialize(registry: Registry.Registry, call: Call) -> Handled
 end
 
 def capabilities(registry: Registry.Registry) -> JSON.Value
-  fields: Map[String, JSON.Value] = {}
+  fields: Map[String, JSON.Value] = {"logging": JSON.object({})}
   if not registry.tools.empty?
     fields = fields.put("tools", JSON.object({}))
   end
@@ -138,13 +260,13 @@ def listed(registry: Registry.Registry, params: JSON.Value, key: String, items: 
   ok(JSON.object(page.put("nextCursor", JSON.from(stop.to_s))))
 end
 
-def call_tool(registry: Registry.Registry, params: JSON.Value) -> Result[JSON.Value]
+def call_tool(registry: Registry.Registry, params: JSON.Value, context: Context.Context) -> Result[JSON.Value]
   name = text_at(params, "name")
   found = registry.tools.find { |t| t.name == name }
   return bad_params("unknown tool #{name.inspect}") if not found.ok?
 
   arguments = JSON.get(params, "arguments").unwrap_or(JSON.object({}))
-  result = case found.unwrap!.call.call(arguments)
+  result = case found.unwrap!.call.call(context, arguments)
     ok(value) -> value
     error(e) -> Registry.failure(e.message)
   end

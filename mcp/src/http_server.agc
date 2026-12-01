@@ -1,12 +1,13 @@
 ## MCP on Streamable HTTP, the server side: one endpoint, where each message from the client is a POST. `initialize`
 ## starts a session, whose id the answer gives in `Mcp-Session-Id`; each later request carries it, and a DELETE ends
-## it. A request is answered with JSON, or with an SSE stream of one event when `stream` is set; a notification or an
-## answer gets 202. The server sends no messages of its own yet, so a GET is 405.
+## it. A request is answered with JSON, or with an SSE stream: of one event when `stream` is set, and of the
+## notifications of its handler and then the answer once the handler sends one. A notification or an answer gets 202.
+## The server sends no messages outside a request yet, so a GET is 405.
 ##
 ## Before the session, each request passes two checks: an `Origin` header that is not in `origins` is 403 (a browser
 ## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. No CORS headers are sent, so a
 ## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle
-## for `idle_ms` ends. The requests of all the sessions run at once, each in the task of its connection.
+## for `idle_ms` ends. The requests of all the sessions run at once, each in a task of its own.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
@@ -24,7 +25,7 @@ struct HttpOptions
   ## The `Origin` values that may call, such as `http://localhost:8080` for a page of the server itself. A request
   ## with no `Origin`, from a program and not a browser, is served.
   origins: List[String] = []
-  ## Answers each request as an SSE stream of one event instead of JSON.
+  ## Answers with SSE even a request whose handler sends no notification.
   stream: Bool = false
   ## The largest body of `serve_http`; a server that mounts the endpoint sets its own (`HTTP.ServerOptions`).
   max_body_bytes: Int = 4_194_304
@@ -34,18 +35,20 @@ struct HttpOptions
   idle_ms: Int = 1_800_000
 end
 
-## A check of each request, before it is served: an `error` refuses it with 401 and the error's message.
-type Auth = Fn[HTTP.Request, Result[Void]]
+## A check of each request, before it is served: it gives who sent it (`""` when it does not tell people apart), or
+## an `error` that refuses it with 401 and the error's message. A session belongs to who opened it: a request of
+## another one is 404.
+type Auth = Fn[HTTP.Request, Result[String]]
 
 ## The check of `Authorization: Bearer TOKEN`: the scheme in any case, the token in constant time. An empty token
-## refuses every request.
+## refuses every request. Everyone with the token is the same `""`.
 def bearer(token: String) -> Auth
   ->(request: HTTP.Request) {
     given = HTTP.header_values(request.headers, "authorization").join(",")
     scheme = given.slice(0, [given.length, 7].min.unwrap!)
     sent = given.slice(scheme.length, given.length - scheme.length)
     if scheme.downcase == "bearer " and not token.empty? and OpenSSL.HMAC.secure_compare(sent.bytes, token.bytes)
-      return ok()
+      return ok("")
     end
 
     error("a bearer token is needed")
@@ -64,7 +67,8 @@ def http_app(
     return error("mcp: max_sessions and idle_ms must be at least 1", kind: OPTIONS)
   end
 
-  sessions = Sessions(versions: ATS.new(), seen: ATS.new())
+  sessions = Sessions(versions: ATS.new(), seen: ATS.new(), owners: ATS.new(), levels: ATS.new(), running: ATS.new())
+
   ok(->(request: HTTP.Request, body: HTTP.RequestBody) { ok(answer(ready, options, auth, sessions, request, body)) })
 end
 
@@ -94,12 +98,18 @@ end
 private
 
 SESSION = "mcp-session-id"
+# How often a stream with nothing to send looks whether its client left.
+LOOK_MS = 200
 VERSION = "mcp-protocol-version"
 
-# The version of each session, which only `opened` writes, and the time of its last request.
+# The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
+# level of log messages it wants; and the requests in flight (`session|id`), true once cancelled.
 struct Sessions
   versions: ATS[String, String]
   seen: ATS[String, Int]
+  owners: ATS[String, String]
+  levels: ATS[String, String]
+  running: ATS[String, Bool]
 end
 
 def answer(
@@ -115,14 +125,15 @@ def answer(
   origin = header(request, "origin")
   return empty(403, []) if not origin.empty? and not options.origins.include?(origin)
 
-  checked = auth.map { |check| check.call(request) }.unwrap_or(ok())
+  checked = auth.map { |check| check.call(request) }.unwrap_or(ok(""))
   if not checked.ok?
     return whole(401, [HTTP.Header(name: "WWW-Authenticate", value: "Bearer")], checked.message.bytes, "text/plain")
   end
 
+  who = checked.unwrap!
   case request.method
-    "POST" -> post(registry, options, sessions, request, body)
-    "DELETE" -> delete(options, sessions, request)
+    "POST" -> post(registry, options, sessions, who, request, body)
+    "DELETE" -> delete(options, sessions, who, request)
     _ -> empty(405, [HTTP.Header(name: "Allow", value: "POST, DELETE")])
   end
 end
@@ -131,15 +142,11 @@ def post(
   registry: Offer.Registry,
   options: HttpOptions,
   sessions: Sessions,
+  who: String,
   request: HTTP.Request,
   body: HTTP.RequestBody,
 ) -> HTTP.Answer
-  accepted = HTTP.header_values(request.headers, "accept")
-    .join(",")
-    .downcase
-    .split(",")
-    .map { |t| t.split(";")[0].strip }
-
+  accepted = accepted_types(request)
   return empty(406, []) if not accepted.include?("application/json") or not accepted.include?("text/event-stream")
 
   data = HTTP.read_all(body, options.max_body_bytes)
@@ -153,36 +160,144 @@ def post(
   end
 
   message = decoded.unwrap!
-  return opened(registry, options, sessions, message) if initialize?(message) and header(request, SESSION).empty?
+  return opened(registry, options, sessions, who, message) if initialize?(message) and header(request, SESSION).empty?
 
   id = header(request, SESSION)
   return empty(400, []) if id.empty?
 
-  known = live(options, sessions, id)
+  known = live(options, sessions, id, who)
   return empty(404, []) if known.none?
 
   version = known.unwrap!
   asked = header(request, VERSION)
   return empty(400, []) if not asked.empty? and asked != version
 
-  handled = Dispatch.handle(registry, Dispatch.Session(version: version), message)
-  case handled.reply
-    some(reply) -> replied(options, [], reply)
-    none -> empty(202, [])
+  session = Dispatch.Session(version: version, level: sessions.levels.get(id).unwrap_or("info"))
+  return answered(registry, options, sessions, id, session, message) if request?(message)
+
+  quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "#{id}|")
+  _ = handled_in(registry, sessions, id, session, quiet, message)
+  empty(202, [])
+end
+
+# A request runs in a task of its own. Its answer is JSON (or one SSE event with `stream`) when the handler sends
+# nothing first; once the handler sends a notification, the answer is an SSE stream of the notifications and then the
+# answer. A cancelled request gets an SSE stream with no event.
+def answered(
+  registry: Offer.Registry,
+  options: HttpOptions,
+  sessions: Sessions,
+  id: String,
+  session: Dispatch.Session,
+  message: Message,
+) -> HTTP.Answer
+  out: Channel[Message] = Channel.new(16)
+  link = Dispatch.Link(
+    send: ->(note: Message) { _ = out.send(note, 60_000) },
+    running: sessions.running,
+    prefix: "#{id}|",
+  )
+
+  Dispatch.started(link, message)
+  Task.spawn do
+    reply = handled_in(registry, sessions, id, session, link, message).reply
+    if reply.some?
+      _ = out.send(reply.unwrap!, 60_000)
+    end
+
+    out.close
+  end
+
+  first = next_of(out)
+  return whole(200, sse_headers([]), "".bytes, "text/event-stream") if first.none?
+
+  case first.unwrap!
+    Message.Response(_) -> replied(options, [], first.unwrap!)
+    _ ->
+      events: Channel[Bytes] = Channel.new(16)
+      Task.spawn do forward(first.unwrap!, out, events, link, message) end
+      HTTP.Answer.Stream(HTTP.StreamResponse(status: 200, headers: sse_headers([]), body: events))
   end
 end
 
+# The next message of `out`, or none once it is closed and empty.
+def next_of(out: Channel[Message]) -> Optional[Message]
+  while true
+    case out.recv(60_000)
+      ok(message) -> return some(message)
+      error(_) -> return none if out.closed? and out.empty?
+    end
+  end
+
+  none
+end
+
+# Sends the messages of `out` on the stream. When the client leaves, the request is cancelled and `out` closes, so
+# that its handler stops instead of waiting on a stream no one reads.
+def forward(
+  first: Message,
+  out: Channel[Message],
+  events: Channel[Bytes],
+  link: Dispatch.Link,
+  request: Message,
+) -> Void
+  sent = events.send(event_bytes(first), 60_000).ok?
+  while sent
+    case out.recv(LOOK_MS)
+      ok(message) -> sent = events.send(event_bytes(message), 60_000).ok?
+      error(_) ->
+        break if out.closed? and out.empty?
+
+        sent = not events.closed?
+    end
+  end
+
+  if not sent
+    Dispatch.abandon(link, request)
+    out.close
+  end
+
+  events.close
+end
+
+def handled_in(
+  registry: Offer.Registry,
+  sessions: Sessions,
+  id: String,
+  session: Dispatch.Session,
+  link: Dispatch.Link,
+  message: Message,
+) -> Dispatch.Handled
+  handled = Dispatch.guarded(registry, session, message, link)
+  if handled.session.level != session.level and sessions.versions.has_key?(id)
+    sessions.levels.put(id, handled.session.level)
+    if not sessions.versions.has_key?(id)
+      sessions.levels.delete(id)
+    end
+  end
+
+  handled
+end
+
 # A new session for `initialize`, kept only when the server agreed on a version.
-def opened(registry: Offer.Registry, options: HttpOptions, sessions: Sessions, message: Message) -> HTTP.Answer
+def opened(
+  registry: Offer.Registry,
+  options: HttpOptions,
+  sessions: Sessions,
+  who: String,
+  message: Message,
+) -> HTTP.Answer
   sweep(options, sessions)
   return empty(503, []) if sessions.versions.size >= options.max_sessions
 
-  handled = Dispatch.handle(registry, Dispatch.Session(), message)
+  quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "-|")
+  handled = Dispatch.handle(registry, Dispatch.Session(), message, quiet)
   reply = handled.reply.unwrap!
   return replied(options, [], reply) if handled.session.version.empty?
 
   id = OpenSSL.Random.hex(16)
   sessions.seen.put(id, Time.monotonic_ms())
+  sessions.owners.put(id, who)
   sessions.versions.put(id, handled.session.version)
   if sessions.versions.size > options.max_sessions
     ended(sessions, id)
@@ -192,10 +307,10 @@ def opened(registry: Offer.Registry, options: HttpOptions, sessions: Sessions, m
   replied(options, [HTTP.Header(name: "Mcp-Session-Id", value: id)], reply)
 end
 
-def delete(options: HttpOptions, sessions: Sessions, request: HTTP.Request) -> HTTP.Answer
+def delete(options: HttpOptions, sessions: Sessions, who: String, request: HTTP.Request) -> HTTP.Answer
   id = header(request, SESSION)
   return empty(400, []) if id.empty?
-  return empty(404, []) if live(options, sessions, id).none?
+  return empty(404, []) if live(options, sessions, id, who).none?
 
   ended(sessions, id)
   empty(200, [])
@@ -216,9 +331,9 @@ end
 # The version of a session that is still live, which this request keeps live; an idle one ends here. A session at
 # the idle limit may still end in a `sweep` while one of its requests is answered. The time is
 # written after the version is read, so a session that ends meanwhile is seen gone on the second read.
-def live(options: HttpOptions, sessions: Sessions, id: String) -> Optional[String]
+def live(options: HttpOptions, sessions: Sessions, id: String, who: String) -> Optional[String]
   version = sessions.versions.get(id)
-  return none if not version.ok?
+  return none if not version.ok? or sessions.owners.get(id).unwrap_or("") != who
 
   now = Time.monotonic_ms()
   if sessions.seen.get(id).unwrap_or(0) < now - options.idle_ms
@@ -238,6 +353,35 @@ end
 def ended(sessions: Sessions, id: String) -> Void
   sessions.versions.delete(id)
   sessions.seen.delete(id)
+  sessions.owners.delete(id)
+  sessions.levels.delete(id)
+  link = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running)
+  for key in sessions.running.keys.select { |k| k.start_with?("#{id}|") }
+    Dispatch.cancel_key(link, key)
+  end
+end
+
+def request?(message: Message) -> Bool
+  case message
+    Message.Request(_) -> true
+    _ -> false
+  end
+end
+
+def accepted_types(request: HTTP.Request) -> List[String]
+  HTTP.header_values(request.headers, "accept").join(",").downcase.split(",").map { |t| t.split(";")[0].strip }
+end
+
+def event_bytes(message: Message) -> Bytes = "event: message\ndata: #{JsonRpc.encode(message)}\n\n".bytes
+
+def sse_headers(headers: List[HTTP.Header]) -> List[HTTP.Header]
+  (
+    headers +
+    [
+      HTTP.Header(name: "Content-Type", value: "text/event-stream"),
+      HTTP.Header(name: "Cache-Control", value: "no-cache"),
+    ]
+  )
 end
 
 def initialize?(message: Message) -> Bool
@@ -250,8 +394,12 @@ end
 def replied(options: HttpOptions, headers: List[HTTP.Header], reply: Message) -> HTTP.Answer
   return json(200, headers, reply) if not options.stream
 
-  event = "event: message\ndata: #{JsonRpc.encode(reply)}\n\n"
-  whole(200, headers.push(HTTP.Header(name: "Cache-Control", value: "no-cache")), event.bytes, "text/event-stream")
+  whole(
+    200,
+    headers.push(HTTP.Header(name: "Cache-Control", value: "no-cache")),
+    event_bytes(reply),
+    "text/event-stream",
+  )
 end
 
 def json(status: Int, headers: List[HTTP.Header], reply: Message) -> HTTP.Answer

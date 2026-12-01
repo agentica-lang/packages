@@ -73,6 +73,104 @@ Feature: A server on Streamable HTTP
       {"content": [{"type": "text", "text": "{\"sum\":5}"}], "structuredContent": {"sum": 5}, "isError": false}
       """
 
+  Scenario: On an SSE answer, the notifications of the handler come before the answer
+    Given the spec server on HTTP with:
+      | setting | value |
+      | stream  | 1     |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": 1}, "_meta": {"progressToken": 7}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "counted 1"}], "isError": false}
+      """
+    And the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": 7, "progress": 1.0, "total": 1.0, "message": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}}]
+      """
+
+  Scenario: On JSON answers, a handler that sends a notification turns its answer into an SSE stream
+    Given the spec server on HTTP
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": 1}, "_meta": {"progressToken": "a"}}
+      """
+    Then the HTTP answer came as "text/event-stream"
+    And the result is:
+      """
+      {"content": [{"type": "text", "text": "counted 1"}], "isError": false}
+      """
+    And the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": "a", "progress": 1.0, "total": 1.0, "message": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}}]
+      """
+    When the HTTP client asks "tools/call" with:
+      """
+      {"name": "echo", "arguments": {"text": "hi"}}
+      """
+    Then the HTTP answer came as "application/json"
+
+  Scenario Outline: A cancelled request, or one whose session ends, stops and gets no answer
+    Given the spec server on HTTP
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call", <how> after 300 ms, with:
+      """
+      {"name": "wait", "arguments": {}}
+      """
+    Then the HTTP status is 200
+    And the HTTP answer came as "text/event-stream"
+    And the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "waiting"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
+      """
+    And the result is:
+      """
+      null
+      """
+
+    Examples:
+      | how                  |
+      | cancelling it        |
+      | deleting the session |
+
+  Scenario: A client that leaves an SSE answer cancels its request
+    Given the spec server on HTTP
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call", leaving after the first event, with:
+      """
+      {"name": "wait", "arguments": {}}
+      """
+    And 1000 ms pass
+    Then the server wrote "wait stopped" to stderr
+
+  Scenario Outline: A session belongs to who opened it
+    Given the spec server on HTTP with:
+      | setting | value |
+      | users   | 1     |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | ana   |
+    When the HTTP client initializes
+    And the HTTP client sends a ping as "POST" to "/mcp" with the header "X-User" set to "<user>"
+    Then the HTTP status is <status>
+
+    Examples:
+      | user | status |
+      | ana  | 200    |
+      | bob  | 404    |
+
   Scenario Outline: A bad Origin is 403 and a bad token 401
     Given the spec server on HTTP with:
       | setting | value                   |
@@ -151,7 +249,7 @@ Feature: A server on Streamable HTTP
       | stream  | <stream> |
     And a client of the spec server on HTTP with the token "secret"
     When I list the tools
-    Then the tools are "echo, add, fail, shout"
+    Then the tools are "echo, add, fail, shout, count, wait"
     When I call "echo" with "hello"
     Then the call gives "hello"
     When I call "fail"
