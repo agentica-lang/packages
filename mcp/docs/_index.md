@@ -149,11 +149,37 @@ Sends `notifications/message` at `level`, one of `LEVELS` (`debug`, `info`, `not
 
 True once the client sent `notifications/cancelled` for the request, or its session ended. The handler should stop; whatever it returns, the request gets no answer.
 
+### Server.identity
+
+`identity(context: Context) -> String`
+
+Who sent the request: over HTTP what the `Auth` of the endpoint gave (`""` with no `Auth`, or with `bearer`), on stdio the `identity` that `serve_stdio` was given (`""` unless given). A tool that acts for its caller (writes, scopes per key, limits per owner) reads it here.
+
+```agentica
+import Server from "pkg/mcp/server"
+
+struct Nothing
+end
+
+def whoami(context: Server.Context, _args: Nothing) -> Result[Server.ToolResult] = ok(Server.text(Server.identity(context)))
+
+def main() -> Void
+  registry = Server.registry("me", "1.0.0")
+    |> Server.context_tool("whoami", "Who calls.", JSON.schema(Nothing), Nothing.codec, &whoami)
+
+  puts(registry.tools[0].call.call(Server.detached("ana"), JSON.object({})).unwrap!.content[0])
+end
+```
+
+```output
+{"type":"text","text":"ana"}
+```
+
 ### Server.detached
 
-`detached() -> Context`
+`detached(identity: String = "") -> Context`
 
-A context with no client, for calling a handler in a test: it sends nothing and is never cancelled.
+A context with no client, for calling a handler in a test: it sends nothing, is never cancelled, and has `identity`.
 
 ```agentica
 import Server from "pkg/mcp/server"
@@ -295,9 +321,9 @@ mcp: the tool "echo" is there twice
 
 ### Server.serve_stdio
 
-`serve_stdio(registry: Registry) -> Result[Void]`
+`serve_stdio(registry: Registry, identity: String = "") -> Result[Void]`
 
-Serves the registry on stdin and stdout until stdin ends. At most `MAX_RUNNING` (64) requests run at once; past it, the next line waits. When stdin ends, the requests still running are cancelled, and it waits for them at most `STOP_MS` (5 s). A registry that cannot be served is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
+Serves the registry on stdin and stdout until stdin ends. `identity` is who sends every request, as a tool reads it with `identity`: the one user that started the server, for example. At most `MAX_RUNNING` (64) requests run at once; past it, the next line waits. When stdin ends, the requests still running are cancelled, and it waits for them at most `STOP_MS` (5 s). A registry that cannot be served is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
 
 ### Server.serve_http
 
@@ -335,13 +361,13 @@ end
 
 ### Server.HttpOptions
 
-`HttpOptions(path: String = "/mcp", origins: List[String] = [], stream: Bool = false, max_body_bytes: Int = 4194304, max_sessions: Int = 1000, idle_ms: Int = 1800000)`
+`HttpOptions(path: String = "/mcp", origins: List[String] = [], stream: Bool = false, max_body_bytes: Int = 4194304, max_sessions: Int = 1000, max_sessions_per_identity: Int = 100, idle_ms: Int = 1800000)`
 
-How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body of `serve_http` (a server that mounts the endpoint sets its own in `HTTP.ServerOptions`); the most sessions at once, past which an `initialize` gets 503 unless an idle session can end (it looks through all the sessions to find one, so keep `max_sessions` in the thousands); and how long a session lives with no request (30 minutes). `max_sessions` or `idle_ms` under 1 is an `mcp.options` error.
+How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body of `serve_http` (a server that mounts the endpoint sets its own in `HTTP.ServerOptions`); the most sessions at once, past which an `initialize` gets 503 unless an idle session can end (it looks through all the sessions to find one, as each `initialize` of a named identity does to count its own, so keep `max_sessions` in the thousands); the most sessions of one identity (what `Auth` gives) at once, past which its `initialize` gets 429 once its own idle sessions ended, with `Retry-After` set to when its next session goes idle, while the other identities go on (the identity `""`, of no `Auth` or of `bearer`, has only `max_sessions`: an `Auth` that gives `""` to anonymous callers lets them fill `max_sessions`); and how long a session lives with no request (30 minutes). `max_sessions`, `max_sessions_per_identity` or `idle_ms` under 1 is an `mcp.options` error.
 
 ### Server.Auth and Server.bearer
 
-`type Auth = Fn[HTTP.Request, Result[String]]` checks each request before it is served. It gives who sent it, to whom the sessions it opens belong (`""` for an auth that does not tell people apart), or an `error`, a 401 with its message.
+`type Auth = Fn[HTTP.Request, Result[String]]` checks each request before it is served. It gives who sent it, to whom the sessions it opens belong (`""` for an auth that does not tell people apart), or an `error`, a 401 with its message. A tool reads it with `identity`, and `max_sessions_per_identity` counts the sessions of each.
 
 `bearer(token: String) -> Auth` checks `Authorization: Bearer TOKEN`: the scheme in any case, the token in constant time. An empty token refuses every request. Everyone with the token is `""`.
 
@@ -368,7 +394,7 @@ false
 
 `mount(mcp: HTTP.App, path: String, rest: HTTP.App) -> HTTP.App`
 
-`http_app` is the endpoint as an `HTTP.App`, for a server that serves other things too: it answers 404 off `options.path`, so the `path` of `mount` is the same. `mount` sends the requests on `path` to it and every other request to `rest`, such as a [Bond](https://github.com/agentica-lang/bond) app (the package does not depend on Bond, so this example is not run here):
+`http_app` is the endpoint as an `HTTP.App`, for a server that serves other things too: it answers 404 off `options.path`, so the `path` of `mount` is the same. `mount` sends the requests on `path` to it and every other request to `rest`, such as a [Bond](https://github.com/agentica-lang/bond) app (the package does not depend on Bond, so this example is not run here). Bond reads a body only once its filters let the request through when it serves itself, but it does not export that reading for another app, so `rest` here reads every body first ([bond#115](https://github.com/agentica-lang/bond/issues/115)):
 
 ```agentica {mode="fragment"}
 import Bond from "pkg/bond/bond"

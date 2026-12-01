@@ -65,6 +65,9 @@ def main() -> Void
     BDD.step("the Python client of the spec server, with pages of {int}") do |ctx, args|
       python_client(ctx, {"PAGE_SIZE": args[0]})
     end,
+    BDD.step("the Python client of the spec server, with the identity {string}") do |ctx, args|
+      python_client(ctx, {"MCP_IDENTITY": args[0]})
+    end,
     BDD.step("the Python client of the spec server, with a live registry") do |ctx, _args|
       python_client(ctx, {"MCP_LIVE": "1"})
     end,
@@ -164,6 +167,10 @@ def main() -> Void
       )
     end,
     BDD.step("the HTTP answer has a session id and came as {string}", &session_answer),
+    BDD.step("the HTTP answer says to retry after {int} to {int} seconds") do |ctx, args|
+      seconds = JSON.string(field(ctx, LAST_HTTP, "retry_after")).unwrap_or("").to_i.unwrap_or(0)
+      BDD.assert(ctx, seconds >= args[0].to_i! and seconds <= args[1].to_i!, "Retry-After is #{seconds}")
+    end,
     BDD.step("the client asks {string}") do |ctx, args| client_asks(ctx, args[0], none) end,
     BDD.step("the client asks {string} with:") do |ctx, args|
       client_asks(ctx, args[0], some(JSON.parse(BDD.doc_string(ctx)).unwrap!))
@@ -644,6 +651,7 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
     "max_sessions": "MCP_MAX_SESSIONS",
     "idle_ms": "MCP_IDLE_MS",
     "users": "MCP_USERS",
+    "max_sessions_per_identity": "MCP_PER_IDENTITY",
     "live": "MCP_LIVE",
   }
 

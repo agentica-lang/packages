@@ -124,6 +124,17 @@ Feature: A server on stdio
       """
     Then the answer is the error "-32602"
 
+  Scenario: A tool knows who calls it: the identity that serve_stdio was given
+    Given the Python client of the spec server, with the identity "ana"
+    When the client asks "tools/call" with:
+      """
+      {"name": "whoami", "arguments": {}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "ana"}], "isError": false}
+      """
+
   Scenario: A live registry changes while it is served, and the client is told
     Given the Python client of the spec server, with a live registry
     Then the welcome says the tools may change

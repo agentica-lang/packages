@@ -12,7 +12,9 @@
 ## With MCP_HTTP set it serves Streamable HTTP on 127.0.0.1, port 0, prints the port and serves until stdin ends:
 ## `/mcp` is the endpoint and any other path answers `the rest` (a mount). PEER_TOKEN is the bearer token, MCP_ORIGIN
 ## the one allowed Origin, MCP_STREAM=1 answers with SSE, MCP_MAX_SESSIONS limits the sessions and MCP_IDLE_MS ends
-## the idle ones. With MCP_USERS=1 the `X-User` header is who sends a request.
+## the idle ones. With MCP_USERS=1 the `X-User` header is who sends a request, and MCP_PER_IDENTITY limits the
+## sessions of each. On stdio MCP_IDENTITY is who sends every request. With MCP_USERS or MCP_IDENTITY there is one more
+## tool, `whoami`, which gives the identity of its context.
 
 import HTTP from "std/http"
 import Server from "../../src/server"
@@ -52,13 +54,17 @@ def main() -> Void
     |> Server.prompt(Server.Prompt(name: "broken", get: &broken_prompt))
 
   described = registry.with(page_size: size, description: "The server of the specs.")
+  if System.env("MCP_USERS").ok? or System.env("MCP_IDENTITY").ok?
+    described = Server.context_tool(described, "whoami", "Who calls.", JSON.schema(Nothing), Nothing.codec, &whoami)
+  end
+
   if System.env("MCP_LIVE").ok?
     described = living(described)
   end
 
   served = case System.env("MCP_HTTP")
     ok(_) -> serve_http(described)
-    error(_) -> Server.serve_stdio(described)
+    error(_) -> Server.serve_stdio(described, System.env("MCP_IDENTITY").unwrap_or(""))
   end
 
   case served
@@ -76,6 +82,7 @@ def serve_http(registry: Server.Registry) -> Result[Void]
     origins: [System.env("MCP_ORIGIN").unwrap_or("")].select { |o| not o.empty? },
     stream: System.env("MCP_STREAM").unwrap_or("") == "1",
     max_sessions: System.env("MCP_MAX_SESSIONS").unwrap_or("1000").to_i.unwrap_or(1000),
+    max_sessions_per_identity: System.env("MCP_PER_IDENTITY").unwrap_or("100").to_i.unwrap_or(100),
     idle_ms: System.env("MCP_IDLE_MS").unwrap_or("60000").to_i.unwrap_or(60000),
   )
 
@@ -103,6 +110,10 @@ end
 
 def rest(_request: HTTP.Request, _body: HTTP.RequestBody) -> Result[HTTP.Answer]
   ok(HTTP.Answer.Whole(HTTP.Response(status: 200, headers: [], body: "the rest".bytes)))
+end
+
+def whoami(context: Server.Context, _args: Nothing) -> Result[Server.ToolResult]
+  ok(Server.text(Server.identity(context)))
 end
 
 def echo(args: Echo) -> Result[Server.ToolResult] = ok(Server.text(args.text))

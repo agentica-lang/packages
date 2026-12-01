@@ -32,6 +32,10 @@ struct HttpOptions
   max_body_bytes: Int = 4_194_304
   ## The most sessions at once; an `initialize` past it, when no session is idle, gets 503.
   max_sessions: Int = 1000
+  ## The most sessions of one identity (what `Auth` gives) at once; its `initialize` past it, when none of its
+  ## sessions is idle, gets 429, and the other identities go on. The identity `""` (no `Auth`, or `bearer`) has only
+  ## `max_sessions`.
+  max_sessions_per_identity: Int = 100
   ## How long a session lives with no request (30 minutes unless given); after it the session is 404.
   idle_ms: Int = 1_800_000
 end
@@ -57,15 +61,15 @@ def bearer(token: String) -> Auth
 end
 
 ## The endpoint as an `HTTP.App`. A registry that cannot be served is an `mcp.registry` error, and options that
-## cannot (`max_sessions` or `idle_ms` under 1) an `mcp.options` error.
+## cannot (`max_sessions`, `max_sessions_per_identity` or `idle_ms` under 1) an `mcp.options` error.
 def http_app(
   registry: Offer.Registry,
   options: HttpOptions = HttpOptions(),
   auth: Optional[Auth] = none,
 ) -> Result[HTTP.App]
   ready = try Offer.check(registry)
-  if options.max_sessions < 1 or options.idle_ms < 1
-    return error("mcp: max_sessions and idle_ms must be at least 1", kind: OPTIONS)
+  if [options.max_sessions, options.max_sessions_per_identity, options.idle_ms].min.unwrap! < 1
+    return error("mcp: max_sessions, max_sessions_per_identity and idle_ms must be at least 1", kind: OPTIONS)
   end
 
   sessions = Sessions(
@@ -187,7 +191,7 @@ def post(
   asked = header(request, VERSION)
   return empty(400, []) if not asked.empty? and asked != version
 
-  session = Dispatch.Session(version: version, level: sessions.levels.get(id).unwrap_or("info"))
+  session = Dispatch.Session(version: version, level: sessions.levels.get(id).unwrap_or("info"), identity: who)
   return answered(registry, options, sessions, id, session, message) if request?(message)
 
   quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "#{id}|")
@@ -304,6 +308,7 @@ def opened(
 ) -> HTTP.Answer
   sweep(options, sessions)
   return empty(503, []) if sessions.versions.size >= options.max_sessions
+  return too_many(options, sessions, who) if crowded?(options, sessions, who, 0)
 
   quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "-|")
   handled = Dispatch.handle(Offer.current(registry), Dispatch.Session(), message, quiet)
@@ -318,6 +323,11 @@ def opened(
   if sessions.versions.size > options.max_sessions
     ended(sessions, id)
     return empty(503, [])
+  end
+
+  if crowded?(options, sessions, who, 1)
+    ended(sessions, id)
+    return too_many(options, sessions, who)
   end
 
   replied(options, [HTTP.Header(name: "Mcp-Session-Id", value: id)], reply)
@@ -342,6 +352,37 @@ def sweep(options: HttpOptions, sessions: Sessions) -> Void
 
     ended(sessions, id)
   end
+end
+
+# Whether `who` has more than `max_sessions_per_identity - room` sessions once its idle ones ended: `room` is 0
+# before its new session is kept and 1 after, when two that open at once can both be counted.
+def crowded?(options: HttpOptions, sessions: Sessions, who: String, room: Int) -> Bool
+  return false if who.empty?
+
+  owned = sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }
+  return false if owned.size < options.max_sessions_per_identity + room
+
+  now = Time.monotonic_ms()
+  for id in owned
+    if sessions.seen.get(id).unwrap_or(now) < now - options.idle_ms
+      ended(sessions, id)
+    end
+  end
+
+  (
+    sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }.size >=
+    options.max_sessions_per_identity + room
+  )
+end
+
+# A 429 whose `Retry-After` is the time until the session of `who` that was used last longest ago goes idle.
+def too_many(options: HttpOptions, sessions: Sessions, who: String) -> HTTP.Answer
+  now = Time.monotonic_ms()
+  owned = sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }
+  oldest = owned.map { |id| sessions.seen.get(id).unwrap_or(now) }.min.unwrap_or(now)
+  seconds = [(oldest + options.idle_ms - now + 999) / 1000, 1].max.unwrap!
+  message = "this caller has #{options.max_sessions_per_identity} sessions open already"
+  whole(429, [HTTP.Header(name: "Retry-After", value: "#{seconds}")], message.bytes, "text/plain")
 end
 
 # The version of a session that is still live, which this request keeps live; an idle one ends here. A session at

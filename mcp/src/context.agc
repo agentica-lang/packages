@@ -18,22 +18,31 @@ struct Context
   key: String
   running: ATS[String, Bool]
   send: Fn[Message, Void]
+  # Who sent the request, as the transport tells it.
+  identity: String = ""
 end
 
 ## The context of a request whose client asked for `level` and up, gave `token` for progress, and runs as `key` in
-## `running`; `send` sends a notification to the client.
+## `running`; `send` sends a notification to the client, and `identity` is who sent it.
 def context(
   token: Optional[JSON.Value],
   level: String,
   key: String,
   running: ATS[String, Bool],
   send: Fn[Message, Void],
+  identity: String = "",
 ) -> Context
-  Context(token: token, level: level, key: key, running: running, send: send)
+  Context(token: token, level: level, key: key, running: running, send: send, identity: identity)
 end
 
-## A context with no client: it sends nothing and is never cancelled, as for a test of a handler.
-def detached() -> Context = context(none, "emergency", "", ATS.new(), ->(_message: Message) { nil })
+## A context with no client, as for a test of a handler: it sends nothing, is never cancelled, and has `identity`.
+def detached(identity: String = "") -> Context
+  context(none, "emergency", "", ATS.new(), ->(_message: Message) { nil }, identity)
+end
+
+## Who sent the request: over HTTP what the `Auth` of the endpoint gave (`""` with no `Auth`, or with `bearer`), on
+## stdio the identity that `serve_stdio` was given.
+def identity(context: Context) -> String = context.identity
 
 ## Tells the client how far the request is: `done` of `total` (0 when it is not known), with a message for people.
 ## Nothing is sent when the client gave no progress token.
