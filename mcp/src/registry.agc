@@ -1,0 +1,161 @@
+## What a server offers: its tools, resources and prompts, each a plain function, gathered in a `Registry` that is
+## built once with `tool`, `resource` and `prompt` and then served. Pure.
+
+## The kind of the error of a registry that cannot be served.
+INVALID = "mcp.registry"
+## The longest tool name; the names use letters, digits, `_`, `-` and `.` (2025-11-25).
+MAX_NAME = 128
+
+## What a tool gave: content parts, the structured content, and whether the tool failed (an error a model can read,
+## not a protocol error).
+struct ToolResult
+  content: List[JSON.Value]
+  structured: Optional[JSON.Value] = none
+  is_error: Bool = false
+end
+
+## A tool: `input_schema` describes the arguments (`JSON.schema(Args)`), and `call` takes them as JSON.
+struct Tool
+  name: String
+  description: String
+  input_schema: JSON.Value
+  call: Fn[JSON.Value, Result[ToolResult]]
+end
+
+## What a resource holds.
+enum Body
+  Text(String)
+  Binary(Bytes)
+end
+
+## A resource: `read` gives its body when a client reads `uri`.
+struct Resource
+  uri: String
+  name: String
+  description: String = ""
+  mime_type: String = ""
+  read: Fn[String, Result[Body]]
+end
+
+## An argument of a prompt.
+struct Argument
+  name: String
+  description: String = ""
+  required: Bool = false
+end
+
+## Who says a message of a prompt.
+enum Role
+  User
+  Assistant
+end
+
+## A message of a prompt.
+struct PromptMessage
+  role: Role
+  text: String
+end
+
+## A prompt: `get` gives its messages for the arguments a client passes.
+struct Prompt
+  name: String
+  description: String = ""
+  arguments: List[Argument] = []
+  get: Fn[Map[String, String], Result[List[PromptMessage]]]
+end
+
+## A server: who it is (and a description for people), its instructions for a model, what it offers, and how many
+## items a page of a list holds.
+struct Registry
+  server: String
+  version: String
+  description: String = ""
+  instructions: String = ""
+  tools: List[Tool] = []
+  resources: List[Resource] = []
+  prompts: List[Prompt] = []
+  page_size: Int = 100
+end
+
+## A registry with nothing in it yet.
+def registry(name: String, version: String, instructions: String = "") -> Registry
+  Registry(server: name, version: version, instructions: instructions)
+end
+
+## Adds a tool whose arguments are a `T`, read with `codec` (`T.codec`), described by `schema` (`JSON.schema(T)`, of
+## the same struct: a generic function cannot make it from `T`). Arguments that do not read as a `T` are a failed tool
+## result that names the problem, so a model can correct them.
+def tool[T](
+  registry: Registry,
+  name: String,
+  description: String,
+  schema: JSON.Value,
+  codec: Codec[T],
+  handler: Fn[T, Result[ToolResult]],
+) -> Registry
+  call = ->(arguments: JSON.Value) {
+    case codec.decode(arguments)
+      ok(value) -> handler.call(value)
+      error(e) -> ok(failure("invalid arguments for #{name}: #{e.message}"))
+    end
+  }
+
+  registry.with(
+    tools: registry.tools.push(Tool(name: name, description: description, input_schema: schema, call: call)),
+  )
+end
+
+def resource(registry: Registry, resource: Resource) -> Registry
+  registry.with(resources: registry.resources.push(resource))
+end
+
+def prompt(registry: Registry, prompt: Prompt) -> Registry = registry.with(prompts: registry.prompts.push(prompt))
+
+## A tool result of one text part.
+def text(value: String) -> ToolResult = ToolResult(content: [text_part(value)])
+
+## A tool result of a JSON value: the structured content, and the same value as text for a client that reads only
+## text.
+def json(value: JSON.Value) -> ToolResult
+  ToolResult(content: [text_part(JSON.encode(value))], structured: some(value))
+end
+
+## A failed tool result that says why.
+def failure(message: String) -> ToolResult = ToolResult(content: [text_part(message)], is_error: true)
+
+## A registry that can be served: tool names that follow the rules, and no name or URI twice.
+def check(registry: Registry) -> Result[Registry]
+  for name in registry.tools.map { |t| t.name }
+    return error("mcp: a bad tool name #{name.inspect}", kind: INVALID) if not tool_name?(name)
+  end
+
+  try unique("tool", registry.tools.map { |t| t.name })
+  try unique("resource", registry.resources.map { |r| r.uri })
+  try unique("prompt", registry.prompts.map { |p| p.name })
+  return error("mcp: page_size must be at least 1", kind: INVALID) if registry.page_size < 1
+
+  ok(registry)
+end
+
+private
+
+NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+
+def text_part(value: String) -> JSON.Value = JSON.object({"type": JSON.from("text"), "text": JSON.from(value)})
+
+def tool_name?(name: String) -> Bool
+  return false if name.empty? or name.length > MAX_NAME
+
+  name.split("").all? { |c| NAME_CHARS.include?(c) }
+end
+
+def unique(what: String, names: List[String]) -> Result[Void]
+  seen: Set[String] = Set.new([])
+  for name in names
+    return error("mcp: the #{what} #{name.inspect} is there twice", kind: INVALID) if seen.include?(name)
+
+    seen = seen.add(name)
+  end
+
+  ok()
+end

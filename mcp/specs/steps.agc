@@ -1,5 +1,5 @@
 ## The steps of the features. The client runs in `driver.agc`, which a step drives by JSON lines (`protocol.agc`); the
-## servers are the Python peers of `fixtures/`. Each scenario has a folder of its own, where the stdio peer writes what
+## servers are the Python peers of `fixtures/`, or `fixtures/server.agc`, whose Python client a step drives by lines. Each scenario has a folder of its own, where the stdio peer writes what
 ## it got (`seen`) and each of its starts (`starts`), and the HTTP peer each request (`requests.jsonl`).
 
 import BDD from "std/bdd"
@@ -9,6 +9,11 @@ import {Reply, Request} from "protocol"
 private
 
 STDIO_PEER = "specs/fixtures/stdio_peer.py"
+STDIO_CLIENT = "specs/fixtures/stdio_client.py"
+SPEC_SERVER = "specs/fixtures/server.agc"
+PEER_MS = 30_000
+ANSWER = "answer"
+WELCOME = "welcome"
 HTTP_PEER = "specs/fixtures/http_peer.py"
 TOKEN = "peer-secret-token"
 REPLY_MS = 60_000
@@ -46,6 +51,45 @@ def main() -> Void
     BDD.step("a stdio server with the command {string}") do |ctx, args|
       start(ctx, Mcp.Server(name: "none", command: args[0]), Mcp.Options())
     end,
+    BDD.step("a stdio server running the spec server") do |ctx, _args|
+      server = Mcp.Server(name: "spec", command: "agentica", args: [Path.resolve(SPEC_SERVER).unwrap!])
+      start(ctx, server, Mcp.Options())
+    end,
+    BDD.step("the Python client of the spec server") do |ctx, _args| python_client(ctx, {}) end,
+    BDD.step("the Python client of the spec server, asking for the version {string}") do |ctx, args|
+      python_client(ctx, {"PEER_VERSION": args[0]})
+    end,
+    BDD.step("the Python client of the spec server, with pages of {int}") do |ctx, args|
+      python_client(ctx, {"PAGE_SIZE": args[0]})
+    end,
+    BDD.step("the Python client of the spec server, without initialize") do |ctx, _args|
+      python_client(ctx, {"PEER_SKIP_INIT": "1"})
+    end,
+    BDD.step("the Python client of the spec server, keeping its stderr") do |ctx, _args|
+      ready = with_folder(ctx)
+      python_client(ready, {"PEER_STDERR": "#{folder(ready)}/server.err"})
+    end,
+    BDD.step("the server wrote {string} to stderr") do |ctx, args|
+      written = File.read_text("#{folder(ctx)}/server.err").unwrap_or("")
+      BDD.assert(ctx, written.include?(args[0]), "the server wrote #{written.inspect}")
+    end,
+    BDD.step("the answer has the id {int}") do |ctx, args|
+      id = field(ctx, ANSWER, "id")
+      BDD.assert(ctx, id == JSON.from(args[0].to_i!), "the answer has the id #{JSON.encode(id)}")
+    end,
+    BDD.step("the client asks {string}") do |ctx, args| client_asks(ctx, args[0], none) end,
+    BDD.step("the client asks {string} with:") do |ctx, args|
+      client_asks(ctx, args[0], some(JSON.parse(BDD.doc_string(ctx)).unwrap!))
+    end,
+    BDD.step("the client asks for the next page of {string}", &next_page),
+    BDD.step("the client sends the line:") do |ctx, _args| client_line(ctx, "RAW #{BDD.doc_string(ctx)}") end,
+    BDD.step("the welcome is:") do |ctx, _args| same_json(ctx, field(ctx, WELCOME, "result"), BDD.doc_string(ctx)) end,
+    BDD.step("the server agreed on the version {string}", &agreed_version),
+    BDD.step("the result is:") do |ctx, _args| same_json(ctx, field(ctx, ANSWER, "result"), BDD.doc_string(ctx)) end,
+    BDD.step("the result is a tool failure that starts with {string}", &tool_failure),
+    BDD.step("the answer is the error {string}", &error_code),
+    BDD.step("the names in the result are {string}", &result_names),
+    BDD.step("the result has no next cursor", &no_cursor),
     BDD.step("an HTTP server", &http_server),
     BDD.step("a client of the HTTP server") do |ctx, _args| http_client(ctx, [["setting", "value"]]) end,
     BDD.step("a client of the HTTP server with:") do |ctx, _args| http_client(ctx, BDD.table(ctx)) end,
@@ -71,6 +115,10 @@ def main() -> Void
       expect_error(ctx, args[0], args[1])
     end,
     BDD.step("the call fails with {string} in under {int} ms", &fails_in_time),
+    BDD.step("the call took at least {int} ms") do |ctx, args|
+      took = reply(ctx).ms
+      BDD.assert(ctx, took >= args[0].to_i!, "the call took #{took} ms")
+    end,
     BDD.step("the error mentions {string}") do |ctx, args| mentions(ctx, args[0], true) end,
     BDD.step("the error does not mention {string}") do |ctx, args| mentions(ctx, args[0], false) end,
     BDD.step("the server started {int} time") do |ctx, args| expect_starts(ctx, args[0].to_i!) end,
@@ -358,4 +406,82 @@ def versions(ctx: BDD.Context, args: List[String]) -> BDD.Context
   first = requests.take(1).all? { |r| r.version.empty? }
   rest = requests.drop(1).select { |r| method_of(r) != "initialize" }.all? { |r| r.version == args[0] }
   BDD.assert(ctx, first and rest, "the versions were #{requests.map { |r| r.version }.inspect}")
+end
+
+# The Python client starts the spec server and prints its welcome; a service then sends it a line and reads the line
+# it prints back.
+def python_client(ctx: BDD.Context, env: Map[String, String]) -> BDD.Context
+  args = [Path.resolve(STDIO_CLIENT).unwrap!, "agentica", Path.resolve(SPEC_SERVER).unwrap!]
+  peer = Process.spawn_captured("python3", args, Process.Options(env: env)).unwrap!
+  welcome = Process.read_line(peer, PEER_MS).unwrap_or("{}")
+  kept = BDD.keep(ctx, "python client") do |request|
+    try Process.send(peer, "#{JSON.string(request).unwrap!}\n", PEER_MS)
+    ok(JSON.from(try Process.read_line(peer, PEER_MS)))
+  end
+
+  BDD.set(kept, WELCOME, JSON.from(welcome))
+end
+
+def client_line(ctx: BDD.Context, line: String) -> BDD.Context
+  answer = BDD.call(ctx, "python client", JSON.from(line)).unwrap_or(JSON.from("{}"))
+  BDD.set(ctx, ANSWER, answer)
+end
+
+def client_asks(ctx: BDD.Context, method: String, params: Optional[JSON.Value]) -> BDD.Context
+  fields = {"method": JSON.from(method)}
+  if params.some?
+    fields = fields.put("params", params.unwrap!)
+  end
+
+  client_line(ctx, JSON.encode(JSON.object(fields)))
+end
+
+def next_page(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  cursor = JSON.get(field(ctx, ANSWER, "result"), "nextCursor").unwrap_or(JSON.null())
+  client_asks(ctx, args[0], some(JSON.object({"cursor": cursor})))
+end
+
+# A field of the line kept under `key`, null when it has none.
+def field(ctx: BDD.Context, key: String, name: String) -> JSON.Value
+  line = JSON.string(BDD.get(ctx, key).unwrap_or(JSON.from("{}"))).unwrap_or("{}")
+  JSON.get(JSON.parse(line).unwrap_or(JSON.null()), name).unwrap_or(JSON.null())
+end
+
+def same_json(ctx: BDD.Context, got: JSON.Value, want: String) -> BDD.Context
+  wanted = JSON.parse(want).unwrap!
+  BDD.assert(ctx, got == wanted, "got #{JSON.encode(got)}, not #{JSON.encode(wanted)}")
+end
+
+def agreed_version(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  version = text_at(field(ctx, WELCOME, "result"), "protocolVersion")
+  BDD.assert(ctx, version == args[0], "the server agreed on #{version.inspect}")
+end
+
+def tool_failure(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  result = field(ctx, ANSWER, "result")
+  part = JSON.at(JSON.get(result, "content").unwrap_or(JSON.array([])), 0).unwrap_or(JSON.null())
+  failed = JSON.get(result, "isError") == ok(JSON.from(true)) and text_at(part, "text").start_with?(args[0])
+  BDD.assert(ctx, failed, "the result is #{JSON.encode(result)}")
+end
+
+def error_code(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  code = JSON.get(field(ctx, ANSWER, "error"), "code")
+  BDD.assert(ctx, code == ok(JSON.from(args[0].to_i!)), "the answer is #{JSON.encode(BDD.get(ctx, ANSWER).unwrap!)}")
+end
+
+# The `name` of each item of the list in the result, whatever its key.
+def result_names(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  result = field(ctx, ANSWER, "result")
+  items: List[JSON.Value] = []
+  for key in ["tools", "resources", "prompts"]
+    items = items + JSON.list(JSON.get(result, key).unwrap_or(JSON.array([]))).unwrap!
+  end
+
+  names = items.map { |item| text_at(item, "name") }
+  BDD.assert(ctx, names == args[0].split(", "), "the names are #{names.inspect}")
+end
+
+def no_cursor(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  result = field(ctx, ANSWER, "result")
+  BDD.assert(ctx, not JSON.get(result, "nextCursor").ok?, "the result is #{JSON.encode(result)}")
 end

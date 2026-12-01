@@ -15,6 +15,8 @@ UNAVAILABLE = "mcp.unavailable"
 ## can be sent again.
 EXPIRED = "mcp.expired"
 MAX_RESUMES = 3
+## The wait before a resume when the server gave no `retry`.
+POLL_MS = 100
 ## The longest session id or event id taken.
 MAX_ID = 1024
 DELETE_MS = 2000
@@ -74,10 +76,16 @@ end
 
 private
 
+# Where a stream ended: its last event id, and the `retry` it gave, -1 for none.
+struct Stop
+  last: String
+  retry_ms: Int
+end
+
 enum Read
   Answer(Answer)
   # The stream ended; the last event id it gave.
-  Ended(String)
+  Ended(Stop)
 end
 
 def welcomed(opened: Link, http: HTTP.Stream, id: Int, deadline: Int) -> Result[Link]
@@ -181,21 +189,34 @@ end
 
 # Reads events up to the answer. A stream that ends first is resumed after its last event id, if it has one.
 def events_answer(link: Link, http: HTTP.Stream, id: Int, method: String, deadline: Int) -> Result[JSON.Value]
+  # Since 2025-11-25 a server may close a stream at will and let the client poll it: a stream that gave a new event
+  # id is progress, and only MAX_RESUMES streams in a row without one end the call. The deadline bounds the rest.
+  # Each resume waits the `retry` the server asked for, or POLL_MS.
   stream = http
   last = ""
-  for resumes in 0..MAX_RESUMES
-    if resumes > 0
-      stream = try resume(link, last, method, deadline)
-    end
-
+  stalls = 0
+  pause = POLL_MS
+  while true
     read = read_events(link, stream, id, method, last, deadline)
     finish(stream)
     case try read
       Read.Answer(answer) -> return JsonRpc.outcome(answer)
-      Read.Ended(seen) -> last = seen
+      Read.Ended(stop) ->
+        stalls = stalls + 1
+        if stop.last != last
+          stalls = 0
+        end
+
+        if stop.retry_ms >= 0
+          pause = stop.retry_ms
+        end
+
+        last = stop.last
     end
 
-    break if last.empty?
+    break if last.empty? or stalls >= MAX_RESUMES
+    Task.sleep([pause, try left(deadline, method)].min.unwrap!)
+    stream = try resume(link, last, method, deadline)
   end
 
   error("mcp: the stream of #{method} ended before its answer", kind: UNAVAILABLE)
@@ -209,7 +230,7 @@ def read_events(link: Link, http: HTTP.Stream, id: Int, method: String, before: 
   last = before
   while true
     piece = try next_piece(http, method, deadline)
-    return ok(Read.Ended(last)) if piece.none?
+    return ok(Read.Ended(Stop(last: last, retry_ms: SSE.retry_ms(parser).unwrap_or(-1)))) if piece.none?
 
     fed = try protocol(SSE.feed(parser, piece.unwrap!), method)
     parser = fed.parser
@@ -228,7 +249,7 @@ def read_events(link: Link, http: HTTP.Stream, id: Int, method: String, before: 
     end
   end
 
-  ok(Read.Ended(last))
+  ok(Read.Ended(Stop(last: last, retry_ms: -1)))
 end
 
 # The next piece of the body, or none at its end, whole or cut.

@@ -18,7 +18,7 @@ Feature: A client of a server on stdio
     Then the call fails with "mcp.rpc" and the code "-32602"
     And the server started 1 time
     And the first messages to the server were "initialize, notifications/initialized, tools/list"
-    And the client asked for the protocol version "2025-06-18"
+    And the client asked for the protocol version "2025-11-25"
     And the client answered the request "srv-1" of the server with an empty result
     And the client answered the request "srv-2" of the server with the error code "-32601"
 
@@ -105,6 +105,7 @@ Feature: A client of a server on stdio
 
     Examples:
       | version    | result                         |
+      | 2025-11-25 | gives "hello"                  |
       | 2025-06-18 | gives "hello"                  |
       | 2025-03-26 | gives "hello"                  |
       | 2024-11-05 | fails with "mcp.unavailable"   |

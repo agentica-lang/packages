@@ -1,25 +1,26 @@
 ## The start of an MCP session: the client sends `initialize` with the protocol version it wants, the server answers
 ## with the version they will speak, and the client sends `notifications/initialized`. Pure.
 ##
-## Both versions with Streamable HTTP are spoken; 2024-11-05, with its older HTTP transport, is not.
+## The versions with Streamable HTTP are spoken; 2024-11-05, with its older HTTP transport, is not.
 
 import JsonRpc from "jsonrpc"
 import {Call, Message} from "jsonrpc"
 
 ## The newest version, the one a client asks for.
-LATEST = "2025-06-18"
+LATEST = "2025-11-25"
 ## The versions spoken, newest first.
-VERSIONS = ["2025-06-18", "2025-03-26"]
+VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]
 INITIALIZE = "initialize"
 INITIALIZED = "notifications/initialized"
 PING = "ping"
 ## The kind of the error of an `initialize` request or answer that cannot be read.
 INVALID = "mcp.lifecycle"
 
-## A client or a server: its name and version.
+## A client or a server: its name and version, and a description for people (2025-11-25; `""` for none).
 struct Implementation
   name: String
   version: String
+  description: String = ""
 end
 
 ## The params of `initialize`.
@@ -88,7 +89,12 @@ def read_welcome(result: JSON.Value) -> Result[Welcome]
   end
 
   info = object_at(result, "serverInfo").unwrap_or(JSON.object({}))
-  server = Implementation(name: loose_text(info, "name"), version: loose_text(info, "version"))
+  server = Implementation(
+    name: loose_text(info, "name"),
+    version: loose_text(info, "version"),
+    description: loose_text(info, "description"),
+  )
+
   ok(
     Welcome(
       protocol_version: version,
@@ -110,12 +116,22 @@ end
 private
 
 def implementation_json(implementation: Implementation) -> JSON.Value
-  JSON.object({"name": JSON.from(implementation.name), "version": JSON.from(implementation.version)})
+  fields = {"name": JSON.from(implementation.name), "version": JSON.from(implementation.version)}
+  return JSON.object(fields) if implementation.description.empty?
+
+  JSON.object(fields.put("description", JSON.from(implementation.description)))
 end
 
 def implementation_at(json: JSON.Value, key: String) -> Result[Implementation]
   object = try object_at(json, key)
-  ok(Implementation(name: try text_at(object, "name"), version: try text_at(object, "version")))
+  name = try text_at(object, "name")
+  ok(
+    Implementation(
+      name: name,
+      version: try text_at(object, "version"),
+      description: loose_text(object, "description"),
+    ),
+  )
 end
 
 def loose_text(json: JSON.Value, key: String) -> String = text_at(json, key).unwrap_or("")
