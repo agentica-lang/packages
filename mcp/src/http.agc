@@ -95,7 +95,10 @@ def exchange(
       Await.TimedOut ->
         if Notices.cancelled?(watch)
           Task.cancel(asked)
-          _ = Task.await(asked)
+          # An answer that came in the same turn is kept.
+          late = Task.await(asked)
+          return late if late.ok?
+
           Task.spawn do tell_cancelled(link, id, "cancelled by the caller") end
           return error("mcp: #{method} was cancelled", kind: Notices.CANCELLED_KIND)
         end
@@ -107,7 +110,8 @@ end
 
 ## Reads the GET stream of the session for the notices it carries, until the server refuses it (a 4xx, such as the
 ## 404 of a session that ended). A stream that ends is opened again after its last event id; one that cannot be
-## opened, or gets a 5xx, 408 or 429, is tried again after a wait that doubles, up to MAX_RELISTEN_MS.
+## opened, gets a 5xx, 408 or 429, or has an event that cannot be read, is tried again after a wait that doubles, up
+## to MAX_RELISTEN_MS.
 def listen(link: Link, watch: Notices.Watch) -> Result[Void]
   last = ""
   pause = RELISTEN_MS
@@ -128,7 +132,11 @@ def listen(link: Link, watch: Notices.Watch) -> Result[Void]
       stop = heard(link, http, watch, last)
       finish(http)
       last = stop.last
-      pause = [[stop.retry_ms, RELISTEN_MS].max.unwrap!, MAX_RELISTEN_MS].min.unwrap!
+      if stop.broken
+        pause = [pause * 2, MAX_RELISTEN_MS].min.unwrap!
+      else
+        pause = [[stop.retry_ms, RELISTEN_MS].max.unwrap!, MAX_RELISTEN_MS].min.unwrap!
+      end
     else
       if opened.ok?
         finish(opened.unwrap!)
@@ -159,6 +167,8 @@ private
 struct Stop
   last: String
   retry_ms: Int
+  # The stream had an event that cannot be read.
+  broken: Bool = false
 end
 
 enum Read
@@ -413,7 +423,7 @@ def heard(link: Link, http: HTTP.Stream, watch: Notices.Watch, before: String) -
     break if not piece.ok? or piece.unwrap!.none?
 
     fed = SSE.feed(parser, piece.unwrap!.unwrap!)
-    break if not fed.ok?
+    return Stop(last: last, retry_ms: -1, broken: true) if not fed.ok?
 
     parser = fed.unwrap!.parser
     for event in fed.unwrap!.events

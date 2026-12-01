@@ -359,7 +359,7 @@ def exchange(
     end
 
     if Notices.cancelled?(watch)
-      try down(Process.send(process, line(Notices.cancelled(id, "cancelled by the caller")), wait(deadline)), method)
+      _ = Process.send(process, line(Notices.cancelled(id, "cancelled by the caller")), SLICE_MS)
       return error("mcp: #{method} was cancelled", kind: CANCELLED)
     end
 
