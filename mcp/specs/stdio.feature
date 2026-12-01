@@ -63,6 +63,21 @@ Feature: A client of a server on stdio
     Then the call gives "back"
     And the server started 2 times
 
+  Scenario: The progress and log lines of a call, and the lists that changed, come as notices
+    Given a stdio server
+    When I call "work"
+    Then the call gives "done"
+    And the notices are "progress 1.0/2.0 half way, log info peer \"working\", changed tools"
+
+  Scenario: A call that the caller cancels fails at once, the server is told, and it is kept
+    Given a stdio server
+    When I call "hang", cancelling it after 300 ms
+    Then the call fails with "mcp.cancelled" in under 2000 ms
+    When I call "echo" with "back"
+    Then the call gives "back"
+    And the server started 1 time
+    And the server was told that the call of "hang" was cancelled
+
   Scenario: A broken answer to the call fails it at once
     Given a stdio server
     When I call "broken"

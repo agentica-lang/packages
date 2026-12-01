@@ -100,8 +100,26 @@ Feature: A client of a server on Streamable HTTP
     Then the call fails with "mcp.unavailable"
     When I call "hang"
     Then the call fails with "mcp.unavailable" in under 4000 ms
+    And the HTTP server was told that the call of "hang" was cancelled
     When I call "echo" with "back"
     Then the call gives "back"
+
+  Scenario: The notices of a call come from its stream, and the lists that changed from the GET stream
+    Given a client of the HTTP server with:
+      | setting            | value |
+      | header X-Peer-Live | 1     |
+    When I call "work"
+    Then the call gives "done"
+    And the notices are "progress 1.0/2.0 half way, log info peer \"working\", changed tools"
+
+  Scenario: A call that the caller cancels fails at once, the server is told, and the session is kept
+    Given a client of the HTTP server
+    When I call "hang", cancelling it after 300 ms
+    Then the call fails with "mcp.cancelled" in under 2000 ms
+    When I call "echo" with "back"
+    Then the call gives "back"
+    And the HTTP server was told that the call of "hang" was cancelled
+    And the HTTP server got the calls on the sessions "session-1, session-1"
 
   Scenario: A refused token is unavailable, and the token is in no error
     Given a client of the HTTP server with:

@@ -11,8 +11,8 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 Not released yet. The package grows one piece at a time ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and `mcp-0.1.0` comes when it has both a client and a server. Today it has:
 
-- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; a live registry changes while it is served and tells its clients; the client side of these notifications comes next;
-- the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them;
+- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; a live registry changes while it is served and tells its clients;
+- the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them; it passes on the progress and log lines of a call and the lists that changed, and cancels a call that times out or that its caller cancels;
 - the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-11-25, 2025-06-18 or 2025-03-26) and `notifications/initialized`.
 
 ## Example
@@ -406,6 +406,41 @@ The tools of the server, every page of `tools/list`, at most 100 pages; a cursor
 
 Calls the tool `name` with the JSON object `arguments`.
 
+### Mcp.cancel
+
+`cancel(client: Client) -> Void`
+
+Cancels the request in flight, from another task than the one that waits for it: the request fails with `mcp.cancelled` at once, the server gets `notifications/cancelled`, and it is kept for the next request. A request that times out is cancelled on the server too.
+
+```agentica {mode="check"}
+import Mcp from "pkg/mcp/mcp"
+
+def main() -> Void
+  client = Mcp.start(Mcp.Server(name: "files", command: "files-server"))
+  Task.spawn do
+    Task.sleep(5000)
+    Mcp.cancel(client)
+  end
+
+  case Mcp.call(client, "index", JSON.object({}))
+    ok(output) -> puts(output.text)
+    error(e) -> puts(e.kind)
+  end
+
+  Mcp.stop(client)
+end
+```
+
+### Mcp.Notice, Mcp.Progress and Mcp.LogEntry
+
+`client.notices` is a `Channel[Notice]` of what the server tells besides its answers. Read it in a task of your own; when 64 notices wait, newer ones are dropped.
+
+- `Notice.Progressed(Progress(progress: Float, total: Optional[Float], message: String))`: how far the call in flight is. Each call asks for its progress with a `progressToken`, and only the progress of that call comes.
+- `Notice.Logged(LogEntry(level: String, logger: String, data: JSON.Value))`: a log line of the server.
+- `Notice.Changed(String)`: the list that changed, `tools`, `resources` or `prompts`, so that the next `tools` lists it again.
+
+On stdio, notices come while a request runs; one sent between requests comes with the next. Over HTTP, those of a request come on its stream, and a server that says its lists may change (`listChanged`) gets a GET stream of its own, read by the client for as long as the session lasts.
+
 ### Mcp.stop
 
 `stop(client: Client) -> Void`
@@ -502,6 +537,7 @@ The modules `pkg/mcp/sse` and `pkg/mcp/tools` belong to the client and may chang
 |---|---|
 | `mcp.unavailable` | the server did not start, exited, could not be reached, answered nothing in time, speaks another protocol version or broke the protocol: it is stopped, and the next use starts it again |
 | `mcp.rpc` | the server answered with a JSON-RPC error; its code is the `code` of the error |
+| `mcp.cancelled` | the caller cancelled the request with `cancel`; the server is kept |
 | `mcp.registry` | a registry that cannot be served: a bad tool name or URI template, a name or URI twice, a `page_size` under 1 |
 | `mcp.options` | `HttpOptions` that cannot be served (`Server.OPTIONS`) |
 

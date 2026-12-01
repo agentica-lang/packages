@@ -17,7 +17,18 @@ def main() -> Void
         client = some(Mcp.start(request.server.unwrap!, request.options.unwrap_or(Mcp.Options())))
         ok(JSON.from(true))
       "tools" -> names(Mcp.tools(client.unwrap!))
-      "call" -> output(Mcp.call(client.unwrap!, request.name, arguments(request.text)))
+      "call" ->
+        if request.cancel_ms > 0
+          cancelled = client.unwrap!
+          ms = request.cancel_ms
+          Task.spawn do
+            Task.sleep(ms)
+            Mcp.cancel(cancelled)
+          end
+        end
+
+        output(Mcp.call(client.unwrap!, request.name, arguments(request.text)))
+      "notices" -> ok(JSON.from(notices(client.unwrap!)))
       _ ->
         Mcp.stop(client.unwrap!)
         ok(JSON.from(true))
@@ -30,6 +41,28 @@ def main() -> Void
 end
 
 private
+
+NOTICE_MS = 500
+
+# The notices that came, until none comes for NOTICE_MS.
+def notices(client: Mcp.Client) -> List[String]
+  shown: List[String] = []
+  received = client.notices.recv(NOTICE_MS)
+  while received.ok?
+    shown = shown.push(notice_text(received.unwrap!))
+    received = client.notices.recv(NOTICE_MS)
+  end
+
+  shown.sort
+end
+
+def notice_text(notice: Mcp.Notice) -> String
+  case notice
+    Mcp.Notice.Progressed(p) -> "progress #{p.progress}/#{p.total.map { |t| t.to_s }.unwrap_or("?")} #{p.message}"
+    Mcp.Notice.Logged(l) -> "log #{l.level} #{l.logger} #{JSON.encode(l.data)}"
+    Mcp.Notice.Changed(list) -> "changed #{list}"
+  end
+end
 
 def names(result: Result[List[Mcp.Tool]]) -> Result[JSON.Value]
   tools = try result
