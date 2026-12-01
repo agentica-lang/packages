@@ -28,6 +28,11 @@ export HttpServer.bearer
 export HttpServer.http_app
 export HttpServer.mount
 export HttpServer.serve_http
+export Offer.Change
+export Offer.Live
+export Offer.change
+export Offer.close
+export Offer.live
 export Offer.Argument
 export Offer.Body
 export Offer.Prompt
@@ -51,6 +56,8 @@ export Offer.tool
 MAX_RUNNING = 64
 ## How long `serve_stdio` waits for the requests still running when stdin ends.
 STOP_MS = 5000
+## How often `serve_stdio` looks for the changes of a live registry.
+WATCH_MS = 100
 
 ## Serves `registry` on stdin and stdout until stdin ends. A registry that cannot be served (a bad tool name, a name
 ## or URI twice) is an `mcp.registry` error, before any message is read.
@@ -62,6 +69,7 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
   running: ATS[String, Bool] = ATS.new()
   link = Dispatch.Link(send: ->(message: Message) { send(lines, message) }, running: running)
   session = Dispatch.Session()
+  watcher = Task.spawn do watch(ready, lines, busy) end
   line = IO.gets()
   while line.ok?
     text = line.unwrap!
@@ -69,8 +77,12 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
     case decoded
       ok(message) ->
         if in_order?(message)
-          handled = Dispatch.guarded(ready, session, message, link)
+          handled = Dispatch.guarded(Offer.current(ready), session, message, link)
           session = handled.session
+          if not session.version.empty?
+            busy.put("initialized", 1)
+          end
+
           reply(lines, handled.reply)
         else
           while busy.get("requests").unwrap_or(0) >= MAX_RUNNING
@@ -84,7 +96,7 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
 
           now = session
           Task.spawn do
-            reply(lines, Dispatch.guarded(ready, now, message, link).reply)
+            reply(lines, Dispatch.guarded(Offer.current(ready), now, message, link).reply)
             busy.add("requests", -1)
           end
         end
@@ -104,12 +116,31 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
     Task.sleep(10)
   end
 
+  busy.put("stopped", 1)
+  Task.await(watcher)
   lines.close
   Task.await(writer)
   ok()
 end
 
 private
+
+# Tells the client each change of a live registry, once the session is initialized, until the server stops.
+def watch(registry: Offer.Registry, lines: Channel[String], flags: ATS[String, Int]) -> Void
+  return if registry.live.none?
+
+  at = Offer.last_change(registry)
+  while not flags.has_key?("stopped")
+    if flags.has_key?("initialized")
+      for change in Offer.changes(registry, at)
+        send(lines, JsonRpc.notification(change.method))
+        at = change.number
+      end
+    end
+
+    Task.sleep(WATCH_MS)
+  end
+end
 
 # The messages that change the session or must come before the next one.
 def in_order?(message: Message) -> Bool

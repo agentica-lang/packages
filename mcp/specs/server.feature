@@ -124,6 +124,28 @@ Feature: A server on stdio
       """
     Then the answer is the error "-32602"
 
+  Scenario: A live registry changes while it is served, and the client is told
+    Given the Python client of the spec server, with a live registry
+    Then the welcome says the tools may change
+    When the client asks "tools/call" with:
+      """
+      {"name": "grow", "arguments": {}}
+      """
+    And the client asks "tools/list"
+    Then the names in the result are "echo, add, fail, shout, count, wait, grow, extra"
+    When the client asks "tools/call" with:
+      """
+      {"name": "grow", "arguments": {}}
+      """
+    And the client asks "tools/list"
+    Then the names in the result are "echo, add, fail, shout, count, wait, grow"
+    When the client reads for 300 ms
+    Then the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
+       {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}]
+      """
+
   Scenario: A handler that crashes is an internal error, and the server goes on
     Given the Python client of the spec server, keeping its stderr
     When the client asks "tools/call" with:

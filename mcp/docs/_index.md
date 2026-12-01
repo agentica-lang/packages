@@ -11,7 +11,7 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 Not released yet. The package grows one piece at a time ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and `mcp-0.1.0` comes when it has both a client and a server. Today it has:
 
-- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; `list_changed`, the GET stream and the client side of these notifications come next;
+- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; a live registry changes while it is served and tells its clients; the client side of these notifications comes next;
 - the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them;
 - the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-11-25, 2025-06-18 or 2025-03-26) and `notifications/initialized`.
 
@@ -96,7 +96,7 @@ A server with nothing in it yet: its name and version, as `initialize` gives the
 
 ### Server.Registry
 
-`Registry(server: String, version: String, description: String = "", instructions: String = "", tools, resources, templates, prompts, page_size: Int = 100)`
+`Registry(server: String, version: String, description: String = "", instructions: String = "", tools, resources, templates, prompts, page_size: Int = 100, live: Optional[Live] = none)`
 
 What a server offers. Build it with `registry` and the functions below; set the other fields with `with`: `registry.with(page_size: 20, description: "Notes of the team.")`. `page_size` is how many items a page of a list holds, and `description` is for people, in `serverInfo` (2025-11-25).
 
@@ -241,6 +241,39 @@ Adds a prompt. A required argument that is missing is the error -32602, and an `
 
 `Prompt(name: String, description: String = "", arguments: List[Argument] = [], get: Fn[Map[String, String], Result[List[PromptMessage]]])` is a prompt: `get` takes the arguments a client gives and makes its messages. `Argument(name: String, description: String = "", required: Bool = false)` is one of its arguments. `PromptMessage(role: Role, text: String)` is one message, where `Role` is `Role.User` or `Role.Assistant`.
 
+### Server.live, Server.change and Server.close
+
+`live(registry: Registry) -> Result[Registry]`
+
+`change(registry: Registry, edit: Fn[Registry, Registry]) -> Result[Void]`
+
+`close(registry: Registry) -> Void`
+
+`live` gives the registry held by a task of its own (its `live` field), so that it can change while it is served: each request is served with what it holds then. `change` changes it with `edit`, one edit at a time; an edit that cannot be served (a bad name, a name twice) is an `mcp.registry` error and leaves it as it was, as does a registry that is not live. For each list whose items changed (`tools`, `resources` with the templates, `prompts`), the clients get `notifications/tools/list_changed` (or the one of the list): on stdio once the session is initialized, and over HTTP on the GET stream of each session. The welcome of a live registry says `listChanged` for the three lists. `close` stops the task, as at the end of a test.
+
+```agentica
+import Server from "pkg/mcp/server"
+
+struct Echo
+  text: String
+end
+
+def echo(args: Echo) -> Result[Server.ToolResult] = ok(Server.text(args.text))
+
+def main() -> Void
+  registry = Server.live(Server.registry("notes", "1.0.0")).unwrap!
+  Server.change(registry, ->(r: Server.Registry) {
+    Server.tool(r, "echo", "Gives the text back.", JSON.schema(Echo), Echo.codec, &echo)
+  }).unwrap!
+  puts(Server.change(registry, ->(r: Server.Registry) { r.with(tools: r.tools + r.tools) }).message)
+  Server.close(registry)
+end
+```
+
+```output
+mcp: the tool "echo" is there twice
+```
+
 ### Server.serve_stdio
 
 `serve_stdio(registry: Registry) -> Result[Void]`
@@ -255,7 +288,7 @@ Serves the registry alone on Streamable HTTP, at `options.path`, and returns at 
 
 - Each message is a POST whose `Accept` takes `application/json` and `text/event-stream` (else 406). A request is answered with JSON, or with SSE when `options.stream` is set; once its handler sends a notification, the answer is an SSE stream of the notifications and then the answer. A cancelled request gets an SSE stream with no answer. A notification or an answer gets 202. A body that is no message gets 400 with the JSON-RPC error.
 - `initialize` starts a session: its answer gives the id in `Mcp-Session-Id`, which each later request must carry (400 without it, 404 for an unknown one). An `MCP-Protocol-Version` that is not the agreed one is 400. A DELETE ends the session.
-- The server sends no messages outside a request yet, so a GET is 405.
+- A GET with the session id (and `Accept: text/event-stream`) opens the stream of the session, for a live registry (else 405): each change of the registry, with its number as the event id. With `Last-Event-ID` it starts after that change, of the last 100 the registry keeps, else with the next one. A new GET stream of the session ends the one before it. The stream does not keep a session from idling out.
 - Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401. A browser sends `Origin` with every POST, so a browser page can call only from an origin listed in `origins` (none unless given), and only from its own origin, since no CORS headers are sent. The check keeps out the pages of other sites and DNS rebinding.
 - A session ends with its DELETE, or when it has had no request for `options.idle_ms`; then it is 404, and a client starts a new one. Its requests still running are cancelled. A session belongs to who opened it, as `auth` tells: a request from someone else is 404.
 

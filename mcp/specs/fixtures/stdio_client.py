@@ -9,7 +9,8 @@ Then each line on its stdin is one step, and it prints one line for it:
 - `{"method": M, "params": P}` is a request: it gets the next id, and the answer with that id is printed, with the
   notifications that came before it as `notes` when the step has `"notes": true`;
 - `{"send": MESSAGE}` sends MESSAGE and prints {"sent": true}, without waiting for anything;
-- `{"drain": MS}` prints {"notes": [...]}, every message the server sends in MS milliseconds; it is the last step,
+- `{"drain": MS}` prints {"notes": [...]}: the notifications that came during requests without `notes`, then every
+  message the server sends in MS milliseconds; it is the last step,
   since its reader goes on;
 - `RAW TEXT` sends TEXT as it is, and the next line of the server is printed.
 
@@ -23,6 +24,9 @@ import subprocess
 import sys
 import threading
 import time
+
+
+PENDING = []
 
 
 def broken(why):
@@ -56,8 +60,7 @@ def request(server, request_id, method, params, notes=None):
     while True:
         answer = read_message(server)
         if "method" in answer:
-            if notes is not None:
-                notes.append(answer)
+            (PENDING if notes is None else notes).append(answer)
             continue
         if notes is not None:
             answer["notes"] = notes
@@ -69,7 +72,7 @@ def request(server, request_id, method, params, notes=None):
 
 
 def drain(server, seconds):
-    messages = []
+    messages = PENDING
 
     def read_all():
         while True:

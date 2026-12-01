@@ -53,6 +53,19 @@ def test_http_options_that_cannot_be_served_are_refused() -> Result[Void]
   Test.eq(HttpServer.http_app(registry).ok?, true)
 end
 
+def test_a_live_registry_refuses_an_edit_that_cannot_be_served() -> Result[Void]
+  try Test.eq(kind_of(Registry.change(Registry.registry("s", "1"), ->(r: Registry.Registry) { r })), Registry.INVALID)
+  live = try Registry.live(with_tools(["a"]))
+  twice = ->(r: Registry.Registry) { r.with(tools: r.tools + r.tools) }
+  try Test.eq(kind_of(Registry.change(live, twice)), Registry.INVALID)
+  try Test.eq(Registry.current(live).tools.size, 1)
+  try Test.eq(Registry.last_change(live), 0)
+  try Registry.change(live, ->(r: Registry.Registry) { r.with(tools: []) })
+  try Test.eq(Registry.changes(live, 0).map { |c| c.method }, ["notifications/tools/list_changed"])
+  Registry.close(live)
+  Test.eq(kind_of(Registry.change(live, ->(r: Registry.Registry) { r })), Registry.INVALID)
+end
+
 private
 
 def with_tools(names: List[String]) -> Registry.Registry

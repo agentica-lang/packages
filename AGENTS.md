@@ -149,7 +149,8 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      src/server.agc the server API (registry, tool, context_tool, resource, template, prompt,
                      serve_stdio), src/http_server.agc
                      the server on Streamable HTTP (serve_http, http_app, mount, bearer), src/registry.agc
-                     what a server offers and its checks, src/context.agc what a tool handler can do (progress, log,
+                     what a server offers and its checks (and a live registry, which a task holds),
+                     src/context.agc what a tool handler can do (progress, log,
                      cancelled?), src/dispatch.agc the server's answer to each message (pure but
                      for the handlers), src/client.agc the actor of one server (stdio process or HTTP session),
                      src/http.agc Streamable HTTP, src/sse.agc the reading of server-sent events, src/jsonrpc.agc the

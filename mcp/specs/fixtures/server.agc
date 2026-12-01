@@ -1,5 +1,6 @@
 ## The server of the specs: what each feature asks of a server, declared with the package. PAGE_SIZE sets the size of
-## a page of the lists.
+## a page of the lists. With MCP_LIVE set the registry is live, with one more tool, `grow`, which adds the tool `extra`
+## (an echo), or takes it away when it is there.
 ##
 ## Tools: `echo` (the `text` argument), `add` (the sum of `a` and `b`, as JSON), `fail` (a handler error) and `shout`
 ## (logs to stderr, then answers); with the context, `count` (`n` steps, each with its progress and a log message at
@@ -51,6 +52,10 @@ def main() -> Void
     |> Server.prompt(Server.Prompt(name: "broken", get: &broken_prompt))
 
   described = registry.with(page_size: size, description: "The server of the specs.")
+  if System.env("MCP_LIVE").ok?
+    described = living(described)
+  end
+
   served = case System.env("MCP_HTTP")
     ok(_) -> serve_http(described)
     error(_) -> Server.serve_stdio(described)
@@ -105,6 +110,29 @@ def echo(args: Echo) -> Result[Server.ToolResult] = ok(Server.text(args.text))
 def add(args: Sum) -> Result[Server.ToolResult] = ok(Server.json(JSON.object({"sum": JSON.from(args.a + args.b)})))
 
 def fail(_args: Nothing) -> Result[Server.ToolResult] = error("the disk is full")
+
+def living(registry: Server.Registry) -> Server.Registry
+  box: Channel[Server.Registry] = Channel.new(1)
+  grow = ->(_args: Nothing) { grown(box) }
+
+  live = Server.live(Server.tool(registry, "grow", "Adds a tool.", JSON.schema(Nothing), Nothing.codec, grow)).unwrap!
+  _ = box.send(live, 1000)
+  live
+end
+
+def grown(box: Channel[Server.Registry]) -> Result[Server.ToolResult]
+  held = try box.recv(1000)
+  _ = box.send(held, 1000)
+  try Server.change(held, &toggled)
+  ok(Server.text("changed"))
+end
+
+def toggled(registry: Server.Registry) -> Server.Registry
+  others = registry.tools.select { |t| t.name != "extra" }
+  return registry.with(tools: others) if others.size < registry.tools.size
+
+  Server.tool(registry, "extra", "Gives the text back.", JSON.schema(Echo), Echo.codec, &echo)
+end
 
 def user(request: HTTP.Request) -> Result[String]
   users = HTTP.header_values(request.headers, "x-user")
