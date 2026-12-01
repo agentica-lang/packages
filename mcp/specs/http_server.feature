@@ -44,7 +44,8 @@ Feature: A server on Streamable HTTP
       | POST   | /mcp   | Accept               | Application/JSON, text/event-stream;q=0.9 | 200 |
       | DELETE | /mcp   | Mcp-Session-Id       |                  | 400    |
       | DELETE | /mcp   | Mcp-Session-Id       | nope             | 404    |
-      | GET    | /mcp   | X-None               |                  | 405    |
+      | GET    | /mcp   | Accept               | application/json | 406    |
+      | PUT    | /mcp   | X-None               |                  | 405    |
       | POST   | /mcp   | X-None               |                  | 200    |
       | GET    | /other | X-None               |                  | 200    |
 
@@ -72,6 +73,82 @@ Feature: A server on Streamable HTTP
       """
       {"content": [{"type": "text", "text": "{\"sum\":5}"}], "structuredContent": {"sum": 5}, "isError": false}
       """
+
+  Scenario: On an SSE answer, the notifications of the handler come before the answer
+    Given the spec server on HTTP with:
+      | setting | value |
+      | stream  | 1     |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": 1}, "_meta": {"progressToken": 7}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "counted 1"}], "isError": false}
+      """
+    And the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": 7, "progress": 1.0, "total": 1.0, "message": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}}]
+      """
+
+  Scenario: On JSON answers, the notifications go to the GET stream, which resumes after Last-Event-ID
+    Given the spec server on HTTP
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client opens the GET stream for 2 messages while it asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": 1}, "_meta": {"progressToken": "a"}}
+      """
+    Then the event ids are "1, 2"
+    And the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/progress",
+        "params": {"progressToken": "a", "progress": 1.0, "total": 1.0, "message": "step 1"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}}]
+      """
+    When the HTTP client asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": 2}}
+      """
+    And the HTTP client opens the GET stream from "2" for 2 messages
+    Then the event ids are "3, 4"
+    When the HTTP client opens the GET stream from "" for 1 messages
+    Then the event ids are ""
+
+  Scenario: A cancelled request stops, and its POST gets 202 with no answer
+    Given the spec server on HTTP
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call", cancelling it after 300 ms, with:
+      """
+      {"name": "wait", "arguments": {}}
+      """
+    Then the HTTP status is 202
+    When the HTTP client opens the GET stream from "0" for 1 messages
+    Then the notifications are:
+      """
+      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
+      """
+
+  Scenario Outline: A session belongs to who opened it
+    Given the spec server on HTTP with:
+      | setting | value |
+      | users   | 1     |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | ana   |
+    When the HTTP client initializes
+    And the HTTP client sends a ping as "POST" to "/mcp" with the header "X-User" set to "<user>"
+    Then the HTTP status is <status>
+
+    Examples:
+      | user | status |
+      | ana  | 200    |
+      | bob  | 404    |
 
   Scenario Outline: A bad Origin is 403 and a bad token 401
     Given the spec server on HTTP with:
@@ -151,7 +228,7 @@ Feature: A server on Streamable HTTP
       | stream  | <stream> |
     And a client of the spec server on HTTP with the token "secret"
     When I list the tools
-    Then the tools are "echo, add, fail, shout"
+    Then the tools are "echo, add, fail, shout, count, wait"
     When I call "echo" with "hello"
     Then the call gives "hello"
     When I call "fail"

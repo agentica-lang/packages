@@ -109,6 +109,28 @@ def main() -> Void
       "the HTTP client sends a ping as {string} to {string} with the header {string} set to {string}",
       &ping_as,
     ),
+    BDD.step("the HTTP client opens the GET stream from {string} for {int} messages") do |ctx, args|
+      fields = {"get": JSON.from(true), "count": JSON.from(args[1].to_i!)}
+      if not args[0].empty?
+        fields = fields.put("last_event_id", JSON.from(args[0]))
+      end
+
+      http_step(ctx, JSON.object(fields))
+    end,
+    BDD.step("the HTTP client opens the GET stream for {int} messages while it asks {string} with:") do |ctx, args|
+      during = JSON.object({"method": JSON.from(args[1]), "params": JSON.parse(BDD.doc_string(ctx)).unwrap!})
+      http_step(ctx, JSON.object({"get": JSON.from(true), "count": JSON.from(args[0].to_i!), "during": during}))
+    end,
+    BDD.step("the HTTP client asks {string}, cancelling it after {int} ms, with:") do |ctx, args|
+      params = JSON.parse(BDD.doc_string(ctx)).unwrap!
+      fields = {"method": JSON.from(args[0]), "params": params, "cancel_after_ms": JSON.from(args[1].to_i!)}
+      http_step(ctx, JSON.object(fields))
+    end,
+    BDD.step("the event ids are {string}") do |ctx, args|
+      none_yet: List[JSON.Value] = []
+      ids = JSON.list(field(ctx, ANSWER, "ids")).unwrap_or(none_yet).map { |id| JSON.string(id).unwrap_or("") }
+      BDD.assert(ctx, ids.join(", ") == args[0], "the event ids are #{ids.inspect}")
+    end,
     BDD.step("{int} ms pass") do |ctx, args|
       Task.sleep(args[0].to_i!)
       ctx
@@ -130,6 +152,24 @@ def main() -> Void
       client_asks(ctx, args[0], some(JSON.parse(BDD.doc_string(ctx)).unwrap!))
     end,
     BDD.step("the client asks for the next page of {string}", &next_page),
+    BDD.step("the client asks {string} keeping the notifications, with:") do |ctx, args|
+      fields = {
+        "method": JSON.from(args[0]),
+        "params": JSON.parse(BDD.doc_string(ctx)).unwrap!,
+        "notes": JSON.from(true),
+      }
+
+      client_line(ctx, JSON.encode(JSON.object(fields)))
+    end,
+    BDD.step("the client sends, without waiting:") do |ctx, _args|
+      client_line(ctx, JSON.encode(JSON.object({"send": JSON.parse(BDD.doc_string(ctx)).unwrap!})))
+    end,
+    BDD.step("the client reads for {int} ms") do |ctx, args|
+      client_line(ctx, JSON.encode(JSON.object({"drain": JSON.from(args[0].to_i!)})))
+    end,
+    BDD.step("the notifications are:") do |ctx, _args|
+      same_json(ctx, field(ctx, ANSWER, "notes"), BDD.doc_string(ctx))
+    end,
     BDD.step("the client sends the line:") do |ctx, _args| client_line(ctx, "RAW #{BDD.doc_string(ctx)}") end,
     BDD.step("the welcome is:") do |ctx, _args| same_json(ctx, field(ctx, WELCOME, "result"), BDD.doc_string(ctx)) end,
     BDD.step("the server agreed on the version {string}", &agreed_version),
@@ -543,6 +583,7 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
     "stream": "MCP_STREAM",
     "max_sessions": "MCP_MAX_SESSIONS",
     "idle_ms": "MCP_IDLE_MS",
+    "users": "MCP_USERS",
   }
 
   env = {"MCP_HTTP": "1"}

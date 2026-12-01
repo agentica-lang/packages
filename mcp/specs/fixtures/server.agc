@@ -2,14 +2,15 @@
 ## a page of the lists.
 ##
 ## Tools: `echo` (the `text` argument), `add` (the sum of `a` and `b`, as JSON), `fail` (a handler error) and
-## `shout` (logs to stderr, then answers). Resources: `note://readme` (text), `note://logo` (bytes) and
+## `shout` (logs to stderr, then answers); with the context, `count` (`n` steps, each with its progress and a log
+## message at info and at debug) and `wait` (until cancelled, for at most 5 s, then logs `stopped` at warning). Resources: `note://readme` (text), `note://logo` (bytes) and
 ## `note://broken` (a read error); the template `note://days/{day}/{part}.txt` reads `DAY PART`. Prompts: `greet`
 ## (`name` required, `tone`) and `broken` (a handler error).
 ##
 ## With MCP_HTTP set it serves Streamable HTTP on 127.0.0.1, port 0, prints the port and serves until stdin ends:
 ## `/mcp` is the endpoint and any other path answers `the rest` (a mount). PEER_TOKEN is the bearer token, MCP_ORIGIN
 ## the one allowed Origin, MCP_STREAM=1 answers with SSE, MCP_MAX_SESSIONS limits the sessions and MCP_IDLE_MS ends
-## the idle ones.
+## the idle ones. With MCP_USERS=1 the `X-User` header is who sends a request.
 
 import HTTP from "std/http"
 import Server from "../../src/server"
@@ -26,6 +27,10 @@ end
 struct Nothing
 end
 
+struct Count
+  n: Int
+end
+
 def main() -> Void
   size = System.env("PAGE_SIZE").unwrap_or("100").to_i.unwrap_or(100)
   registry = Server.registry("spec-server", "1.0.0", instructions: "Use echo to test.")
@@ -33,6 +38,8 @@ def main() -> Void
     |> Server.tool("add", "Adds two integers.", JSON.schema(Sum), Sum.codec, &add)
     |> Server.tool("fail", "Always fails.", JSON.schema(Nothing), Nothing.codec, &fail)
     |> Server.tool("shout", "Logs, then answers.", JSON.schema(Echo), Echo.codec, &shout)
+    |> Server.context_tool("count", "Counts to n.", JSON.schema(Count), Count.codec, &count)
+    |> Server.context_tool("wait", "Waits until cancelled.", JSON.schema(Nothing), Nothing.codec, &wait)
     |> Server.resource(Server.Resource(uri: "note://readme", name: "readme", mime_type: "text/plain", read: &readme))
     |> Server.resource(Server.Resource(uri: "note://logo", name: "logo", mime_type: "image/png", read: &logo))
     |> Server.resource(Server.Resource(uri: "note://broken", name: "broken", read: &broken_read))
@@ -72,6 +79,10 @@ def serve_http(registry: Server.Registry) -> Result[Void]
     auth = some(Server.bearer(token))
   end
 
+  if System.env("MCP_USERS").ok?
+    auth = some(&user)
+  end
+
   app = Server.mount(try Server.http_app(registry, options, auth), "/mcp", &rest)
   server = try HTTP.serve("127.0.0.1", 0, app)
   puts(HTTP.local_port(server))
@@ -93,6 +104,36 @@ def echo(args: Echo) -> Result[Server.ToolResult] = ok(Server.text(args.text))
 def add(args: Sum) -> Result[Server.ToolResult] = ok(Server.json(JSON.object({"sum": JSON.from(args.a + args.b)})))
 
 def fail(_args: Nothing) -> Result[Server.ToolResult] = error("the disk is full")
+
+def user(request: HTTP.Request) -> Result[String]
+  users = HTTP.header_values(request.headers, "x-user")
+  return error("who are you?") if users.empty?
+
+  ok(users[0])
+end
+
+def count(context: Server.Context, args: Count) -> Result[Server.ToolResult]
+  for i in 1..args.n
+    Server.progress(context, i.to_f, args.n.to_f, "step #{i}")
+    Server.log(context, "info", JSON.from("step #{i}"))
+    Server.log(context, "debug", JSON.from("detail #{i}"), logger: "count")
+  end
+
+  ok(Server.text("counted #{args.n}"))
+end
+
+def wait(context: Server.Context, _args: Nothing) -> Result[Server.ToolResult]
+  for _ in 1..100
+    if Server.cancelled?(context)
+      Server.log(context, "warning", JSON.from("stopped"))
+      return ok(Server.text("stopped"))
+    end
+
+    Task.sleep(50)
+  end
+
+  ok(Server.text("done"))
+end
 
 def shout(args: Echo) -> Result[Server.ToolResult]
   IO.warn("shouting #{args.text}")
