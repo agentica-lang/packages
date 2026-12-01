@@ -12,6 +12,7 @@ import Handling from "context"
 import Dispatch from "dispatch"
 import HttpServer from "http_server"
 import JsonRpc from "jsonrpc"
+import Lifecycle from "lifecycle"
 import Offer from "registry"
 import {Message} from "jsonrpc"
 
@@ -79,7 +80,7 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
           handled = Dispatch.guarded(Offer.current(ready), session, message, link)
           session = handled.session
           reply(lines, handled.reply)
-          if not session.version.empty?
+          if not session.version.empty? and initialized?(message)
             busy.put("initialized", 1)
           end
         else
@@ -123,7 +124,8 @@ end
 
 private
 
-# Tells the client each change of a live registry, once the session is initialized, until the server stops.
+# Tells the client each change of a live registry, once the client said `notifications/initialized`, until the server
+# stops.
 def watch(registry: Offer.Registry, lines: Channel[String], flags: ATS[String, Int]) -> Void
   return if registry.live.none?
 
@@ -137,6 +139,13 @@ def watch(registry: Offer.Registry, lines: Channel[String], flags: ATS[String, I
     end
 
     Task.sleep(WATCH_MS)
+  end
+end
+
+def initialized?(message: Message) -> Bool
+  case message
+    Message.Notification(note) -> note.method == Lifecycle.INITIALIZED
+    _ -> false
   end
 end
 

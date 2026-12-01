@@ -237,8 +237,8 @@ end
 def failure(message: String) -> ToolResult = ToolResult(content: [text_part(message)], is_error: true)
 
 ## The registry, held by a task of its own so that `change` can change it while it is served; a transport serves what
-## it holds at each request, and tells its clients what changed. Call it from the task that serves, such as `main`:
-## the holder ends with it. A registry that cannot be served is an `mcp.registry` error; a live one is given back as
+## it holds at each request, and tells its clients what changed. The holder stops with `close`, when the task that
+## called `live` is cancelled or crashes, or with the program. A registry that cannot be served is an `mcp.registry` error; a live one is given back as
 ## it is.
 def live(registry: Registry) -> Result[Registry]
   return ok(registry) if registry.live.some?
