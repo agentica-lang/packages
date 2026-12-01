@@ -78,6 +78,15 @@ Feature: A client of a server on stdio
     And the server started 1 time
     And the server was told that the call of "hang" was cancelled
 
+  Scenario: A call cancelled while the server starts is not sent
+    Given a stdio server that starts after 1000 ms, with a timeout of 3000 ms
+    When I call "hang", cancelling it after 200 ms
+    Then the call fails with "mcp.cancelled" in under 2500 ms
+    And the server got 0 "tools/call" requests
+    When I call "echo" with "back"
+    Then the call gives "back"
+    And the server started 1 time
+
   Scenario: A broken answer to the call fails it at once
     Given a stdio server
     When I call "broken"

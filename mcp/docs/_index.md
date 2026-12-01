@@ -402,27 +402,30 @@ The tools of the server, every page of `tools/list`, at most 100 pages; a cursor
 
 ### Mcp.call
 
-`call(client: Client, name: String, arguments: JSON.Value) -> Result[Output]`
+`call(client: Client, name: String, arguments: JSON.Value, canceller: Optional[Canceller] = none) -> Result[Output]`
 
-Calls the tool `name` with the JSON object `arguments`.
+Calls the tool `name` with the JSON object `arguments`. A `canceller` lets another task cancel the call (`cancel`).
 
-### Mcp.cancel
+### Mcp.canceller, Mcp.cancel and Mcp.Canceller
 
-`cancel(client: Client) -> Void`
+`canceller() -> Canceller`
 
-Cancels the request in flight, from another task than the one that waits for it: the request fails with `mcp.cancelled` at once, the server gets `notifications/cancelled`, and it is kept for the next request. A request that times out is cancelled on the server too.
+`cancel(canceller: Canceller) -> Void`
+
+`canceller` makes a handle for one `call`; `cancel`, from another task, cancels that call. The call fails with `mcp.cancelled` within about 50 ms, the server gets `notifications/cancelled`, and the server is kept for the next request. A call cancelled while it waits in the queue or while the server starts is never sent; one that already ended is left as it is. A request that times out is cancelled on the server too.
 
 ```agentica {mode="check"}
 import Mcp from "pkg/mcp/mcp"
 
 def main() -> Void
   client = Mcp.start(Mcp.Server(name: "files", command: "files-server"))
+  canceller = Mcp.canceller()
   Task.spawn do
     Task.sleep(5000)
-    Mcp.cancel(client)
+    Mcp.cancel(canceller)
   end
 
-  case Mcp.call(client, "index", JSON.object({}))
+  case Mcp.call(client, "index", JSON.object({}), some(canceller))
     ok(output) -> puts(output.text)
     error(e) -> puts(e.kind)
   end
@@ -433,13 +436,13 @@ end
 
 ### Mcp.Notice, Mcp.Progress and Mcp.LogEntry
 
-`client.notices` is a `Channel[Notice]` of what the server tells besides its answers. Read it in a task of your own; when 64 notices wait, newer ones are dropped.
+`client.notices` is a `Channel[Notice]` of what the server tells besides its answers. Read it in a task of your own; when 64 notices wait, newer ones are dropped, and `stop` closes it.
 
 - `Notice.Progressed(Progress(progress: Float, total: Optional[Float], message: String))`: how far the call in flight is. Each call asks for its progress with a `progressToken`, and only the progress of that call comes.
 - `Notice.Logged(LogEntry(level: String, logger: String, data: JSON.Value))`: a log line of the server.
 - `Notice.Changed(String)`: the list that changed, `tools`, `resources` or `prompts`, so that the next `tools` lists it again.
 
-On stdio, notices come while a request runs; one sent between requests comes with the next. Over HTTP, those of a request come on its stream, and a server that says its lists may change (`listChanged`) gets a GET stream of its own, read by the client for as long as the session lasts.
+On stdio, notices come while a request runs; one sent between requests comes with the next. Over HTTP, those of a request come on its stream, and a server that says its lists may change (`listChanged`) gets a GET stream of its own, read by the client for as long as the session lasts: a stream that ends or cannot be opened is opened again, and a refusal (a 4xx) ends it.
 
 ### Mcp.stop
 

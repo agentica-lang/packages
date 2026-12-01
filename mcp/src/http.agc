@@ -28,6 +28,7 @@ SLICE_MS = 50
 LISTEN_MS = 300_000
 ## The wait before the GET stream is opened again, when the server gave no `retry`.
 RELISTEN_MS = 1000
+MAX_RELISTEN_MS = 30_000
 
 ## A session with one server.
 struct Link
@@ -85,16 +86,16 @@ def exchange(
   while true
     case Task.await(asked, SLICE_MS)
       Await.Done(result) ->
-        if not result.ok? and Time.monotonic_ms() >= deadline
-          tell_cancelled(link, id, "timed out")
+        if timed_out?(result, deadline)
+          Task.spawn do tell_cancelled(link, id, "timed out") end
         end
 
         return result
       Await.TimedOut ->
-        if Notices.cancelled?(watch, id)
+        if Notices.cancelled?(watch)
           Task.cancel(asked)
           _ = Task.await(asked)
-          tell_cancelled(link, id, "cancelled by the caller")
+          Task.spawn do tell_cancelled(link, id, "cancelled by the caller") end
           return error("mcp: #{method} was cancelled", kind: Notices.CANCELLED_KIND)
         end
     end
@@ -103,10 +104,12 @@ def exchange(
   error("mcp: not reached", kind: UNAVAILABLE)
 end
 
-## Reads the GET stream of the session for the notices it carries, until the server refuses it or the session ends;
-## a stream that ends is opened again after its last event id.
+## Reads the GET stream of the session for the notices it carries, until the server refuses it (a 4xx, such as the
+## 404 of a session that ended). A stream that ends is opened again after its last event id; one that cannot be
+## opened, or gets a 5xx, is tried again after a wait that doubles, up to MAX_RELISTEN_MS.
 def listen(link: Link, watch: Notices.Watch) -> Result[Void]
   last = ""
+  pause = RELISTEN_MS
   while true
     headers = link.headers + own(link, "text/event-stream")
     if not last.empty?
@@ -114,18 +117,26 @@ def listen(link: Link, watch: Notices.Watch) -> Result[Void]
     end
 
     opened = HTTP.open("GET", link.url, "".bytes, headers, options(LISTEN_MS))
-    return ok() if not opened.ok?
+    if opened.ok? and opened.unwrap!.status < 500
+      http = opened.unwrap!
+      if http.status != 200 or not header(http, "content-type").downcase.start_with?("text/event-stream")
+        finish(http)
+        return ok()
+      end
 
-    http = opened.unwrap!
-    if http.status != 200 or not header(http, "content-type").downcase.start_with?("text/event-stream")
+      stop = heard(link, http, watch, last)
       finish(http)
-      return ok()
+      last = stop.last
+      pause = [stop.retry_ms, RELISTEN_MS].max.unwrap!
+    else
+      if opened.ok?
+        finish(opened.unwrap!)
+      end
+
+      pause = [pause * 2, MAX_RELISTEN_MS].min.unwrap!
     end
 
-    stop = heard(link, http, watch, last)
-    finish(http)
-    last = stop.last
-    Task.sleep([stop.retry_ms, RELISTEN_MS].max.unwrap!)
+    Task.sleep(pause)
   end
 
   ok()
@@ -411,12 +422,25 @@ def heard(link: Link, http: HTTP.Stream, watch: Notices.Watch, before: String) -
 
       case JsonRpc.decode(event.data)
         ok(Message.Notification(note)) -> Notices.tell(watch, note, 0)
+        ok(Message.Request(call)) ->
+          case post(link, Lifecycle.answer(call), "GET", Time.monotonic_ms() + DELETE_MS)
+            ok(answered) -> finish(answered)
+            error(_) -> nil
+          end
+
         _ -> nil
       end
     end
   end
 
   Stop(last: last, retry_ms: SSE.retry_ms(parser).unwrap_or(-1))
+end
+
+def timed_out?(result: Result[JSON.Value], deadline: Int) -> Bool
+  case result
+    error(e) -> e.kind == UNAVAILABLE and Time.monotonic_ms() >= deadline
+    ok(_) -> false
+  end
 end
 
 def tell_cancelled(link: Link, id: Int, reason: String) -> Void

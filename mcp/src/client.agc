@@ -58,36 +58,32 @@ struct Client
   actor: Actor.Ref[State, Msg]
   ## The progress and log lines of the requests, and the lists that changed, as the server tells them.
   notices: Channel[Notices.Notice]
-
-  private
-
-  watch: Notices.Watch
 end
 
 ## Starts the client; the server process starts on the first use.
 def start(server: Server, version: String, options: Options = Options()) -> Client
   notices: Channel[Notices.Notice] = Channel.new(MAX_NOTICES)
-  watch = Notices.watch(notices)
+  watch = Notices.Watch(notices: notices)
   init = -> { State(server: server, options: options, version: version, watch: watch) }
   actor = Actor.start(Actor.Behaviour(init: init, handle: &handle, terminate: some(&terminate)))
-  Client(server: server, options: options, actor: actor, notices: notices, watch: watch)
+  Client(server: server, options: options, actor: actor, notices: notices)
 end
 
 def tools(client: Client) -> Result[List[Tools.Tool]]
   flat(Actor.call(client.actor.address, wait_ms(client)) do |reply| Msg.Tools(reply) end)
 end
 
-def call(client: Client, name: String, arguments: JSON.Value) -> Result[Tools.Output]
+def call(
+  client: Client,
+  name: String,
+  arguments: JSON.Value,
+  canceller: Optional[Notices.Canceller] = none,
+) -> Result[Tools.Output]
   flat(
     Actor.call(client.actor.address, wait_ms(client)) do |reply|
-      Msg.Call(CallJob(name: name, arguments: arguments, reply: reply))
+      Msg.Call(CallJob(name: name, arguments: arguments, canceller: canceller, reply: reply))
     end,
   )
-end
-
-## Cancels the request in flight: it fails with `mcp.cancelled`, and the server is told. Call it from another task.
-def cancel(client: Client) -> Void
-  Notices.cancel(client.watch)
 end
 
 ## Stops the client and its server process.
@@ -104,6 +100,7 @@ struct State
   process: Optional[Process] = none
   link: Optional[Http.Link] = none
   next_id: Int = 1
+  # Where the notices of the request in flight go, and what cancels it.
   watch: Notices.Watch
   # The task that reads the GET stream of the HTTP session, for the lists that changed.
   listener: Optional[Task[Result[Void]]] = none
@@ -112,6 +109,7 @@ end
 struct CallJob
   name: String
   arguments: JSON.Value
+  canceller: Optional[Notices.Canceller]
   reply: Channel[Result[Tools.Output]]
 end
 
@@ -137,11 +135,12 @@ end
 def handle(state: State, msg: Msg) -> Actor.Step[State]
   case msg
     Msg.Tools(reply) ->
-      done = list_tools(state)
+      done = list_tools(state.with(watch: Notices.Watch(notices: state.watch.notices)))
       _ = Actor.reply(reply, done.result)
       Actor.continue(done.state)
     Msg.Call(job) ->
-      done = call_tool(state, job.name, job.arguments)
+      watch = Notices.Watch(notices: state.watch.notices, canceller: job.canceller)
+      done = call_tool(state.with(watch: watch), job.name, job.arguments)
       _ = Actor.reply(job.reply, done.result)
       Actor.continue(done.state)
   end
@@ -149,6 +148,7 @@ end
 
 def terminate(state: State) -> Void
   _ = closed(state)
+  state.watch.notices.close
 end
 
 def closed(state: State) -> State
@@ -202,6 +202,10 @@ def pages(state: State, deadline: Int) -> Done[List[Tools.Tool]]
 end
 
 def call_tool(state: State, name: String, arguments: JSON.Value) -> Done[Tools.Output]
+  if Notices.cancelled?(state.watch)
+    return Done(state: state, result: error("mcp: tools/call was cancelled", kind: CANCELLED))
+  end
+
   done = request(state, "tools/call", Tools.call_params(name, arguments), none, true)
   case done.result
     ok(result) -> Done(state: done.state, result: ok(Tools.output(result)))
@@ -248,7 +252,10 @@ def attempt(state: State, method: String, params: JSON.Value, due: Int, progress
         sent = Notices.with_token(params, id)
       end
 
-      Notices.running(next.watch, id)
+      if Notices.cancelled?(next.watch)
+        return Done(state: ready, result: error("mcp: #{method} was cancelled", kind: CANCELLED))
+      end
+
       result = send(next, id, method, sent, due)
       case result
         error(e) if e.kind == UNAVAILABLE -> Done(state: closed(next), result: result)
@@ -283,7 +290,8 @@ def started(state: State, request_deadline: Optional[Int] = none) -> Result[Stat
   process = try unavailable(server, spawned)
   ready = state.with(process: some(process))
   deadline = Time.monotonic_ms() + state.options.start_ms
-  case greeted(process, state.watch, ready.next_id, hello(state), deadline)
+  quiet_watch = Notices.Watch(notices: state.watch.notices)
+  case greeted(process, quiet_watch, ready.next_id, hello(state), deadline)
     ok(_) -> ok(ready.with(next_id: ready.next_id + 1))
     error(e) ->
       Process.close(process)
@@ -322,7 +330,7 @@ def connected(state: State, request_deadline: Optional[Int]) -> Result[State]
   ready = quiet(state).with(link: some(link), next_id: state.next_id + 1)
   return ok(ready) if not link.changes
 
-  watch = state.watch
+  watch = Notices.Watch(notices: state.watch.notices)
   ok(ready.with(listener: some(Task.spawn do Http.listen(link, watch) end)))
 end
 
@@ -345,7 +353,7 @@ def exchange(
       return error("mcp: no answer to #{method} in time", kind: UNAVAILABLE)
     end
 
-    if Notices.cancelled?(watch, id)
+    if Notices.cancelled?(watch)
       try down(Process.send(process, line(Notices.cancelled(id, "cancelled by the caller")), wait(deadline)), method)
       return error("mcp: #{method} was cancelled", kind: CANCELLED)
     end

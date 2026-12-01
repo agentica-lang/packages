@@ -31,28 +31,31 @@ enum Notice
   Changed(String)
 end
 
-## Where the notices of a client go (a full channel drops them), and which request the caller cancelled.
+## A handle that cancels, from another task, the call it is given to.
+struct Canceller
+  private
+
+  flag: ATS[String, Bool]
+end
+
+## Where the notices of a request go (a full channel drops them), and what cancels it.
 struct Watch
   notices: Channel[Notice]
-  flags: ATS[String, Int]
+  canceller: Optional[Canceller] = none
 end
 
-def watch(notices: Channel[Notice]) -> Watch = Watch(notices: notices, flags: ATS.new())
+def canceller() -> Canceller = Canceller(flag: ATS.new())
 
-## Marks `id` as the request in flight.
-def running(watch: Watch, id: Int) -> Void
-  watch.flags.put(RUNNING, id)
+def cancel(canceller: Canceller) -> Void
+  canceller.flag.put(CANCEL, true)
 end
 
-## Cancels the request in flight, if there is one.
-def cancel(watch: Watch) -> Void
-  case watch.flags.get(RUNNING)
-    ok(id) -> watch.flags.put(CANCEL, id)
-    error(_) -> nil
+def cancelled?(watch: Watch) -> Bool
+  case watch.canceller
+    some(c) -> c.flag.get(CANCEL).unwrap_or(false)
+    none -> false
   end
 end
-
-def cancelled?(watch: Watch, id: Int) -> Bool = watch.flags.get(CANCEL).unwrap_or(0) == id
 
 ## Passes on the notice of `note`, if it is one; `token` is the request whose progress counts.
 def tell(watch: Watch, note: JsonRpc.Note, token: Int) -> Void
@@ -92,7 +95,6 @@ end
 
 private
 
-RUNNING = "running"
 CANCEL = "cancel"
 
 def progress(params: JSON.Value, token: Int) -> Optional[Notice]

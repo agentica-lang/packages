@@ -145,7 +145,7 @@ dns/                 a DNS client: src/dns.agc is the API (resolver, query, addr
                      against fixtures/dns_tcp_peer.agc (answers the hex bytes of a script, over TCP or, with TLS_CERT and
                      TLS_KEY, over TLS), specs/doh.feature against fixtures/doh_peer.agc (an HTTPS server with a script
                      by path; ca.pem signed server.pem for dns.test, key server.key, made for the specs only)
-mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is the client API (start, tools, call, cancel, stop),
+mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is the client API (start, tools, call, canceller, cancel, stop),
                      src/server.agc the server API (registry, tool, context_tool, resource, template, prompt,
                      serve_stdio), src/http_server.agc
                      the server on Streamable HTTP (serve_http, http_app, mount, bearer), src/registry.agc

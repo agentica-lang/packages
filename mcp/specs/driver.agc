@@ -18,16 +18,18 @@ def main() -> Void
         ok(JSON.from(true))
       "tools" -> names(Mcp.tools(client.unwrap!))
       "call" ->
+        canceller: Optional[Mcp.Canceller] = none
         if request.cancel_ms > 0
-          cancelled = client.unwrap!
+          handle = Mcp.canceller()
+          canceller = some(handle)
           ms = request.cancel_ms
           Task.spawn do
             Task.sleep(ms)
-            Mcp.cancel(cancelled)
+            Mcp.cancel(handle)
           end
         end
 
-        output(Mcp.call(client.unwrap!, request.name, arguments(request.text)))
+        output(Mcp.call(client.unwrap!, request.name, arguments(request.text), canceller))
       "notices" -> ok(JSON.from(notices(client.unwrap!)))
       _ ->
         Mcp.stop(client.unwrap!)
