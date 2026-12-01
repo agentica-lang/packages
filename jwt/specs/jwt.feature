@@ -142,21 +142,21 @@ Feature: Signing and checking JSON Web Tokens
 
   Scenario Outline: The issuer and the audience must be the ones the rules name
     Given an "HS256" key "k1"
-    And the rules want the issuer "https://news.test"
-    And the rules want the audience "https://news.test/mcp"
+    And the rules want the issuer "https://auth.test"
+    And the rules want the audience "https://api.test/mcp"
     When the package signs '<claims>' with the key "k1"
     And I decode it at 1000 ms
     Then the outcome is "<outcome>"
 
     Examples:
       | claims                                                                   | outcome   |
-      | {"iss":"https://news.test","aud":"https://news.test/mcp","exp":5000}     | accepted  |
-      | {"iss":"https://news.test","aud":["a","https://news.test/mcp"],"exp":5000} | accepted  |
-      | {"iss":"https://news.test","aud":"https://other.test/mcp","exp":5000}    | jwt.claim |
-      | {"iss":"https://news.test","aud":[7],"exp":5000}                         | jwt.claim |
-      | {"iss":"https://news.test","exp":5000}                                   | jwt.claim |
-      | {"iss":"https://news.test/","aud":"https://news.test/mcp","exp":5000}    | jwt.claim |
-      | {"aud":"https://news.test/mcp","exp":5000}                               | jwt.claim |
+      | {"iss":"https://auth.test","aud":"https://api.test/mcp","exp":5000}     | accepted  |
+      | {"iss":"https://auth.test","aud":["a","https://api.test/mcp"],"exp":5000} | accepted  |
+      | {"iss":"https://auth.test","aud":"https://other.test/mcp","exp":5000}    | jwt.claim |
+      | {"iss":"https://auth.test","aud":[7],"exp":5000}                         | jwt.claim |
+      | {"iss":"https://auth.test","exp":5000}                                   | jwt.claim |
+      | {"iss":"https://auth.test/","aud":"https://api.test/mcp","exp":5000}    | jwt.claim |
+      | {"aud":"https://api.test/mcp","exp":5000}                               | jwt.claim |
 
   Scenario: A token with an aud is refused when the rules name no audience (RFC 7519 §4.1.3)
     Given an "HS256" key "k1"
@@ -177,6 +177,21 @@ Feature: Signing and checking JSON Web Tokens
       | application/AT+JWT | accepted  |
       | JWT                | jwt.claim |
       |                    | jwt.claim |
+
+  Scenario: application/ is left out of a typ only when the rest has no other slash (RFC 7515 §4.1.9)
+    Given an "HS256" key "k1"
+    And the rules want the typ "x/at+jwt"
+    When the package signs '{"exp":5000}' with the key "k1" and typ "application/x/at+jwt"
+    And I decode it at 1000 ms
+    Then it is refused as "jwt.claim"
+
+  Scenario: A forged token with the wrong typ is refused for its signature, so jwt.claim means an authentic token
+    Given an "HS256" key "k1"
+    And the rules want the typ "at+jwt"
+    When the package signs '{"exp":5000}' with the key "k1" and typ "JWT"
+    And the token is changed: a new first signature letter
+    And I decode it at 1000 ms
+    Then it is refused as "jwt.signature"
 
   Scenario: A token over max_bytes is refused before any other work, and one under it is read
     Given an "HS256" key "k1"

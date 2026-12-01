@@ -31,8 +31,11 @@ jwt = { git = "https://github.com/agentica-lang/packages", tag = "jwt-0.1.0", su
 ```agentica
 import Jwt from "pkg/jwt/jwt"
 
+# A demo key; make yours with OpenSSL.Random.random_bytes(32) and keep it out of the code.
+DEMO_SECRET = Base64.urlsafe_decode64("KtLmK9zCqZO7R_SmDO2hDLiT2NsfGEJ1NpcvXQ7zSN8").unwrap!
+
 def main() -> Void
-  key = Jwt.hs256(OpenSSL.Digest.sha256("a demo secret".bytes), "k1").unwrap!
+  key = Jwt.hs256(DEMO_SECRET, "k1").unwrap!
   claims = JSON.parse("{\"sub\":\"agent:7\",\"exp\":1900000000}").unwrap!
   token = Jwt.encode(claims, key).unwrap!
   puts(token)
@@ -49,14 +52,14 @@ end
 ```
 
 ```output
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhZ2VudDo3IiwiZXhwIjoxOTAwMDAwMDAwfQ.ES28_VnT57Wkc59Stat_SAoR_M5VHJzl6g_Xlbsyezk
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhZ2VudDo3IiwiZXhwIjoxOTAwMDAwMDAwfQ.g6rZHthOmb_JS-96vuHukZwKGSboKctr8ElnDlyjm5s
 {"sub":"agent:7","exp":1900000000}
 jwt.expired
 ```
 
 ## Secrets
 
-A secret is random bytes, at least as long as the hash: 32 bytes for HS256 and 64 for HS512 (RFC 7518 §3.2). Make one with `OpenSSL.Random.random_bytes(32)`, keep it out of the code, for example as base64url text in an environment variable, and read it back with `Base64.urlsafe_decode64`. A `Key` holds its secret in a function, so a key cannot be printed, compared or written as JSON: a log line or an error report never shows it.
+A secret is random bytes, at least as long as the hash: 32 bytes for HS256 and 64 for HS512 (RFC 7518 §3.2). Make one with `OpenSSL.Random.random_bytes(32)` (the hash of a password is not a secret: it passes the length check with the strength of the password), keep it out of the code, for example as base64url text in an environment variable, and read it back with `Base64.urlsafe_decode64`. A `Key` holds its secret in a function, so a key cannot be printed, compared or written as JSON: a log line or an error report never shows it.
 
 ## Rotating keys
 
@@ -65,9 +68,13 @@ Give each key a `kid`. `encode` writes it in the header, and `decode` picks the 
 ```agentica
 import Jwt from "pkg/jwt/jwt"
 
+# Demo keys; make yours with OpenSSL.Random.random_bytes and keep them out of the code.
+OLD_SECRET = Base64.urlsafe_decode64("EKT2ECKgxVXRdezg-DcyIed8ClydPS0r2PlKwb-3Bk4").unwrap!
+NEW_SECRET = Base64.urlsafe_decode64("JwvyCRpjrrmwWtFlSNFliEmS2AmTjrikTm7cIc85x4CkNf22KB7mzBr1Z9EoVAgdH-tODIRiemoxww_xeOphrw").unwrap!
+
 def main() -> Void
-  old = Jwt.hs256(OpenSSL.Digest.sha256("the old secret".bytes), "2026-11").unwrap!
-  new = Jwt.hs512(OpenSSL.Digest.sha512("the new secret".bytes), "2026-12").unwrap!
+  old = Jwt.hs256(OLD_SECRET, "2026-11").unwrap!
+  new = Jwt.hs512(NEW_SECRET, "2026-12").unwrap!
   claims = JSON.parse("{\"sub\":\"ana\",\"exp\":1900000000}").unwrap!
   from_old = Jwt.encode(claims, old).unwrap!
   from_new = Jwt.encode(claims, new).unwrap!
@@ -100,7 +107,7 @@ jwt.key
 - a token whose `kid` names no key of the list, or names two;
 - a token whose `alg` is not the one of its key, `none` included;
 - a signature that does not match, compared in constant time;
-- and then the claims, which are read only now: see `Rules`.
+- and then the claims, which are read only now, and the header `typ`: see `Rules`.
 
 An error never holds the token or the secret, so it can be logged. Do not send the kind or the message back to the sender: before the signature is checked they tell whether a `kid` exists, so answer every failure the same way (an HTTP 401, say).
 
@@ -133,8 +140,8 @@ import Jwt from "pkg/jwt/jwt"
 
 def main() -> Void
   key = Jwt.hs512(OpenSSL.Random.random_bytes(64), "k2").unwrap!
-  puts(key.algorithm)
-  puts(key.kid)
+  puts(Jwt.algorithm(key))
+  puts(Jwt.kid(key))
 end
 ```
 
@@ -150,9 +157,12 @@ The compact token of `claims`, a JSON object, signed with `key`. The header hold
 ```agentica
 import Jwt from "pkg/jwt/jwt"
 
+# A demo key; make yours with OpenSSL.Random.random_bytes(32) and keep it out of the code.
+DEMO_SECRET = Base64.urlsafe_decode64("KtLmK9zCqZO7R_SmDO2hDLiT2NsfGEJ1NpcvXQ7zSN8").unwrap!
+
 def main() -> Void
-  key = Jwt.hs256(OpenSSL.Digest.sha256("a demo secret".bytes)).unwrap!
-  claims = JSON.parse("{\"iss\":\"https://news.test\",\"exp\":1900000000}").unwrap!
+  key = Jwt.hs256(DEMO_SECRET).unwrap!
+  claims = JSON.parse("{\"iss\":\"https://auth.test\",\"exp\":1900000000}").unwrap!
   token = Jwt.encode(claims, key, "at+jwt").unwrap!
   header = Base64.urlsafe_decode64(token.split(".")[0]).unwrap!
   puts(String.from_bytes(header).unwrap!)
@@ -172,8 +182,11 @@ The claims of `token` when one of `keys` signed it and it meets `rules` at `now_
 ```agentica
 import Jwt from "pkg/jwt/jwt"
 
+# A demo key; make yours with OpenSSL.Random.random_bytes(32) and keep it out of the code.
+DEMO_SECRET = Base64.urlsafe_decode64("KtLmK9zCqZO7R_SmDO2hDLiT2NsfGEJ1NpcvXQ7zSN8").unwrap!
+
 def main() -> Void
-  key = Jwt.hs256(OpenSSL.Digest.sha256("a demo secret".bytes), "k1").unwrap!
+  key = Jwt.hs256(DEMO_SECRET, "k1").unwrap!
   claims = JSON.parse("{\"sub\":\"ana\",\"exp\":1900000000}").unwrap!
   token = Jwt.encode(claims, key).unwrap!
   forged = token.split(".")[0] + "." + Base64.urlsafe_encode64("{\"sub\":\"admin\"}".bytes, false) + ".x"
@@ -215,10 +228,13 @@ What `decode` checks besides the signature. Each field has a default, so a calle
 ```agentica
 import Jwt from "pkg/jwt/jwt"
 
+# A demo key; make yours with OpenSSL.Random.random_bytes(32) and keep it out of the code.
+DEMO_SECRET = Base64.urlsafe_decode64("KtLmK9zCqZO7R_SmDO2hDLiT2NsfGEJ1NpcvXQ7zSN8").unwrap!
+
 def main() -> Void
-  key = Jwt.hs256(OpenSSL.Digest.sha256("a demo secret".bytes)).unwrap!
-  rules = Jwt.Rules(issuer: some("https://news.test"), audience: some("https://news.test/mcp"), typ: some("at+jwt"))
-  claims = JSON.parse("{\"iss\":\"https://news.test\",\"aud\":\"https://news.test/mcp\",\"exp\":1900000000}").unwrap!
+  key = Jwt.hs256(DEMO_SECRET).unwrap!
+  rules = Jwt.Rules(issuer: some("https://auth.test"), audience: some("https://api.test/mcp"), typ: some("at+jwt"))
+  claims = JSON.parse("{\"iss\":\"https://auth.test\",\"aud\":\"https://api.test/mcp\",\"exp\":1900000000}").unwrap!
   token = Jwt.encode(claims, key, "at+jwt").unwrap!
   puts(kind(Jwt.decode(token, [key], 1_800_000_000_000, rules)))
   other = Jwt.encode(claims, key).unwrap!
@@ -238,9 +254,13 @@ accepted
 jwt.claim
 ```
 
+### `Jwt.algorithm(key) -> Algorithm` and `Jwt.kid(key) -> String`
+
+The algorithm a key signs with and its `kid` (`""` for none), as the `hs512` example above shows.
+
 ### `Jwt.Key` and `Jwt.Algorithm`
 
-A `Key` has two public fields, `algorithm` (a `Jwt.Algorithm`: `HS256` or `HS512`) and `kid`; its secret is private. Make one with `hs256` or `hs512`.
+A `Key` has only private fields, so its secret, its algorithm and its `kid` cannot be changed apart: make one with `hs256` or `hs512`, and read it with `Jwt.algorithm(key)` (a `Jwt.Algorithm`: `HS256` or `HS512`) and `Jwt.kid(key)`.
 
 ### Errors
 

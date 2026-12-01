@@ -22,15 +22,13 @@ enum Algorithm
   HS512
 end
 
-## A secret and the algorithm it signs with. The secret is held in a function, so a key cannot be printed, compared
-## or encoded as JSON.
+## A secret, the algorithm it signs with and its `kid`, all private so that no caller can pair a secret with another
+## algorithm. The secret is held in a function, so a key cannot be printed, compared or encoded as JSON.
 struct Key
-  algorithm: Algorithm
-  ## Names the key in the header of the tokens it signs, so that `decode` picks it among others; "" leaves `kid` out.
-  kid: String
-
   private
 
+  algorithm: Algorithm
+  kid: String
   mac: Fn[Bytes, Bytes]
 end
 
@@ -61,6 +59,12 @@ def hs512(secret: Bytes, kid: String = "") -> Result[Key]
   ok(Key(algorithm: Algorithm.HS512, kid: kid, mac: ->(data) { OpenSSL.HMAC.sha512(secret, data) }))
 end
 
+## The algorithm `key` signs with.
+def algorithm(key: Key) -> Algorithm = key.algorithm
+
+## The `kid` of `key`, which names it in the header of its tokens so that `decode` picks it among others; "" for none.
+def kid(key: Key) -> String = key.kid
+
 ## The compact token of `claims` signed with `key`, with `typ` in the header ("" leaves it out). `claims` must be a
 ## JSON object, or it is an `argument` error.
 def encode(claims: JSON.Value, key: Key, typ: String = "JWT") -> Result[String]
@@ -83,10 +87,11 @@ def decode(token: String, keys: List[Key], now_ms: Int, rules: Rules = Rules()) 
 
   header = try malformed(object_of(parts[0]), "the header")
   key = try key_for(header, keys)
-  try check_typ(header, rules.typ)
   signature = try malformed(Segments.decode(parts[2]), "the signature")
   expected = key.mac("#{parts[0]}.#{parts[1]}".bytes)
   return fail(SIGNATURE, "the signature does not match") if not OpenSSL.HMAC.secure_compare(expected, signature)
+
+  try check_typ(header, rules.typ)
 
   claims = try malformed(object_of(parts[1]), "the payload")
   try check_claims(claims, rules, now_ms.to_f / 1000.0)
@@ -161,18 +166,22 @@ def check_typ(header: Map[String, JSON.Value], wanted: Optional[String]) -> Resu
   case wanted
     some(typ) ->
       given = try header_text(header, "typ", "")
-      return fail(CLAIM, "the header typ is not #{typ}") if media_type(given) != media_type(typ)
+      return fail(CLAIM, "the header typ is not the expected one") if media_type(given) != media_type(typ)
 
       ok()
     none -> ok()
   end
 end
 
+# RFC 7515 §4.1.9: `application/` may be left out only when the rest has no other `/`.
 def media_type(text: String) -> String
   lower = text.downcase
-  return lower.slice(APPLICATION.length, lower.length - APPLICATION.length) if lower.start_with?(APPLICATION)
+  return lower if not lower.start_with?(APPLICATION)
 
-  lower
+  rest = lower.slice(APPLICATION.length, lower.length - APPLICATION.length)
+  return lower if rest.include?("/")
+
+  rest
 end
 
 def check_claims(claims: Map[String, JSON.Value], rules: Rules, now_s: Float) -> Result[Void]
@@ -212,7 +221,9 @@ def check_issuer(claims: Map[String, JSON.Value], wanted: Optional[String]) -> R
   case wanted
     some(issuer) ->
       given = claims.get(ISS)
-      return fail(CLAIM, "the token's iss is not #{issuer}") if not given.some? or given.unwrap!.string != ok(issuer)
+      if not given.some? or given.unwrap!.string != ok(issuer)
+        return fail(CLAIM, "the token's iss is not the expected one")
+      end
 
       ok()
     none -> ok()
@@ -222,7 +233,9 @@ end
 def check_audience(claims: Map[String, JSON.Value], wanted: Optional[String]) -> Result[Void]
   case wanted
     some(audience) ->
-      return fail(CLAIM, "the token's aud does not name #{audience}") if not audiences(claims).include?(audience)
+      if not audiences(claims).include?(audience)
+        return fail(CLAIM, "the token's aud does not name the expected audience")
+      end
 
       ok()
     none ->
