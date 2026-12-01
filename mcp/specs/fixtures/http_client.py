@@ -13,8 +13,8 @@ Usage: python3 http_client.py URL. Each line on its stdin is one step, and it pr
   prints {"status", "body"}.
 
 It keeps the `Mcp-Session-Id` that the answer to `initialize` gives, and sends it with the agreed version on every
-later request. PEER_TOKEN is sent as a bearer token, PEER_USER as `X-User` and PEER_ORIGIN as the Origin. A broken answer prints
-{"broken": WHY} and exits 1.
+later request. PEER_TOKEN is sent as a bearer token, PEER_USER as `X-User` and PEER_ORIGIN as the Origin. A broken
+answer prints {"broken": WHY} and exits 1.
 """
 
 import http.client
