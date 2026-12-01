@@ -1,0 +1,134 @@
+## The start of an MCP session: the client sends `initialize` with the protocol version it wants, the server answers
+## with the version they will speak, and the client sends `notifications/initialized`. Pure.
+##
+## Both versions with Streamable HTTP are spoken; 2024-11-05, with its older HTTP transport, is not.
+
+import JsonRpc from "jsonrpc"
+import {Call, Message} from "jsonrpc"
+
+## The newest version, the one a client asks for.
+LATEST = "2025-06-18"
+## The versions spoken, newest first.
+VERSIONS = ["2025-06-18", "2025-03-26"]
+INITIALIZE = "initialize"
+INITIALIZED = "notifications/initialized"
+PING = "ping"
+## The kind of the error of an `initialize` request or answer that cannot be read.
+INVALID = "mcp.lifecycle"
+
+## A client or a server: its name and version.
+struct Implementation
+  name: String
+  version: String
+end
+
+## The params of `initialize`.
+struct Hello
+  protocol_version: String = LATEST
+  capabilities: JSON.Value
+  client: Implementation
+end
+
+## The result of `initialize`.
+struct Welcome
+  protocol_version: String
+  capabilities: JSON.Value
+  server: Implementation
+  ## How to use the server, for a model; `""` when it gives none.
+  instructions: String = ""
+end
+
+## Whether this package speaks `version`.
+def supported?(version: String) -> Bool = VERSIONS.include?(version)
+
+## The version a server answers to a client that asks for `wanted`: that one when spoken, else the newest.
+def negotiate(wanted: String) -> String
+  return wanted if supported?(wanted)
+
+  LATEST
+end
+
+def hello_json(hello: Hello) -> JSON.Value
+  JSON.object({
+    "protocolVersion": JSON.from(hello.protocol_version),
+    "capabilities": hello.capabilities,
+    "clientInfo": implementation_json(hello.client),
+  })
+end
+
+def read_hello(params: JSON.Value) -> Result[Hello]
+  ok(
+    Hello(
+      protocol_version: try text_at(params, "protocolVersion"),
+      capabilities: try object_at(params, "capabilities"),
+      client: try implementation_at(params, "clientInfo"),
+    ),
+  )
+end
+
+def welcome_json(welcome: Welcome) -> JSON.Value
+  fields = {
+    "protocolVersion": JSON.from(welcome.protocol_version),
+    "capabilities": welcome.capabilities,
+    "serverInfo": implementation_json(welcome.server),
+  }
+
+  return JSON.object(fields) if welcome.instructions.empty?
+
+  JSON.object(fields.put("instructions", JSON.from(welcome.instructions)))
+end
+
+## The result of `initialize`. A version that is not spoken is an error too: the client must not go on.
+def read_welcome(result: JSON.Value) -> Result[Welcome]
+  version = try text_at(result, "protocolVersion")
+  if not supported?(version)
+    return error("mcp: the server speaks MCP #{version.inspect}, not one of #{VERSIONS.join(", ")}", kind: INVALID)
+  end
+
+  instructions = case JSON.get(result, "instructions")
+    ok(value) -> JSON.string(value).unwrap_or("")
+    error(_) -> ""
+  end
+
+  ok(
+    Welcome(
+      protocol_version: version,
+      capabilities: try object_at(result, "capabilities"),
+      server: try implementation_at(result, "serverInfo"),
+      instructions: instructions,
+    ),
+  )
+end
+
+## The answer of a client to a request of the server: `{}` to `ping`, and method not found to any other, since the
+## client offers no capability.
+def answer(call: Call) -> Message
+  return JsonRpc.reply(call.id, JSON.object({})) if call.method == PING
+
+  JsonRpc.refuse(call.id, JsonRpc.METHOD_NOT_FOUND, "method not found: #{call.method}")
+end
+
+private
+
+def implementation_json(implementation: Implementation) -> JSON.Value
+  JSON.object({"name": JSON.from(implementation.name), "version": JSON.from(implementation.version)})
+end
+
+def implementation_at(json: JSON.Value, key: String) -> Result[Implementation]
+  object = try object_at(json, key)
+  ok(Implementation(name: try text_at(object, "name"), version: try text_at(object, "version")))
+end
+
+def text_at(json: JSON.Value, key: String) -> Result[String]
+  case JSON.get(json, key)
+    ok(value) if JSON.kind(value) == "string" -> ok(JSON.string(value).unwrap!)
+    _ -> error("mcp: no string #{key.inspect} in #{INITIALIZE}", kind: INVALID)
+  end
+end
+
+def object_at(json: JSON.Value, key: String) -> Result[JSON.Value]
+  case JSON.get(json, key)
+    ok(value) if JSON.kind(value) == "object" -> ok(value)
+    _ -> error("mcp: no object #{key.inspect} in #{INITIALIZE}", kind: INVALID)
+  end
+end
