@@ -9,22 +9,61 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 ## Status
 
-Not released yet. The package grows one piece at a time ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and `mcp-0.1.0` comes when it has both a client and a server. Today it has:
+`mcp-0.1.0` is the first release ([packages#333](https://github.com/agentica-lang/packages/issues/333)). It speaks the protocol versions 2025-11-25, 2025-06-18 and 2025-03-26, on stdio and Streamable HTTP:
 
 - the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; a live registry changes while it is served and tells its clients;
-- the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them; it passes on the progress and log lines of a call and the lists that changed, and cancels a call that times out or that its caller cancels;
-- the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-11-25, 2025-06-18 or 2025-03-26) and `notifications/initialized`.
+- the client (`pkg/mcp/mcp`): it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them; it passes on the progress and log lines of a call and the lists that changed, and cancels a call that times out or that its caller cancels;
+- the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`).
 
-## Example
+Not yet: the client lists and calls tools only (no resources or prompts), offers no sampling, roots or elicitation to its servers, and authorizes with fixed `headers` only (no OAuth). The server has no `resources/subscribe` or `completion/complete`, sends no requests to its clients, gives prompt messages as text only, and lists tools without `outputSchema`, `title` or annotations.
 
-A client starts its server on the first use, and starts it again on the next use after it failed:
+## Install
+
+Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
+
+```sh
+agentica add mcp https://github.com/agentica-lang/packages --tag mcp-0.1.0 --subdir mcp
+```
+
+That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
+
+```toml
+[dependencies]
+mcp = { git = "https://github.com/agentica-lang/packages", tag = "mcp-0.1.0", subdir = "mcp" }
+```
+
+## Getting started
+
+### A client
+
+A client starts its server on the first use, and starts it again on the next use after it failed. Its notices (progress, log lines, lists that changed) come on a channel, read here by a task of its own:
 
 ```agentica {mode="check"}
 import Mcp from "pkg/mcp/mcp"
 
+def show(notices: Channel[Mcp.Notice]) -> Void
+  notice = notices.recv(600_000)
+  while notice.ok?
+    case notice.unwrap!
+      Mcp.Notice.Progressed(p) -> IO.warn("progress #{p.progress} #{p.message}")
+      Mcp.Notice.Logged(entry) -> IO.warn("#{entry.level}: #{JSON.encode(entry.data)}")
+      Mcp.Notice.Changed(list) -> IO.warn("the #{list} changed")
+    end
+
+    notice = notices.recv(600_000)
+  end
+end
+
 def main() -> Void
   server = Mcp.Server(name: "files", command: "my-mcp-server", args: ["--root", "."])
   client = Mcp.start(server, Mcp.Options(timeout_ms: 10_000))
+  notices = client.notices
+  Task.spawn do show(notices) end
+  none_yet: List[Mcp.Tool] = []
+  for tool in Mcp.tools(client).unwrap_or(none_yet)
+    puts(tool.name)
+  end
+
   case Mcp.call(client, "read_file", JSON.object({"path": JSON.from("README.md")}))
     ok(output) if output.is_error -> puts("the tool failed: #{output.text}")
     ok(output) -> puts(output.text)
@@ -37,29 +76,9 @@ end
 
 A server on HTTP is a `url`, with the headers to send, such as a bearer token: `Mcp.Server(name: "web", url: "https://example.com/mcp", headers: {"Authorization": "Bearer ..."})`.
 
-The messages are plain values, written and read with no I/O:
+### A server
 
-```agentica
-import JsonRpc from "pkg/mcp/jsonrpc"
-
-def main() -> Void
-  text = JsonRpc.encode(JsonRpc.request(1, "tools/list", JSON.object({})))
-  puts(text)
-  case JsonRpc.decode("{\"jsonrpc\": \"2.0\", \"id\": 1, \"error\": {\"code\": -32601, \"message\": \"no\"}}")
-    ok(JsonRpc.Message.Response(answer)) -> puts(JsonRpc.outcome(answer).message)
-    _ -> puts("not an answer")
-  end
-end
-```
-
-```output
-{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
-mcp: no
-```
-
-## A server
-
-A tool is a function of a struct: `JSON.schema` of the struct is its input schema, and its codec reads the arguments. Arguments that do not read as the struct are a failed tool result that names the problem, so a model can correct them. Run the program as the `command` of a client:
+A tool is a function of a struct: `JSON.schema` of the struct is its input schema, and its codec reads the arguments. Arguments that do not read as the struct are a failed tool result that names the problem, so a model can correct them. Run the program as the `command` of a client, or serve it on HTTP with `serve_http`:
 
 ```agentica {mode="check"}
 import Server from "pkg/mcp/server"
@@ -104,7 +123,7 @@ What a server offers. Build it with `registry` and the functions below; set the 
 
 `tool[T](registry: Registry, name: String, description: String, schema: JSON.Value, codec: Codec[T], handler: Fn[T, Result[ToolResult]]) -> Registry`
 
-Adds a tool. A name has 1 to 128 letters, digits, `_`, `-` or `.`. `schema` and `codec` come from the same struct, `JSON.schema(Args)` and `Args.codec`: a generic function cannot make the schema from `T`. An `error` of the handler is a failed tool result with its message.
+Adds a tool; a call of a tool that is not there gets -32602, as does a prompt that is not there. A name has 1 to 128 letters, digits, `_`, `-` or `.`. `schema` and `codec` come from the same struct, `JSON.schema(Args)` and `Args.codec`: a generic function cannot make the schema from `T`. An `error` of the handler is a failed tool result with its message.
 
 ### Server.context_tool and Server.Context
 
@@ -212,7 +231,7 @@ A resource: `read` gets the URI and gives a `Body`, `Body.Text(String)` or `Body
 
 `Template(uri_template: String, name: String, description: String = "", mime_type: String = "", read: Fn[Map[String, String], Result[Body]])`
 
-Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`. Each `{name}` (letters, digits and `_`, once each) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part is never empty, `.` or `..`, and has no `/`, `\`, `?`, `#` or control character, but it is still text from the client: check it before it names a file or a key. Two names need text between them, and a part ends at the first text that follows it (`{a}.txt` does not match `a.txt.txt`). A template that breaks these rules is an `mcp.registry` error. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
+Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`. Each `{name}` (letters, digits and `_`, once each) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part is never empty, `.` or `..`, and has no `/`, `\` or control character once decoded (a `?` or `#` must come percent-encoded), but it is still text from the client: check it before it names a file or a key. Two names need text between them, and a part ends at the first text that follows it (`{a}.txt` does not match `a.txt.txt`). A template that breaks these rules is an `mcp.registry` error. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
 
 ```agentica
 import Server from "pkg/mcp/server"
@@ -278,7 +297,7 @@ mcp: the tool "echo" is there twice
 
 `serve_stdio(registry: Registry) -> Result[Void]`
 
-Serves the registry on stdin and stdout until stdin ends. At most `MAX_RUNNING` (64) requests run at once; past it, the next line waits. When stdin ends, the requests still running are cancelled, and it waits for them at most `STOP_MS` (5 s). A registry with a bad tool name, or a name or URI twice, is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
+Serves the registry on stdin and stdout until stdin ends. At most `MAX_RUNNING` (64) requests run at once; past it, the next line waits. When stdin ends, the requests still running are cancelled, and it waits for them at most `STOP_MS` (5 s). A registry that cannot be served is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
 
 ### Server.serve_http
 
@@ -376,6 +395,12 @@ end
 
 `import Mcp from "pkg/mcp/mcp"`. A client and its server are a resource: `stop` each client you `start`. A client sends one request at a time.
 
+### Mcp.Client
+
+`Client(server: Server, options: Options, actor, notices: Channel[Notice])`
+
+A client of one server, made by `start`. `notices` carries what the server tells besides its answers (see `Mcp.Notice`).
+
 ### Mcp.Server
 
 `Server(name: String, command: String = "", args: List[String] = [], env: Map[String, String] = {}, log: String = "", cwd: String = ".", url: String = "", headers: Map[String, String] = {})`
@@ -438,8 +463,10 @@ end
 
 `client.notices` is a `Channel[Notice]` of what the server tells besides its answers. Read it in a task of your own; when 64 notices wait, newer ones are dropped, and `stop` closes it.
 
-- `Notice.Progressed(Progress(progress: Float, total: Optional[Float], message: String))`: how far the call in flight is. Each call asks for its progress with a `progressToken`, and only the progress of that call comes.
-- `Notice.Logged(LogEntry(level: String, logger: String, data: JSON.Value))`: a log line of the server.
+- `Notice.Progressed(Progress(progress: Float, total: Optional[Float] = none, message: String = ""))`: how far the call in flight is. Each call asks for its progress with a `progressToken`, and only the progress of that call comes.
+- `Notice.Logged(LogEntry(level: String, logger: String = "", data: JSON.Value))`: a log line of the server.
+
+A text of a notice (`message`, `level`, `logger`) is cut at 4096 characters.
 - `Notice.Changed(String)`: the list that changed, `tools`, `resources` or `prompts`, so that the next `tools` lists it again.
 
 On stdio, notices come while a request runs; one sent between requests comes with the next. Over HTTP, those of a request come on its stream, and a server that says its lists may change (`listChanged`) gets a GET stream of its own, read by the client for as long as the session lasts: a stream that ends or cannot be opened is opened again, and any other answer than a stream, a 5xx, 408 or 429 ends it.
@@ -490,7 +517,7 @@ true
 mcp.jsonrpc -32600
 ```
 
-The other codes are `METHOD_NOT_FOUND` (-32601), `INVALID_PARAMS` (-32602) and `INTERNAL_ERROR` (-32603).
+The other codes are `METHOD_NOT_FOUND` (-32601), `INVALID_PARAMS` (-32602) and `INTERNAL_ERROR` (-32603). `claims?`, `INVALID` and `RPC` are for the client and the server of this package.
 
 ### JsonRpc.outcome
 
@@ -504,7 +531,7 @@ The result of an answer, or its failure as an error of the kind `mcp.rpc` with t
 
 ### Lifecycle.Hello, Welcome and Implementation
 
-`Hello(protocol_version: String = LATEST, capabilities: JSON.Value, client: Implementation)` is the params of `initialize`, and `Welcome(protocol_version: String, capabilities: JSON.Value, server: Implementation, instructions: String = "")` its result. `Implementation(name: String, version: String)` names a client or a server. `hello_json` and `welcome_json` write them; `read_hello` and `read_welcome` read them back. `read_welcome` refuses a version that is not spoken (kind `mcp.lifecycle`), and takes a missing `capabilities` or `serverInfo` as `{}` and `""`.
+`Hello(protocol_version: String = LATEST, capabilities: JSON.Value, client: Implementation)` is the params of `initialize`, and `Welcome(protocol_version: String, capabilities: JSON.Value, server: Implementation, instructions: String = "")` its result. `Implementation(name: String, version: String, description: String = "")` names a client or a server, with a description for people (2025-11-25). `hello_json` and `welcome_json` write them; `read_hello` and `read_welcome` read them back. `read_welcome` refuses a version that is not spoken (kind `mcp.lifecycle`), and takes a missing `capabilities` or `serverInfo` as `{}` and `""`; `read_hello` needs a `capabilities` object and a `clientInfo` with `name` and `version`. `INITIALIZE`, `INITIALIZED` and `PING` are the method names, and `INVALID` the kind of the errors.
 
 ### Lifecycle.negotiate and supported?
 
@@ -532,7 +559,7 @@ false
 
 What a client with no capability answers to a request of the server: `{}` to `ping`, and `METHOD_NOT_FOUND` to any other.
 
-The modules `pkg/mcp/sse` and `pkg/mcp/tools` belong to the client and may change.
+The other modules (`client`, `http`, `sse`, `tools`, `notices`, `context`, `dispatch`, `registry`, `http_server`) are the parts behind these and may change; use `pkg/mcp/mcp`, `pkg/mcp/server`, `pkg/mcp/jsonrpc` and `pkg/mcp/lifecycle`.
 
 ## Errors
 
@@ -540,8 +567,10 @@ The modules `pkg/mcp/sse` and `pkg/mcp/tools` belong to the client and may chang
 |---|---|
 | `mcp.unavailable` | the server did not start, exited, could not be reached, answered nothing in time, speaks another protocol version or broke the protocol: it is stopped, and the next use starts it again |
 | `mcp.rpc` | the server answered with a JSON-RPC error; its code is the `code` of the error |
-| `mcp.cancelled` | the caller cancelled the request with `cancel`; the server is kept |
-| `mcp.registry` | a registry that cannot be served: a bad tool name or URI template, a name or URI twice, a `page_size` under 1 |
+| `mcp.cancelled` | the caller cancelled the call with `cancel`; the server is kept |
+| `mcp.registry` | a registry that cannot be served (a bad tool name or URI template, a name or URI twice, a `page_size` under 1), or a `change` that cannot be made: the registry is not live, or the edit crashes, takes more than 5 s or cannot be served |
 | `mcp.options` | `HttpOptions` that cannot be served (`Server.OPTIONS`) |
+| `mcp.jsonrpc` | `JsonRpc.decode` of a text that is no message, with its JSON-RPC code |
+| `mcp.lifecycle` | `Lifecycle.read_hello` or `read_welcome` of params that cannot be read, or a welcome with a version that is not spoken |
 
 A tool that fails says so in `Output.is_error`, not as an error.

@@ -2,15 +2,15 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-01
 
 Needs Agentica 0.40.0.
 
-- Add the MCP client of agc-agent: it starts a server on stdio or opens a session on Streamable HTTP, lists the tools (every page) and calls them, and starts the server again after it failed. Its options take `client_name`, the name it gives in `initialize`. It refuses a server whose protocol version it does not speak on stdio too (before, only over HTTP), and fails a call at once when the server answers it with a broken message. A server that refuses `initialize` is `mcp.unavailable` on both transports.
-- Add the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`: requests, notifications and answers, with the error codes of the spec) and the start of a session (`pkg/mcp/lifecycle`: `initialize` and the protocol version, 2025-11-25, 2025-06-18 or 2025-03-26, the first the one the client asks for; `Implementation` takes an optional `description`).
+- Add the MCP client (`pkg/mcp/mcp`): it starts a server on stdio or opens a session on Streamable HTTP, lists the tools (every page) and calls them, and starts the server again after it failed. Its options take `client_name`, the name it gives in `initialize`. It refuses a server whose protocol version it does not speak, and fails a call at once when the server answers it with a broken message. A server that refuses `initialize` is `mcp.unavailable` on both transports.
+- Add the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`: requests, notifications and answers, with the error codes of the spec) and the start of a session (`pkg/mcp/lifecycle`: `initialize` and the protocol version, 2025-11-25, 2025-06-18 or 2025-03-26: the one the client asks for when it is spoken, else the newest; `Implementation` takes an optional `description`).
 - Add the server (`pkg/mcp/server`): tools (the input schema and the arguments from a struct), resources (text or bytes) and prompts declared as plain functions in a registry, served over stdio with `serve_stdio`, with pages for the lists and the error codes of the spec.
 - Serve over Streamable HTTP (`serve_http`, or `http_app` and `mount` in another app such as a Bond app): sessions with `Mcp-Session-Id` that end on DELETE or when idle, answers as JSON or as SSE, 403 for an `Origin` not allowed, and an auth hook (`bearer` checks a token).
-- A tool handler can take the context of its request (`context_tool`): it tells its progress (`progress`), logs to the client at the level the client asked for (`log`, `logging/setLevel`) and stops when the client cancels the request (`cancelled?`). On stdio the requests now run at once.
+- A tool handler can take the context of its request (`context_tool`): it tells its progress (`progress`), logs to the client at the level the client asked for (`log`, `logging/setLevel`) and stops when the client cancels the request (`cancelled?`). On stdio the requests run at once, each in a task of its own.
 - Over HTTP a request whose handler sends notifications is answered with an SSE stream of them and then the answer. `Auth` gives who sent the request (`Result[String]`), and a session belongs to who opened it. A handler that crashes gets -32603 and the server goes on.
 - A registry can change while it is served (`live`, `change`, `close`): the clients get `list_changed`, on stdio and on the GET stream of each HTTP session, which resumes after `Last-Event-ID`.
 - The client passes on the progress and log lines of a call and the lists that changed (`client.notices`), reading the GET stream of a server whose lists may change, and cancels on the server a call that times out or that the caller cancels (`canceller`, `cancel`, `mcp.cancelled`).
