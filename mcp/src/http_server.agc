@@ -308,7 +308,7 @@ def opened(
 ) -> HTTP.Answer
   sweep(options, sessions)
   return empty(503, []) if sessions.versions.size >= options.max_sessions
-  return too_many(options) if crowded?(options, sessions, who, 0)
+  return too_many(options, sessions, who) if crowded?(options, sessions, who, 0)
 
   quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "-|")
   handled = Dispatch.handle(Offer.current(registry), Dispatch.Session(), message, quiet)
@@ -327,7 +327,7 @@ def opened(
 
   if crowded?(options, sessions, who, 1)
     ended(sessions, id)
-    return too_many(options)
+    return too_many(options, sessions, who)
   end
 
   replied(options, [HTTP.Header(name: "Mcp-Session-Id", value: id)], reply)
@@ -375,9 +375,14 @@ def crowded?(options: HttpOptions, sessions: Sessions, who: String, room: Int) -
   )
 end
 
-def too_many(options: HttpOptions) -> HTTP.Answer
+# A 429 whose `Retry-After` is the time until the session of `who` that was used last longest ago goes idle.
+def too_many(options: HttpOptions, sessions: Sessions, who: String) -> HTTP.Answer
+  now = Time.monotonic_ms()
+  owned = sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }
+  oldest = owned.map { |id| sessions.seen.get(id).unwrap_or(now) }.min.unwrap_or(now)
+  seconds = [(oldest + options.idle_ms - now + 999) / 1000, 1].max.unwrap!
   message = "this caller has #{options.max_sessions_per_identity} sessions open already"
-  whole(429, [], message.bytes, "text/plain")
+  whole(429, [HTTP.Header(name: "Retry-After", value: "#{seconds}")], message.bytes, "text/plain")
 end
 
 # The version of a session that is still live, which this request keeps live; an idle one ends here. A session at

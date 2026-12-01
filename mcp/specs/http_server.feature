@@ -251,6 +251,7 @@ Feature: A server on Streamable HTTP
       {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
       """
     Then the HTTP status is 429
+    And the HTTP answer says to retry after 1 to 60 seconds
     When the HTTP client sends the raw request:
       """
       {"verb": "POST", "headers": {"Mcp-Session-Id": "", "X-User": "bob"}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}

@@ -19,7 +19,7 @@ struct Context
   running: ATS[String, Bool]
   send: Fn[Message, Void]
   # Who sent the request, as the transport tells it.
-  identity: String
+  identity: String = ""
 end
 
 ## The context of a request whose client asked for `level` and up, gave `token` for progress, and runs as `key` in

@@ -46,7 +46,13 @@ end
 
 def test_http_options_that_cannot_be_served_are_refused() -> Result[Void]
   registry = Registry.registry("s", "1")
-  for options in [HttpServer.HttpOptions(max_sessions: 0), HttpServer.HttpOptions(idle_ms: 0)]
+  bad = [
+    HttpServer.HttpOptions(max_sessions: 0),
+    HttpServer.HttpOptions(max_sessions_per_identity: 0),
+    HttpServer.HttpOptions(idle_ms: 0),
+  ]
+
+  for options in bad
     try Test.eq(kind_of(HttpServer.http_app(registry, options)), HttpServer.OPTIONS)
   end
 
