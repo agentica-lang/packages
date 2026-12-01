@@ -140,7 +140,7 @@ def write(lines: Channel[String]) -> Void
       ok(line) ->
         puts(line)
         IO.flush()
-      error(_) -> break if lines.closed?
+      error(_) -> break if lines.closed? and lines.empty?
     end
   end
 end

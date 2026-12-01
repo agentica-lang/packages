@@ -225,7 +225,7 @@ def next_of(out: Channel[Message]) -> Optional[Message]
   while true
     case out.recv(60_000)
       ok(message) -> return some(message)
-      error(_) -> return none if out.closed?
+      error(_) -> return none if out.closed? and out.empty?
     end
   end
 
@@ -246,7 +246,7 @@ def forward(
     case out.recv(LOOK_MS)
       ok(message) -> sent = events.send(event_bytes(message), 60_000).ok?
       error(_) ->
-        break if out.closed?
+        break if out.closed? and out.empty?
 
         sent = not events.closed?
     end
@@ -355,8 +355,9 @@ def ended(sessions: Sessions, id: String) -> Void
   sessions.seen.delete(id)
   sessions.owners.delete(id)
   sessions.levels.delete(id)
+  link = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running)
   for key in sessions.running.keys.select { |k| k.start_with?("#{id}|") }
-    sessions.running.put(key, true)
+    Dispatch.cancel_key(link, key)
   end
 end
 

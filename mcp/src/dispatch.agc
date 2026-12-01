@@ -86,6 +86,15 @@ def refused(text: String, e: Error) -> Message
   Message.Response(JsonRpc.Answer(id: id_of(text), outcome: failed))
 end
 
+## Marks the request of `key` cancelled while it is in flight. A cancel that races the end of its request may leave
+## its row behind (ATS has no update of a present key only): one key, which a later request with the same id finds
+## cancelled.
+def cancel_key(link: Link, key: String) -> Void
+  if link.running.has_key?(key)
+    link.running.put(key, true)
+  end
+end
+
 private
 
 # The request runs as `key` in `running`, from `started` or from here, and leaves it on every path; a request that
@@ -161,14 +170,6 @@ def cancel(link: Link, params: JSON.Value) -> Void
   return if id.none?
 
   cancel_key(link, link.prefix + key_of(id.unwrap!))
-end
-
-# A cancel that races the end of its request may leave its row behind (ATS has no update of a present key only): one
-# key, which a later request with the same id finds cancelled.
-def cancel_key(link: Link, key: String) -> Void
-  if link.running.has_key?(key)
-    link.running.put(key, true)
-  end
 end
 
 def running_key(link: Link, call: Call) -> String = link.prefix + key_of(call.id)
