@@ -116,6 +116,26 @@ Feature: A server on stdio
       """
     Then the answer is the error "-32603"
 
+  Scenario Outline: A resource template is listed, and reads the URIs that match it
+    Given the Python client of the spec server
+    When the client asks "resources/templates/list"
+    Then the names in the result are "day"
+    When the client asks "resources/read" with:
+      """
+      {"uri": "<uri>"}
+      """
+    Then the read gives "<text>"
+
+    Examples:
+      | uri                                | text           |
+      | note://days/monday/morning.txt     | monday morning |
+      | note://days/mon-1/x.txt            | mon-1 x        |
+      | note://days/monday/morning.txt.bak | -32002         |
+      | note://days/monday.txt             | -32002         |
+      | note://days/a/b/c.txt              | -32002         |
+      | note://days//morning.txt           | -32002         |
+      | note://day/monday/morning.txt      | -32002         |
+
   Scenario: Prompts are listed and got with their arguments
     Given the Python client of the spec server
     When the client asks "prompts/list"

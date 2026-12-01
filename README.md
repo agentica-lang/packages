@@ -41,7 +41,7 @@ prop = { git = "https://github.com/agentica-lang/packages", tag = "prop-0.5.0", 
 | `cluster` (`cluster-0.3.0`) | Connect Agentica nodes with a shared cookie (a static list, DNS discovery or a seed to join, reconnect with backoff): messages to named mailboxes, groups, heartbeats, a clean leave, and `node_up`, `node_down` and `node_left` events. [Docs](https://www.agentica-lang.com/packages/cluster/) |
 | `web-fetch` (`web-fetch-0.2.0`) | Fetch a page of the public web for a model and clean it to compact text: public addresses only, checked at every hop, limits on time and size, and HTML cleaned of scripts, styles and hidden nodes (`web-fetch/web_fetch`). [Docs](https://www.agentica-lang.com/packages/web-fetch/) |
 | `xml` (`xml-0.2.0`) | A safe XML writer for sitemaps, Atom and RSS feeds: a tree of elements, attributes and texts, written with every text escaped, and an error for a name or a character that XML 1.0 does not allow (`xml/xml`). [Docs](https://www.agentica-lang.com/packages/xml/) |
-| `mcp` (unreleased) | The Model Context Protocol: a client for MCP servers on stdio or Streamable HTTP that lists and calls their tools, and a server of tools, resources and prompts on stdio (`mcp/mcp`, `mcp/server`). [Docs](https://www.agentica-lang.com/packages/mcp/) |
+| `mcp` (unreleased) | The Model Context Protocol: a client for MCP servers on stdio or Streamable HTTP that lists and calls their tools, and a server of tools, resources and prompts on stdio or Streamable HTTP (`mcp/mcp`, `mcp/server`). [Docs](https://www.agentica-lang.com/packages/mcp/) |
 | `cache` (planned) | Cache strategies (CLOCK, sampled LRU, TinyLFU) behind the `Cache` facade of `std/cache` |
 
 ## Tags

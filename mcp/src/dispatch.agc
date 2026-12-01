@@ -57,6 +57,8 @@ def request(registry: Registry.Registry, session: Session, call: Call) -> Handle
     "tools/call" -> call_tool(registry, params)
     "resources/list" -> listed(registry, params, "resources", registry.resources.map { |r| resource_json(r) })
     "resources/read" -> read_resource(registry, params)
+    "resources/templates/list" ->
+      listed(registry, params, "resourceTemplates", registry.templates.map { |t| template_json(t) })
     "prompts/list" -> listed(registry, params, "prompts", registry.prompts.map { |p| prompt_json(p) })
     "prompts/get" -> get_prompt(registry, params)
     "initialize" -> invalid("the session is initialized already")
@@ -101,7 +103,7 @@ def capabilities(registry: Registry.Registry) -> JSON.Value
     fields = fields.put("tools", JSON.object({}))
   end
 
-  if not registry.resources.empty?
+  if not registry.resources.empty? or not registry.templates.empty?
     fields = fields.put("resources", JSON.object({}))
   end
 
@@ -156,14 +158,13 @@ end
 
 def read_resource(registry: Registry.Registry, params: JSON.Value) -> Result[JSON.Value]
   uri = text_at(params, "uri")
-  found = registry.resources.find { |r| r.uri == uri }
-  return error("unknown resource #{uri.inspect}", code: RESOURCE_NOT_FOUND) if not found.ok?
+  found = Registry.read(registry, uri)
+  return error("unknown resource #{uri.inspect}", code: RESOURCE_NOT_FOUND) if found.none?
 
-  resource = found.unwrap!
-  read = resource.read.call(uri)
+  read = found.unwrap!.body
   return error("cannot read #{uri}: #{read.message}", code: JsonRpc.INTERNAL_ERROR) if not read.ok?
 
-  fields = with_text({"uri": JSON.from(uri)}, "mimeType", resource.mime_type)
+  fields = with_text({"uri": JSON.from(uri)}, "mimeType", found.unwrap!.mime_type)
   contents = case read.unwrap!
     Registry.Body.Text(text) -> fields.put("text", JSON.from(text))
     Registry.Body.Binary(bytes) -> fields.put("blob", JSON.from(Base64.strict_encode64(bytes)))
@@ -220,6 +221,11 @@ end
 def resource_json(resource: Registry.Resource) -> JSON.Value
   fields = {"uri": JSON.from(resource.uri), "name": JSON.from(resource.name)}
   JSON.object(with_text(with_text(fields, "description", resource.description), "mimeType", resource.mime_type))
+end
+
+def template_json(template: Registry.Template) -> JSON.Value
+  fields = {"uriTemplate": JSON.from(template.uri_template), "name": JSON.from(template.name)}
+  JSON.object(with_text(with_text(fields, "description", template.description), "mimeType", template.mime_type))
 end
 
 def prompt_json(prompt: Registry.Prompt) -> JSON.Value

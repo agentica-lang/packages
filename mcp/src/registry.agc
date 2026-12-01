@@ -37,6 +37,22 @@ struct Resource
   read: Fn[String, Result[Body]]
 end
 
+## Resources named by a URI template of level 1 (RFC 6570), such as `note://days/{day}`: each `{name}` stands for a
+## part of the URI with no `/`, and `read` gets the parts by name.
+struct Template
+  uri_template: String
+  name: String
+  description: String = ""
+  mime_type: String = ""
+  read: Fn[Map[String, String], Result[Body]]
+end
+
+## A resource found for a URI: its MIME type and what its `read` gave.
+struct Found
+  mime_type: String
+  body: Result[Body]
+end
+
 ## An argument of a prompt.
 struct Argument
   name: String
@@ -73,6 +89,7 @@ struct Registry
   instructions: String = ""
   tools: List[Tool] = []
   resources: List[Resource] = []
+  templates: List[Template] = []
   prompts: List[Prompt] = []
   page_size: Int = 100
 end
@@ -109,6 +126,57 @@ def resource(registry: Registry, resource: Resource) -> Registry
   registry.with(resources: registry.resources.push(resource))
 end
 
+def template(registry: Registry, template: Template) -> Registry
+  registry.with(templates: registry.templates.push(template))
+end
+
+## Reads the resource of `uri`: the resource with that URI, else the first template that matches it.
+def read(registry: Registry, uri: String) -> Optional[Found]
+  case registry.resources.find { |r| r.uri == uri }
+    ok(resource) -> return some(Found(mime_type: resource.mime_type, body: resource.read.call(uri)))
+    error(_) -> nil
+  end
+
+  for template in registry.templates
+    case matched(template.uri_template, uri)
+      some(parts) -> return some(Found(mime_type: template.mime_type, body: template.read.call(parts)))
+      none -> nil
+    end
+  end
+
+  none
+end
+
+## The parts of `uri` named by `uri_template`, or none when it does not match.
+def matched(uri_template: String, uri: String) -> Optional[Map[String, String]]
+  parts: Map[String, String] = {}
+  rest = uri
+  pieces = uri_template.split("{")
+  return none if not rest.start_with?(pieces[0])
+
+  rest = rest.slice(pieces[0].length, rest.length - pieces[0].length)
+  for piece in pieces.drop(1)
+    halves = piece.split("}")
+    return none if halves.size != 2 or halves[0].empty?
+
+    literal = halves[1]
+    stop = rest.length
+    if not literal.empty?
+      stop = rest.index_of(literal).unwrap_or(-1)
+    end
+
+    value = rest.slice(0, [stop, 0].max.unwrap!)
+    return none if stop <= 0 or value.include?("/")
+
+    parts = parts.put(halves[0], value)
+    rest = rest.slice(stop + literal.length, rest.length - stop - literal.length)
+  end
+
+  return none if not rest.empty?
+
+  some(parts)
+end
+
 def prompt(registry: Registry, prompt: Prompt) -> Registry = registry.with(prompts: registry.prompts.push(prompt))
 
 ## A tool result of one text part.
@@ -131,6 +199,7 @@ def check(registry: Registry) -> Result[Registry]
 
   try unique("tool", registry.tools.map { |t| t.name })
   try unique("resource", registry.resources.map { |r| r.uri })
+  try unique("resource template", registry.templates.map { |t| t.uri_template })
   try unique("prompt", registry.prompts.map { |p| p.name })
   return error("mcp: page_size must be at least 1", kind: INVALID) if registry.page_size < 1
 
