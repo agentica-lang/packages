@@ -10,9 +10,13 @@ def test_each_kind_of_message_reads_back_as_written() -> Result[Void]
     JsonRpc.notification("notifications/initialized"),
     Message.Notification(Note(method: "notifications/progress", params: some(params))),
     JsonRpc.reply(Id.Number(7), params),
+    JsonRpc.reply(Id.Number(8), JSON.null()),
     JsonRpc.refuse(Id.Text("srv-2"), JsonRpc.METHOD_NOT_FOUND, "no such method"),
     Message.Response(
-      Answer(id: none, outcome: Outcome.Failed(Failure(code: JsonRpc.PARSE_ERROR, message: "?", data: some(params)))),
+      Answer(
+        id: none,
+        outcome: Outcome.Failed(Failure(code: JsonRpc.PARSE_ERROR, message: "?", data: some(JSON.null()))),
+      ),
     ),
   ]
 
@@ -92,7 +96,12 @@ def test_the_version_is_negotiated() -> Result[Void]
   )
 
   read = Lifecycle.read_welcome(Lifecycle.welcome_json(welcome))
-  Test.eq(error_of(read), [Lifecycle.INVALID, ""])
+  try Test.eq(error_of(read), [Lifecycle.INVALID, ""])
+  bare = Lifecycle.read_welcome(JSON.object({"protocolVersion": JSON.from("2025-06-18")}))
+  Test.eq(
+    bare,
+    ok(welcome.with(protocol_version: "2025-06-18", server: Lifecycle.Implementation(name: "", version: ""))),
+  )
 end
 
 private

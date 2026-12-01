@@ -63,6 +63,11 @@ Feature: A client of a server on stdio
     Then the call gives "back"
     And the server started 2 times
 
+  Scenario: A broken answer to the call fails it at once
+    Given a stdio server
+    When I call "broken"
+    Then the call fails with "mcp.unavailable" in under 5000 ms
+
   Scenario: A slow start does not eat the time of the call
     Given a stdio server that starts after 600 ms, with a timeout of 300 ms
     When I call "echo" with "hello"

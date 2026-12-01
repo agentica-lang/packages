@@ -3,6 +3,8 @@
 ## Lines end with CRLF, LF or CR, a blank line ends an event, a line that starts with `:` is a comment, and the fields
 ## are `event`, `data` and `id` (`retry` and others are skipped). Text that is not UTF-8 is an error, where a browser
 ## would replace the bad bytes: MCP sends JSON, so bad bytes mean a broken stream.
+##
+## http-client has a reader too, but internal and not on Agentica 0.40 yet; packages#335 moves this package onto it.
 
 ## The kind of the error of a stream that is not UTF-8.
 ENCODING = "mcp.sse.encoding"
@@ -27,8 +29,10 @@ struct Parser
 
   # The bytes of a character that the last piece cut.
   carry: Bytes
-  # The text after the last line end.
-  line: String
+  # The text after the last line end, in the pieces it came in, joined once at the line end so that a long line
+  # costs what it holds.
+  line: List[String]
+  line_bytes: Int
   after_cr: Bool
   started: Bool
   name: String
@@ -49,7 +53,8 @@ def parser(max_event_bytes: Int) -> Parser
   Parser(
     max_event_bytes: max_event_bytes,
     carry: "".bytes,
-    line: "",
+    line: [],
+    line_bytes: 0,
     after_cr: false,
     started: false,
     name: "",
@@ -77,9 +82,16 @@ def feed(parser: Parser, piece: Bytes) -> Result[Fed]
   end
 
   state = state.with(started: true, after_cr: text.end_with?("\r"))
-  lines = (state.line + text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+  parts = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+  if parts.size == 1
+    line_bytes = state.line_bytes + text.bytesize
+    try fits(state, line_bytes)
+    return ok(Fed(parser: state.with(line: state.line.push(text), line_bytes: line_bytes), events: []))
+  end
+
+  lines = [state.line.push(parts[0]).join("")] + parts.drop(1).take(parts.size - 2)
   events: List[Event] = []
-  for line in lines.take(lines.size - 1)
+  for line in lines
     if line.empty?
       events = events + dispatched(state)
       state = state.with(name: "", data: [], data_bytes: 0)
@@ -90,9 +102,9 @@ def feed(parser: Parser, piece: Bytes) -> Result[Fed]
     try fits(state, 0)
   end
 
-  rest = lines.last
+  rest = parts.last
   try fits(state, rest.bytesize)
-  ok(Fed(parser: state.with(line: rest), events: events))
+  ok(Fed(parser: state.with(line: [rest], line_bytes: rest.bytesize), events: events))
 end
 
 private

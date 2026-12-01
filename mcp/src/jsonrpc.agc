@@ -26,14 +26,14 @@ struct Failure
   data: Optional[JSON.Value] = none
 end
 
-## A request: it waits for an answer with the same id.
+## A request: it waits for an answer with the same id. `params`, when given, is an object or an array.
 struct Call
   id: Id
   method: String
   params: Optional[JSON.Value] = none
 end
 
-## A notification: no id, no answer.
+## A notification: no id, no answer. `params` as for `Call`.
 struct Note
   method: String
   params: Optional[JSON.Value] = none
@@ -131,7 +131,8 @@ private
 def invalid[T](why: String) -> Result[T] = error("jsonrpc: #{why}", kind: INVALID, code: INVALID_REQUEST)
 
 def answer(json: JSON.Value, id: Optional[Id]) -> Result[Message]
-  result = at(json, "result")
+  # A null result is a result; a null error is no error.
+  result = present(json, "result")
   err = at(json, "error")
   return invalid("neither a method nor one of result and error") if result.some? == err.some?
 
@@ -153,7 +154,7 @@ def failure_at(json: JSON.Value) -> Result[Failure]
   return invalid("an error with no integer code") if not code.ok?
 
   message = try text_of(at(json, "message").unwrap_or(JSON.from("")), "error message")
-  ok(Failure(code: code.unwrap!, message: message, data: at(json, "data")))
+  ok(Failure(code: code.unwrap!, message: message, data: present(json, "data")))
 end
 
 # A null id is none: only an error answer to a request that could not be read has one.
@@ -188,6 +189,13 @@ def string_at(json: JSON.Value, key: String) -> Result[String]
   case at(json, key)
     some(value) -> JSON.string(value)
     none -> error("no #{key}")
+  end
+end
+
+def present(json: JSON.Value, key: String) -> Optional[JSON.Value]
+  case JSON.get(json, key)
+    ok(value) -> some(value)
+    error(_) -> none
   end
 end
 

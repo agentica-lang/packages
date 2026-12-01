@@ -47,13 +47,10 @@ def open(
     return error("mcp: the server gave a bad session id", kind: UNAVAILABLE)
   end
 
-  result = try answer(link, http, id, Lifecycle.INITIALIZE, deadline)
+  # From here the server holds a session: it is ended on any failure.
   opened = link.with(session: session)
-  case Lifecycle.read_welcome(result)
-    ok(welcome) ->
-      ready = opened.with(version: welcome.protocol_version)
-      finish(try post(ready, JsonRpc.notification(Lifecycle.INITIALIZED), Lifecycle.INITIALIZED, deadline))
-      ok(ready)
+  case welcomed(opened, http, id, deadline)
+    ok(ready) -> ok(ready)
     error(e) ->
       close(opened)
       error(e.message, kind: UNAVAILABLE, cause: e)
@@ -81,6 +78,14 @@ enum Read
   Answer(Answer)
   # The stream ended; the last event id it gave.
   Ended(String)
+end
+
+def welcomed(opened: Link, http: HTTP.Stream, id: Int, deadline: Int) -> Result[Link]
+  result = try answer(opened, http, id, Lifecycle.INITIALIZE, deadline)
+  welcome = try Lifecycle.read_welcome(result)
+  ready = opened.with(version: welcome.protocol_version)
+  finish(try post(ready, JsonRpc.notification(Lifecycle.INITIALIZED), Lifecycle.INITIALIZED, deadline))
+  ok(ready)
 end
 
 def own(link: Link, accept: String) -> List[HTTP.Header]

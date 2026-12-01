@@ -4,8 +4,8 @@ Usage: python3 stdio_peer.py. It reads one JSON-RPC message per line on stdin an
 
 `initialize` is answered with PEER_VERSION (default 2025-06-18). The tools: `echo` (the `text` argument), `fail` (a
 tool error), `greeting` (the variable PEER_GREETING), `image` (an image part), `cwd` (its folder), `grandchild`
-(starts a `sleep` that outlives this server and gives its pid), `crash` (exits) and `hang` (never answers); any other
-name gets the error -32602. `tools/list` comes in two pages, the first after two requests of the server (`ping` and
+(starts a `sleep` that outlives this server and gives its pid), `broken` (an answer with no `"jsonrpc"`), `crash`
+(exits) and `hang` (never answers); any other name gets the error -32602. `tools/list` comes in two pages, the first after two requests of the server (`ping` and
 `sampling/createMessage`), a notification and a line that is no JSON.
 
 Each start adds a line to the file PEER_STARTS, and each line the client sends goes to PEER_SEEN, when they are set.
@@ -97,6 +97,8 @@ def call_tool(request_id, params):
         child = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
         answer(request_id, content([text_part(str(child.pid))]))
+    elif name == "broken":
+        send({"id": request_id, "result": content([text_part("no version")])})
     elif name == "crash":
         os._exit(1)
     elif name == "hang":

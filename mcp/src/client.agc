@@ -290,11 +290,21 @@ def exchange(process: Process, id: Int, method: String, params: JSON.Value, dead
       ok(Message.Response(answer)) if answer.id == some(Id.Number(id)) -> return JsonRpc.outcome(answer)
       ok(Message.Request(call)) ->
         try down(Process.send(process, line(Lifecycle.answer(call)), wait(deadline)), method)
+      error(e) if ours?(text, id) ->
+        return error("mcp: a bad answer to #{method}: #{e.message}", kind: UNAVAILABLE, cause: e)
       _ -> nil
     end
   end
 
   error("mcp: not reached", kind: "mcp.unavailable")
+end
+
+# A line that names our id but is no answer: waiting longer would not bring one.
+def ours?(text: String, id: Int) -> Bool
+  case JSON.parse(text)
+    ok(json) -> JSON.get(json, "id") == ok(JSON.from(id))
+    error(_) -> false
+  end
 end
 
 def wait(deadline: Int) -> Int = [deadline - Time.monotonic_ms(), 1].max.unwrap!

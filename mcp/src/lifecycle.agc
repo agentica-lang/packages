@@ -78,24 +78,23 @@ def welcome_json(welcome: Welcome) -> JSON.Value
   JSON.object(fields.put("instructions", JSON.from(welcome.instructions)))
 end
 
-## The result of `initialize`. A version that is not spoken is an error too: the client must not go on.
+## The result of `initialize`. A version that is not spoken is an error: the client must not go on. A server that
+## leaves out `capabilities` or a part of `serverInfo` is still taken, with `{}` and `""` for them, as the client of
+## agc-agent took it.
 def read_welcome(result: JSON.Value) -> Result[Welcome]
   version = try text_at(result, "protocolVersion")
   if not supported?(version)
     return error("mcp: the server speaks MCP #{version.inspect}, not one of #{VERSIONS.join(", ")}", kind: INVALID)
   end
 
-  instructions = case JSON.get(result, "instructions")
-    ok(value) -> JSON.string(value).unwrap_or("")
-    error(_) -> ""
-  end
-
+  info = object_at(result, "serverInfo").unwrap_or(JSON.object({}))
+  server = Implementation(name: loose_text(info, "name"), version: loose_text(info, "version"))
   ok(
     Welcome(
       protocol_version: version,
-      capabilities: try object_at(result, "capabilities"),
-      server: try implementation_at(result, "serverInfo"),
-      instructions: instructions,
+      capabilities: object_at(result, "capabilities").unwrap_or(JSON.object({})),
+      server: server,
+      instructions: loose_text(result, "instructions"),
     ),
   )
 end
@@ -118,6 +117,8 @@ def implementation_at(json: JSON.Value, key: String) -> Result[Implementation]
   object = try object_at(json, key)
   ok(Implementation(name: try text_at(object, "name"), version: try text_at(object, "version")))
 end
+
+def loose_text(json: JSON.Value, key: String) -> String = text_at(json, key).unwrap_or("")
 
 def text_at(json: JSON.Value, key: String) -> Result[String]
   case JSON.get(json, key)
