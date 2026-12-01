@@ -131,7 +131,8 @@ Feature: A server on Streamable HTTP
     And the HTTP answer came as "text/event-stream"
     And the notifications are:
       """
-      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
+      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "waiting"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
       """
     And the result is:
       """
@@ -142,6 +143,17 @@ Feature: A server on Streamable HTTP
       | how                  |
       | cancelling it        |
       | deleting the session |
+
+  Scenario: A client that leaves an SSE answer cancels its request
+    Given the spec server on HTTP
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call", leaving after the first event, with:
+      """
+      {"name": "wait", "arguments": {}}
+      """
+    And 1000 ms pass
+    Then the server wrote "wait stopped" to stderr
 
   Scenario Outline: A session belongs to who opened it
     Given the spec server on HTTP with:

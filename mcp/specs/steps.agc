@@ -115,6 +115,9 @@ def main() -> Void
     BDD.step("the HTTP client asks {string}, deleting the session after {int} ms, with:") do |ctx, args|
       http_step(ctx, asked_then(ctx, args, "delete_after_ms"))
     end,
+    BDD.step("the HTTP client asks {string}, leaving after the first event, with:") do |ctx, args|
+      http_step(ctx, asked_then(ctx, [args[0], "1"], "leave_after_first"))
+    end,
     BDD.step("the HTTP answer came as {string}") do |ctx, args|
       typed = JSON.string(field(ctx, LAST_HTTP, "type")).unwrap_or("")
       BDD.assert(ctx, typed == args[0], "the HTTP answer came as #{typed.inspect}")
@@ -563,7 +566,8 @@ def no_cursor(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, not JSON.get(result, "nextCursor").ok?, "the result is #{JSON.encode(result)}")
 end
 
-# The spec server on HTTP, from a table of settings (`token`, `origin`, `stream`, `max_sessions`); it prints its port.
+# The spec server on HTTP, its stderr in the folder of the scenario, from a table of settings (`token`, `origin`,
+# `stream`, `max_sessions`); it prints its port.
 def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
   names = {
     "token": "PEER_TOKEN",
@@ -579,10 +583,12 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
     env = env.put(names[row[0]], row[1])
   end
 
-  args = [Path.resolve(SPEC_SERVER).unwrap!]
-  server = Process.spawn_captured("agentica", args, Process.Options(env: env)).unwrap!
+  ready = with_folder(ctx)
+  script = "exec agentica \"$0\" 2>\"$1\""
+  args = ["-c", script, Path.resolve(SPEC_SERVER).unwrap!, "#{folder(ready)}/server.err"]
+  server = Process.spawn_captured("/bin/sh", args, Process.Options(env: env)).unwrap!
   port = Process.read_line(server, PEER_MS).unwrap!.strip
-  kept = BDD.keep(ctx, "spec server") do |_request| ok(JSON.from(Process.pid(server).unwrap_or(0))) end
+  kept = BDD.keep(ready, "spec server") do |_request| ok(JSON.from(Process.pid(server).unwrap_or(0))) end
   BDD.set(kept, SERVER_URL, JSON.from("http://127.0.0.1:#{port}/mcp"))
 end
 

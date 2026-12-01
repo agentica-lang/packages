@@ -7,7 +7,7 @@
 ## Before the session, each request passes two checks: an `Origin` header that is not in `origins` is 403 (a browser
 ## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. No CORS headers are sent, so a
 ## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle
-## for `idle_ms` ends. The requests of all the sessions run at once, each in the task of its connection.
+## for `idle_ms` ends. The requests of all the sessions run at once, each in a task of its own.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
@@ -98,6 +98,8 @@ end
 private
 
 SESSION = "mcp-session-id"
+# How often a stream with nothing to send looks whether its client left.
+LOOK_MS = 200
 VERSION = "mcp-protocol-version"
 
 # The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
@@ -213,7 +215,7 @@ def answered(
     Message.Response(_) -> replied(options, [], first.unwrap!)
     _ ->
       events: Channel[Bytes] = Channel.new(16)
-      Task.spawn do forward(first.unwrap!, out, events) end
+      Task.spawn do forward(first.unwrap!, out, events, link, message) end
       HTTP.Answer.Stream(HTTP.StreamResponse(status: 200, headers: sse_headers([]), body: events))
   end
 end
@@ -230,12 +232,29 @@ def next_of(out: Channel[Message]) -> Optional[Message]
   none
 end
 
-def forward(first: Message, out: Channel[Message], events: Channel[Bytes]) -> Void
+# Sends the messages of `out` on the stream. When the client leaves, the request is cancelled and `out` closes, so
+# that its handler stops instead of waiting on a stream no one reads.
+def forward(
+  first: Message,
+  out: Channel[Message],
+  events: Channel[Bytes],
+  link: Dispatch.Link,
+  request: Message,
+) -> Void
   sent = events.send(event_bytes(first), 60_000).ok?
-  message = next_of(out)
-  while sent and message.some?
-    sent = events.send(event_bytes(message.unwrap!), 60_000).ok?
-    message = next_of(out)
+  while sent
+    case out.recv(LOOK_MS)
+      ok(message) -> sent = events.send(event_bytes(message), 60_000).ok?
+      error(_) ->
+        break if out.closed?
+
+        sent = not events.closed?
+    end
+  end
+
+  if not sent
+    Dispatch.abandon(link, request)
+    out.close
   end
 
   events.close

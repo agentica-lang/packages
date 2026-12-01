@@ -4,7 +4,8 @@ Usage: python3 http_client.py URL. Each line on its stdin is one step, and it pr
 - `{"method": M, "params": P}` POSTs a request with the next id and prints {"status", "session", "type", "message"}:
   the answer, read from JSON or from the `message` events of an SSE body, must carry the id of the request; the other
   messages of the SSE body are its `notes`. With `"cancel_after_ms": N` it sends `notifications/cancelled` for the
-  request N ms after it, while it waits, and with `"delete_after_ms": N` it ends the session then;
+  request N ms after it, while it waits, and with `"delete_after_ms": N` it ends the session then; with
+  `"leave_after_first": 1` it closes the connection after the first SSE event and prints {"status"};
 - `{"notify": M}` POSTs a notification and prints {"status"};
 - `{"verb": V, "body": B, "headers": H, "path": P}` sends a raw request (to the path of URL unless P is given) and
   prints {"status", "body"}.
@@ -86,6 +87,8 @@ def request(step):
 
         cancel = threading.Thread(target=later)
         cancel.start()
+    if "leave_after_first" in step:
+        return leave_after_first(message)
     response, data = send("POST", json.dumps(message), {})
     if cancel:
         cancel.join()
@@ -112,6 +115,19 @@ def request(step):
         answer = {"notes": notes}
     session = response.getheader("Mcp-Session-Id")
     return {"status": response.status, "session": session, "type": kind, "message": answer}
+
+
+def leave_after_first(message):
+    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    headers.update({"Mcp-Session-Id": STATE["session"], "MCP-Protocol-Version": STATE["version"]})
+    connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
+    connection.request("POST", URL.path, body=json.dumps(message), headers=headers)
+    response = connection.getresponse()
+    while response.readline() not in (b"\n", b"\r\n", b""):
+        pass
+    response.close()
+    connection.close()
+    return {"status": response.status}
 
 
 def run(step):

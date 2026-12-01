@@ -151,7 +151,8 @@ Feature: A server on stdio
     And the client reads for 1000 ms
     Then the notifications are:
       """
-      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
+      [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "waiting"}},
+       {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
       """
 
   Scenario: Resources are listed and read, as text or as base64

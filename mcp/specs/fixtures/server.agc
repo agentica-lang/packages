@@ -3,10 +3,10 @@
 ##
 ## Tools: `echo` (the `text` argument), `add` (the sum of `a` and `b`, as JSON), `fail` (a handler error) and `shout`
 ## (logs to stderr, then answers); with the context, `count` (`n` steps, each with its progress and a log message at
-## info and at debug; a negative `n` crashes) and `wait` (until cancelled, for at most 5 s, then logs `stopped` at
-## warning). Resources: `note://readme` (text), `note://logo` (bytes) and `note://broken` (a read error); the template
-## `note://days/{day}/{part}.txt` reads `DAY PART`. Prompts: `greet` (`name` required, `tone`) and `broken` (a handler
-## error).
+## info and at debug; a negative `n` crashes) and `wait` (logs `waiting` at info, waits until cancelled, for at most 5
+## s, then logs `stopped` at warning). Resources: `note://readme` (text), `note://logo` (bytes) and `note://broken` (a
+## read error); the template `note://days/{day}/{part}.txt` reads `DAY PART`. Prompts: `greet` (`name` required, `tone`)
+## and `broken` (a handler error).
 ##
 ## With MCP_HTTP set it serves Streamable HTTP on 127.0.0.1, port 0, prints the port and serves until stdin ends:
 ## `/mcp` is the endpoint and any other path answers `the rest` (a mount). PEER_TOKEN is the bearer token, MCP_ORIGIN
@@ -129,8 +129,10 @@ def count(context: Server.Context, args: Count) -> Result[Server.ToolResult]
 end
 
 def wait(context: Server.Context, _args: Nothing) -> Result[Server.ToolResult]
+  Server.log(context, "info", JSON.from("waiting"))
   for _ in 1..100
     if Server.cancelled?(context)
+      IO.warn("wait stopped")
       Server.log(context, "warning", JSON.from("stopped"))
       return ok(Server.text("stopped"))
     end

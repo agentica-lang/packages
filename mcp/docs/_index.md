@@ -86,7 +86,7 @@ end
 
 ## API of the server
 
-`import Server from "pkg/mcp/server"`. The requests run at once: on stdio each in a task of its own (`initialize` and `logging/setLevel` in the order they come), on HTTP each in the task of its connection. On stdio, stdout carries the messages and nothing else: a handler logs to the client with `log`, or to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) gets the answer -32603, and the server goes on.
+`import Server from "pkg/mcp/server"`. The requests run at once: on stdio each in a task of its own (`initialize` and `logging/setLevel` in the order they come), on HTTP each in a task of its own. On stdio, stdout carries the messages and nothing else: a handler logs to the client with `log`, or to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) gets the answer -32603, and the server goes on.
 
 ### Server.registry
 

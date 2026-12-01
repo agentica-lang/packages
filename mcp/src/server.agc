@@ -47,13 +47,13 @@ export Offer.template
 export Offer.text
 export Offer.tool
 
-## Serves `registry` on stdin and stdout until stdin ends. A registry that cannot be served (a bad tool name, a name
-## or URI twice) is an `mcp.registry` error, before any message is read.
-## The most requests that run at once on stdio.
+## The most requests that run at once on stdio. While that many run, no line is read, not even a cancellation.
 MAX_RUNNING = 64
 ## How long `serve_stdio` waits for the requests still running when stdin ends.
 STOP_MS = 5000
 
+## Serves `registry` on stdin and stdout until stdin ends. A registry that cannot be served (a bad tool name, a name
+## or URI twice) is an `mcp.registry` error, before any message is read.
 def serve_stdio(registry: Offer.Registry) -> Result[Void]
   ready = try Offer.check(registry)
   lines: Channel[String] = Channel.new(64)
@@ -127,7 +127,10 @@ def reply(lines: Channel[String], message: Optional[Message]) -> Void
 end
 
 def send(lines: Channel[String], message: Message) -> Void
-  _ = lines.send(JsonRpc.encode(message), 60_000)
+  sent = lines.send(JsonRpc.encode(message), 60_000)
+  if not sent.ok?
+    IO.warn("mcp: a message was not sent: #{sent.message}")
+  end
 end
 
 # Writes each line of `lines` on stdout until it closes: one task writes, so lines never mix.

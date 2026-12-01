@@ -55,7 +55,16 @@ end
 ## Marks a request in flight before it runs in a task of its own, so that a cancellation read meanwhile reaches it.
 def started(link: Link, message: Message) -> Void
   case message
-    Message.Request(call) -> _ = link.running.put_new(link.prefix + key_of(call.id), false)
+    Message.Request(call) -> _ = link.running.put_new(running_key(link, call), false)
+    _ -> nil
+  end
+end
+
+## Marks the request of `message` cancelled, while it is in flight: as when the client that waits for its answer
+## leaves.
+def abandon(link: Link, message: Message) -> Void
+  case message
+    Message.Request(call) -> cancel_key(link, running_key(link, call))
     _ -> nil
   end
 end
@@ -79,7 +88,20 @@ end
 
 private
 
+# The request runs as `key` in `running`, from `started` or from here, and leaves it on every path; a request that
+# was cancelled meanwhile gets no answer.
 def request(registry: Registry.Registry, session: Session, call: Call, link: Link) -> Handled
+  key = running_key(link, call)
+  _ = link.running.put_new(key, false)
+  handled = served(registry, session, call, link, key)
+  cancelled = link.running.get(key).unwrap_or(false)
+  link.running.delete(key)
+  return handled.with(reply: none) if cancelled
+
+  handled
+end
+
+def served(registry: Registry.Registry, session: Session, call: Call, link: Link, key: String) -> Handled
   return initialize(registry, call) if call.method == Lifecycle.INITIALIZE and session.version.empty?
 
   if call.method != Lifecycle.PING and session.version.empty?
@@ -89,8 +111,6 @@ def request(registry: Registry.Registry, session: Session, call: Call, link: Lin
   params = call.params.unwrap_or(JSON.object({}))
   return set_level(session, call.id, params) if call.method == "logging/setLevel"
 
-  key = link.prefix + key_of(call.id)
-  _ = link.running.put_new(key, false)
   context = Context.context(token_of(params), session.level, key, link.running, link.send)
   result = case call.method
     "ping" -> ok(JSON.object({}))
@@ -106,18 +126,18 @@ def request(registry: Registry.Registry, session: Session, call: Call, link: Lin
     _ -> error("method not found: #{call.method}", code: JsonRpc.METHOD_NOT_FOUND)
   end
 
-  cancelled = link.running.get(key).unwrap_or(false)
-  link.running.delete(key)
-  return Handled(session: session, reply: none) if cancelled
-
   answered(session, call.id, result)
 end
 
 def crashed(session: Session, message: Message, link: Link, e: Error) -> Handled
   case message
     Message.Request(call) ->
-      link.running.delete(link.prefix + key_of(call.id))
+      key = running_key(link, call)
+      cancelled = link.running.get(key).unwrap_or(false)
+      link.running.delete(key)
       IO.warn("mcp: the handler of #{call.method} failed: #{e.message}")
+      return Handled(session: session, reply: none) if cancelled
+
       answered(session, call.id, error("the handler failed", code: JsonRpc.INTERNAL_ERROR))
     _ -> Handled(session: session, reply: none)
   end
@@ -140,11 +160,18 @@ def cancel(link: Link, params: JSON.Value) -> Void
 
   return if id.none?
 
-  key = link.prefix + key_of(id.unwrap!)
+  cancel_key(link, link.prefix + key_of(id.unwrap!))
+end
+
+# A cancel that races the end of its request may leave its row behind; a transport clears the rows of a session that
+# ends.
+def cancel_key(link: Link, key: String) -> Void
   if link.running.has_key?(key)
     link.running.put(key, true)
   end
 end
+
+def running_key(link: Link, call: Call) -> String = link.prefix + key_of(call.id)
 
 def key_of(id: Id) -> String
   case id
