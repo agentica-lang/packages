@@ -399,15 +399,15 @@ def get(
 
   last = Offer.last_change(registry)
   asked_after = header(request, "last-event-id").to_i.unwrap_or(sessions.starts.get(id).unwrap_or(last))
-  after = [[asked_after, last - Offer.KEEP_CHANGES].max.unwrap!, last].min.unwrap!
+  after = [[asked_after, 0].max.unwrap!, last].min.unwrap!
   body: Channel[Bytes] = Channel.new(16)
-  Task.spawn do pump(registry, options, sessions, id, number, after, asked_after < after, body) end
+  Task.spawn do pump(registry, options, sessions, id, number, after, body) end
   HTTP.Answer.Stream(HTTP.StreamResponse(status: 200, headers: sse_headers([]), body: body))
 end
 
-# Sends an event with the id `after` and no data first, so that a client can resume from it; then a `list_changed`
-# of each list when some changes it missed are no longer kept; then the changes after `after` as they come, until the
-# session ends or idles out, the client leaves, or another GET stream of the session takes over.
+# Sends an event with the id `after` and no data first, so that a client can resume from it; then the changes after
+# `after` as they come, until the session ends or idles out, the client leaves, or another GET stream of the session
+# takes over.
 def pump(
   registry: Offer.Registry,
   options: HttpOptions,
@@ -415,17 +415,10 @@ def pump(
   id: String,
   number: Int,
   after: Int,
-  missed: Bool,
   body: Channel[Bytes],
 ) -> Void
   at = after
   _ = body.send("id: #{after}\ndata:\n\n".bytes, 60_000)
-  if missed
-    for list in ["tools", "resources", "prompts"]
-      note = event_bytes(JsonRpc.notification("notifications/#{list}/list_changed"))
-      _ = body.send("id: #{after}\n".bytes + note, 60_000)
-    end
-  end
 
   while sessions.streams.get(id).unwrap_or(0) == number and not body.closed?
     if sessions.seen.get(id).unwrap_or(0) < Time.monotonic_ms() - options.idle_ms

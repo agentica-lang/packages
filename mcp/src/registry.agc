@@ -110,7 +110,7 @@ struct Live
   private
 
   asks: Channel[Ask]
-  holding: Task[Void]
+  holding: Task[Result[Void]]
   # The number of the last change, at `CHANGES`, and the method of each change by number: the last KEEP_CHANGES.
   count: ATS[String, Int]
   log: ATS[Int, String]
@@ -247,12 +247,13 @@ def live(registry: Registry) -> Result[Registry]
   asks: Channel[Ask] = Channel.new(16)
   count: ATS[String, Int] = ATS.new()
   log: ATS[Int, String] = ATS.new()
-  holding = Task.spawn do hold(asks, count, log, ready) end
+  holding = Task.spawn_owning(->(owned: Channel[Ask]) { hold(owned, count, log, ready) }, asks)
   ok(ready.with(live: some(Live(asks: asks, holding: holding, count: count, log: log))))
 end
 
 ## Changes a live registry with `edit`, and logs `list_changed` for each list whose items changed. A registry that is
-## not live, or an edit that cannot be served, is an `mcp.registry` error, and the registry stays as it was.
+## not live, or an edit that cannot be served, is an `mcp.registry` error, and the registry stays as it was. The edit
+## runs while requests wait, so it must not call `change` or `current`.
 def change(registry: Registry, edit: Fn[Registry, Registry]) -> Result[Void]
   return error("mcp: the registry is not live", kind: INVALID) if registry.live.none?
 
@@ -261,7 +262,7 @@ def change(registry: Registry, edit: Fn[Registry, Registry]) -> Result[Void]
     return error("mcp: the registry is no longer live", kind: INVALID)
   end
 
-  reply.recv(60_000).unwrap_or(error("mcp: the registry did not answer", kind: INVALID))
+  reply.recv(EDIT_MS * 20).unwrap_or(error("mcp: the registry did not answer; the edit may still land", kind: INVALID))
 end
 
 ## Stops the task that holds a live registry, as at the end of a test: then `change` fails, and the registry is served
@@ -270,7 +271,7 @@ def close(registry: Registry) -> Void
   case registry.live
     some(holder) ->
       holder.asks.close
-      Task.await(holder.holding)
+      _ = Task.await(holder.holding)
     none -> nil
   end
 end
@@ -287,18 +288,27 @@ def current(registry: Registry) -> Registry
   reply.recv(60_000).unwrap_or(registry).with(live: some(holder))
 end
 
-## The changes after the change `after`, of those a live registry keeps (none for a registry that is not live).
+## The changes after the change `after` (none for a registry that is not live). When some of them are no longer kept,
+## they come first as a `list_changed` of each list, numbered just before the oldest change kept.
 def changes(registry: Registry, after: Int) -> List[Change]
   found: List[Change] = []
   return found if registry.live.none?
 
   holder = registry.live.unwrap!
   last = holder.count.get(CHANGES).unwrap_or(0)
-  for number in [after + 1, last - KEEP_CHANGES + 1, 1].max.unwrap!..last
-    case holder.log.get(number)
-      ok(method) -> found = found.push(Change(number: number, method: method))
-      error(_) -> nil
-    end
+  first = [after + 1, 1].max.unwrap!
+  start = [first, last - KEEP_CHANGES + 1].max.unwrap!
+  if start > first
+    found = ["tools", "resources", "prompts"].map { |l|
+      Change(number: start - 1, method: "notifications/#{l}/list_changed")
+    }
+  end
+
+  for number in start..last
+    method = holder.log.get(number)
+    break if not method.ok?
+
+    found = found.push(Change(number: number, method: method.unwrap!))
   end
 
   found
@@ -339,7 +349,7 @@ enum Ask
 end
 
 # The task that holds a live registry: it answers what it holds, and changes it one edit at a time.
-def hold(asks: Channel[Ask], count: ATS[String, Int], log: ATS[Int, String], registry: Registry) -> Void
+def hold(asks: Channel[Ask], count: ATS[String, Int], log: ATS[Int, String], registry: Registry) -> Result[Void]
   held = registry
   while true
     case asks.recv(3_600_000)
@@ -360,6 +370,8 @@ def hold(asks: Channel[Ask], count: ATS[String, Int], log: ATS[Int, String], reg
       error(_) -> break if asks.closed? and asks.empty?
     end
   end
+
+  ok()
 end
 
 # Logs a change for each list whose items differ between `before` and `after`.
