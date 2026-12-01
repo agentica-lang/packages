@@ -20,6 +20,7 @@ export Handling.Context
 export Handling.LEVELS
 export Handling.cancelled?
 export Handling.detached
+export Handling.identity
 export Handling.log
 export Handling.progress
 export HttpServer.Auth
@@ -59,16 +60,17 @@ STOP_MS = 5000
 ## How often `serve_stdio` looks for the changes of a live registry.
 WATCH_MS = 100
 
-## Serves `registry` on stdin and stdout until stdin ends. A registry that cannot be served (a bad tool name, a name
-## or URI twice) is an `mcp.registry` error, before any message is read.
-def serve_stdio(registry: Offer.Registry) -> Result[Void]
+## Serves `registry` on stdin and stdout until stdin ends; `identity` is who sends every request, for the context of
+## a tool (`identity`). A registry that cannot be served (a bad tool name, a name or URI twice) is an `mcp.registry`
+## error, before any message is read.
+def serve_stdio(registry: Offer.Registry, identity: String = "") -> Result[Void]
   ready = try Offer.check(registry)
   lines: Channel[String] = Channel.new(64)
   writer = Task.spawn(&write, lines)
   busy: ATS[String, Int] = ATS.new()
   running: ATS[String, Bool] = ATS.new()
   link = Dispatch.Link(send: ->(message: Message) { send(lines, message) }, running: running)
-  session = Dispatch.Session()
+  session = Dispatch.Session(identity: identity)
   watcher = Task.spawn do watch(ready, lines, busy) end
   line = IO.gets()
   while line.ok?
@@ -78,7 +80,7 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
       ok(message) ->
         if in_order?(message)
           handled = Dispatch.guarded(Offer.current(ready), session, message, link)
-          session = handled.session
+          session = handled.session.with(identity: identity)
           reply(lines, handled.reply)
           if not session.version.empty? and initialized?(message)
             busy.put("initialized", 1)

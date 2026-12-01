@@ -215,6 +215,65 @@ Feature: A server on Streamable HTTP
       | ana  | 200    |
       | bob  | 404    |
 
+  Scenario: A tool knows who calls it, as the Auth of the endpoint tells
+    Given the spec server on HTTP with:
+      | setting | value |
+      | users   | 1     |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | ana   |
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call" with:
+      """
+      {"name": "whoami", "arguments": {}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "ana"}], "isError": false}
+      """
+
+  Scenario: An identity past max_sessions_per_identity gets 429, and another identity goes on
+    Given the spec server on HTTP with:
+      | setting                   | value |
+      | users                     | 1     |
+      | max_sessions_per_identity | 2     |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | ana   |
+    When the HTTP client initializes
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 200
+    When the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 429
+    When the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": "", "X-User": "bob"}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 200
+
+  Scenario: The idle sessions of an identity make room for its new one
+    Given the spec server on HTTP with:
+      | setting                   | value |
+      | users                     | 1     |
+      | max_sessions_per_identity | 1     |
+      | idle_ms                   | 1000  |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | ana   |
+    When the HTTP client initializes
+    And 1500 ms pass
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 200
+
   Scenario Outline: A bad Origin is 403 and a bad token 401
     Given the spec server on HTTP with:
       | setting | value                   |

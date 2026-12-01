@@ -65,6 +65,9 @@ def main() -> Void
     BDD.step("the Python client of the spec server, with pages of {int}") do |ctx, args|
       python_client(ctx, {"PAGE_SIZE": args[0]})
     end,
+    BDD.step("the Python client of the spec server, with the identity {string}") do |ctx, args|
+      python_client(ctx, {"MCP_IDENTITY": args[0]})
+    end,
     BDD.step("the Python client of the spec server, with a live registry") do |ctx, _args|
       python_client(ctx, {"MCP_LIVE": "1"})
     end,
@@ -644,6 +647,7 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
     "max_sessions": "MCP_MAX_SESSIONS",
     "idle_ms": "MCP_IDLE_MS",
     "users": "MCP_USERS",
+    "max_sessions_per_identity": "MCP_PER_IDENTITY",
     "live": "MCP_LIVE",
   }
 

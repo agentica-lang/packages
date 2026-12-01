@@ -23,6 +23,8 @@ RESOURCE_NOT_FOUND = -32002
 struct Session
   version: String = ""
   level: String = "info"
+  ## Who sent the requests of the session, for the context of a tool.
+  identity: String = ""
 end
 
 ## How a session reaches its client while a request runs: `send` sends a notification, and `running` holds the
@@ -120,7 +122,7 @@ def served(registry: Registry.Registry, session: Session, call: Call, link: Link
   params = call.params.unwrap_or(JSON.object({}))
   return set_level(session, call.id, params) if call.method == "logging/setLevel"
 
-  context = Context.context(token_of(params), session.level, key, link.running, link.send)
+  context = Context.context(token_of(params), session.level, key, link.running, link.send, session.identity)
   result = case call.method
     "ping" -> ok(JSON.object({}))
     "tools/list" -> listed(registry, params, "tools", registry.tools.map { |t| tool_json(t) })

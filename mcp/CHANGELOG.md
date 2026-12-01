@@ -2,6 +2,11 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- A tool knows who calls it: `Server.identity(context)` gives what the `Auth` of the HTTP endpoint gave, or on stdio the new `identity` of `serve_stdio`. `detached` takes an identity for tests.
+- `HttpOptions` caps the sessions of one identity (`max_sessions_per_identity`, 100): its `initialize` past it gets 429, after its own idle sessions ended, and the other identities go on. The identity `""` keeps only `max_sessions`.
+
 ## [0.1.0] - 2026-12-01
 
 Needs Agentica 0.40.0.
