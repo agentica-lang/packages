@@ -109,27 +109,15 @@ def main() -> Void
       "the HTTP client sends a ping as {string} to {string} with the header {string} set to {string}",
       &ping_as,
     ),
-    BDD.step("the HTTP client opens the GET stream from {string} for {int} messages") do |ctx, args|
-      fields = {"get": JSON.from(true), "count": JSON.from(args[1].to_i!)}
-      if not args[0].empty?
-        fields = fields.put("last_event_id", JSON.from(args[0]))
-      end
-
-      http_step(ctx, JSON.object(fields))
-    end,
-    BDD.step("the HTTP client opens the GET stream for {int} messages while it asks {string} with:") do |ctx, args|
-      during = JSON.object({"method": JSON.from(args[1]), "params": JSON.parse(BDD.doc_string(ctx)).unwrap!})
-      http_step(ctx, JSON.object({"get": JSON.from(true), "count": JSON.from(args[0].to_i!), "during": during}))
-    end,
     BDD.step("the HTTP client asks {string}, cancelling it after {int} ms, with:") do |ctx, args|
-      params = JSON.parse(BDD.doc_string(ctx)).unwrap!
-      fields = {"method": JSON.from(args[0]), "params": params, "cancel_after_ms": JSON.from(args[1].to_i!)}
-      http_step(ctx, JSON.object(fields))
+      http_step(ctx, asked_then(ctx, args, "cancel_after_ms"))
     end,
-    BDD.step("the event ids are {string}") do |ctx, args|
-      none_yet: List[JSON.Value] = []
-      ids = JSON.list(field(ctx, ANSWER, "ids")).unwrap_or(none_yet).map { |id| JSON.string(id).unwrap_or("") }
-      BDD.assert(ctx, ids.join(", ") == args[0], "the event ids are #{ids.inspect}")
+    BDD.step("the HTTP client asks {string}, deleting the session after {int} ms, with:") do |ctx, args|
+      http_step(ctx, asked_then(ctx, args, "delete_after_ms"))
+    end,
+    BDD.step("the HTTP answer came as {string}") do |ctx, args|
+      typed = JSON.string(field(ctx, LAST_HTTP, "type")).unwrap_or("")
+      BDD.assert(ctx, typed == args[0], "the HTTP answer came as #{typed.inspect}")
     end,
     BDD.step("{int} ms pass") do |ctx, args|
       Task.sleep(args[0].to_i!)
@@ -654,4 +642,10 @@ def read_gives(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 
   BDD.assert(ctx, got == args[0], "the read gave #{JSON.encode(answer)}")
+end
+
+# A request of the HTTP client, with what it does `args[1]` ms after it (`after`).
+def asked_then(ctx: BDD.Context, args: List[String], after: String) -> JSON.Value
+  params = JSON.parse(BDD.doc_string(ctx)).unwrap!
+  JSON.object({"method": JSON.from(args[0]), "params": params, after: JSON.from(args[1].to_i!)})
 end

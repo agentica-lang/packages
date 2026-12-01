@@ -60,6 +60,15 @@ def started(link: Link, message: Message) -> Void
   end
 end
 
+## Like `handle`, in a task of its own: a handler that crashes is the answer `INTERNAL_ERROR`, and the server goes on.
+def guarded(registry: Registry.Registry, session: Session, message: Message, link: Link) -> Handled
+  task = Task.spawn do ok(handle(registry, session, message, link)) end
+  case Task.await(task)
+    ok(handled) -> handled
+    error(e) -> crashed(session, message, link, e)
+  end
+end
+
 ## The answer to the line `text` that is no message: the error of its reading, with the id of the line when it has
 ## one that can be read.
 def refused(text: String, e: Error) -> Message
@@ -102,6 +111,16 @@ def request(registry: Registry.Registry, session: Session, call: Call, link: Lin
   return Handled(session: session, reply: none) if cancelled
 
   answered(session, call.id, result)
+end
+
+def crashed(session: Session, message: Message, link: Link, e: Error) -> Handled
+  case message
+    Message.Request(call) ->
+      link.running.delete(link.prefix + key_of(call.id))
+      IO.warn("mcp: the handler of #{call.method} failed: #{e.message}")
+      answered(session, call.id, error("the handler failed", code: JsonRpc.INTERNAL_ERROR))
+    _ -> Handled(session: session, reply: none)
+  end
 end
 
 def set_level(session: Session, id: Id, params: JSON.Value) -> Handled

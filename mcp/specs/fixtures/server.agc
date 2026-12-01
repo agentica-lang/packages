@@ -1,10 +1,10 @@
 ## The server of the specs: what each feature asks of a server, declared with the package. PAGE_SIZE sets the size of
 ## a page of the lists.
 ##
-## Tools: `echo` (the `text` argument), `add` (the sum of `a` and `b`, as JSON), `fail` (a handler error) and
-## `shout` (logs to stderr, then answers); with the context, `count` (`n` steps, each with its progress and a log
-## message at info and at debug) and `wait` (until cancelled, for at most 5 s, then logs `stopped` at warning).
-## Resources: `note://readme` (text), `note://logo` (bytes) and `note://broken` (a read error); the template
+## Tools: `echo` (the `text` argument), `add` (the sum of `a` and `b`, as JSON), `fail` (a handler error) and `shout`
+## (logs to stderr, then answers); with the context, `count` (`n` steps, each with its progress and a log message at
+## info and at debug; a negative `n` crashes) and `wait` (until cancelled, for at most 5 s, then logs `stopped` at
+## warning). Resources: `note://readme` (text), `note://logo` (bytes) and `note://broken` (a read error); the template
 ## `note://days/{day}/{part}.txt` reads `DAY PART`. Prompts: `greet` (`name` required, `tone`) and `broken` (a handler
 ## error).
 ##
@@ -114,6 +114,11 @@ def user(request: HTTP.Request) -> Result[String]
 end
 
 def count(context: Server.Context, args: Count) -> Result[Server.ToolResult]
+  none_yet: List[Int] = []
+  if args.n < 0
+    puts(none_yet[0])
+  end
+
   for i in 1..args.n
     Server.progress(context, i.to_f, args.n.to_f, "step #{i}")
     Server.log(context, "info", JSON.from("step #{i}"))

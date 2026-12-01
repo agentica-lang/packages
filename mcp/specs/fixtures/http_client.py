@@ -4,10 +4,7 @@ Usage: python3 http_client.py URL. Each line on its stdin is one step, and it pr
 - `{"method": M, "params": P}` POSTs a request with the next id and prints {"status", "session", "type", "message"}:
   the answer, read from JSON or from the `message` events of an SSE body, must carry the id of the request; the other
   messages of the SSE body are its `notes`. With `"cancel_after_ms": N` it sends `notifications/cancelled` for the
-  request N ms after it, while it waits;
-- `{"get": true, "last_event_id": L, "count": N, "during": STEP}` opens the GET stream (from L when given), runs STEP
-  once it is open, and prints {"status", "message": {"notes", "ids"}}: the first N messages and their event ids, or
-  those that came in 3 s;
+  request N ms after it, while it waits, and with `"delete_after_ms": N` it ends the session then;
 - `{"notify": M}` POSTs a notification and prints {"status"};
 - `{"verb": V, "body": B, "headers": H, "path": P}` sends a raw request (to the path of URL unless P is given) and
   prints {"status", "body"}.
@@ -34,7 +31,7 @@ def broken(why):
     sys.exit(1)
 
 
-def connect(verb, body, headers, path=None):
+def send(verb, body, headers, path=None):
     every = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
     if os.environ.get("PEER_TOKEN"):
         every["Authorization"] = f"Bearer {os.environ['PEER_TOKEN']}"
@@ -48,11 +45,7 @@ def connect(verb, body, headers, path=None):
     every.update(headers)
     connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
     connection.request(verb, path or URL.path, body=body, headers=every)
-    return connection, connection.getresponse()
-
-
-def send(verb, body, headers, path=None):
-    connection, response = connect(verb, body, headers, path)
+    response = connection.getresponse()
     data = response.read().decode()
     connection.close()
     return response, data
@@ -61,7 +54,7 @@ def send(verb, body, headers, path=None):
 def events(data):
     messages = []
     for block in data.replace("\r\n", "\n").split("\n\n"):
-        name, lines, event_id = "message", [], None
+        name, lines = "message", []
         for line in block.split("\n"):
             field, _, value = line.partition(":")
             value = value[1:] if value.startswith(" ") else value
@@ -69,10 +62,8 @@ def events(data):
                 name = value
             elif field == "data":
                 lines.append(value)
-            elif field == "id":
-                event_id = value
         if lines and name == "message":
-            messages.append((event_id, "\n".join(lines)))
+            messages.append("\n".join(lines))
     return messages
 
 
@@ -83,12 +74,15 @@ def request(step):
     if "params" in step:
         message["params"] = step["params"]
     cancel = None
-    if "cancel_after_ms" in step:
+    if "cancel_after_ms" in step or "delete_after_ms" in step:
         note = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": request_id}}
 
         def later():
-            time.sleep(step["cancel_after_ms"] / 1000)
-            send("POST", json.dumps(note), {})
+            time.sleep(step.get("cancel_after_ms", step.get("delete_after_ms", 0)) / 1000)
+            if "cancel_after_ms" in step:
+                send("POST", json.dumps(note), {})
+            else:
+                send("DELETE", None, {})
 
         cancel = threading.Thread(target=later)
         cancel.start()
@@ -101,10 +95,10 @@ def request(step):
     if kind == "application/json":
         answer = json.loads(data)
     elif kind == "text/event-stream":
-        found = [json.loads(text) for _, text in events(data)]
+        found = [json.loads(text) for text in events(data)]
         answer = next((m for m in found if m.get("id") == request_id), None)
         notes = [m for m in found if m is not answer]
-        if answer is None and not step.get("cancel_after_ms"):
+        if answer is None and not ("cancel_after_ms" in step or "delete_after_ms" in step):
             broken(f"no answer in the stream: {data!r}")
     if answer is not None and response.status == 200:
         if answer.get("jsonrpc") != "2.0" or answer.get("id") != request_id:
@@ -114,42 +108,13 @@ def request(step):
             STATE["version"] = answer["result"]["protocolVersion"]
     if answer is not None:
         answer["notes"] = notes
+    elif kind == "text/event-stream":
+        answer = {"notes": notes}
     session = response.getheader("Mcp-Session-Id")
     return {"status": response.status, "session": session, "type": kind, "message": answer}
 
 
-def stream(step):
-    headers = {"Accept": "text/event-stream"}
-    if "last_event_id" in step:
-        headers["Last-Event-ID"] = str(step["last_event_id"])
-    connection, response = connect("GET", None, headers)
-    connection.sock.settimeout(3)
-    if response.status != 200:
-        connection.close()
-        return {"status": response.status}
-    if "during" in step:
-        threading.Thread(target=run, args=(step["during"],)).start()
-    block, found = "", []
-    try:
-        while len(found) < step["count"]:
-            line = response.readline().decode()
-            if not line:
-                break
-            block += line
-            if line in ("\n", "\r\n"):
-                found += events(block)
-                block = ""
-    except OSError:
-        pass
-    response.close()
-    connection.close()
-    ids = [event_id for event_id, _ in found]
-    return {"status": 200, "message": {"notes": [json.loads(text) for _, text in found], "ids": ids}}
-
-
 def run(step):
-    if "get" in step:
-        return stream(step)
     if "method" in step:
         return request(step)
     if "notify" in step:

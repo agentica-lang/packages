@@ -124,6 +124,20 @@ Feature: A server on stdio
       """
     Then the answer is the error "-32602"
 
+  Scenario: A handler that crashes is an internal error, and the server goes on
+    Given the Python client of the spec server, keeping its stderr
+    When the client asks "tools/call" with:
+      """
+      {"name": "count", "arguments": {"n": -1}}
+      """
+    Then the answer is the error "-32603"
+    And the server wrote "mcp: the handler of tools/call failed" to stderr
+    When the client asks "ping"
+    Then the result is:
+      """
+      {}
+      """
+
   Scenario: A cancelled request stops, and gets no answer
     Given the Python client of the spec server
     When the client sends, without waiting:

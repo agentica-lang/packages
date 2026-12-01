@@ -11,7 +11,7 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 Not released yet. The package grows one piece at a time ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and `mcp-0.1.0` comes when it has both a client and a server. Today it has:
 
-- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; `list_changed` and the client side of these notifications come next;
+- the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; `list_changed`, the GET stream and the client side of these notifications come next;
 - the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them;
 - the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-11-25, 2025-06-18 or 2025-03-26) and `notifications/initialized`.
 
@@ -86,7 +86,7 @@ end
 
 ## API of the server
 
-`import Server from "pkg/mcp/server"`. The requests run at once: on stdio each in a task of its own (`initialize` and `logging/setLevel` in the order they come), on HTTP each in the task of its connection. On stdio, stdout carries the messages and nothing else: a handler logs to the client with `log`, or to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) ends the whole server, as it ends any program.
+`import Server from "pkg/mcp/server"`. The requests run at once: on stdio each in a task of its own (`initialize` and `logging/setLevel` in the order they come), on HTTP each in the task of its connection. On stdio, stdout carries the messages and nothing else: a handler logs to the client with `log`, or to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) gets the answer -32603, and the server goes on.
 
 ### Server.registry
 
@@ -110,13 +110,31 @@ Adds a tool. A name has 1 to 128 letters, digits, `_`, `-` or `.`. `schema` and 
 
 `context_tool[T](registry: Registry, name: String, description: String, schema: JSON.Value, codec: Codec[T], handler: Fn[Context, T, Result[ToolResult]]) -> Registry`
 
-Like `tool`, for a handler that also takes the `Context` of its request, to use with the functions below. `detached() -> Context` is a context with no client, for calling a handler in a test: it sends nothing and is never cancelled.
+Like `tool`, for a handler that also takes the `Context` of its request, to use with the functions below.
 
-`progress(context: Context, done: Float, total: Float = 0.0, message: String = "")` sends `notifications/progress`: `done` of `total` (left out when 0), with a message for people. It sends nothing when the client gave no `progressToken` in the `_meta` of its request.
+### Server.progress
 
-`log(context: Context, level: String, data: JSON.Value, logger: String = "")` sends `notifications/message` at `level`, one of `LEVELS` (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`), when the client asked for that level or a lower one with `logging/setLevel` (`info` until it asks). `data` is any JSON, and `logger` names its source. A level not in `LEVELS` is not sent.
+`progress(context: Context, done: Float, total: Float = 0.0, message: String = "") -> Void`
 
-`cancelled?(context: Context) -> Bool` is true once the client sent `notifications/cancelled` for the request. The handler should stop; whatever it returns, the request gets no answer.
+Sends `notifications/progress`: `done` of `total` (left out when 0), with a message for people. It sends nothing when the client gave no `progressToken` in the `_meta` of its request.
+
+### Server.log and Server.LEVELS
+
+`log(context: Context, level: String, data: JSON.Value, logger: String = "") -> Void`
+
+Sends `notifications/message` at `level`, one of `LEVELS` (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`), when the client asked for that level or a lower one with `logging/setLevel` (`info` until it asks). `data` is any JSON, and `logger` names its source. A level not in `LEVELS` is not sent.
+
+### Server.cancelled?
+
+`cancelled?(context: Context) -> Bool`
+
+True once the client sent `notifications/cancelled` for the request, or its session ended. The handler should stop; whatever it returns, the request gets no answer.
+
+### Server.detached
+
+`detached() -> Context`
+
+A context with no client, for calling a handler in a test: it sends nothing and is never cancelled.
 
 ```agentica
 import Server from "pkg/mcp/server"
@@ -227,7 +245,7 @@ Adds a prompt. A required argument that is missing is the error -32602, and an `
 
 `serve_stdio(registry: Registry) -> Result[Void]`
 
-Serves the registry on stdin and stdout until stdin ends. A registry with a bad tool name, or a name or URI twice, is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
+Serves the registry on stdin and stdout until stdin ends. At most `MAX_RUNNING` (64) requests run at once; past it, the next line waits. When stdin ends, the requests still running are cancelled, and it waits for them at most `STOP_MS` (5 s). A registry with a bad tool name, or a name or URI twice, is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
 
 ### Server.serve_http
 
@@ -235,11 +253,11 @@ Serves the registry on stdin and stdout until stdin ends. A registry with a bad 
 
 Serves the registry alone on Streamable HTTP, at `options.path`, and returns at once, as `HTTP.serve` does (port 0 picks a free one, `HTTP.local_port` tells which). The server belongs to the task that calls it. A registry that cannot be served is an `mcp.registry` error.
 
-- Each message is a POST whose `Accept` takes `application/json` and `text/event-stream` (else 406). A request is answered with JSON, or, when `options.stream` is set, with an SSE stream of the notifications of its handler and then the answer; a notification or an answer gets 202. A cancelled request gets 202 on JSON, and its stream ends with no answer. A body that is no message gets 400 with the JSON-RPC error.
+- Each message is a POST whose `Accept` takes `application/json` and `text/event-stream` (else 406). A request is answered with JSON, or with SSE when `options.stream` is set; once its handler sends a notification, the answer is an SSE stream of the notifications and then the answer. A cancelled request gets an SSE stream with no answer. A notification or an answer gets 202. A body that is no message gets 400 with the JSON-RPC error.
 - `initialize` starts a session: its answer gives the id in `Mcp-Session-Id`, which each later request must carry (400 without it, 404 for an unknown one). An `MCP-Protocol-Version` that is not the agreed one is 400. A DELETE ends the session.
-- A GET with the session id (and `Accept: text/event-stream`) opens the stream of the session: the notifications of handlers that answered with JSON, each with an event id that counts up from 1. With `Last-Event-ID` it starts after that id, while the server still keeps it (the last 100), else with the next one. A new GET stream of the session ends the one before it.
+- The server sends no messages outside a request yet, so a GET is 405.
 - Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401. A browser sends `Origin` with every POST, so a browser page can call only from an origin listed in `origins` (none unless given), and only from its own origin, since no CORS headers are sent. The check keeps out the pages of other sites and DNS rebinding.
-- A session ends with its DELETE, or when it has had no request for `options.idle_ms`; then it is 404, and a client starts a new one. A session belongs to who opened it, as `auth` tells: a request from someone else is 404.
+- A session ends with its DELETE, or when it has had no request for `options.idle_ms`; then it is 404, and a client starts a new one. Its requests still running are cancelled. A session belongs to who opened it, as `auth` tells: a request from someone else is 404.
 
 Bind to `127.0.0.1` unless the server must be reached from other machines, and then set `auth`.
 

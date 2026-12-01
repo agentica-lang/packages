@@ -4,7 +4,9 @@
 ##
 ## On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`), or to
 ## the client with `log`. `initialize`, `logging/setLevel` and the notifications are served in the order they come;
-## the other requests run at once, each in a task, so that a cancellation can reach them.
+## the other requests run at once, each in a task, so that a cancellation can reach them (at most MAX_RUNNING; the
+## next line waits for one to end). A handler that crashes is the answer -32603. When stdin ends, the requests still
+## running are cancelled, and the server waits for them at most STOP_MS.
 
 import Handling from "context"
 import Dispatch from "dispatch"
@@ -47,12 +49,18 @@ export Offer.tool
 
 ## Serves `registry` on stdin and stdout until stdin ends. A registry that cannot be served (a bad tool name, a name
 ## or URI twice) is an `mcp.registry` error, before any message is read.
+## The most requests that run at once on stdio.
+MAX_RUNNING = 64
+## How long `serve_stdio` waits for the requests still running when stdin ends.
+STOP_MS = 5000
+
 def serve_stdio(registry: Offer.Registry) -> Result[Void]
   ready = try Offer.check(registry)
   lines: Channel[String] = Channel.new(64)
   writer = Task.spawn(&write, lines)
   busy: ATS[String, Int] = ATS.new()
-  link = Dispatch.Link(send: ->(message: Message) { send(lines, message) }, running: ATS.new())
+  running: ATS[String, Bool] = ATS.new()
+  link = Dispatch.Link(send: ->(message: Message) { send(lines, message) }, running: running)
   session = Dispatch.Session()
   line = IO.gets()
   while line.ok?
@@ -61,15 +69,22 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
     case decoded
       ok(message) ->
         if in_order?(message)
-          handled = Dispatch.handle(ready, session, message, link)
+          handled = Dispatch.guarded(ready, session, message, link)
           session = handled.session
           reply(lines, handled.reply)
         else
+          while busy.get("requests").unwrap_or(0) >= MAX_RUNNING
+            Task.sleep(5)
+          end
+
           busy.add("requests", 1)
-          Dispatch.started(link, message)
+          if not session.version.empty?
+            Dispatch.started(link, message)
+          end
+
           now = session
           Task.spawn do
-            reply(lines, Dispatch.handle(ready, now, message, link).reply)
+            reply(lines, Dispatch.guarded(ready, now, message, link).reply)
             busy.add("requests", -1)
           end
         end
@@ -83,7 +98,9 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
     line = IO.gets()
   end
 
-  while busy.get("requests").unwrap_or(0) > 0
+  running.keys.each do |key| running.put(key, true) end
+  deadline = Time.monotonic_ms() + STOP_MS
+  while busy.get("requests").unwrap_or(0) > 0 and Time.monotonic_ms() < deadline
     Task.sleep(10)
   end
 

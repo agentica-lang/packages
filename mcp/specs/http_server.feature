@@ -44,8 +44,7 @@ Feature: A server on Streamable HTTP
       | POST   | /mcp   | Accept               | Application/JSON, text/event-stream;q=0.9 | 200 |
       | DELETE | /mcp   | Mcp-Session-Id       |                  | 400    |
       | DELETE | /mcp   | Mcp-Session-Id       | nope             | 404    |
-      | GET    | /mcp   | Accept               | application/json | 406    |
-      | PUT    | /mcp   | X-None               |                  | 405    |
+      | GET    | /mcp   | X-None               |                  | 405    |
       | POST   | /mcp   | X-None               |                  | 200    |
       | GET    | /other | X-None               |                  | 200    |
 
@@ -95,15 +94,19 @@ Feature: A server on Streamable HTTP
        {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "step 1"}}]
       """
 
-  Scenario: On JSON answers, the notifications go to the GET stream, which resumes after Last-Event-ID
+  Scenario: On JSON answers, a handler that sends a notification turns its answer into an SSE stream
     Given the spec server on HTTP
     And the Python HTTP client
     When the HTTP client initializes
-    And the HTTP client opens the GET stream for 2 messages while it asks "tools/call" with:
+    And the HTTP client asks "tools/call" with:
       """
       {"name": "count", "arguments": {"n": 1}, "_meta": {"progressToken": "a"}}
       """
-    Then the event ids are "1, 2"
+    Then the HTTP answer came as "text/event-stream"
+    And the result is:
+      """
+      {"content": [{"type": "text", "text": "counted 1"}], "isError": false}
+      """
     And the notifications are:
       """
       [{"jsonrpc": "2.0", "method": "notifications/progress",
@@ -112,27 +115,33 @@ Feature: A server on Streamable HTTP
       """
     When the HTTP client asks "tools/call" with:
       """
-      {"name": "count", "arguments": {"n": 2}}
+      {"name": "echo", "arguments": {"text": "hi"}}
       """
-    And the HTTP client opens the GET stream from "2" for 2 messages
-    Then the event ids are "3, 4"
-    When the HTTP client opens the GET stream from "" for 1 messages
-    Then the event ids are ""
+    Then the HTTP answer came as "application/json"
 
-  Scenario: A cancelled request stops, and its POST gets 202 with no answer
+  Scenario Outline: A cancelled request, or one whose session ends, stops and gets no answer
     Given the spec server on HTTP
     And the Python HTTP client
     When the HTTP client initializes
-    And the HTTP client asks "tools/call", cancelling it after 300 ms, with:
+    And the HTTP client asks "tools/call", <how> after 300 ms, with:
       """
       {"name": "wait", "arguments": {}}
       """
-    Then the HTTP status is 202
-    When the HTTP client opens the GET stream from "0" for 1 messages
-    Then the notifications are:
+    Then the HTTP status is 200
+    And the HTTP answer came as "text/event-stream"
+    And the notifications are:
       """
       [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "warning", "data": "stopped"}}]
       """
+    And the result is:
+      """
+      null
+      """
+
+    Examples:
+      | how                  |
+      | cancelling it        |
+      | deleting the session |
 
   Scenario Outline: A session belongs to who opened it
     Given the spec server on HTTP with:
