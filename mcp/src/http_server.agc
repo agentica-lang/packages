@@ -4,8 +4,8 @@
 ## answer gets 202. The server sends no messages of its own yet, so a GET is 405.
 ##
 ## Before the session, each request passes two checks: an `Origin` header that is not in `origins` is 403 (a browser
-## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. There is no CORS, so a browser
-## page can call only from the origin of the server. A session that is idle for `idle_ms` ends. The requests of all
+## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. No CORS headers are sent, so a
+## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle for `idle_ms` ends. The requests of all
 ## the sessions run at once, each in the task of its connection.
 
 import Dispatch from "dispatch"
@@ -13,6 +13,9 @@ import HTTP from "std/http"
 import JsonRpc from "jsonrpc"
 import Offer from "registry"
 import {Message} from "jsonrpc"
+
+## The kind of the error of options that cannot be served.
+OPTIONS = "mcp.options"
 
 ## How the endpoint serves.
 struct HttpOptions
@@ -49,14 +52,19 @@ def bearer(token: String) -> Auth
   }
 end
 
-## The endpoint as an `HTTP.App`. A registry that cannot be served is an `mcp.registry` error.
+## The endpoint as an `HTTP.App`. A registry that cannot be served is an `mcp.registry` error, and options that
+## cannot (`max_sessions` or `idle_ms` under 1) an `mcp.options` error.
 def http_app(
   registry: Offer.Registry,
   options: HttpOptions = HttpOptions(),
   auth: Optional[Auth] = none,
 ) -> Result[HTTP.App]
   ready = try Offer.check(registry)
-  sessions: ATS[String, Seen] = ATS.new()
+  if options.max_sessions < 1 or options.idle_ms < 1
+    return error("mcp: max_sessions and idle_ms must be at least 1", kind: OPTIONS)
+  end
+
+  sessions = Sessions(versions: ATS.new(), seen: ATS.new())
   ok(->(request: HTTP.Request, body: HTTP.RequestBody) { ok(answer(ready, options, auth, sessions, request, body)) })
 end
 
@@ -88,16 +96,17 @@ private
 SESSION = "mcp-session-id"
 VERSION = "mcp-protocol-version"
 
-struct Seen
-  version: String
-  at_ms: Int
+# The version of each session, which only `opened` writes, and the time of its last request.
+struct Sessions
+  versions: ATS[String, String]
+  seen: ATS[String, Int]
 end
 
 def answer(
   registry: Offer.Registry,
   options: HttpOptions,
   auth: Optional[Auth],
-  sessions: ATS[String, Seen],
+  sessions: Sessions,
   request: HTTP.Request,
   body: HTTP.RequestBody,
 ) -> HTTP.Answer
@@ -121,7 +130,7 @@ end
 def post(
   registry: Offer.Registry,
   options: HttpOptions,
-  sessions: ATS[String, Seen],
+  sessions: Sessions,
   request: HTTP.Request,
   body: HTTP.RequestBody,
 ) -> HTTP.Answer
@@ -164,64 +173,70 @@ def post(
 end
 
 # A new session for `initialize`, kept only when the server agreed on a version.
-def opened(
-  registry: Offer.Registry,
-  options: HttpOptions,
-  sessions: ATS[String, Seen],
-  message: Message,
-) -> HTTP.Answer
+def opened(registry: Offer.Registry, options: HttpOptions, sessions: Sessions, message: Message) -> HTTP.Answer
   sweep(options, sessions)
-  return empty(503, []) if sessions.size >= options.max_sessions
+  return empty(503, []) if sessions.versions.size >= options.max_sessions
 
   handled = Dispatch.handle(registry, Dispatch.Session(), message)
   reply = handled.reply.unwrap!
   return replied(options, [], reply) if handled.session.version.empty?
 
   id = OpenSSL.Random.hex(16)
-  sessions.put(id, Seen(version: handled.session.version, at_ms: Time.monotonic_ms()))
-  if sessions.size > options.max_sessions
-    sessions.delete(id)
+  sessions.seen.put(id, Time.monotonic_ms())
+  sessions.versions.put(id, handled.session.version)
+  if sessions.versions.size > options.max_sessions
+    ended(sessions, id)
     return empty(503, [])
   end
 
   replied(options, [HTTP.Header(name: "Mcp-Session-Id", value: id)], reply)
 end
 
-def delete(options: HttpOptions, sessions: ATS[String, Seen], request: HTTP.Request) -> HTTP.Answer
+def delete(options: HttpOptions, sessions: Sessions, request: HTTP.Request) -> HTTP.Answer
   id = header(request, SESSION)
   return empty(400, []) if id.empty?
   return empty(404, []) if live(options, sessions, id).none?
 
-  sessions.delete(id)
+  ended(sessions, id)
   empty(200, [])
 end
 
 # Ends the sessions that are idle, once there is no room for another.
-def sweep(options: HttpOptions, sessions: ATS[String, Seen]) -> Void
-  return if sessions.size < options.max_sessions
+def sweep(options: HttpOptions, sessions: Sessions) -> Void
+  return if sessions.versions.size < options.max_sessions
 
   now = Time.monotonic_ms()
-  for key in sessions.keys
-    next if sessions.get(key).unwrap_or(Seen(version: "", at_ms: now)).at_ms >= now - options.idle_ms
+  for id in sessions.versions.keys
+    next if sessions.seen.get(id).unwrap_or(now) >= now - options.idle_ms
 
-    sessions.delete(key)
+    ended(sessions, id)
   end
 end
 
-# The version of a session that is still live, which this request keeps live; an idle one ends here.
-def live(options: HttpOptions, sessions: ATS[String, Seen], id: String) -> Optional[String]
-  found = sessions.get(id)
-  return none if not found.ok?
+# The version of a session that is still live, which this request keeps live; an idle one ends here. The time is
+# written after the version is read, so a session that ends meanwhile is seen gone on the second read.
+def live(options: HttpOptions, sessions: Sessions, id: String) -> Optional[String]
+  version = sessions.versions.get(id)
+  return none if not version.ok?
 
   now = Time.monotonic_ms()
-  seen = found.unwrap!
-  if now - seen.at_ms > options.idle_ms
-    sessions.delete(id)
+  if sessions.seen.get(id).unwrap_or(0) < now - options.idle_ms
+    ended(sessions, id)
     return none
   end
 
-  sessions.put(id, seen.with(at_ms: now))
-  some(seen.version)
+  sessions.seen.put(id, now)
+  if not sessions.versions.has_key?(id)
+    sessions.seen.delete(id)
+    return none
+  end
+
+  some(version.unwrap!)
+end
+
+def ended(sessions: Sessions, id: String) -> Void
+  sessions.versions.delete(id)
+  sessions.seen.delete(id)
 end
 
 def initialize?(message: Message) -> Bool

@@ -41,7 +41,7 @@ end
 
 ## Resources named by a URI template of level 1 (RFC 6570), such as `note://days/{day}.txt`: each `{name}` (letters,
 ## digits and `_`) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part
-## is never empty, `.` or `..`, and has no `/`, `?` or `#`; it is still text from the client. Two names must have text
+## is never empty, `.` or `..`, and has no `/`, `\`, `?`, `#` or control character; it is still text from the client. Two names must have text
 ## between them, and a part ends at the first text that follows it.
 struct Template
   uri_template: String
@@ -173,7 +173,7 @@ def matched(uri_template: String, uri: String) -> Optional[Map[String, String]]
     return none if stop <= 0 or raw.include?("?") or raw.include?("#")
 
     value = URI.decode_uri_component(raw).unwrap_or("")
-    return none if value.empty? or value == "." or value == ".." or value.include?("/")
+    return none if value.empty? or value == "." or value == ".." or not value.split("").all? { |c| part_char?(c) }
 
     parts = parts.put(halves[0], value)
     rest = rest.slice(stop + literal.length, rest.length - stop - literal.length)
@@ -239,6 +239,12 @@ def template?(uri_template: String) -> Bool
   end
 
   pieces.drop(1).take(pieces.size - 2).all? { |piece| not piece.split("}")[1].empty? }
+end
+
+# Not `/` or `\`, and no control character.
+def part_char?(c: String) -> Bool
+  code = c.code
+  c != "/" and c != "\\" and code >= 32 and code != 127
 end
 
 def tool_name?(name: String) -> Bool

@@ -13,6 +13,7 @@ import Offer from "registry"
 
 export HttpServer.Auth
 export HttpServer.HttpOptions
+export HttpServer.OPTIONS
 export HttpServer.bearer
 export HttpServer.http_app
 export HttpServer.mount

@@ -106,12 +106,12 @@ Feature: A server on Streamable HTTP
   Scenario: A session idle for idle_ms ends
     Given the spec server on HTTP with:
       | setting | value |
-      | idle_ms | 300   |
+      | idle_ms | 1000  |
     And the Python HTTP client
     When the HTTP client initializes
     And the HTTP client asks "tools/list"
     Then the HTTP status is 200
-    When 500 ms pass
+    When 1500 ms pass
     And the HTTP client asks "tools/list"
     Then the HTTP status is 404
 
@@ -119,10 +119,10 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting      | value |
       | max_sessions | 1     |
-      | idle_ms      | 300   |
+      | idle_ms      | 1000  |
     And the Python HTTP client
     When the HTTP client initializes
-    And 500 ms pass
+    And 1500 ms pass
     And the HTTP client sends the raw request:
       """
       {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}

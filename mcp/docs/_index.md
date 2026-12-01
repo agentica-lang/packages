@@ -152,7 +152,7 @@ A resource: `read` gets the URI and gives a `Body`, `Body.Text(String)` or `Body
 
 `Template(uri_template: String, name: String, description: String = "", mime_type: String = "", read: Fn[Map[String, String], Result[Body]])`
 
-Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`. Each `{name}` (letters, digits and `_`, once each) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part is never empty, `.` or `..`, and has no `/`, `?` or `#`, but it is still text from the client: check it before it names a file or a key. Two names need text between them, and a part ends at the first text that follows it (`{a}.txt` does not match `a.txt.txt`). A template that breaks these rules is an `mcp.registry` error. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
+Adds resources named by a URI template of level 1, such as `note://days/{day}.txt`. Each `{name}` (letters, digits and `_`, once each) stands for one percent-encoded part of the URI, and `read` gets the parts by name, decoded. A part is never empty, `.` or `..`, and has no `/`, `\`, `?`, `#` or control character, but it is still text from the client: check it before it names a file or a key. Two names need text between them, and a part ends at the first text that follows it (`{a}.txt` does not match `a.txt.txt`). A template that breaks these rules is an `mcp.registry` error. `resources/templates/list` lists the templates. A read looks for a resource with the URI first, then for the first template that matches it.
 
 ```agentica
 import Server from "pkg/mcp/server"
@@ -195,7 +195,7 @@ Serves the registry alone on Streamable HTTP, at `options.path`, and returns at 
 
 - Each message is a POST whose `Accept` takes `application/json` and `text/event-stream` (else 406). A request is answered with JSON, or with an SSE stream of one event when `options.stream` is set; a notification or an answer gets 202. A body that is no message gets 400 with the JSON-RPC error.
 - `initialize` starts a session: its answer gives the id in `Mcp-Session-Id`, which each later request must carry (400 without it, 404 for an unknown one). An `MCP-Protocol-Version` that is not the agreed one is 400. A DELETE ends the session. The server sends no messages of its own yet, so a GET is 405.
-- Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401. The server sends no CORS headers, so a browser page can call it only from its own origin; the check keeps out the pages of other sites and DNS rebinding.
+- Before all that, an `Origin` that is not in `options.origins` is 403, and `auth`, when given, refuses with 401. A browser sends `Origin` with every POST, so a browser page can call only from an origin listed in `origins` (none unless given), and only from its own origin, since no CORS headers are sent. The check keeps out the pages of other sites and DNS rebinding.
 - A session ends with its DELETE, or when it has had no request for `options.idle_ms`; then it is 404, and a client starts a new one. A session is not tied to who opened it: anyone with its id (32 random hex digits) and past `auth` can use it.
 
 Bind to `127.0.0.1` unless the server must be reached from other machines, and then set `auth`.
@@ -224,7 +224,7 @@ end
 
 `HttpOptions(path: String = "/mcp", origins: List[String] = [], stream: Bool = false, max_body_bytes: Int = 4194304, max_sessions: Int = 1000, idle_ms: Int = 1800000)`
 
-How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body of `serve_http` (a server that mounts the endpoint sets its own in `HTTP.ServerOptions`); the most sessions at once, past which an `initialize` gets 503 unless an idle session can end; and how long a session lives with no request (30 minutes).
+How the endpoint serves: its path; the `Origin` values that may call (a request with no `Origin`, from a program and not a browser, is served); SSE answers instead of JSON; the largest body of `serve_http` (a server that mounts the endpoint sets its own in `HTTP.ServerOptions`); the most sessions at once, past which an `initialize` gets 503 unless an idle session can end (it looks through all the sessions to find one, so keep `max_sessions` in the thousands); and how long a session lives with no request (30 minutes). `max_sessions` or `idle_ms` under 1 is an `mcp.options` error.
 
 ### Server.Auth and Server.bearer
 
@@ -408,5 +408,7 @@ The modules `pkg/mcp/sse` and `pkg/mcp/tools` belong to the client and may chang
 |---|---|
 | `mcp.unavailable` | the server did not start, exited, could not be reached, answered nothing in time, speaks another protocol version or broke the protocol: it is stopped, and the next use starts it again |
 | `mcp.rpc` | the server answered with a JSON-RPC error; its code is the `code` of the error |
+| `mcp.registry` | a registry that cannot be served: a bad tool name or URI template, a name or URI twice, a `page_size` under 1 |
+| `mcp.options` | `HttpOptions` that cannot be served (`Server.OPTIONS`) |
 
 A tool that fails says so in `Output.is_error`, not as an error.
