@@ -60,7 +60,7 @@ A secret is random bytes, at least as long as the hash: 32 bytes for HS256 and 6
 
 ## Rotating keys
 
-Give each key a `kid`. `encode` writes it in the header, and `decode` picks the key of that `kid` from its list. To rotate, sign with the new key and keep the old one in the list of `decode` until the last token it signed has expired, then drop it. A token with no `kid` is read only by a list of one key; two keys with the same `kid` in one list are refused.
+Give each key a `kid`. `encode` writes it in the header, and `decode` picks the key of that `kid` from its list. To rotate, sign with the new key and keep the old one in the list of `decode` until the last token it signed has expired, then drop it. A token with no `kid` takes the key with no `kid`, and a key with a `kid` takes only tokens that name it; two keys with the same `kid` in one list are refused.
 
 ```agentica
 import Jwt from "pkg/jwt/jwt"
@@ -96,13 +96,13 @@ jwt.key
 `decode` treats the token as hostile. In order, it refuses:
 
 - a token longer than `max_bytes` (8192 by default), before any other work;
-- a token that is not three parts of unpadded base64url (no `=`, no `+` or `/`, no spare bits), or whose header or payload is not a JSON object, or repeats a member at its top level, or has `crit` in the header;
+- a token that is not three parts of unpadded base64url (no `=`, no `+` or `/`, no spare bits), or whose header or payload is not a JSON object, or repeats a member at its top level (nested objects are not checked, since only the signer writes them), or has `crit` in the header;
 - a token whose `kid` names no key of the list, or names two;
 - a token whose `alg` is not the one of its key, `none` included;
 - a signature that does not match, compared in constant time;
 - and then the claims, which are read only now: see `Rules`.
 
-An error never holds the token or the secret, so it can be logged.
+An error never holds the token or the secret, so it can be logged. Do not send the kind or the message back to the sender: before the signature is checked they tell whether a `kid` exists, so answer every failure the same way (an HTTP 401, say).
 
 ## API
 
@@ -167,7 +167,7 @@ jwt: the claims must be a JSON object
 
 ### `Jwt.decode(token, keys, now_ms, rules = Rules()) -> Result[JSON.Value]`
 
-The claims of `token` when one of `keys` signed it and it meets `rules` at `now_ms`, the time in milliseconds since the epoch. The token's `kid` picks the key, and a token with no `kid` takes the one key of a list of one. Each failure is an error with one of the kinds of [Errors](#errors).
+The claims of `token` when one of `keys` signed it and it meets `rules` at `now_ms`, the time in milliseconds since the epoch. The token's `kid` picks the key, and a token with no `kid` takes the key with no `kid`. Each failure is an error with one of the kinds of [Errors](#errors).
 
 ```agentica
 import Jwt from "pkg/jwt/jwt"
@@ -204,8 +204,8 @@ What `decode` checks besides the signature. Each field has a default, so a calle
 | Field | Default | What it checks |
 |---|---|---|
 | `issuer` | `none` | `iss` must be this text. |
-| `audience` | `none` | `aud` must be this text, or a list that holds it. |
-| `typ` | `none` | The header `typ` must be this, without case and with an optional `application/` in front, so `at+jwt` takes `application/AT+JWT`. |
+| `audience` | `none` | `aud` must be this text, or a list that holds it. With `none`, a token that has `aud` is refused (RFC 7519 §4.1.3). |
+| `typ` | `none` | The header `typ` must be this, without case and with an optional `application/` in front, so `at+jwt` takes `application/AT+JWT`. With `none`, any `typ` passes, so tokens of two purposes signed with one key are interchangeable. |
 | `leeway_s` | `30` | The seconds of clock skew allowed for `exp`, `nbf` and `iat`. |
 | `max_bytes` | `8192` | The longest token, in bytes. |
 | `require_exp` | `true` | A token with no `exp` is refused. |
@@ -254,10 +254,10 @@ A `Key` has two public fields, `algorithm` (a `Jwt.Algorithm`: `HS256` or `HS512
 | `jwt.signature` | The signature does not match. |
 | `jwt.expired` | `exp` has passed. |
 | `jwt.not_yet_valid` | `nbf` or `iat` is in the future. |
-| `jwt.claim` | No `exp` when it is required, a time that is not a number, or `iss`, `aud` or `typ` is not the one of the rules. |
+| `jwt.claim` | No `exp` when it is required, a time that is not a number, `iss`, `aud` or `typ` is not the one of the rules, or an `aud` when the rules name no audience. |
 
 `hs256`, `hs512` and `encode` fail with `argument`, and so does `decode` when `leeway_s` or `max_bytes` is negative.
 
 ## Tests
 
-The specs check the example of RFC 7515 A.1 (the one of RFC 7519 §3.1) with its key, and run against `specs/fixtures/jwt_peer.py`, a JWT on Python's standard library (`hmac`, `hashlib`, `base64`, `json`) that shares nothing with the package. The peer checks the tokens of the package, and signs tokens the package must accept or refuse: `alg: none`, an algorithm swap, a lowercase `alg`, an unknown `kid`, a repeated member, `crit`, and a changed signature or payload, padding, the standard alphabet, two or four parts, expired and future tokens, a wrong issuer, audience or `typ`, and a token over `max_bytes`.
+The specs check the example of RFC 7515 A.1 (the one of RFC 7519 §3.1) with its key, and run against `specs/fixtures/jwt_peer.py`, a JWT on Python's standard library (`hmac`, `hashlib`, `base64`, `json`) that shares nothing with the package. The peer checks the tokens of the package, and signs tokens the package must accept or refuse: `alg: none`, an algorithm swap, a lowercase `alg`, an unknown `kid`, a repeated member, `crit`, and a changed signature or payload, padding, a spare bit set, the standard alphabet, two or four parts, expired and future tokens, a wrong issuer, audience or `typ`, and a token over `max_bytes`.

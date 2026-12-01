@@ -37,7 +37,7 @@ Feature: Signing and checking JSON Web Tokens
       | alg   | header                                    |
       | HS256 | {"alg":"HS256","typ":"JWT","kid":"k1"}    |
       | HS512 | {"kid":"k1","alg":"HS512"}                |
-      | HS256 | {"alg":"HS256"}                           |
+      | HS256 | {"alg":"HS256","kid":"k1","typ":"at+jwt"} |
       | HS256 | { "alg" : "HS256", "kid": "k1", "x": {} } |
 
   Scenario Outline: A forged or broken header is refused before its signature is trusted
@@ -48,7 +48,6 @@ Feature: Signing and checking JSON Web Tokens
 
     Examples:
       | header                                           | claims                                 | kind          |
-      | {"alg":"none"}                                   | {"exp":2000000000}                     | jwt.algorithm |
       | {"alg":"none","kid":"k1"}                        | {"exp":2000000000}                     | jwt.algorithm |
       | {"alg":"HS512","kid":"k1"}                       | {"exp":2000000000}                     | jwt.algorithm |
       | {"alg":"hs256","kid":"k1"}                       | {"exp":2000000000}                     | jwt.algorithm |
@@ -75,6 +74,7 @@ Feature: Signing and checking JSON Web Tokens
       | a new first signature letter   | jwt.signature |
       | another payload                | jwt.signature |
       | an empty signature             | jwt.signature |
+      | a spare bit set in the signature | jwt.malformed |
       | padding on the signature       | jwt.malformed |
       | padding on the header          | jwt.malformed |
       | a standard base64 header       | jwt.malformed |
@@ -92,6 +92,18 @@ Feature: Signing and checking JSON Web Tokens
     And I decode it at 1700000000000 ms
     Then it is accepted with the claim "sub" as "bob"
     When the peer signs the header '{"alg":"HS256"}' and the claims '{"exp":2000000000}' with the key "old"
+    And I decode it at 1700000000000 ms
+    Then it is refused as "jwt.key"
+
+  Scenario: A token with no kid takes the key with no kid
+    Given an "HS256" key ""
+    When the peer signs the header '{"alg":"HS256"}' and the claims '{"sub":"ana","exp":2000000000}' with the key ""
+    And I decode it at 1700000000000 ms
+    Then it is accepted with the claim "sub" as "ana"
+
+  Scenario: A token with no kid is refused by a key that has one
+    Given an "HS256" key "k1"
+    When the peer signs the header '{"alg":"HS256"}' and the claims '{"sub":"ana","exp":2000000000}' with the key "k1"
     And I decode it at 1700000000000 ms
     Then it is refused as "jwt.key"
 
@@ -145,6 +157,12 @@ Feature: Signing and checking JSON Web Tokens
       | {"iss":"https://news.test","exp":5000}                                   | jwt.claim |
       | {"iss":"https://news.test/","aud":"https://news.test/mcp","exp":5000}    | jwt.claim |
       | {"aud":"https://news.test/mcp","exp":5000}                               | jwt.claim |
+
+  Scenario: A token with an aud is refused when the rules name no audience (RFC 7519 §4.1.3)
+    Given an "HS256" key "k1"
+    When the package signs '{"aud":"https://other.test","exp":5000}' with the key "k1"
+    And I decode it at 1000 ms
+    Then it is refused as "jwt.claim"
 
   Scenario Outline: The header typ must be the one the rules name, without case and with an optional application/
     Given an "HS256" key "k1"

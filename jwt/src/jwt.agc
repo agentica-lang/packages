@@ -37,7 +37,7 @@ end
 ## What `decode` checks besides the signature. `none` skips a check. The times are in seconds, as in the claims.
 struct Rules
   issuer: Optional[String] = none
-  ## Matches `aud` when it is this text or a list that holds it.
+  ## Matches `aud` when it is this text or a list that holds it; with `none`, a token that has `aud` is refused.
   audience: Optional[String] = none
   ## The header `typ`, without case and with an optional `application/` in front (RFC 7515 §4.1.9).
   typ: Optional[String] = none
@@ -71,7 +71,7 @@ def encode(claims: JSON.Value, key: Key, typ: String = "JWT") -> Result[String]
 end
 
 ## The claims of `token` when one of `keys` signed it and it meets `rules` at `now_ms` (milliseconds since the epoch).
-## The token's `kid` picks the key; a token with no `kid` takes the one key of a list of one. The payload is read only
+## The token's `kid` picks the key; a token with no `kid` takes the key with an empty `kid`. The payload is read only
 ## after the signature is checked. Each failure has one of the kinds above.
 def decode(token: String, keys: List[Key], now_ms: Int, rules: Rules = Rules()) -> Result[JSON.Value]
   return error("jwt: leeway_s and max_bytes cannot be negative", kind: "argument") if bad_rules?(rules)
@@ -131,25 +131,21 @@ end
 
 def bad_rules?(rules: Rules) -> Bool = rules.leeway_s < 0 or rules.max_bytes < 0
 
-# The key comes from the list the caller trusts, picked by `kid` alone; the header's `alg` must then be the key's own,
-# so a token cannot choose `none` or move a key to another algorithm.
+# The key comes from the list the caller trusts, picked by `kid` alone (a token with no `kid` takes the key with none);
+# the header's `alg` must then be the key's own, so a token cannot choose `none` or move a key to another algorithm.
+# The message names neither the key's algorithm nor its kid, as it may reach whoever sent the token.
 def key_for(header: Map[String, JSON.Value], keys: List[Key]) -> Result[Key]
   return fail(MALFORMED, "the header has `crit`, which no extension here understands") if header.key?("crit")
 
   kid = try header_text(header, "kid", "")
   alg = try header_text(header, "alg", "")
-  matching = keys.select { |key| key.kid == kid }
-  picked = matching
-  if matching.empty? and kid.empty? and keys.size == 1
-    picked = keys
-  end
-
+  picked = keys.select { |key| key.kid == kid }
   return fail(KEY, "no key has the kid of the token") if picked.empty?
 
   return fail(KEY, "two keys have the kid of the token") if picked.size > 1
 
   key = picked[0]
-  return fail(ALGORITHM, "the token's alg is not the key's #{key.algorithm.name}") if alg != key.algorithm.name
+  return fail(ALGORITHM, "the token's alg is not the one of its key") if alg != key.algorithm.name
 
   ok(key)
 end
@@ -229,7 +225,12 @@ def check_audience(claims: Map[String, JSON.Value], wanted: Optional[String]) ->
       return fail(CLAIM, "the token's aud does not name #{audience}") if not audiences(claims).include?(audience)
 
       ok()
-    none -> ok()
+    none ->
+      # RFC 7519 §4.1.3: a reader that does not find itself in `aud` refuses the token, so a token made for another
+      # audience is not taken by a reader that names none.
+      return fail(CLAIM, "the token has an aud and the rules name no audience") if claims.key?(AUD)
+
+      ok()
   end
 end
 

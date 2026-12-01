@@ -23,6 +23,7 @@ def main() -> Void
     BDD.step("the token is changed: another payload", &change_payload),
     BDD.step("the token is changed: an empty signature", &change_empty_signature),
     BDD.step("the token is changed: padding on the signature", &change_pad_signature),
+    BDD.step("the token is changed: a spare bit set in the signature", &change_spare_bit),
     BDD.step("the token is changed: padding on the header", &change_pad_header),
     BDD.step("the token is changed: a standard base64 header", &change_standard_header),
     BDD.step("the token is changed: no signature part", &change_two_parts),
@@ -49,6 +50,7 @@ OUTCOME = "outcome"
 CLAIMS = "claims"
 ACCEPTED = "accepted"
 RFC_KID = "rfc 7515"
+URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 # RFC 7515 A.1: the `k` of the JWK, and the token (its header and payload hold CR LF, so they are written verbatim).
 RFC_SECRET = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
 RFC_TOKEN = (
@@ -131,6 +133,15 @@ end
 def change_pad_signature(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   parts = token_parts(ctx)
   set_parts(ctx, [parts[0], parts[1], parts[2] + "="])
+end
+
+# The last letter of a 32-byte signature holds 2 bits of it and 4 spare bits, which must be zero; setting the lowest
+# writes the same bytes as another text.
+def change_spare_bit(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  parts = token_parts(ctx)
+  last = parts[2].length - 1
+  letter = URL_ALPHABET.at(URL_ALPHABET.index_of(parts[2].at(last)).unwrap! + 1)
+  set_parts(ctx, [parts[0], parts[1], parts[2].slice(0, last) + letter])
 end
 
 def change_pad_header(ctx: BDD.Context, _args: List[String]) -> BDD.Context
