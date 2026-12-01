@@ -1,6 +1,6 @@
 ---
 title: mcp
-description: The Model Context Protocol in Agentica. A client for MCP servers on stdio or Streamable HTTP, and the JSON-RPC 2.0 core. A server comes next.
+description: The Model Context Protocol in Agentica. A client for MCP servers on stdio or Streamable HTTP, and a server of tools, resources and prompts on stdio.
 category: Web and HTTP
 keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 ---
@@ -11,8 +11,9 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 Not released yet. The package grows one piece at a time ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and `mcp-0.1.0` comes when it has both a client and a server. Today it has:
 
+- the server: tools, resources and prompts declared as plain functions, served over stdio (`pkg/mcp/server`); Streamable HTTP, progress, logging and cancellation come next;
 - the client: it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them;
-- the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-06-18 or 2025-03-26) and `notifications/initialized`.
+- the JSON-RPC 2.0 messages (`pkg/mcp/jsonrpc`) and the start of a session (`pkg/mcp/lifecycle`): `initialize`, the protocol version (2025-11-25, 2025-06-18 or 2025-03-26) and `notifications/initialized`.
 
 ## Example
 
@@ -55,6 +56,71 @@ end
 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
 mcp: no
 ```
+
+## A server
+
+A tool is a function of a struct: `JSON.schema` of the struct is its input schema, and its codec reads the arguments. Arguments that do not read as the struct are a failed tool result that names the problem, so a model can correct them. Run the program as the `command` of a client:
+
+```agentica {mode="check"}
+import Server from "pkg/mcp/server"
+
+struct Echo
+  text: String
+end
+
+def echo(args: Echo) -> Result[Server.ToolResult] = ok(Server.text(args.text))
+
+def readme(_uri: String) -> Result[Server.Body] = ok(Server.Body.Text("Read me first."))
+
+def main() -> Void
+  registry = Server.registry("notes", "1.0.0")
+    |> Server.tool("echo", "Gives the text back.", JSON.schema(Echo), Echo.codec, &echo)
+    |> Server.resource(Server.Resource(uri: "note://readme", name: "readme", mime_type: "text/plain", read: &readme))
+
+  case Server.serve_stdio(registry)
+    ok(_) -> nil
+    error(e) -> IO.warn(e.message)
+  end
+end
+```
+
+## API of the server
+
+`import Server from "pkg/mcp/server"`. The handlers run one request at a time, in the order the requests come. On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`).
+
+### Server.registry
+
+`registry(name: String, version: String, instructions: String = "") -> Registry`
+
+A server with nothing in it yet: its name and version, as `initialize` gives them, and instructions for a model. `Registry` has a `page_size` (100) for the lists: `registry.with(page_size: 20)`.
+
+### Server.tool
+
+`tool[T](registry: Registry, name: String, description: String, schema: JSON.Value, codec: Codec[T], handler: Fn[T, Result[ToolResult]]) -> Registry`
+
+Adds a tool. A name has 1 to 128 letters, digits, `_`, `-` or `.`. An `error` of the handler is a failed tool result with its message.
+
+### Server.text, Server.json and Server.failure
+
+`text(value: String) -> ToolResult` is one text part; `json(value: JSON.Value) -> ToolResult` is structured content, with the same value as text for a client that reads only text; `failure(message: String) -> ToolResult` is a failed result (`isError`). `ToolResult(content: List[JSON.Value], structured: Optional[JSON.Value] = none, is_error: Bool = false)` takes other parts, such as images.
+
+### Server.resource
+
+`resource(registry: Registry, resource: Resource) -> Registry`
+
+Adds `Resource(uri: String, name: String, description: String = "", mime_type: String = "", read: Fn[String, Result[Body]])`. `read` gets the URI and gives `Body.Text(String)` or `Body.Binary(Bytes)`, sent as base64. An unknown URI is the error -32002, and an `error` of `read` -32603.
+
+### Server.prompt
+
+`prompt(registry: Registry, prompt: Prompt) -> Registry`
+
+Adds `Prompt(name: String, description: String = "", arguments: List[Argument] = [], get: Fn[Map[String, String], Result[List[PromptMessage]]])`. `Argument(name: String, description: String = "", required: Bool = false)`; a required argument that is missing is the error -32602. `PromptMessage(role: Role, text: String)`, where `Role` is `User` or `Assistant`.
+
+### Server.serve_stdio
+
+`serve_stdio(registry: Registry) -> Result[Void]`
+
+Serves the registry on stdin and stdout until stdin ends. A registry with a bad tool name, or a name or URI twice, is an `mcp.registry` error before any message is read. Before `initialize` only `ping` is served; an unknown method is -32601, and a line that is no message -32700 or -32600.
 
 ## API of the client
 
@@ -154,7 +220,7 @@ The result of an answer, or its failure as an error of the kind `mcp.rpc` with t
 
 ### Lifecycle.negotiate and supported?
 
-`negotiate(wanted: String) -> String` is the version a server answers: `wanted` when it is spoken (`VERSIONS`: 2025-06-18 and 2025-03-26), else `LATEST`. `supported?(version: String) -> Bool` says whether a version is spoken.
+`negotiate(wanted: String) -> String` is the version a server answers: `wanted` when it is spoken (`VERSIONS`: 2025-11-25, 2025-06-18 and 2025-03-26), else `LATEST`. `supported?(version: String) -> Bool` says whether a version is spoken.
 
 ```agentica
 import Lifecycle from "pkg/mcp/lifecycle"
@@ -168,7 +234,7 @@ end
 
 ```output
 2025-03-26
-2025-06-18
+2025-11-25
 false
 ```
 

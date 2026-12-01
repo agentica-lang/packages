@@ -8,7 +8,9 @@ TOKEN` gets 401.
 one) and the protocol version of its session. `tools/list` gets an SSE stream: a notification, a `ping` request of the server, then
 the answer. The tools: `echo` (JSON), `cut` (an SSE stream that closes after one event, resumed by a GET with
 `Last-Event-ID`), `big` (an SSE event of 100000 bytes), `hang` (no answer), `expire` (answers, then ends the
-session) and `once` (ends the session, then sends one event with an id and closes the stream: its resume gets 404).
+session) and `once` (ends the session, then sends one event with an id and closes the stream: its resume gets 404);
+`poll`, not listed, closes each stream after one event with a new id, as a 2025-11-25 server may, and answers on the
+sixth resume.
 A GET without `Last-Event-ID` gets 405, and DELETE ends the session. `X-Peer-Version` on `initialize` is the
 protocol version it answers, and so the one of the session.
 `X-Peer-Init-Delay: N:SECONDS` delays the Nth initialize by that many seconds.
@@ -26,6 +28,7 @@ TOOLS = ["echo", "cut", "big", "hang", "expire", "once"]
 LOCK = threading.Lock()
 SESSIONS = {}
 PENDING = {}
+POLLS = 6
 COUNTER = [0]
 
 
@@ -124,6 +127,13 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 PENDING[f"{session}-cut-1"] = (f"{session}-cut-2", answer(message, text_result("resumed")))
             return self.events([(f"{session}-cut-1", progress)])
+        if name == "poll":
+            progress = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}
+            with LOCK:
+                for step in range(1, POLLS):
+                    PENDING[f"{session}-poll-{step}"] = (f"{session}-poll-{step + 1}", progress)
+                PENDING[f"{session}-poll-{POLLS}"] = (f"{session}-poll-{POLLS + 1}", answer(message, text_result("polled")))
+            return self.events([(f"{session}-poll-1", progress)])
         if name == "big":
             return self.events([("", answer(message, text_result("x" * 100000)))])
         if name == "hang":

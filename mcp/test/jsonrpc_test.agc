@@ -82,7 +82,8 @@ end
 
 def test_initialize_reads_back_as_written() -> Result[Void]
   capabilities = JSON.parse("{\"tools\": {\"listChanged\": true}}").unwrap!
-  hello = Lifecycle.Hello(capabilities: capabilities, client: Lifecycle.Implementation(name: "c", version: "1"))
+  client = Lifecycle.Implementation(name: "c", version: "1", description: "a client")
+  hello = Lifecycle.Hello(capabilities: capabilities, client: client)
   try Test.eq(Lifecycle.read_hello(Lifecycle.hello_json(hello)), ok(hello))
   server = Lifecycle.Implementation(name: "s", version: "2")
   for instructions in ["", "use the echo tool"]

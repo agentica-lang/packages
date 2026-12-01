@@ -40,6 +40,12 @@ Feature: A client of a server on Streamable HTTP
     And the resumes asked for the events after "session-1-cut-1"
     And the requests after the first carried the protocol version "2025-06-18"
 
+  Scenario: A server that closes the stream after each event is polled until it answers
+    Given a client of the HTTP server
+    When I call "poll"
+    Then the call gives "polled"
+    And the resumes asked for the events after "session-1-poll-1, session-1-poll-2, session-1-poll-3, session-1-poll-4, session-1-poll-5, session-1-poll-6"
+
   Scenario: The version the server answers is the one of the session
     Given a client of the HTTP server with:
       | setting               | value      |

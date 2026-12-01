@@ -181,21 +181,27 @@ end
 
 # Reads events up to the answer. A stream that ends first is resumed after its last event id, if it has one.
 def events_answer(link: Link, http: HTTP.Stream, id: Int, method: String, deadline: Int) -> Result[JSON.Value]
+  # Since 2025-11-25 a server may close a stream at will and let the client poll it: a stream that gave a new event
+  # id is progress, and only MAX_RESUMES streams in a row without one end the call. The deadline bounds the rest.
   stream = http
   last = ""
-  for resumes in 0..MAX_RESUMES
-    if resumes > 0
-      stream = try resume(link, last, method, deadline)
-    end
-
+  stalls = 0
+  while true
     read = read_events(link, stream, id, method, last, deadline)
     finish(stream)
     case try read
       Read.Answer(answer) -> return JsonRpc.outcome(answer)
-      Read.Ended(seen) -> last = seen
+      Read.Ended(seen) ->
+        stalls = stalls + 1
+        if seen != last
+          stalls = 0
+        end
+
+        last = seen
     end
 
-    break if last.empty?
+    break if last.empty? or stalls >= MAX_RESUMES
+    stream = try resume(link, last, method, deadline)
   end
 
   error("mcp: the stream of #{method} ended before its answer", kind: UNAVAILABLE)
