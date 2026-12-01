@@ -8,7 +8,8 @@ Feature: A server on stdio
     Then the welcome is:
       """
       {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-       "serverInfo": {"name": "spec-server", "version": "1.0.0"}, "instructions": "Use echo to test."}
+       "serverInfo": {"name": "spec-server", "version": "1.0.0", "description": "The server of the specs."},
+       "instructions": "Use echo to test."}
       """
 
   Scenario: A version the server does not speak gets its newest
@@ -35,6 +36,11 @@ Feature: A server on stdio
     When the client asks "tools/list" with:
       """
       {"cursor": "nine"}
+      """
+    Then the answer is the error "-32602"
+    When the client asks "tools/list" with:
+      """
+      {"cursor": 3}
       """
     Then the answer is the error "-32602"
 
@@ -68,7 +74,7 @@ Feature: A server on stdio
     Then the answer is the error "-32602"
 
   Scenario: A tool that logs writes to stderr, and stdout keeps only messages
-    Given the Python client of the spec server
+    Given the Python client of the spec server, keeping its stderr
     When the client asks "tools/call" with:
       """
       {"name": "shout", "arguments": {"text": "hi"}}
@@ -77,6 +83,7 @@ Feature: A server on stdio
       """
       {"content": [{"type": "text", "text": "HI"}], "isError": false}
       """
+    And the server wrote "shouting hi" to stderr
 
   Scenario: Resources are listed and read, as text or as base64
     Given the Python client of the spec server
@@ -151,6 +158,7 @@ Feature: A server on stdio
       {"jsonrpc": "2.0", "id": 9}
       """
     Then the answer is the error "-32600"
+    And the answer has the id 9
     When the client asks "sampling/createMessage"
     Then the answer is the error "-32601"
     When the client asks "initialize"

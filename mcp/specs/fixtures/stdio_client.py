@@ -2,7 +2,8 @@
 
 Usage: python3 stdio_client.py COMMAND ARGS... It starts the server COMMAND, sends `initialize` (asking for
 PEER_VERSION, default 2025-11-25) and `notifications/initialized`, and prints the answer to `initialize`; with
-PEER_SKIP_INIT=1 it sends neither and prints {"skipped": true}.
+PEER_SKIP_INIT=1 it sends neither and prints {"skipped": true}. With PEER_STDERR, the stderr of the server goes to that
+file.
 
 Then each line on its stdin is one step, and it prints one line for it:
 - `{"method": M, "params": P}` is a request: it gets the next id, and the answer with that id is printed;
@@ -58,7 +59,9 @@ def request(server, request_id, method, params):
 
 
 def main():
-    server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    stderr_path = os.environ.get("PEER_STDERR")
+    stderr = open(stderr_path, "w", encoding="utf-8") if stderr_path else None
+    server = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True)
     next_id = 1
     if os.environ.get("PEER_SKIP_INIT") == "1":
         print(json.dumps({"skipped": True}), flush=True)

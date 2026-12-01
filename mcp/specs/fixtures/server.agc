@@ -34,7 +34,7 @@ def main() -> Void
     )
     |> Server.prompt(Server.Prompt(name: "broken", get: &broken_prompt))
 
-  case Server.serve_stdio(registry.with(page_size: size))
+  case Server.serve_stdio(registry.with(page_size: size, description: "The server of the specs."))
     ok(_) -> nil
     error(e) ->
       IO.warn(e.message)

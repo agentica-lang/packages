@@ -86,35 +86,75 @@ end
 
 ## API of the server
 
-`import Server from "pkg/mcp/server"`. The handlers run one request at a time, in the order the requests come. On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`).
+`import Server from "pkg/mcp/server"`. The handlers run one request at a time, in the order the requests come. On stdio, stdout carries the messages and nothing else: a handler that logs writes to stderr (`IO.warn`). A handler gives its failures as `error`; one that halts (an `unwrap!` of an error) ends the whole server, as it ends any program.
 
 ### Server.registry
 
 `registry(name: String, version: String, instructions: String = "") -> Registry`
 
-A server with nothing in it yet: its name and version, as `initialize` gives them, and instructions for a model. `Registry` has a `page_size` (100) for the lists: `registry.with(page_size: 20)`.
+A server with nothing in it yet: its name and version, as `initialize` gives them, and instructions for a model.
+
+### Server.Registry
+
+`Registry(server: String, version: String, description: String = "", instructions: String = "", tools, resources, prompts, page_size: Int = 100)`
+
+What a server offers. Build it with `registry` and the functions below; set the other fields with `with`: `registry.with(page_size: 20, description: "Notes of the team.")`. `page_size` is how many items a page of a list holds, and `description` is for people, in `serverInfo` (2025-11-25).
 
 ### Server.tool
 
 `tool[T](registry: Registry, name: String, description: String, schema: JSON.Value, codec: Codec[T], handler: Fn[T, Result[ToolResult]]) -> Registry`
 
-Adds a tool. A name has 1 to 128 letters, digits, `_`, `-` or `.`. An `error` of the handler is a failed tool result with its message.
+Adds a tool. A name has 1 to 128 letters, digits, `_`, `-` or `.`. `schema` and `codec` come from the same struct, `JSON.schema(Args)` and `Args.codec`: a generic function cannot make the schema from `T`. An `error` of the handler is a failed tool result with its message.
+
+### Server.ToolResult
+
+`ToolResult(content: List[JSON.Value], structured: Optional[JSON.Value] = none, is_error: Bool = false)`
+
+What a tool gives: its content parts, as MCP writes them (text, images and others), its structured content, and whether it failed. A failed result is for the model to read, not a protocol error.
 
 ### Server.text, Server.json and Server.failure
 
-`text(value: String) -> ToolResult` is one text part; `json(value: JSON.Value) -> ToolResult` is structured content, with the same value as text for a client that reads only text; `failure(message: String) -> ToolResult` is a failed result (`isError`). `ToolResult(content: List[JSON.Value], structured: Optional[JSON.Value] = none, is_error: Bool = false)` takes other parts, such as images.
+`text(value: String) -> ToolResult` is one text part; `json(value: JSON.Value) -> ToolResult` is structured content, with the same value as text for a client that reads only text; `failure(message: String) -> ToolResult` is a failed result.
+
+```agentica
+import Server from "pkg/mcp/server"
+
+def main() -> Void
+  puts(Server.text("hi").content[0])
+  sum = Server.json(JSON.object({"sum": JSON.from(5)}))
+  puts("#{sum.content[0]} #{sum.structured.unwrap!}")
+  failed = Server.failure("the disk is full")
+  puts("#{failed.is_error} #{failed.content[0]}")
+end
+```
+
+```output
+{"type":"text","text":"hi"}
+{"type":"text","text":"{\"sum\":5}"} {"sum":5}
+true {"type":"text","text":"the disk is full"}
+```
 
 ### Server.resource
 
 `resource(registry: Registry, resource: Resource) -> Registry`
 
-Adds `Resource(uri: String, name: String, description: String = "", mime_type: String = "", read: Fn[String, Result[Body]])`. `read` gets the URI and gives `Body.Text(String)` or `Body.Binary(Bytes)`, sent as base64. An unknown URI is the error -32002, and an `error` of `read` -32603.
+Adds a resource. An unknown URI is the error -32002, and an `error` of `read` -32603.
+
+### Server.Resource and Server.Body
+
+`Resource(uri: String, name: String, description: String = "", mime_type: String = "", read: Fn[String, Result[Body]])`
+
+A resource: `read` gets the URI and gives a `Body`, `Body.Text(String)` or `Body.Binary(Bytes)`; bytes are sent as base64.
 
 ### Server.prompt
 
 `prompt(registry: Registry, prompt: Prompt) -> Registry`
 
-Adds `Prompt(name: String, description: String = "", arguments: List[Argument] = [], get: Fn[Map[String, String], Result[List[PromptMessage]]])`. `Argument(name: String, description: String = "", required: Bool = false)`; a required argument that is missing is the error -32602. `PromptMessage(role: Role, text: String)`, where `Role` is `User` or `Assistant`.
+Adds a prompt. A required argument that is missing is the error -32602, and an `error` of `get` -32603.
+
+### Server.Prompt, Server.Argument, Server.PromptMessage and Server.Role
+
+`Prompt(name: String, description: String = "", arguments: List[Argument] = [], get: Fn[Map[String, String], Result[List[PromptMessage]]])` is a prompt: `get` takes the arguments a client gives and makes its messages. `Argument(name: String, description: String = "", required: Bool = false)` is one of its arguments. `PromptMessage(role: Role, text: String)` is one message, where `Role` is `Role.User` or `Role.Assistant`.
 
 ### Server.serve_stdio
 

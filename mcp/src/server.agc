@@ -41,7 +41,7 @@ def serve_stdio(registry: Offer.Registry) -> Result[Void]
             send(handled.reply.unwrap!)
           end
 
-        error(e) -> send(Dispatch.refused(e))
+        error(e) -> send(Dispatch.refused(text, e))
       end
     end
 

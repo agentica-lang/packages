@@ -2,7 +2,8 @@
 ## registry, which it calls.
 ##
 ## Before `initialize` only `ping` is served. The lists come in pages of `page_size`, with the offset of the next page
-## as its cursor. An unknown tool, prompt or argument is `INVALID_PARAMS`, an unknown resource `RESOURCE_NOT_FOUND`,
+## as its cursor. An unknown tool or prompt, a missing required argument and a cursor that is not one are
+## `INVALID_PARAMS`, an unknown resource `RESOURCE_NOT_FOUND`,
 ## and a failed resource or prompt handler `INTERNAL_ERROR`; a failed tool is a tool result with `isError`.
 
 import JsonRpc from "jsonrpc"
@@ -32,12 +33,12 @@ def handle(registry: Registry.Registry, session: Session, message: Message) -> H
   end
 end
 
-## The answer to a line that is no message: its error, with no id.
-def refused(e: Error) -> Message
+## The answer to the line `text` that is no message: the error of its reading, with the id of the line when it has
+## one that can be read.
+def refused(text: String, e: Error) -> Message
   code = e.code.unwrap_or(JsonRpc.INVALID_REQUEST)
-  Message.Response(
-    JsonRpc.Answer(id: none, outcome: JsonRpc.Outcome.Failed(JsonRpc.Failure(code: code, message: e.message))),
-  )
+  failed = JsonRpc.Outcome.Failed(JsonRpc.Failure(code: code, message: e.message))
+  Message.Response(JsonRpc.Answer(id: id_of(text), outcome: failed))
 end
 
 private
@@ -81,7 +82,11 @@ def initialize(registry: Registry.Registry, call: Call) -> Handled
       welcome = Lifecycle.Welcome(
         protocol_version: version,
         capabilities: capabilities(registry),
-        server: Lifecycle.Implementation(name: registry.server, version: registry.version),
+        server: Lifecycle.Implementation(
+          name: registry.server,
+          version: registry.version,
+          description: registry.description,
+        ),
         instructions: registry.instructions,
       )
 
@@ -113,6 +118,9 @@ def bad_params[T](message: String) -> Result[T] = error(message, code: JsonRpc.I
 
 # A page of `items` from the offset of the cursor, and the cursor of the next page while there is one.
 def listed(registry: Registry.Registry, params: JSON.Value, key: String, items: List[JSON.Value]) -> Result[JSON.Value]
+  given = JSON.get(params, "cursor").unwrap_or(JSON.null())
+  return bad_params("a cursor that is not a string") if not JSON.null?(given) and JSON.kind(given) != "string"
+
   cursor = text_at(params, "cursor")
   start = cursor.to_i.unwrap_or(-1)
   if cursor.empty?
@@ -240,6 +248,15 @@ def with_text(fields: Map[String, JSON.Value], key: String, value: String) -> Ma
   return fields if value.empty?
 
   fields.put(key, JSON.from(value))
+end
+
+def id_of(text: String) -> Optional[Id]
+  json = JSON.parse(text).unwrap_or(JSON.null())
+  case JSON.get(json, "id")
+    ok(value) if JSON.kind(value) == "string" -> some(Id.Text(JSON.string(value).unwrap!))
+    ok(value) if JSON.kind(value) == "int" and JSON.int(value).ok? -> some(Id.Number(JSON.int(value).unwrap!))
+    _ -> none
+  end
 end
 
 def text_at(json: JSON.Value, key: String) -> String

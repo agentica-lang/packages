@@ -1,7 +1,7 @@
 ## The reading of server-sent events (`text/event-stream` of the HTML standard), one piece of a body at a time. Pure.
 ##
 ## Lines end with CRLF, LF or CR, a blank line ends an event, a line that starts with `:` is a comment, and the fields
-## are `event`, `data` and `id` (`retry` and others are skipped). Text that is not UTF-8 is an error, where a browser
+## are `event`, `data`, `id` and `retry` (others are skipped). Text that is not UTF-8 is an error, where a browser
 ## would replace the bad bytes: MCP sends JSON, so bad bytes mean a broken stream.
 ##
 ## http-client has a reader too, but internal and not on Agentica 0.40 yet; packages#335 moves this package onto it.
@@ -39,6 +39,8 @@ struct Parser
   data: List[String]
   data_bytes: Int
   id: String
+  # The last `retry` of the stream, -1 before one.
+  retry: Int
 end
 
 ## The parser after a piece, and the events the piece ended.
@@ -61,6 +63,7 @@ def parser(max_event_bytes: Int) -> Parser
     data: [],
     data_bytes: 0,
     id: "",
+    retry: -1,
   )
 end
 
@@ -107,10 +110,18 @@ def feed(parser: Parser, piece: Bytes) -> Result[Fed]
   ok(Fed(parser: state.with(line: [rest], line_bytes: rest.bytesize), events: events))
 end
 
+## The time to wait before a reconnect that the last `retry` field of the stream asked for, if any.
+def retry_ms(parser: Parser) -> Optional[Int]
+  return none if parser.retry < 0
+
+  some(parser.retry)
+end
+
 private
 
 BOM = String.from_code(65_279)
 NUL = String.from_code(0)
+DIGITS = "0123456789"
 
 def fits(state: Parser, line_bytes: Int) -> Result[Void]
   limit = state.max_event_bytes
@@ -157,6 +168,8 @@ def field(state: Parser, line: String) -> Parser
     "event" -> state.with(name: value)
     "data" -> state.with(data: state.data.push(value), data_bytes: state.data_bytes + value.bytesize + 1)
     "id" if not value.include?(NUL) -> state.with(id: value)
+    "retry" if not value.empty? and value.split("").all? { |c| DIGITS.include?(c) } ->
+      state.with(retry: value.to_i.unwrap_or(-1))
     _ -> state
   end
 end

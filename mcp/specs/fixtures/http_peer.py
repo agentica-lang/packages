@@ -9,8 +9,8 @@ one) and the protocol version of its session. `tools/list` gets an SSE stream: a
 the answer. The tools: `echo` (JSON), `cut` (an SSE stream that closes after one event, resumed by a GET with
 `Last-Event-ID`), `big` (an SSE event of 100000 bytes), `hang` (no answer), `expire` (answers, then ends the
 session) and `once` (ends the session, then sends one event with an id and closes the stream: its resume gets 404);
-`poll`, not listed, closes each stream after one event with a new id, as a 2025-11-25 server may, and answers on the
-sixth resume.
+`poll`, not listed, closes each stream after one event with a new id and `retry: 200`, as a 2025-11-25 server may,
+and answers on the sixth resume.
 A GET without `Last-Event-ID` gets 405, and DELETE ends the session. `X-Peer-Version` on `initialize` is the
 protocol version it answers, and so the one of the session.
 `X-Peer-Init-Delay: N:SECONDS` delays the Nth initialize by that many seconds.
@@ -29,6 +29,7 @@ LOCK = threading.Lock()
 SESSIONS = {}
 PENDING = {}
 POLLS = 6
+POLL_RETRY_MS = 200
 COUNTER = [0]
 
 
@@ -131,9 +132,9 @@ class Handler(BaseHTTPRequestHandler):
             progress = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}
             with LOCK:
                 for step in range(1, POLLS):
-                    PENDING[f"{session}-poll-{step}"] = (f"{session}-poll-{step + 1}", progress)
+                    PENDING[f"{session}-poll-{step}"] = (f"{session}-poll-{step + 1}", progress, POLL_RETRY_MS)
                 PENDING[f"{session}-poll-{POLLS}"] = (f"{session}-poll-{POLLS + 1}", answer(message, text_result("polled")))
-            return self.events([(f"{session}-poll-1", progress)])
+            return self.events([(f"{session}-poll-1", progress, POLL_RETRY_MS)])
         if name == "big":
             return self.events([("", answer(message, text_result("x" * 100000)))])
         if name == "hang":
@@ -201,8 +202,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
-        for event_id, message in events:
+        for event in events:
+            event_id, message = event[0], event[1]
             head = f"id: {event_id}\n" if event_id else ""
+            if len(event) > 2:
+                head += f"retry: {event[2]}\n"
             self.wfile.write(f": comment\n{head}data: {json.dumps(message)}\n\n".encode())
             self.wfile.flush()
         self.close_connection = True

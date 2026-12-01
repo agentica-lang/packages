@@ -50,6 +50,13 @@ def test_an_event_over_the_limit_fails() -> Result[Void]
   Test.eq(kind_of(SSE.feed(small, "data: 123456789".bytes)), SSE.TOO_LARGE)
 end
 
+def test_the_last_retry_is_kept_and_a_bad_one_skipped() -> Result[Void]
+  fresh = SSE.parser(LIMIT)
+  try Test.eq(SSE.retry_ms(fresh), none)
+  fed = try SSE.feed(fresh, "retry: 250\ndata: x\n\nretry: 1.5\nretry\n".bytes)
+  Test.eq(SSE.retry_ms(fed.parser), some(250))
+end
+
 def test_text_that_is_not_utf8_fails() -> Result[Void]
   fed = SSE.feed(SSE.parser(LIMIT), Bytes.concat(["data: ".bytes, Bytes.from_list([255]).unwrap!, "\n".bytes]))
   Test.eq(kind_of(fed), SSE.ENCODING)

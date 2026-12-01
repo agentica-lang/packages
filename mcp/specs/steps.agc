@@ -65,6 +65,18 @@ def main() -> Void
     BDD.step("the Python client of the spec server, without initialize") do |ctx, _args|
       python_client(ctx, {"PEER_SKIP_INIT": "1"})
     end,
+    BDD.step("the Python client of the spec server, keeping its stderr") do |ctx, _args|
+      ready = with_folder(ctx)
+      python_client(ready, {"PEER_STDERR": "#{folder(ready)}/server.err"})
+    end,
+    BDD.step("the server wrote {string} to stderr") do |ctx, args|
+      written = File.read_text("#{folder(ctx)}/server.err").unwrap_or("")
+      BDD.assert(ctx, written.include?(args[0]), "the server wrote #{written.inspect}")
+    end,
+    BDD.step("the answer has the id {int}") do |ctx, args|
+      id = field(ctx, ANSWER, "id")
+      BDD.assert(ctx, id == JSON.from(args[0].to_i!), "the answer has the id #{JSON.encode(id)}")
+    end,
     BDD.step("the client asks {string}") do |ctx, args| client_asks(ctx, args[0], none) end,
     BDD.step("the client asks {string} with:") do |ctx, args|
       client_asks(ctx, args[0], some(JSON.parse(BDD.doc_string(ctx)).unwrap!))
@@ -103,6 +115,10 @@ def main() -> Void
       expect_error(ctx, args[0], args[1])
     end,
     BDD.step("the call fails with {string} in under {int} ms", &fails_in_time),
+    BDD.step("the call took at least {int} ms") do |ctx, args|
+      took = reply(ctx).ms
+      BDD.assert(ctx, took >= args[0].to_i!, "the call took #{took} ms")
+    end,
     BDD.step("the error mentions {string}") do |ctx, args| mentions(ctx, args[0], true) end,
     BDD.step("the error does not mention {string}") do |ctx, args| mentions(ctx, args[0], false) end,
     BDD.step("the server started {int} time") do |ctx, args| expect_starts(ctx, args[0].to_i!) end,

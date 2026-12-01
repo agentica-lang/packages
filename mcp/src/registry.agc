@@ -64,10 +64,12 @@ struct Prompt
   get: Fn[Map[String, String], Result[List[PromptMessage]]]
 end
 
-## A server: who it is, its instructions for a model, what it offers, and how many items a page of a list holds.
+## A server: who it is (and a description for people), its instructions for a model, what it offers, and how many
+## items a page of a list holds.
 struct Registry
   server: String
   version: String
+  description: String = ""
   instructions: String = ""
   tools: List[Tool] = []
   resources: List[Resource] = []
@@ -80,8 +82,9 @@ def registry(name: String, version: String, instructions: String = "") -> Regist
   Registry(server: name, version: version, instructions: instructions)
 end
 
-## Adds a tool whose arguments are a `T`, read with `codec`, described by `schema` (`JSON.schema(T)`). Arguments that
-## do not read as a `T` are a failed tool result that names the problem, so a model can correct them.
+## Adds a tool whose arguments are a `T`, read with `codec` (`T.codec`), described by `schema` (`JSON.schema(T)`, of
+## the same struct: a generic function cannot make it from `T`). Arguments that do not read as a `T` are a failed tool
+## result that names the problem, so a model can correct them.
 def tool[T](
   registry: Registry,
   name: String,
