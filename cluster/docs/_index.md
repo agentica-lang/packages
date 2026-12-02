@@ -20,14 +20,14 @@ The design is decided in [agentica#1834](https://github.com/agentica-lang/agenti
 Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add cluster https://github.com/agentica-lang/packages --tag cluster-0.3.0 --subdir cluster
+agentica add cluster https://github.com/agentica-lang/packages --tag cluster-0.4.0 --subdir cluster
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-cluster = { git = "https://github.com/agentica-lang/packages", tag = "cluster-0.3.0", subdir = "cluster" }
+cluster = { git = "https://github.com/agentica-lang/packages", tag = "cluster-0.4.0", subdir = "cluster" }
 ```
 
 This release has a static list of nodes, with no TLS yet: keep the nodes on a network that you trust.

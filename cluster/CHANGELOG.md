@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-02
 
 - Fix: a `groups` frame that the reader of a replaced link still held could be taken for the new link, so a node that restarted with the same name kept the memberships of its last run until it changed its groups often enough. Only the kept link of a peer speaks for its groups and its address now.
 - A node that joined through `Cluster.join` dials the seed and the members it linked to again when their links end, with the same waits as the peers of its list, until they leave, another node answers there, or 20 dials in a row fail; so two nodes that met through a join link again after a network cut.
