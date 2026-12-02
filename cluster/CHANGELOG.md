@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Add `examples/kv/kv.agc`, a distributed key-value store: commands on stdin and an HTTP API, writes sent to every node, the keys handed to a node that joins or comes back, and the last writer wins.
+
 ## [0.3.0] - 2026-11-30
 
 - **Breaking:** needs Agentica 0.40.0. `cluster.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/cluster/cluster` only inside `src/` of a package that has one; the import does not change.

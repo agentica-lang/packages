@@ -133,8 +133,9 @@ cluster/             Agentica nodes that connect with a shared cookie (cluster-0
                      events.feature, reconnect.feature, discover.feature, groups.feature, leave.feature and
                      join.feature, whose program under test is specs/driver.agc (the nodes of a scenario in one program on 127.0.0.1, port 0, driven
                      by JSON lines from specs/nodes_steps.agc); examples/ a node program set by environment variables (it
-                     can join and leave), a Dockerfile and docker-compose files (not run by the tests); docs/protocol.md is the format for
-                     another program
+                     can join and leave), a Dockerfile and docker-compose files (not run by the tests), and kv/kv.agc a
+                     key-value store on the cluster (stdin commands and an HTTP API), which test/kv_example_test.agc runs as
+                     three programs; docs/protocol.md is the format for another program
 dock/                a TCP server: src/dock.agc is the API (start, stop, wait, watch, stats, on_close, recv, send,
                      close); src/server.agc the supervisor task (listener, accept loop, monitors), src/connection.agc
                      the task of one client, src/outbox.agc its queue and writer, src/stats.agc the counters,
