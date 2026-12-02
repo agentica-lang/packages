@@ -46,7 +46,7 @@ enum { WEBAUTHN_AuthenticationStart_options_json = 0, WEBAUTHN_AuthenticationSta
 enum { WEBAUTHN_AuthenticationOutcome_credential_id = 0, WEBAUTHN_AuthenticationOutcome_counter = 1, WEBAUTHN_AuthenticationOutcome_user_verified = 2, WEBAUTHN_AuthenticationOutcome_backup_eligible = 3, WEBAUTHN_AuthenticationOutcome_backup_state = 4, WEBAUTHN_AuthenticationOutcome_needs_update = 5, WEBAUTHN_AuthenticationOutcome_result_json = 6 };
 
 /* The fields of DiscoverableIdentity, in declared order. */
-enum { WEBAUTHN_DiscoverableIdentity_user_id = 0, WEBAUTHN_DiscoverableIdentity_credential_id = 1 };
+enum { WEBAUTHN_DiscoverableIdentity_claimed_user_id = 0, WEBAUTHN_DiscoverableIdentity_credential_id = 1 };
 
 /* The structs and enums as C values. A String or Bytes in them is borrowed, a term lasts for the call: keep them
    in C locals. _get reads a term into OUT; false when it is not one, and then the call has failed with the path of
@@ -84,7 +84,7 @@ typedef struct {
 an_term webauthn_AuthenticationOutcome_make(an_env *env, const webauthn_AuthenticationOutcome *value);
 
 typedef struct {
-  ng_str user_id;
+  ng_str claimed_user_id;
   ng_str credential_id;
 } webauthn_DiscoverableIdentity;
 an_term webauthn_DiscoverableIdentity_make(an_env *env, const webauthn_DiscoverableIdentity *value);
@@ -127,8 +127,9 @@ an_term webauthn_start_discoverable_authentication(an_env *env, webauthn_Relying
 /* Reads the user handle and the credential ID of a discoverable assertion, without verifying it. */
 an_term webauthn_identify_discoverable_authentication(an_env *env, ng_str credential_json);
 
-/* Verifies a discoverable assertion against the ceremony state and the one stored passkey of `user_id`. */
-an_term webauthn_finish_discoverable_authentication(an_env *env, webauthn_RelyingParty rp, ng_str credential_json, ng_str state_json, ng_str user_id, ng_str passkey_json);
+/* Verifies a discoverable assertion against the ceremony state and one stored passkey, whose stored owner is
+   `owner_user_id`. */
+an_term webauthn_finish_discoverable_authentication(an_env *env, webauthn_RelyingParty rp, ng_str credential_json, ng_str state_json, ng_str owner_user_id, ng_str passkey_json);
 
 /* Updates a stored passkey JSON string with counter and backup flags from `outcome`. */
 an_term webauthn_update_passkey(an_env *env, ng_str passkey_json, ng_str result_json);
@@ -293,7 +294,7 @@ an_term webauthn_AuthenticationOutcome_make(an_env *env, const webauthn_Authenti
 
 an_term webauthn_DiscoverableIdentity_make(an_env *env, const webauthn_DiscoverableIdentity *value) {
   an_term fields[2];
-  fields[0] = an_string(env, value->user_id.data, value->user_id.len);
+  fields[0] = an_string(env, value->claimed_user_id.data, value->claimed_user_id.len);
   fields[1] = an_string(env, value->credential_id.data, value->credential_id.len);
   return an_struct(env, WEBAUTHN_TYPE_DiscoverableIdentity, fields);
 }
@@ -434,7 +435,7 @@ static const an_type webauthn_native_types[] = {
   {"RegistrationStart", AN_STRUCT, "options_json: String, state_json: String"},
   {"AuthenticationStart", AN_STRUCT, "options_json: String, state_json: String"},
   {"AuthenticationOutcome", AN_STRUCT, "credential_id: String, counter: Int, user_verified: Bool, backup_eligible: Bool, backup_state: Bool, needs_update: Bool, result_json: String"},
-  {"DiscoverableIdentity", AN_STRUCT, "user_id: String, credential_id: String"},
+  {"DiscoverableIdentity", AN_STRUCT, "claimed_user_id: String, credential_id: String"},
 };
 
 /* Ends the module's one .c file: the tables and agentica_native_init. LOAD is NULL or a const char *(*)(void)

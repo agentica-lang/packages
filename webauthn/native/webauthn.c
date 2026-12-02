@@ -88,7 +88,7 @@ extern WebauthnAuthResult webauthn_rs_finish_discoverable_authentication(
   const char *rp_name_ptr, size_t rp_name_len,
   const char *credential_ptr, size_t credential_len,
   const char *state_ptr, size_t state_len,
-  const char *user_id_ptr, size_t user_id_len,
+  const char *owner_user_id_ptr, size_t owner_user_id_len,
   const char *passkey_ptr, size_t passkey_len);
 
 extern WebauthnStrResult webauthn_rs_update_passkey(
@@ -252,7 +252,7 @@ an_term webauthn_finish_discoverable_authentication(
   webauthn_RelyingParty rp,
   ng_str credential_json,
   ng_str state_json,
-  ng_str user_id,
+  ng_str owner_user_id,
   ng_str passkey_json
 ) {
   return authentication_outcome(env, webauthn_rs_finish_discoverable_authentication(
@@ -261,7 +261,7 @@ an_term webauthn_finish_discoverable_authentication(
     rp.name.data, rp.name.len,
     credential_json.data, credential_json.len,
     state_json.data, state_json.len,
-    user_id.data, user_id.len,
+    owner_user_id.data, owner_user_id.len,
     passkey_json.data, passkey_json.len
   ));
 }

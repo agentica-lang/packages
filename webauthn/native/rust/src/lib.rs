@@ -355,6 +355,14 @@ fn finish_authentication_inner(
         .map_err(|e| format!("finish_authentication failed: {e}"))
 }
 
+/// The state of a discoverable ceremony, under a key of its own: `PasskeyAuthentication` and
+/// `DiscoverableAuthentication` serialize alike, so a state of one ceremony must not finish the other.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoverableState {
+    discoverable: DiscoverableAuthentication,
+}
+
 fn start_discoverable_authentication_inner(
     rp_id: &str,
     rp_origin: &str,
@@ -366,8 +374,10 @@ fn start_discoverable_authentication_inner(
         .map_err(|e| format!("start_discoverable_authentication failed: {e}"))?;
     let options_json =
         serde_json::to_string(&rcr).map_err(|e| format!("failed to encode options: {e}"))?;
-    let state_json =
-        serde_json::to_string(&auth_state).map_err(|e| format!("failed to encode state: {e}"))?;
+    let state_json = serde_json::to_string(&DiscoverableState {
+        discoverable: auth_state,
+    })
+    .map_err(|e| format!("failed to encode state: {e}"))?;
     Ok((options_json, state_json))
 }
 
@@ -394,30 +404,34 @@ fn finish_discoverable_authentication_inner(
     rp_name: &str,
     credential_json: &str,
     state_json: &str,
-    user_id: &str,
+    owner_user_id: &str,
     passkey_json: &str,
 ) -> Result<AuthenticationResult, String> {
     let webauthn = build_webauthn(rp_id, rp_origin, rp_name)?;
     let cred: PublicKeyCredential = serde_json::from_str(credential_json)
         .map_err(|e| format!("invalid credential JSON: {e}"))?;
-    let state: DiscoverableAuthentication =
+    let state: DiscoverableState =
         serde_json::from_str(state_json).map_err(|e| format!("invalid state JSON: {e}"))?;
     let passkey: Passkey =
         serde_json::from_str(passkey_json).map_err(|e| format!("invalid passkey JSON: {e}"))?;
-    let expected = Uuid::parse_str(user_id).map_err(|e| format!("invalid user_id UUID: {e}"))?;
+    let expected =
+        Uuid::parse_str(owner_user_id).map_err(|e| format!("invalid owner_user_id UUID: {e}"))?;
     let result = webauthn
-        .finish_discoverable_authentication_v2(&cred, state, &passkey)
+        .finish_discoverable_authentication_v2(&cred, state.discoverable, &passkey)
         .map_err(|e| format!("finish_discoverable_authentication failed: {e}"))?;
     // The signature does not cover userHandle, so the owner the caller stored must be the one the
     // authenticator names (WebAuthn §7.2 step 6). Checked after the signature, so an unsigned
     // assertion learns nothing about who owns a credential.
-    if user_handle(&cred)? != expected {
-        return Err(
-            "finish_discoverable_authentication failed: userHandle does not match user_id"
-                .to_string(),
-        );
+    match user_handle(&cred) {
+        Ok(claimed) if claimed == expected => {}
+        Ok(_) => return Err(finish_failed("userHandle does not match owner_user_id")),
+        Err(e) => return Err(finish_failed(&e)),
     }
     Ok(result)
+}
+
+fn finish_failed(reason: &str) -> String {
+    format!("finish_discoverable_authentication failed: {reason}")
 }
 
 fn update_passkey_inner(passkey_json: &str, result_json: &str) -> Result<String, String> {
@@ -668,8 +682,8 @@ pub unsafe extern "C" fn webauthn_rs_finish_discoverable_authentication(
     credential_len: usize,
     state_ptr: *const u8,
     state_len: usize,
-    user_id_ptr: *const u8,
-    user_id_len: usize,
+    owner_user_id_ptr: *const u8,
+    owner_user_id_len: usize,
     passkey_ptr: *const u8,
     passkey_len: usize,
 ) -> WebauthnAuthResult {
@@ -680,10 +694,16 @@ pub unsafe extern "C" fn webauthn_rs_finish_discoverable_authentication(
             let rp_name = read_str(rp_name_ptr, rp_name_len, "rp.name")?;
             let credential = read_str(credential_ptr, credential_len, "credential_json")?;
             let state = read_str(state_ptr, state_len, "state_json")?;
-            let user_id = read_str(user_id_ptr, user_id_len, "user_id")?;
+            let owner_user_id = read_str(owner_user_id_ptr, owner_user_id_len, "owner_user_id")?;
             let passkey = read_str(passkey_ptr, passkey_len, "passkey_json")?;
             finish_discoverable_authentication_inner(
-                rp_id, rp_origin, rp_name, credential, state, user_id, passkey,
+                rp_id,
+                rp_origin,
+                rp_name,
+                credential,
+                state,
+                owner_user_id,
+                passkey,
             )
         })();
         WebauthnAuthResult::from_result(result)

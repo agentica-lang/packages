@@ -112,6 +112,34 @@ Feature: Passkey registration and authentication
     And I identify the discoverable assertion
     Then the ceremony fails
 
+  Scenario: A discoverable assertion without a user handle does not finish
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1 without a user handle
+    And I finish the discoverable authentication as the stored owner
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion without user verification is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1 without user verification
+    And I finish the discoverable authentication as the stored owner
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion with the state of a listed ceremony is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1
+    And I start an authentication with the registered passkey
+    And I finish the discoverable authentication as the stored owner
+    Then the ceremony fails
+
   Scenario: A discoverable assertion for another user is refused
     Given a relying party "example.com" at "https://example.com" named "Example"
     And a software authenticator for "https://example.com"

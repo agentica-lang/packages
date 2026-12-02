@@ -77,7 +77,7 @@ def register(cred: Credential, options_json: String, rp_id_override: Optional[St
 end
 
 ## Produces a PublicKeyCredential assertion JSON string for `options_json` with `counter`; a discoverable credential
-## answers with its `user_handle` (base64url).
+## answers with its `user_handle` (base64url); `user_verified` sets the UV flag.
 def authenticate(
   cred: Credential,
   options_json: String,
@@ -86,6 +86,7 @@ def authenticate(
   rp_id_override: Optional[String] = none,
   key_pem_override: Optional[String] = none,
   user_handle: Optional[String] = none,
+  user_verified: Bool = true,
 ) -> Result[String]
   root = try JSON.parse(options_json)
   pub = try root.get("publicKey")
@@ -114,7 +115,12 @@ def authenticate(
   c2 = (counter / 256) % 256
   c1 = (counter / 65536) % 256
   c0 = (counter / 16777216) % 256
-  flags_and_count = Bytes.from_list([0x05, c0, c1, c2, c3]).unwrap!
+  flags = case user_verified
+    true -> 0x05
+    _ -> 0x01
+  end
+
+  flags_and_count = Bytes.from_list([flags, c0, c1, c2, c3]).unwrap!
   auth_data = Bytes.concat([rp_hash, flags_and_count])
   signed_payload = Bytes.concat([auth_data, client_hash])
   msg_path = "#{work_dir}/msg.bin"

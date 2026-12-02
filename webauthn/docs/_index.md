@@ -59,8 +59,8 @@ A passkey that the authenticator stores (a resident key) lets a person sign in w
 
 1. Register with `resident_key: Webauthn.ResidentKey.Required`, keep a `user_id` UUID per person (the same for each of their passkeys), and store each passkey with its `credential_id`. Keep `credential_id` unique (a unique index) and refuse a registration whose ID is already stored.
 2. `start_discoverable_authentication(rp)` gives options with no allowed credentials and `"mediation": "conditional"` (browser autofill); a page that signs in on a button click can drop `mediation`.
-3. `identify_discoverable_authentication(credential_json)` reads the `user_id` and `credential_id` that the assertion claims. Nothing is verified yet: use them only to look up one stored passkey.
-4. `finish_discoverable_authentication(rp, credential_json, state_json, user_id, passkey_json)` verifies the assertion against that passkey and checks that its user handle is `user_id`. Pass the `user_id` you stored for the owner of the passkey, never the one the assertion claims, and sign in that stored owner: anybody can put another person's user handle in an assertion signed by their own key.
+3. `identify_discoverable_authentication(credential_json)` reads the `claimed_user_id` and `credential_id` of the assertion. Nothing is verified yet: use them only to look up one stored passkey.
+4. `finish_discoverable_authentication(rp, credential_json, state_json, owner_user_id, passkey_json)` verifies the assertion against that passkey and checks that its user handle is `owner_user_id`. Pass the user id you stored for the owner of the passkey, never `claimed_user_id`, and sign in that stored owner: anybody can put another person's user handle in an assertion signed by their own key.
 
 ## API
 
@@ -82,11 +82,11 @@ Returned by `finish_authentication` and `finish_discoverable_authentication`: `c
 
 ### `Webauthn.DiscoverableIdentity`
 
-Returned by `identify_discoverable_authentication`: `user_id` (the UUID string of the assertion's user handle, lowercase with hyphens) and `credential_id` (base64url, as `credential_id` gives it). Both are claims, not verified.
+Returned by `identify_discoverable_authentication`: `claimed_user_id` (the UUID string of the assertion's user handle, lowercase with hyphens) and `credential_id` (base64url, as `credential_id` gives it). Both are claims, not verified.
 
 ### `Webauthn.ResidentKey`
 
-Whether registration asks the authenticator to store the credential (`residentKey` of the options): `Discouraged`, `Preferred` or `Required`. A sign-in without a user name finds only a stored one.
+Whether registration asks the authenticator to store the credential (`residentKey` of the options): `Discouraged`, `Preferred` or `Required`. A sign-in without a user name finds only a stored one. It is a request to the authenticator: `finish_registration` cannot check where the key was stored, so a passkey registered with `Required` may still not be discoverable.
 
 ### `Webauthn.start_registration(rp, user_id, user_name, display_name, exclude_passkeys = [], resident_key = ResidentKey.Discouraged) -> Result[RegistrationStart]`
 
@@ -170,9 +170,9 @@ end
 false
 ```
 
-### `Webauthn.finish_discoverable_authentication(rp, credential_json, state_json, user_id, passkey_json) -> Result[AuthenticationOutcome]`
+### `Webauthn.finish_discoverable_authentication(rp, credential_json, state_json, owner_user_id, passkey_json) -> Result[AuthenticationOutcome]`
 
-Verifies the assertion against `state_json` (from `start_discoverable_authentication`) and the one stored `passkey_json`, and checks that the assertion's user handle is `user_id`. Fails for another credential, another user, another challenge or origin, a missing user verification, or a counter that did not go up.
+Verifies the assertion against `state_json` (from `start_discoverable_authentication` only: the state of `start_authentication` is refused) and the one stored `passkey_json`, and checks that the assertion's user handle is `owner_user_id`. Fails for another credential, another user, a missing user handle, another challenge or origin, a missing user verification, or a counter that did not go up.
 
 ### `Webauthn.update_passkey(passkey_json, outcome) -> Result[String]`
 

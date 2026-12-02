@@ -39,6 +39,11 @@ def main() -> Void
       "I answer the discoverable authentication at counter {int} from origin {string}",
       &when_answer_from_origin,
     ),
+    BDD.step(
+      "I answer the discoverable authentication at counter {int} without user verification",
+      &when_answer_without_verification,
+    ),
+    BDD.step("I start an authentication with the registered passkey", &when_start_listed),
     BDD.step("I identify the discoverable assertion", &when_identify),
     BDD.step("I finish the discoverable authentication as the stored owner", &when_finish_as_stored_owner),
     BDD.step(
@@ -372,9 +377,16 @@ def when_start_discoverable(ctx: BDD.Context, _args: List[String]) -> BDD.Contex
   BDD.set(c1, KEY_STATE, JSON.from(start.state_json))
 end
 
-def answer(ctx: BDD.Context, cred: Authenticator.Credential, counter: Int, handle: Optional[String]) -> BDD.Context
+def answer(
+  ctx: BDD.Context,
+  cred: Authenticator.Credential,
+  counter: Int,
+  handle: Optional[String],
+  verified: Bool = true,
+) -> BDD.Context
   work_dir = text(ctx, KEY_WORK_DIR)
-  resp = Authenticator.authenticate(cred, text(ctx, KEY_OPTIONS), counter, work_dir, none, none, handle).unwrap!
+  options = text(ctx, KEY_OPTIONS)
+  resp = Authenticator.authenticate(cred, options, counter, work_dir, none, none, handle, verified).unwrap!
   BDD.set(ctx, KEY_ASSERTION, JSON.from(resp))
 end
 
@@ -399,6 +411,16 @@ def when_answer_from_origin(ctx: BDD.Context, args: List[String]) -> BDD.Context
   answer(ctx, cred, args[0].to_i!, some(text(ctx, KEY_USER_HANDLE)))
 end
 
+def when_answer_without_verification(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  answer(ctx, get_cred(ctx), args[0].to_i!, some(text(ctx, KEY_USER_HANDLE)), false)
+end
+
+## The state of a ceremony with a list of passkeys, kept where a discoverable one would be.
+def when_start_listed(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  start = Webauthn.start_authentication(get_rp(ctx), [text(ctx, KEY_PASSKEY)]).unwrap!
+  BDD.set(ctx, KEY_STATE, JSON.from(start.state_json))
+end
+
 def when_identify(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   case Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION))
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
@@ -419,11 +441,9 @@ def finish_discoverable(ctx: BDD.Context, user_id: String, passkey: String) -> B
   end
 end
 
-## As an app does: the claimed credential id finds the stored passkey, and its stored owner is the user id.
+## As an app does: the user id is the stored owner of the passkey, never the one the assertion claims.
 def when_finish_as_stored_owner(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  identity = Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION)).unwrap!
-  stored = BDD.assert(ctx, identity.credential_id == text(ctx, KEY_CRED_ID), "unknown credential id")
-  finish_discoverable(stored, text(ctx, KEY_USER_ID), text(ctx, KEY_PASSKEY))
+  finish_discoverable(ctx, text(ctx, KEY_USER_ID), text(ctx, KEY_PASSKEY))
 end
 
 ## Bob answers with his own key and Alice's user handle; the app finds Bob's passkey and passes Bob's stored id.
@@ -470,6 +490,6 @@ end
 
 def then_assertion_names_user(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   identity = Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION)).unwrap!
-  c1 = BDD.assert(ctx, identity.user_id == text(ctx, KEY_USER_ID), "user_id mismatch")
+  c1 = BDD.assert(ctx, identity.claimed_user_id == text(ctx, KEY_USER_ID), "user_id mismatch")
   BDD.assert(c1, identity.credential_id == text(ctx, KEY_CRED_ID), "credential_id mismatch")
 end

@@ -33,7 +33,7 @@ end
 ## The user and the credential ID that a discoverable assertion claims, returned by
 ## `identify_discoverable_authentication` before anything is verified.
 struct DiscoverableIdentity
-  user_id: String
+  claimed_user_id: String
   credential_id: String
 end
 
@@ -61,12 +61,13 @@ extern module "webauthn"
   compute def start_discoverable_authentication(rp: RelyingParty) -> Result[AuthenticationStart]
   ## Reads the user handle and the credential ID of a discoverable assertion, without verifying it.
   compute def identify_discoverable_authentication(credential_json: String) -> Result[DiscoverableIdentity]
-  ## Verifies a discoverable assertion against the ceremony state and the one stored passkey of `user_id`.
+  ## Verifies a discoverable assertion against the ceremony state and one stored passkey, whose stored owner is
+  ## `owner_user_id`.
   compute def finish_discoverable_authentication(
     rp: RelyingParty,
     credential_json: String,
     state_json: String,
-    user_id: String,
+    owner_user_id: String,
     passkey_json: String,
   ) -> Result[AuthenticationOutcome]
   ## Updates a stored passkey JSON string with counter and backup flags from `outcome`.
