@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-02
 
 - The docs example runs and shows its output (the relying party and the user of the registration options).
 - Add discoverable (usernameless) sign-in: `start_discoverable_authentication`, `identify_discoverable_authentication` (the user and credential an assertion claims) and `finish_discoverable_authentication`, which checks the assertion against the one stored passkey of that user.
