@@ -35,14 +35,14 @@ def main() -> Void
   rp = Webauthn.RelyingParty(id: "example.com", origin: "https://example.com", name: "Example")
   start = Webauthn.start_registration(rp, OpenSSL.Random.uuid(), "alice", "Alice").unwrap!
   options = JSON.parse(start.options_json).unwrap!.get("publicKey").unwrap!
-  puts(options.get("rp").unwrap!)
+  puts(options.get("rp").unwrap!.get("id").unwrap!.string.unwrap!)
   puts(options.get("user").unwrap!.get("name").unwrap!.string.unwrap!)
   puts(Webauthn.start_authentication(rp, []).ok?)
 end
 ```
 
 ```output
-{"name":"Example","id":"example.com"}
+example.com
 alice
 false
 ```
