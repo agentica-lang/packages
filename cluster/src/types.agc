@@ -185,7 +185,7 @@ struct Delivery
   body: Bytes
 end
 
-## What the actor of a node hears. `Linked` is a connection that passed the handshake and the first frame after it, with
+## What the actor of a node hears. `Groups` is what a peer said of its groups on the link of that id. `Linked` is a connection that passed the handshake and the first frame after it, with
 ## the groups that the peer said there, and its channel gets whether the node keeps it. `Opening` asks for that first
 ## frame of this node. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
 ## peer: a second `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that
@@ -216,7 +216,7 @@ enum Msg
   Join(String, String, Channel[Result[Void]])
   Leave(String, String, Channel[Bool])
   Members(String, Channel[List[Member]])
-  Groups(String, Int, List[Membership])
+  Groups(String, Int, Int, List[Membership])
   Own(String)
   Redial(String)
   Advertise(String)

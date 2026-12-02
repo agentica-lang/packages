@@ -96,6 +96,17 @@ end
 # A link whose peer said no groups first.
 def unsaid() -> Types.Opened = Types.Opened(groups: none, told: 0)
 
+# A link of `name` that the node kept.
+def kept_link(fix: Fixture, name: String, dialer: String, endpoint: String) -> Result[Types.Peer]
+  linked = try peer(fix, name, dialer, endpoint)
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) }), true)
+  ok(linked)
+end
+
+def said(fix: Fixture, peer: Types.Peer, version: Int, memberships: List[Types.Membership]) -> Result[Void]
+  Actor.cast(fix.actor.address, Types.Msg.Groups(peer.name, peer.link.id, version, memberships))
+end
+
 def link(fix: Fixture, name: String, dialer: String, endpoint: String) -> Result[Bool]
   linked = try peer(fix, name, dialer, endpoint)
   Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) })
@@ -417,11 +428,11 @@ end
 # What a peer says of its groups is the one with the highest number, and only a peer that is linked says it.
 def test_a_peer_that_is_linked_gives_its_highest_snapshot_and_a_stranger_gives_none() -> Result[Void]
   fix = fixture()
-  try Test.eq(try link(fix, "beta", "beta", ""), true)
+  beta = try kept_link(fix, "beta", "beta", "")
   workers = [Types.Membership(group: "workers", mailbox: "jobs")]
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 2, workers))
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 1, []))
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("gamma", 5, workers))
+  try said(fix, beta, 2, workers)
+  try said(fix, beta, 1, [])
+  try said(fix, beta.with(name: "gamma"), 5, workers)
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
   finish(fix)
 end
@@ -430,13 +441,13 @@ end
 def test_a_peer_that_is_linked_again_is_heard_from_its_first_number() -> Result[Void]
   before = Task.pending_count()
   fix = fixture()
-  try Test.eq(try link(fix, "beta", "zeta", fix.address), true)
+  old = try kept_link(fix, "beta", "zeta", fix.address)
   workers = [Types.Membership(group: "workers", mailbox: "jobs")]
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 5, workers))
+  try said(fix, old, 5, workers)
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
-  try Test.eq(try link(fix, "beta", "beta", ""), true)
+  beta = try kept_link(fix, "beta", "beta", "")
   try Test.eq(try members_of(fix, "workers"), [])
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 1, [Types.Membership(group: "other", mailbox: "audit")]))
+  try said(fix, beta, 1, [Types.Membership(group: "other", mailbox: "audit")])
   try Test.eq(try members_of(fix, "workers"), [])
   try Test.eq(try members_of(fix, "other"), [Types.Member(node: "beta", mailbox: "audit")])
   try finish(fix)
@@ -448,9 +459,9 @@ end
 def test_a_link_that_replaces_another_takes_the_groups_of_its_first_frame() -> Result[Void]
   before = Task.pending_count()
   fix = fixture()
-  try Test.eq(try link(fix, "beta", "zeta", fix.address), true)
+  old = try kept_link(fix, "beta", "zeta", fix.address)
   workers = [Types.Membership(group: "workers", mailbox: "jobs")]
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 5, workers))
+  try said(fix, old, 5, workers)
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
   replacing = try peer(fix, "beta", "beta", "")
   audit = [Types.Membership(group: "other", mailbox: "audit")]
@@ -458,19 +469,33 @@ def test_a_link_that_replaces_another_takes_the_groups_of_its_first_frame() -> R
   try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(replacing, opened, reply) }), true)
   try Test.eq(try members_of(fix, "workers"), [])
   try Test.eq(try members_of(fix, "other"), [Types.Member(node: "beta", mailbox: "audit")])
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 2, workers))
+  try said(fix, replacing, 2, workers)
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
+  try finish(fix)
+  Test.eq(Task.pending_count(), before)
+end
+
+# The reader of a link that was replaced may still hand a frame that it held: it says nothing of the new link, even
+# with a higher number than the new one's.
+def test_a_groups_frame_of_a_replaced_link_is_not_taken_for_the_new_one() -> Result[Void]
+  before = Task.pending_count()
+  fix = fixture()
+  old = try kept_link(fix, "beta", "zeta", fix.address)
+  beta = try kept_link(fix, "beta", "beta", "")
+  audit = [Types.Membership(group: "other", mailbox: "audit")]
+  try said(fix, beta, 1, audit)
+  try said(fix, old, 5, [Types.Membership(group: "workers", mailbox: "jobs")])
+  try Test.eq(try members_of(fix, "workers"), [])
+  try Test.eq(try members_of(fix, "other"), [Types.Member(node: "beta", mailbox: "audit")])
   try finish(fix)
   Test.eq(Task.pending_count(), before)
 end
 
 def test_the_members_of_a_peer_end_with_its_link() -> Result[Void]
   fix = fixture()
-  linked = try peer(fix, "beta", "beta", "")
-  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) }), true)
-
+  linked = try kept_link(fix, "beta", "beta", "")
   workers = [Types.Membership(group: "workers", mailbox: "jobs")]
-  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 2, workers))
+  try said(fix, linked, 2, workers)
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
   Task.cancel(linked.link)
   try Actor.cast(fix.actor.address, Types.Msg.Closed("beta", linked.link.id))

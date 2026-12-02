@@ -306,7 +306,8 @@ def keep_reading(config: Types.Config, socket: TCP.Socket, peer: Types.Peer, fir
         reading = false
         left = reason == Types.LEAVE
       ok(Types.Message.Mail(mailbox, body)) -> deliver(config, peer, mailbox, body)
-      ok(Types.Message.Groups(version, memberships)) -> owed = some(Types.Msg.Groups(peer.name, version, memberships))
+      ok(Types.Message.Groups(version, memberships)) ->
+        owed = some(Types.Msg.Groups(peer.name, peer.link.id, version, memberships))
       ok(Types.Message.Ping) -> pong(socket, config)
       ok(Types.Message.Address(address)) -> told = some(Types.Msg.Addressed(peer.name, address))
       ok(Types.Message.AskMembers) -> _ = Actor.cast(config.node, Types.Msg.AskedMembers(peer.name), 0)

@@ -95,7 +95,7 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
     Types.Msg.Join(group, mailbox, reply) -> join(state, Types.Membership(group: group, mailbox: mailbox), reply)
     Types.Msg.Leave(group, mailbox, reply) -> leave(state, Types.Membership(group: group, mailbox: mailbox), reply)
     Types.Msg.Members(group, reply) -> answer(state, reply, members(state, group))
-    Types.Msg.Groups(name, version, memberships) -> Actor.continue(heard(state, name, version, memberships))
+    Types.Msg.Groups(name, id, version, memberships) -> Actor.continue(heard(state, name, id, version, memberships))
     Types.Msg.Refused -> Actor.continue(state.with(refused: state.refused + 1))
     Types.Msg.Names(reply) -> answer(state, reply, state.peers.keys.sort)
     Types.Msg.Refusals(reply) -> answer(state, reply, state.refused)
@@ -688,8 +688,10 @@ def without_sender(state: Types.State, name: String) -> Types.State
   end
 end
 
-def heard(state: Types.State, name: String, version: Int, memberships: List[Types.Membership]) -> Types.State
-  return state if not state.peers.has_key?(name)
+# Only the link that is kept speaks for the peer: a frame that the reader of a link that was replaced still held says
+# nothing of the new one, whose numbers may have started again.
+def heard(state: Types.State, name: String, id: Int, version: Int, memberships: List[Types.Membership]) -> Types.State
+  return state if not state.peers.get(name).map { |peer| peer.link.id == id }.unwrap_or(false)
   return state if state.remote.get(name).map { |held| held.version >= version }.unwrap_or(false)
 
   state.with(remote: state.remote.put(name, Types.Remote(version: version, memberships: memberships)))
