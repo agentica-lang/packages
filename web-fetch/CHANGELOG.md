@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Add `Page.final_url`, the URL that answered: the request URL, or the last hop of the redirects followed, in the form of `canonical_url`.
+
 ## [0.2.0] - 2026-11-30
 
 - **Breaking:** needs Agentica 0.40.0. `web_fetch.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/web-fetch/NAME` only inside `src/` of a package that has one; the imports do not change.

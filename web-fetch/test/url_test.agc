@@ -93,8 +93,8 @@ def test_control_characters_and_a_huge_url_are_refused() -> Result[Void]
   ok()
 end
 
-# What a rule matches: scheme and host in lower case, no trailing dot, no default port, a path always; the rest as
-# it is.
+# What a rule matches, and the form of `Page.final_url` (http-client writes the port always): scheme and host in
+# lower case, no trailing dot, no default port, a path always; the rest as it is.
 def test_the_url_a_rule_matches_is_canonical() -> Result[Void]
   table = [
     ["HTTP://Example.COM:80/A?b#c", "http://example.com/A?b#c"],
@@ -106,6 +106,7 @@ def test_the_url_a_rule_matches_is_canonical() -> Result[Void]
     ["http://example.com?q=1", "http://example.com/?q=1"],
     ["http://example.com:0080/", "http://example.com/"],
     ["  https://a.example/Path%20X  ", "https://a.example/Path%20X"],
+    ["https://example.com:443/a?q=1", "https://example.com/a?q=1"],
   ]
 
   for row in table
