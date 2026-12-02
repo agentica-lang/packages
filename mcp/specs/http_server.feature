@@ -232,7 +232,7 @@ Feature: A server on Streamable HTTP
       {"content": [{"type": "text", "text": "ana"}], "isError": false}
       """
 
-  Scenario: An identity past max_sessions_per_identity gets 429, and another identity goes on
+  Scenario: An initialize past max_sessions_per_identity ends the oldest session of that identity, which is 404
     Given the spec server on HTTP with:
       | setting                   | value |
       | users                     | 1     |
@@ -241,38 +241,68 @@ Feature: A server on Streamable HTTP
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
+    And 20 ms pass
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    And 20 ms pass
     And the HTTP client sends the raw request:
       """
       {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
       """
     Then the HTTP status is 200
-    When the HTTP client sends the raw request:
-      """
-      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
-      """
-    Then the HTTP status is 429
-    And the HTTP answer says to retry after 1 to 60 seconds
-    When the HTTP client sends the raw request:
-      """
-      {"verb": "POST", "headers": {"Mcp-Session-Id": "", "X-User": "bob"}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
-      """
-    Then the HTTP status is 200
+    When the HTTP client asks "tools/list"
+    Then the HTTP status is 404
 
-  Scenario: The idle sessions of an identity make room for its new one
+  Scenario: The session that an initialize past max_sessions_per_identity ends is the one used last longest ago
     Given the spec server on HTTP with:
       | setting                   | value |
       | users                     | 1     |
-      | max_sessions_per_identity | 1     |
-      | idle_ms                   | 1000  |
+      | max_sessions_per_identity | 2     |
     And the Python HTTP client with:
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
-    And 1500 ms pass
+    And 20 ms pass
     And the HTTP client sends the raw request:
       """
       {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
       """
+    And 20 ms pass
+    And the HTTP client asks "tools/list"
+    And 20 ms pass
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 200
+    When the HTTP client asks "tools/list"
+    Then the HTTP status is 200
+
+  Scenario: An identity at max_sessions_per_identity leaves the sessions of another identity alone
+    Given the spec server on HTTP with:
+      | setting                   | value |
+      | users                     | 1     |
+      | max_sessions_per_identity | 2     |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | bob   |
+    When the HTTP client initializes
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": "", "X-User": "ana"}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": "", "X-User": "ana"}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    And the HTTP client sends the raw request:
+      """
+      {"verb": "POST", "headers": {"Mcp-Session-Id": "", "X-User": "ana"}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
+      """
+    Then the HTTP status is 200
+    When the HTTP client asks "tools/list"
     Then the HTTP status is 200
 
   Scenario Outline: A bad Origin is 403 and a bad token 401

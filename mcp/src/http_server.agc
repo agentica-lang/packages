@@ -32,9 +32,9 @@ struct HttpOptions
   max_body_bytes: Int = 4_194_304
   ## The most sessions at once; an `initialize` past it, when no session is idle, gets 503.
   max_sessions: Int = 1000
-  ## The most sessions of one identity (what `Auth` gives) at once; its `initialize` past it, when none of its
-  ## sessions is idle, gets 429, and the other identities go on. The identity `""` (no `Auth`, or `bearer`) has only
-  ## `max_sessions`.
+  ## The most sessions of one identity (what `Auth` gives) at once; its `initialize` past it ends the one of its
+  ## sessions used last longest ago, which is 404 from then on, so that its client starts a new one. The identity `""`
+  ## (no `Auth`, or `bearer`) has only `max_sessions`.
   max_sessions_per_identity: Int = 100
   ## How long a session lives with no request (30 minutes unless given); after it the session is 404.
   idle_ms: Int = 1_800_000
@@ -308,7 +308,6 @@ def opened(
 ) -> HTTP.Answer
   sweep(options, sessions)
   return empty(503, []) if sessions.versions.size >= options.max_sessions
-  return too_many(options, sessions, who) if crowded?(options, sessions, who, 0)
 
   quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "-|")
   handled = Dispatch.handle(Offer.current(registry), Dispatch.Session(), message, quiet)
@@ -325,11 +324,7 @@ def opened(
     return empty(503, [])
   end
 
-  if crowded?(options, sessions, who, 1)
-    ended(sessions, id)
-    return too_many(options, sessions, who)
-  end
-
+  made_room(options, sessions, who, id)
   replied(options, [HTTP.Header(name: "Mcp-Session-Id", value: id)], reply)
 end
 
@@ -354,35 +349,19 @@ def sweep(options: HttpOptions, sessions: Sessions) -> Void
   end
 end
 
-# Whether `who` has more than `max_sessions_per_identity - room` sessions once its idle ones ended: `room` is 0
-# before its new session is kept and 1 after, when two that open at once can both be counted.
-def crowded?(options: HttpOptions, sessions: Sessions, who: String, room: Int) -> Bool
-  return false if who.empty?
+# Ends the sessions of `who`, all but `kept`, that were used last longest ago, until `who` has no more than
+# `max_sessions_per_identity`. The new sessions were used last, so two `initialize`s at once end each other's only when
+# they are more than that cap.
+def made_room(options: HttpOptions, sessions: Sessions, who: String, kept: String) -> Void
+  return if who.empty?
 
-  owned = sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }
-  return false if owned.size < options.max_sessions_per_identity + room
+  others = sessions.owners.keys.select { |id| id != kept and sessions.owners.get(id).unwrap_or("") == who }
+  extra = others.size + 1 - options.max_sessions_per_identity
+  return if extra < 1
 
-  now = Time.monotonic_ms()
-  for id in owned
-    if sessions.seen.get(id).unwrap_or(now) < now - options.idle_ms
-      ended(sessions, id)
-    end
+  for id in others.sort_by { |id| sessions.seen.get(id).unwrap_or(0) }.take(extra)
+    ended(sessions, id)
   end
-
-  (
-    sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }.size >=
-    options.max_sessions_per_identity + room
-  )
-end
-
-# A 429 whose `Retry-After` is the time until the session of `who` that was used last longest ago goes idle.
-def too_many(options: HttpOptions, sessions: Sessions, who: String) -> HTTP.Answer
-  now = Time.monotonic_ms()
-  owned = sessions.owners.keys.select { |id| sessions.owners.get(id).unwrap_or("") == who }
-  oldest = owned.map { |id| sessions.seen.get(id).unwrap_or(now) }.min.unwrap_or(now)
-  seconds = [(oldest + options.idle_ms - now + 999) / 1000, 1].max.unwrap!
-  message = "this caller has #{options.max_sessions_per_identity} sessions open already"
-  whole(429, [HTTP.Header(name: "Retry-After", value: "#{seconds}")], message.bytes, "text/plain")
 end
 
 # The version of a session that is still live, which this request keeps live; an idle one ends here. A session at

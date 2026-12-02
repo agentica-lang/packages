@@ -11,7 +11,7 @@ Usage: python3 http_client.py URL. Each line on its stdin is one step, and it pr
   event ids, or those that came before a second without one, and the id of the first event, which has no data;
 - `{"notify": M}` POSTs a notification and prints {"status"};
 - `{"verb": V, "body": B, "headers": H, "path": P}` sends a raw request (to the path of URL unless P is given) and
-  prints {"status", "body", "retry_after"}.
+  prints {"status", "body"}.
 
 It keeps the `Mcp-Session-Id` that the answer to `initialize` gives, and sends it with the agreed version on every
 later request. PEER_TOKEN is sent as a bearer token, PEER_USER as `X-User` and PEER_ORIGIN as the Origin. A broken
@@ -193,7 +193,7 @@ def run(step):
         response, _ = send("POST", json.dumps({"jsonrpc": "2.0", "method": step["notify"]}), {})
         return {"status": response.status}
     response, data = send(step["verb"], step.get("body"), step.get("headers", {}), step.get("path"))
-    return {"status": response.status, "body": data, "retry_after": response.getheader("Retry-After", "")}
+    return {"status": response.status, "body": data}
 
 
 def main():

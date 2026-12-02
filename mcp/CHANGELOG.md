@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- An `initialize` past `max_sessions_per_identity` no longer gets 429: it ends the session of that identity used last longest ago, which gets 404 from then on, so a client that opens a session for each call is not refused.
+
 ## [0.2.0] - 2026-12-01
 
 Needs Agentica 0.40.0.
