@@ -80,3 +80,84 @@ Feature: Passkey registration and authentication
     Given a relying party "example.com" at "https://example.com" named "Example"
     When I start authentication with no passkeys
     Then the ceremony fails
+
+  Scenario Outline: Registration asks for a resident key as told
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    When I start registration for user "alice" named "Alice" with resident key "<asked>"
+    Then the registration options ask for resident key "<sent>" and require it: "<required>"
+
+    Examples:
+      | asked       | sent        | required |
+      | default     | discouraged | false    |
+      | preferred   | preferred   | false    |
+      | required    | required    | true     |
+
+  Scenario: Signing in with a discoverable passkey and no user name
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    Then the authentication options allow no credential and ask for conditional mediation
+    When I answer the discoverable authentication at counter 1
+    Then the assertion names the registered user and credential id
+    When I finish the discoverable authentication as the user it names
+    Then authentication succeeds with the same credential id and user verification
+
+  Scenario: A discoverable assertion without a user handle is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1 without a user handle
+    And I identify the discoverable assertion
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion for another user is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1
+    And I finish the discoverable authentication as another user
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion checked against another passkey is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1
+    And I finish the discoverable authentication with another registered passkey
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion with the state of another ceremony is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1
+    And I start a discoverable authentication
+    And I finish the discoverable authentication as the user it names
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion from another origin is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 1 from origin "https://sub.example.com"
+    And I finish the discoverable authentication as the user it names
+    Then the ceremony fails
+
+  Scenario: A discoverable assertion that does not raise the counter is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And I answer the discoverable authentication at counter 2
+    And I finish the discoverable authentication as the user it names
+    And I update the stored passkey from the authentication outcome
+    And I start a discoverable authentication
+    And I answer the discoverable authentication at counter 2
+    And I finish the discoverable authentication as the user it names
+    Then the ceremony fails

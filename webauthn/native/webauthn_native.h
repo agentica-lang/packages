@@ -31,7 +31,7 @@ typedef struct {
 #endif
 
 /* The rows of the type table: the TYPE of an_struct, an_enum and their getters. */
-enum { WEBAUTHN_TYPE_RelyingParty = 0, WEBAUTHN_TYPE_RegistrationStart = 1, WEBAUTHN_TYPE_AuthenticationStart = 2, WEBAUTHN_TYPE_AuthenticationOutcome = 3 };
+enum { WEBAUTHN_TYPE_RelyingParty = 0, WEBAUTHN_TYPE_RegistrationStart = 1, WEBAUTHN_TYPE_AuthenticationStart = 2, WEBAUTHN_TYPE_AuthenticationOutcome = 3, WEBAUTHN_TYPE_DiscoverableIdentity = 4 };
 
 /* The fields of RelyingParty, in declared order. */
 enum { WEBAUTHN_RelyingParty_id = 0, WEBAUTHN_RelyingParty_origin = 1, WEBAUTHN_RelyingParty_name = 2 };
@@ -44,6 +44,9 @@ enum { WEBAUTHN_AuthenticationStart_options_json = 0, WEBAUTHN_AuthenticationSta
 
 /* The fields of AuthenticationOutcome, in declared order. */
 enum { WEBAUTHN_AuthenticationOutcome_credential_id = 0, WEBAUTHN_AuthenticationOutcome_counter = 1, WEBAUTHN_AuthenticationOutcome_user_verified = 2, WEBAUTHN_AuthenticationOutcome_backup_eligible = 3, WEBAUTHN_AuthenticationOutcome_backup_state = 4, WEBAUTHN_AuthenticationOutcome_needs_update = 5, WEBAUTHN_AuthenticationOutcome_result_json = 6 };
+
+/* The fields of DiscoverableIdentity, in declared order. */
+enum { WEBAUTHN_DiscoverableIdentity_user_id = 0, WEBAUTHN_DiscoverableIdentity_credential_id = 1 };
 
 /* The structs and enums as C values. A String or Bytes in them is borrowed, a term lasts for the call: keep them
    in C locals. _get reads a term into OUT; false when it is not one, and then the call has failed with the path of
@@ -80,6 +83,12 @@ typedef struct {
 } webauthn_AuthenticationOutcome;
 an_term webauthn_AuthenticationOutcome_make(an_env *env, const webauthn_AuthenticationOutcome *value);
 
+typedef struct {
+  ng_str user_id;
+  ng_str credential_id;
+} webauthn_DiscoverableIdentity;
+an_term webauthn_DiscoverableIdentity_make(an_env *env, const webauthn_DiscoverableIdentity *value);
+
 /* The Lists, Maps, Optionals and Results. A List or Map that is read is a cursor: _next gives 1 for an item, 0 at
    the end, and -1 when the item does not decode: the call has then failed with the path of the item in its own
    List or Map (an item of a List or Map read from another has the path from the inner one, `List[Float].1`),
@@ -98,8 +107,10 @@ an_term webauthn_result_AuthenticationStart_ok(an_env *env, webauthn_Authenticat
 
 an_term webauthn_result_AuthenticationOutcome_ok(an_env *env, webauthn_AuthenticationOutcome value);
 
+an_term webauthn_result_DiscoverableIdentity_ok(an_env *env, webauthn_DiscoverableIdentity value);
+
 /* Begins passkey registration and returns PublicKeyCredentialCreationOptions JSON and ceremony state JSON. */
-an_term webauthn_start_registration(an_env *env, webauthn_RelyingParty rp, ng_str user_id, ng_str user_name, ng_str display_name, ng_str exclude_passkeys_json);
+an_term webauthn_start_registration(an_env *env, webauthn_RelyingParty rp, ng_str user_id, ng_str user_name, ng_str display_name, ng_str exclude_passkeys_json, ng_str resident_key);
 
 /* Verifies the registration response against the ceremony state and returns the stored passkey JSON. */
 an_term webauthn_finish_registration(an_env *env, webauthn_RelyingParty rp, ng_str credential_json, ng_str state_json);
@@ -109,6 +120,15 @@ an_term webauthn_start_authentication(an_env *env, webauthn_RelyingParty rp, ng_
 
 /* Verifies the authentication assertion against the ceremony state. */
 an_term webauthn_finish_authentication(an_env *env, webauthn_RelyingParty rp, ng_str credential_json, ng_str state_json);
+
+/* Begins discoverable (usernameless) authentication: options with no allowed credentials and conditional mediation. */
+an_term webauthn_start_discoverable_authentication(an_env *env, webauthn_RelyingParty rp);
+
+/* Reads the user handle and the credential ID of a discoverable assertion, without verifying it. */
+an_term webauthn_identify_discoverable_authentication(an_env *env, ng_str credential_json);
+
+/* Verifies a discoverable assertion against the ceremony state and the one stored passkey of `user_id`. */
+an_term webauthn_finish_discoverable_authentication(an_env *env, webauthn_RelyingParty rp, ng_str credential_json, ng_str state_json, ng_str user_id, ng_str passkey_json);
 
 /* Updates a stored passkey JSON string with counter and backup flags from `outcome`. */
 an_term webauthn_update_passkey(an_env *env, ng_str passkey_json, ng_str result_json);
@@ -271,6 +291,13 @@ an_term webauthn_AuthenticationOutcome_make(an_env *env, const webauthn_Authenti
   return an_struct(env, WEBAUTHN_TYPE_AuthenticationOutcome, fields);
 }
 
+an_term webauthn_DiscoverableIdentity_make(an_env *env, const webauthn_DiscoverableIdentity *value) {
+  an_term fields[2];
+  fields[0] = an_string(env, value->user_id.data, value->user_id.len);
+  fields[1] = an_string(env, value->credential_id.data, value->credential_id.len);
+  return an_struct(env, WEBAUTHN_TYPE_DiscoverableIdentity, fields);
+}
+
 an_term webauthn_result_RegistrationStart_ok(an_env *env, webauthn_RegistrationStart value) {
   return an_ok(env, webauthn_RegistrationStart_make(env, &value));
 }
@@ -287,6 +314,10 @@ an_term webauthn_result_AuthenticationOutcome_ok(an_env *env, webauthn_Authentic
   return an_ok(env, webauthn_AuthenticationOutcome_make(env, &value));
 }
 
+an_term webauthn_result_DiscoverableIdentity_ok(an_env *env, webauthn_DiscoverableIdentity value) {
+  return an_ok(env, webauthn_DiscoverableIdentity_make(env, &value));
+}
+
 static an_term webauthn_native_start_registration(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
@@ -300,7 +331,9 @@ static an_term webauthn_native_start_registration(an_env *env, int argc, const a
   if (!an_get_string(env, argv[3], &a3.data, &a3.len)) return an_badarg(env, 3);
   ng_str a4;
   if (!an_get_string(env, argv[4], &a4.data, &a4.len)) return an_badarg(env, 4);
-  return webauthn_start_registration(env, a0, a1, a2, a3, a4);
+  ng_str a5;
+  if (!an_get_string(env, argv[5], &a5.data, &a5.len)) return an_badarg(env, 5);
+  return webauthn_start_registration(env, a0, a1, a2, a3, a4, a5);
 }
 
 static an_term webauthn_native_finish_registration(an_env *env, int argc, const an_term *argv) {
@@ -337,6 +370,37 @@ static an_term webauthn_native_finish_authentication(an_env *env, int argc, cons
   return webauthn_finish_authentication(env, a0, a1, a2);
 }
 
+static an_term webauthn_native_start_discoverable_authentication(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  webauthn_RelyingParty a0;
+  if (!webauthn_native_get_RelyingParty(env, argv[0], &a0, &fail)) return ng_fail_argument(env, &fail, "RelyingParty", 0);
+  return webauthn_start_discoverable_authentication(env, a0);
+}
+
+static an_term webauthn_native_identify_discoverable_authentication(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_str a0;
+  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
+  return webauthn_identify_discoverable_authentication(env, a0);
+}
+
+static an_term webauthn_native_finish_discoverable_authentication(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  webauthn_RelyingParty a0;
+  if (!webauthn_native_get_RelyingParty(env, argv[0], &a0, &fail)) return ng_fail_argument(env, &fail, "RelyingParty", 0);
+  ng_str a1;
+  if (!an_get_string(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
+  ng_str a2;
+  if (!an_get_string(env, argv[2], &a2.data, &a2.len)) return an_badarg(env, 2);
+  ng_str a3;
+  if (!an_get_string(env, argv[3], &a3.data, &a3.len)) return an_badarg(env, 3);
+  ng_str a4;
+  if (!an_get_string(env, argv[4], &a4.data, &a4.len)) return an_badarg(env, 4);
+  return webauthn_finish_discoverable_authentication(env, a0, a1, a2, a3, a4);
+}
+
 static an_term webauthn_native_update_passkey(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_str a0;
@@ -354,10 +418,13 @@ static an_term webauthn_native_credential_id(an_env *env, int argc, const an_ter
 }
 
 static const an_function webauthn_native_functions[] = {
-  {"start_registration", "(RelyingParty, String, String, String, String) -> Result[RegistrationStart]", webauthn_native_start_registration, AN_DIRTY},
+  {"start_registration", "(RelyingParty, String, String, String, String, String) -> Result[RegistrationStart]", webauthn_native_start_registration, AN_DIRTY},
   {"finish_registration", "(RelyingParty, String, String) -> Result[String]", webauthn_native_finish_registration, AN_DIRTY},
   {"start_authentication", "(RelyingParty, String) -> Result[AuthenticationStart]", webauthn_native_start_authentication, AN_DIRTY},
   {"finish_authentication", "(RelyingParty, String, String) -> Result[AuthenticationOutcome]", webauthn_native_finish_authentication, AN_DIRTY},
+  {"start_discoverable_authentication", "(RelyingParty) -> Result[AuthenticationStart]", webauthn_native_start_discoverable_authentication, AN_DIRTY},
+  {"identify_discoverable_authentication", "(String) -> Result[DiscoverableIdentity]", webauthn_native_identify_discoverable_authentication, AN_SHORT},
+  {"finish_discoverable_authentication", "(RelyingParty, String, String, String, String) -> Result[AuthenticationOutcome]", webauthn_native_finish_discoverable_authentication, AN_DIRTY},
   {"update_passkey", "(String, String) -> Result[String]", webauthn_native_update_passkey, AN_SHORT},
   {"credential_id", "(String) -> Result[String]", webauthn_native_credential_id, AN_SHORT},
 };
@@ -367,9 +434,10 @@ static const an_type webauthn_native_types[] = {
   {"RegistrationStart", AN_STRUCT, "options_json: String, state_json: String"},
   {"AuthenticationStart", AN_STRUCT, "options_json: String, state_json: String"},
   {"AuthenticationOutcome", AN_STRUCT, "credential_id: String, counter: Int, user_verified: Bool, backup_eligible: Bool, backup_state: Bool, needs_update: Bool, result_json: String"},
+  {"DiscoverableIdentity", AN_STRUCT, "user_id: String, credential_id: String"},
 };
 
 /* Ends the module's one .c file: the tables and agentica_native_init. LOAD is NULL or a const char *(*)(void)
    that runs once at the first call, and refuses the module with the message it returns. */
-#define WEBAUTHN_NATIVE_MODULE(LOAD) AN_MODULE_TABLES("webauthn", webauthn_native_functions, 6, webauthn_native_types, 4, NULL, 0, LOAD)
+#define WEBAUTHN_NATIVE_MODULE(LOAD) AN_MODULE_TABLES("webauthn", webauthn_native_functions, 9, webauthn_native_types, 5, NULL, 0, LOAD)
 #endif

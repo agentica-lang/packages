@@ -24,9 +24,37 @@ def main() -> Void
     BDD.step("I authenticate with a mismatched ceremony state", &when_authenticate_mismatched_state),
     BDD.step("I authenticate with a signature from a different key", &when_authenticate_wrong_key),
     BDD.step("I start authentication with no passkeys", &when_start_auth_empty),
+    BDD.step(
+      "I start registration for user {string} named {string} with resident key {string}",
+      &when_start_with_resident_key,
+    ),
+    BDD.step("a registered discoverable passkey for user {string} named {string}", &given_discoverable_passkey),
+    BDD.step("I start a discoverable authentication", &when_start_discoverable),
+    BDD.step("I answer the discoverable authentication at counter {int}", &when_answer_discoverable),
+    BDD.step(
+      "I answer the discoverable authentication at counter {int} without a user handle",
+      &when_answer_without_handle,
+    ),
+    BDD.step(
+      "I answer the discoverable authentication at counter {int} from origin {string}",
+      &when_answer_from_origin,
+    ),
+    BDD.step("I identify the discoverable assertion", &when_identify),
+    BDD.step("I finish the discoverable authentication as the user it names", &when_finish_as_named),
+    BDD.step("I finish the discoverable authentication as another user", &when_finish_as_other_user),
+    BDD.step(
+      "I finish the discoverable authentication with another registered passkey",
+      &when_finish_with_other_passkey,
+    ),
     BDD.step("registration succeeds and returns a passkey with a credential id", &then_registration_ok),
     BDD.step("authentication succeeds with the same credential id and user verification", &then_auth_ok),
     BDD.step("the registration options exclude the registered credential id", &then_excludes_cred),
+    BDD.step("the registration options ask for resident key {string} and require it: {string}", &then_resident_key),
+    BDD.step(
+      "the authentication options allow no credential and ask for conditional mediation",
+      &then_discoverable_options,
+    ),
+    BDD.step("the assertion names the registered user and credential id", &then_assertion_names_user),
     BDD.step("the ceremony fails", &then_ceremony_failed),
   ])
 end
@@ -43,6 +71,11 @@ KEY_CRED_ID = "cred_id"
 KEY_OPTIONS = "options"
 KEY_OUTCOME = "outcome"
 KEY_ERROR = "error"
+KEY_USER_ID = "user_id"
+KEY_USER_HANDLE = "user_handle"
+KEY_STATE = "state"
+KEY_ASSERTION = "assertion"
+KEY_IDENTITY = "identity"
 
 def cleanup(ctx: BDD.Context) -> Result[Void]
   case BDD.get(ctx, KEY_WORK_DIR)
@@ -286,4 +319,140 @@ end
 
 def then_ceremony_failed(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.assert(ctx, BDD.get(ctx, KEY_ERROR).ok?, "expected ceremony to fail")
+end
+
+def text(ctx: BDD.Context, key: String) -> String = BDD.get(ctx, key).unwrap!.string.unwrap!
+
+def resident_key_named(name: String) -> Optional[Webauthn.ResidentKey]
+  case name
+    "discouraged" -> some(Webauthn.ResidentKey.Discouraged)
+    "preferred" -> some(Webauthn.ResidentKey.Preferred)
+    "required" -> some(Webauthn.ResidentKey.Required)
+    _ -> none
+  end
+end
+
+def when_start_with_resident_key(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  user_id = OpenSSL.Random.uuid()
+  start = case resident_key_named(args[2])
+    some(rk) -> Webauthn.start_registration(rp, user_id, args[0], args[1], resident_key: rk).unwrap!
+    none -> Webauthn.start_registration(rp, user_id, args[0], args[1]).unwrap!
+  end
+
+  BDD.set(ctx, KEY_OPTIONS, JSON.from(start.options_json))
+end
+
+## Registers a resident passkey for a fresh user id with `cred`; returns the user id, the user handle the options
+## carry (base64url) and the passkey.
+def register_discoverable(rp: Webauthn.RelyingParty, cred: Authenticator.Credential, name: String) -> List[String]
+  user_id = OpenSSL.Random.uuid()
+  start = Webauthn.start_registration(rp, user_id, name, name, resident_key: Webauthn.ResidentKey.Required).unwrap!
+  handle = JSON.parse(start.options_json).unwrap!.get("publicKey").unwrap!.get("user").unwrap!.get("id").unwrap!
+  resp = Authenticator.register(cred, start.options_json).unwrap!
+  passkey = Webauthn.finish_registration(rp, resp, start.state_json).unwrap!
+  [user_id, handle.string.unwrap!, passkey]
+end
+
+def given_discoverable_passkey(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  registered = register_discoverable(get_rp(ctx), get_cred(ctx), args[0])
+  c1 = BDD.set(ctx, KEY_USER_ID, JSON.from(registered[0]))
+  c2 = BDD.set(c1, KEY_USER_HANDLE, JSON.from(registered[1]))
+  c3 = BDD.set(c2, KEY_PASSKEY, JSON.from(registered[2]))
+  BDD.set(c3, KEY_CRED_ID, JSON.from(Webauthn.credential_id(registered[2]).unwrap!))
+end
+
+def when_start_discoverable(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  start = Webauthn.start_discoverable_authentication(get_rp(ctx)).unwrap!
+  c1 = BDD.set(ctx, KEY_OPTIONS, JSON.from(start.options_json))
+  BDD.set(c1, KEY_STATE, JSON.from(start.state_json))
+end
+
+def answer(ctx: BDD.Context, cred: Authenticator.Credential, counter: Int, handle: Optional[String]) -> BDD.Context
+  work_dir = text(ctx, KEY_WORK_DIR)
+  resp = Authenticator.authenticate(cred, text(ctx, KEY_OPTIONS), counter, work_dir, none, none, handle).unwrap!
+  BDD.set(ctx, KEY_ASSERTION, JSON.from(resp))
+end
+
+def when_answer_discoverable(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  answer(ctx, get_cred(ctx), args[0].to_i!, some(text(ctx, KEY_USER_HANDLE)))
+end
+
+def when_answer_without_handle(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  answer(ctx, get_cred(ctx), args[0].to_i!, none)
+end
+
+def when_answer_from_origin(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  base = get_cred(ctx)
+  cred = Authenticator.Credential(
+    key_pem_path: base.key_pem_path,
+    cred_id_b64: base.cred_id_b64,
+    x_b64: base.x_b64,
+    y_b64: base.y_b64,
+    origin: args[1],
+  )
+
+  answer(ctx, cred, args[0].to_i!, some(text(ctx, KEY_USER_HANDLE)))
+end
+
+def when_identify(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  case Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION))
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(identity) -> BDD.set(ctx, KEY_IDENTITY, JSON.from(JSON.encode(identity)))
+  end
+end
+
+def finish_discoverable(ctx: BDD.Context, user_id: String, passkey: String) -> BDD.Context
+  case Webauthn.finish_discoverable_authentication(
+    get_rp(ctx),
+    text(ctx, KEY_ASSERTION),
+    text(ctx, KEY_STATE),
+    user_id,
+    passkey,
+  )
+    error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
+    ok(outcome) -> BDD.set(ctx, KEY_OUTCOME, JSON.from(JSON.encode(outcome)))
+  end
+end
+
+def when_finish_as_named(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  identity = Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION)).unwrap!
+  finish_discoverable(ctx, identity.user_id, text(ctx, KEY_PASSKEY))
+end
+
+def when_finish_as_other_user(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  finish_discoverable(ctx, OpenSSL.Random.uuid(), text(ctx, KEY_PASSKEY))
+end
+
+def when_finish_with_other_passkey(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  other_dir = "#{text(ctx, KEY_WORK_DIR)}/bob"
+  Dir.mkdir_private(other_dir).unwrap!
+  other = register_discoverable(rp, Authenticator.create(other_dir, rp.origin).unwrap!, "bob")
+  finish_discoverable(ctx, text(ctx, KEY_USER_ID), other[2])
+end
+
+def then_resident_key(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  root = JSON.parse(text(ctx, KEY_OPTIONS)).unwrap!
+  selection = root.get("publicKey").unwrap!.get("authenticatorSelection").unwrap!
+  c1 = BDD.assert(ctx, selection.get("residentKey").unwrap!.string.unwrap! == args[0], "residentKey mismatch")
+  required = selection.get("requireResidentKey").unwrap!.bool.unwrap!
+  BDD.assert(c1, required == (args[1] == "true"), "requireResidentKey mismatch")
+end
+
+def then_discoverable_options(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  root = JSON.parse(text(ctx, KEY_OPTIONS)).unwrap!
+  allowed = case root.get("publicKey").unwrap!.get("allowCredentials")
+    ok(list) -> list.list.unwrap!.length
+    error(_e) -> 0
+  end
+
+  c1 = BDD.assert(ctx, allowed == 0, "expected no allowed credentials")
+  BDD.assert(c1, root.get("mediation").unwrap!.string.unwrap! == "conditional", "expected conditional mediation")
+end
+
+def then_assertion_names_user(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  identity = Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION)).unwrap!
+  c1 = BDD.assert(ctx, identity.user_id == text(ctx, KEY_USER_ID), "user_id mismatch")
+  BDD.assert(c1, identity.credential_id == text(ctx, KEY_CRED_ID), "credential_id mismatch")
 end

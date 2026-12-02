@@ -76,7 +76,8 @@ def register(cred: Credential, options_json: String, rp_id_override: Optional[St
   )
 end
 
-## Produces a PublicKeyCredential assertion JSON string for `options_json` with `counter`.
+## Produces a PublicKeyCredential assertion JSON string for `options_json` with `counter`; a discoverable credential
+## answers with its `user_handle` (base64url).
 def authenticate(
   cred: Credential,
   options_json: String,
@@ -84,6 +85,7 @@ def authenticate(
   work_dir: String,
   rp_id_override: Optional[String] = none,
   key_pem_override: Optional[String] = none,
+  user_handle: Optional[String] = none,
 ) -> Result[String]
   root = try JSON.parse(options_json)
   pub = try root.get("publicKey")
@@ -120,11 +122,16 @@ def authenticate(
   try write_file_bytes(msg_path, signed_payload)
   try run_openssl(["dgst", "-sha256", "-sign", signing_key, "-out", sig_path, msg_path])
   sig = try read_file_bytes(sig_path)
-  response = JSON.from({
+  fields = {
     "clientDataJSON": JSON.from(b64u(client_data_bytes)),
     "authenticatorData": JSON.from(b64u(auth_data)),
     "signature": JSON.from(b64u(sig)),
-  })
+  }
+
+  response = case user_handle
+    some(handle) -> JSON.from(fields.put("userHandle", JSON.from(handle)))
+    none -> JSON.from(fields)
+  end
 
   ok(
     encode_map({

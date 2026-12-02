@@ -229,11 +229,12 @@ websocket-client/    a WebSocket client (RFC 6455): src/websocket.agc is the API
                      self-signed pair for localhost) and fixtures/raw_peer.agc (a TCP server that writes the hex
                      frames of a script and prints the frames it reads)
 webauthn/            passkey registration and authentication over `webauthn-rs`: src/webauthn.agc is the API
-                     (start_registration, finish_registration, start_authentication, finish_authentication, credential_id); src/native.agc
-                     the `extern module` block and its types (`RelyingParty`, `RegistrationStart`, `AuthenticationStart`,
-                     `AuthenticationOutcome`); native/webauthn.c the C shim over native/webauthn_native.h (from native-gen)
-                     and native/rust/ the staticlib over `webauthn-rs` (with `danger-allow-state-serialisation`, pure Rust
-                     crypto via `crypto-glue`); specs/ has webauthn.feature with fixtures/authenticator.agc (an ES256
+                     (start_registration with its `ResidentKey`, finish_registration, start_authentication,
+                     finish_authentication, the discoverable start, identify and finish, update_passkey, credential_id);
+                     src/native.agc the `extern module` block and its types (`RelyingParty`, `RegistrationStart`,
+                     `AuthenticationStart`, `AuthenticationOutcome`, `DiscoverableIdentity`); native/webauthn.c the C shim
+                     over native/webauthn_native.h (from native-gen) and native/rust/ the staticlib over `webauthn-rs` (with
+                     `danger-allow-state-serialisation` and `conditional-ui`, pure Rust crypto via `crypto-glue`); specs/ has webauthn.feature with fixtures/authenticator.agc (an ES256
                      software authenticator over the `openssl` CLI)
 web-fetch/           a page of the public web for a model (agc-agent's `web_fetch`): web_fetch.agc is the API (fetch,
                      failure, code_of, method_of, check_url, canonical_url, compact_html); src/fetch.agc the request
