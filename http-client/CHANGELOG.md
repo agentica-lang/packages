@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-02
 
 - **Breaking:** a redirect to another origin keeps only the caller's headers that name no one (`Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent`, `Range`, the `If-*` headers and `Last-Event-ID`) (and `Proxy-Authorization` through a proxy to an `http` URL); before, only `Authorization` and `Cookie` were dropped, and `Proxy-Authorization` went to an `https` target through the proxy's tunnel.
 - **Breaking:** a redirect that would send a body to another origin (a 307 or 308, or a 301 or 302 of a method other than `POST`) is an `http_client.redirect.body` error.
