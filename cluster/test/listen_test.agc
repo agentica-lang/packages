@@ -53,18 +53,30 @@ def linked_in_the_window(alpha: Cluster.Node, beta: Cluster.Node) -> Result[Void
   Test.eq(Cluster.dropped(alpha), 0)
 end
 
-# A raw peer that connects before `listen` hears nothing: not even the preamble.
+# A raw peer that connects before `listen` hears nothing: not even the preamble. The test task connects, so that it
+# owns the socket (a socket closes with the task that opened it); another task makes the node live after the window.
 def silent_until_listen(alpha: Cluster.Node) -> Result[Void]
-  shaking = Task.spawn do RawPeer.connect(Cluster.port(alpha), "raw") end
+  opening = Task.spawn do went_live(alpha) end
 
+  connected = RawPeer.connect(Cluster.port(alpha), "raw")
+  linked = connected.ok? and has_peer(alpha, "raw")
+  case connected
+    ok(peer) -> TCP.close(peer)
+    error(_) -> nil
+  end
+
+  # What went wrong in the window says more than the connect that it held up.
+  try Task.await(opening)
+  _ = try connected
+  Test.assert(linked, "the raw peer is not linked after listen")
+end
+
+# Nobody is linked during the window, and a second `listen` does nothing.
+def went_live(alpha: Cluster.Node) -> Result[Void]
   Task.sleep(WINDOW_MS)
   try Test.eq(Cluster.nodes(alpha), [])
   try Cluster.listen(alpha)
-  try Cluster.listen(alpha)
-  peer = try Task.await(shaking)
-  linked = has_peer(alpha, "raw")
-  TCP.close(peer)
-  Test.assert(linked, "the raw peer is not linked after listen")
+  Cluster.listen(alpha)
 end
 
 # What a test did, and then the node stopped whatever happened, and no task is left.

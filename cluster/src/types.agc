@@ -185,15 +185,16 @@ struct Delivery
   body: Bytes
 end
 
-## What the actor of a node hears. `Linked` is a connection that passed the handshake and the first frame after it, with
-## the groups that the peer said there, and its channel gets whether the node keeps it. `Opening` asks for that first
-## frame of this node. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
-## peer: a second `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that
-## answer, from the task that dialed, for the address that it dialed. `Found` is the whole answer of a lookup of the
-## name, and `Own` the address of a dial that reached the node itself. `Advertise` is the address of this node once it
-## listens, and `Addressed` the one that a peer told. `AskedMembers` is a node that joins and asks for the members,
-## `Await` makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what
-## the seed handed.
+## What the actor of a node hears. `Groups` is what a peer said of its groups on the link of that id, and `Addressed`
+## its address. `Linked` is a connection that passed the handshake and the first frame after it, with the groups that
+## the peer said there, and its channel gets whether the node keeps it. `Opening` asks for that first frame of this
+## node. `Dial` opens a connection in a task of the node and answers on its channel with the name of the peer: a second
+## `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that answer, from the task
+## that dialed, for the address that it dialed. `Found` is the whole answer of a lookup of the name, and `Own` the
+## address of a dial that reached the node itself. `Advertise` is the address of this node once it listens, and
+## `Addressed` the one that a peer told on a link. `AskedMembers` is a node that joins and asks for the members, `Await`
+## makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what the seed
+## handed.
 enum Msg
   Linked(Peer, Opened, Channel[Bool])
   Opening(Channel[Said])
@@ -216,11 +217,11 @@ enum Msg
   Join(String, String, Channel[Result[Void]])
   Leave(String, String, Channel[Bool])
   Members(String, Channel[List[Member]])
-  Groups(String, Int, List[Membership])
+  Groups(String, Int, Int, List[Membership])
   Own(String)
   Redial(String)
   Advertise(String)
-  Addressed(String, String)
+  Addressed(String, Int, String)
   AskedMembers(String)
   Unawait(String)
   Await(String, Channel[List[Contact]], Channel[Bool])
