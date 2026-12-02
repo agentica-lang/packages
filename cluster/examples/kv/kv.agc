@@ -1,5 +1,5 @@
-## A distributed key-value store on the cluster: each node keeps the whole map, applies a write and sends it to every
-## peer, and sends its whole map to each peer that comes up, so a node that joins (or comes back) gets the keys written
+## A distributed key-value store on the cluster: each node keeps the whole map, applies a write and sends it to the
+## group of the stores, and sends its whole map to each peer that comes up, so a node that joins (or comes back) gets the keys written
 ## before. A conflict goes to the write with the larger (stamp, node name): the stamp is the wall clock in ms, raised
 ## above every stamp the node has seen. Set by environment variables: `NODE_NAME`, `NODE_HOST`, `NODE_PORT`,
 ## `CLUSTER_COOKIE`, `JOIN` (a member to join through, `host:port`), `ADVERTISE`, `HTTP_PORT` (unset: no HTTP API) and
@@ -15,11 +15,11 @@ import HTTP from "std/http"
 import URI from "std/uri"
 
 MAILBOX = "kv"
+GROUP = "kv"
 MAX_VALUE_BYTES = 65_536
 MAX_KEY_BYTES = 1024
 CALL_MS = 5000
 HEARTBEAT_MS = 500
-REJOIN_MS = 2000
 # The entries of one message: a frame of the cluster holds about 1 MiB, and a value is 64 KiB at most.
 BATCH_BYTES = 524_288
 
@@ -60,18 +60,14 @@ struct Kv
   store: Address[Msg]
 end
 
-# Entries on their way to peers, sent out of the store so that a slow peer does not hold it.
+# Entries on their way out of the store, so that a slow peer does not hold it: to the given peers, or to the group of
+# the stores when there are none.
 struct Outgoing
   node: Cluster.Node
   me: String
   peers: List[String]
   entries: List[Entry]
   ask: Bool
-end
-
-struct Rejoin
-  node: Cluster.Node
-  seed: String
 end
 
 def main() -> Void
@@ -85,7 +81,7 @@ def main() -> Void
     heartbeat_ms: HEARTBEAT_MS,
   )
 
-  case Cluster.start(options)
+  case Cluster.new(options)
     error(e) -> IO.warn("#{name}: #{e.message}")
     ok(node) -> run(node, name)
   end
@@ -103,10 +99,11 @@ def run(node: Cluster.Node, name: String) -> Void
 
   store = Actor.start(behaviour)
   kv = Kv(node: node, me: name, store: store.address)
+  # The store hears every peer and every message: the node is live only once it watches and has its mailbox.
   _ = Cluster.watch(node, store.address, ->(event) { Msg.Event(event) })
   _ = Cluster.register(node, MAILBOX, store.address, ->(delivery) { Msg.Mail(delivery) })
-  # Peers that linked before the watch was on: ask them for their entries.
-  deliver(Outgoing(node: node, me: name, peers: Cluster.nodes(node), entries: [], ask: true))
+  _ = Cluster.group_join(node, GROUP, MAILBOX)
+  _ = Cluster.listen(node)
   http = serve(kv)
   puts("* #{name} listens on #{Cluster.port(node)}#{http}")
   join(node)
@@ -117,8 +114,8 @@ def run(node: Cluster.Node, name: String) -> Void
   end
 end
 
-# Joins through `JOIN`, then joins again every `REJOIN_MS`, so that a link that dropped (a node that was silent for a
-# while) comes back; a join keeps the links that are up. A node with no `JOIN` dials nobody.
+# Joins through `JOIN`. The node dials the members again when a link drops (a node that was silent for a while), so
+# one join is enough. A node with no `JOIN` dials nobody.
 def join(node: Cluster.Node) -> Void
   seed = env("JOIN", "")
   return if seed.empty?
@@ -126,15 +123,6 @@ def join(node: Cluster.Node) -> Void
   case Cluster.join(node, seed)
     ok(peers) -> puts("* joined, linked to #{peers.join(", ")}")
     error(e) -> IO.warn("the join failed: #{e.message}")
-  end
-
-  _ = Task.spawn(&rejoin, Rejoin(node: node, seed: seed))
-end
-
-def rejoin(again: Rejoin) -> Void
-  while true
-    Task.sleep(REJOIN_MS)
-    _ = Cluster.join(again.node, again.seed)
   end
 end
 
@@ -251,7 +239,7 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Write(key, value, deleted, reply) ->
       stamp = [Time.now_ms(), state.clock + 1].max.unwrap!
       entry = Entry(key: key, value: value, deleted: deleted, stamp: stamp, node: state.me)
-      out = Outgoing(node: state.node, me: state.me, peers: Cluster.nodes(state.node), entries: [entry], ask: false)
+      out = Outgoing(node: state.node, me: state.me, peers: [], entries: [entry], ask: false)
       _ = Actor.reply(reply, out)
       Actor.continue(merge(state, [entry]))
     Msg.Read(key, reply) ->
@@ -261,6 +249,8 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
       live = state.data.values.select { |entry| not entry.deleted }.map { |entry| entry.key }
       _ = Actor.reply(reply, live.sort)
       Actor.continue(state)
+    # A write of this node comes back through the group: it is applied already.
+    Msg.Mail(delivery) if delivery.from == state.me -> Actor.continue(state)
     Msg.Mail(delivery) ->
       case Term.decode(delivery.body, Sync)
         ok(sync) ->
@@ -299,19 +289,32 @@ def send(state: State, peers: List[String], entries: List[Entry], ask: Bool) -> 
   _ = Task.spawn(&deliver, Outgoing(node: state.node, me: state.me, peers: peers, entries: entries, ask: ask))
 end
 
+# A peer that came up a moment ago is in the group already: its groups are known at its `node_up`, and a write made
+# before the store heard that `node_up` is in the entries that the store sends it then.
 def deliver(out: Outgoing) -> Void
-  return if out.peers.empty? or (out.entries.empty? and not out.ask)
+  return if out.entries.empty? and not out.ask
 
   ask = out.ask
   for batch in batches(out.entries)
     body = Term.encode(Sync(entries: batch, ask: ask)).unwrap!
     ask = false
-    for peer in out.peers
-      case Cluster.send(out.node, peer, MAILBOX, body)
-        ok(_) -> nil
-        error(e) -> IO.warn("#{out.me}: the sync to #{peer} failed: #{e.message}")
+    if out.peers.empty?
+      broadcast(out, body)
+    else
+      for peer in out.peers
+        case Cluster.send(out.node, peer, MAILBOX, body)
+          ok(_) -> nil
+          error(e) -> IO.warn("#{out.me}: the sync to #{peer} failed: #{e.message}")
+        end
       end
     end
+  end
+end
+
+def broadcast(out: Outgoing, body: Bytes) -> Void
+  case Cluster.group_send(out.node, GROUP, body)
+    ok(_) -> nil
+    error(e) -> IO.warn("#{out.me}: the write to the group failed: #{e.message}")
   end
 end
 
