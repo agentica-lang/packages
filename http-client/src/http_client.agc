@@ -287,7 +287,7 @@ def cancel(stream: Stream) -> Void
       none -> nil
     end
 
-    Exchange.close_with(stream.body, Exchange.failure("the stream was cancelled", "cancelled"))
+    Exchange.close_failed(stream.body, Exchange.failure("the stream was cancelled", "cancelled"))
   end
 
   stream.body.close
@@ -303,7 +303,7 @@ end
 def events(stream: Stream, max_event_bytes: Int = 1_048_576) -> Channel[Sse.Event]
   out: Channel[Sse.Event] = Channel.new(1)
   if stream.relayed.closed?
-    Exchange.close_with(out, argument("the events of this stream are read already"))
+    Exchange.close_failed(out, argument("the events of this stream are read already"))
     return out
   end
 
@@ -673,7 +673,8 @@ def relay_step(stream: Stream, out: Channel[Sse.Event], state: Relaying, max_byt
       fed = try Sse.feed(state.parser, piece, max_bytes)
       ok(state.with(parser: fed.parser, pending: state.pending + fed.events, heard_at: now))
     # The kind of the error says what ended the wait: a close can come between a timed-out `recv` and a look at
-    # `closed?`, so only a `channel.timeout` is waited again, and the next `recv` gives the close or its reason.
+    # `closed?`, so only a `channel.timeout` is waited again, and the next `recv` gives the close or its reason. A body
+    # is never closed with a reason of a `channel.` kind (the pump's errors are `http_client.` ones).
     error(e) if e.is_a?("channel.closed") -> ok(state.with(ended: true))
     error(e) if not e.is_a?("channel.timeout") -> error(e)
     error(_) if body_stalled?(stream, now, state) ->

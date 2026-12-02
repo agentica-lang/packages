@@ -85,7 +85,7 @@ def run(link: Link.Link, call: Call) -> Result[Response]
 end
 
 ## Closes `channel` with the error of `failed` as its reason (an `Error` is only made inside a `Result`).
-def close_with[T](channel: Channel[T], failed: Result[Void]) -> Void
+def close_failed[T](channel: Channel[T], failed: Result[Void]) -> Void
   case failed
     error(e) -> channel.close(e)
     ok(_) -> channel.close
