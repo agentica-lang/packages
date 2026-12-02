@@ -41,8 +41,8 @@ struct Redial
   wait_ms: Int
 end
 
-## Dials, shakes hands as the client and, once the node keeps the link, reads it until it ends. The connect and the
-## handshake share one deadline, `connect_ms` from the start.
+## Dials, shakes hands as the client and, once the node keeps the link, reads it until it ends. The connect, the
+## handshake and the first frames after it share one deadline, `connect_ms` from the start.
 def dial(args: Dial) -> Void
   config = args.config
   endpoint = args.endpoint
@@ -136,7 +136,7 @@ end
 ## What the task that writes the first frames of a link needs.
 struct First
   socket: TCP.Socket
-  frames: Bytes
+  frames: List[Bytes]
   deadline: Int
 end
 
@@ -217,16 +217,20 @@ end
 # frame of the other before the node keeps the link: so `node_up` comes with the groups of the peer known. The write
 # runs beside the read, so two sides with big frames do not wait for each other. A peer of an older version writes no
 # such frame, so its first frame of any kind (its address, its groups, or the `pong` of our ping) opens the link, and
-# one that is a `groups` is kept as its memberships. It all ends by the deadline of the handshake.
+# one that is a `groups` is kept as its memberships (the `ping` is there for such a peer). It all ends by the
+# deadline of
+# the handshake.
 def opened(config: Types.Config, socket: TCP.Socket, deadline: Int) -> Result[Opening]
   said = try opening_frame(config, deadline)
-  frames = said.frame + Wire.encode(Types.Message.Ping).unwrap!
+  frames = [said.frame, Wire.encode(Types.Message.Ping).unwrap!]
   writer = Task.spawn(&write_first, First(socket: socket, frames: frames, deadline: deadline))
   read = read_message(socket, config.max_frame_bytes, deadline, none)
-  if not read.ok?
-    # The caller closes the socket, which ends a write that is still running.
-    Task.cancel(writer)
-    return closed("the connection ended")
+  case read
+    error(e) ->
+      # The caller closes the socket, which ends a write that is still running.
+      Task.cancel(writer)
+      return error(e.message, kind: e.kind)
+    ok(_) -> nil
   end
 
   try Task.await(writer)
@@ -239,11 +243,13 @@ def opened(config: Types.Config, socket: TCP.Socket, deadline: Int) -> Result[Op
   end
 end
 
+# One write for each frame: a frame of the most bytes fills a write by itself.
 def write_first(first: First) -> Result[Void]
-  case TCP.send_bytes(first.socket, first.frames, try left(first.deadline))
-    ok(_) -> ok()
-    error(_) -> closed("the connection ended")
+  for frame in first.frames
+    return closed("the connection ended") if not TCP.send_bytes(first.socket, frame, try left(first.deadline)).ok?
   end
+
+  ok()
 end
 
 def opening_frame(config: Types.Config, deadline: Int) -> Result[Types.Said]

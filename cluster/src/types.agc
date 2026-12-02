@@ -136,11 +136,11 @@ end
 
 ## What a node needs to start. `cookie` is the shared secret (16 bytes at least). `peers` are the `host:port` of the
 ## nodes to connect to. Plain TCP is only allowed on this machine unless `insecure_plaintext` is true. `connect_ms` is
-## the time that a connection has to finish its handshake, and `max_pending` how many connections may be in their
-## handshake at once: a new one over that is closed at once. `discover` is a `host:port` whose host is a name with the
-## addresses of the nodes (the A and AAAA records), which the node looks up every `discover_ms` and dials. `advertise`
-## is the `host:port` where the peers dial this node, as a seed hands it to a node that joins (empty: `host` and the
-## port that the node listens on).
+## the time that a connection has to finish its handshake and its first frames, and `max_pending` how many connections
+## may be in their handshake at once: a new one over that is closed at once. `discover` is a `host:port` whose host is a
+## name with the addresses of the nodes (the A and AAAA records), which the node looks up every `discover_ms` and dials.
+## `advertise` is the `host:port` where the peers dial this node, as a seed hands it to a node that joins (empty: `host`
+## and the port that the node listens on).
 struct Options
   name: String
   cookie: String
