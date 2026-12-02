@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The HTTP server speaks MCP 2026-07-28 to the clients that speak it (no session and no `initialize`; `server/discover`, `tools/list` and `tools/call`), and the older versions to the others, request by request.
 - **Breaking:** `HttpOptions.sessions` is `Optional[Bool]`, and by default only a live registry has sessions. A server whose registry is not live serves its 2025 clients as `sessions: false` does, unless it sets `sessions: some(true)`: `initialize` gives no `Mcp-Session-Id`, DELETE is 405, `notifications/cancelled` cancels nothing (leaving an SSE answer still does), `logging/setLevel` lasts for its request only, and `max_sessions` and `max_sessions_per_identity` do not apply.
+- A `Context` whose level is not a log level (such as `""`) sends no log messages; before, it sent them all.
 
 ## [0.3.0] - 2026-12-02
 

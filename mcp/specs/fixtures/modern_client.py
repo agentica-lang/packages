@@ -114,7 +114,7 @@ def legacy(method, params):
     hello = {"protocolVersion": LEGACY, "capabilities": {}, "clientInfo": {"name": "modern-peer", "version": "1"}}
     request_id = next_id()
     opened = answered(*post({"jsonrpc": "2.0", "id": request_id, "method": "initialize", "params": hello}, {}), request_id)
-    if opened["status"] != 200 or not opened["session"]:
+    if opened["status"] != 200 or "result" not in (opened["message"] or {}):
         return opened
     session = {"Mcp-Session-Id": opened["session"], "MCP-Protocol-Version": opened["message"]["result"]["protocolVersion"]}
     post({"jsonrpc": "2.0", "method": "notifications/initialized"}, session)

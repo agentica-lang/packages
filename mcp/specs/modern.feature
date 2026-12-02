@@ -8,6 +8,7 @@ Feature: MCP 2026-07-28 on Streamable HTTP
     Given the spec server on HTTP with:
       | setting  | value      |
       | sessions | <sessions> |
+      | stream   | <stream>   |
     And the modern HTTP client
     When the modern HTTP client asks "server/discover"
     Then the HTTP status is 200
@@ -34,9 +35,10 @@ Feature: MCP 2026-07-28 on Streamable HTTP
       """
 
     Examples:
-      | sessions |
-      | 1        |
-      | 0        |
+      | sessions | stream |
+      | 1        | 0      |
+      | 0        | 0      |
+      | 0        | 1      |
 
   Scenario: Many modern calls in a row never reach a limit of sessions
     Given the spec server on HTTP with:

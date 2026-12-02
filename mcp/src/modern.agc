@@ -105,7 +105,7 @@ def discovered(registry: Offer.Registry, call: Call) -> Message
 end
 
 ## `answer` as a modern result: `resultType` and the name of the server in `_meta`, and for a list or `server/discover`
-## how long it may be kept (`ttlMs`, and `cacheScope: private`, as the answer may depend on who asks). An error is as
+## how long it may be kept (`ttlMs`, and always `cacheScope: private`, since an `Auth` may tell callers apart). An error is as
 ## it is.
 def shaped(registry: Offer.Registry, method: String, answer: Message) -> Message
   case answer
