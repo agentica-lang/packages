@@ -1,13 +1,13 @@
 ---
 title: xml
-description: A safe XML writer. A tree of elements, attributes and texts written with every text escaped, and an error for a name or a character that XML 1.0 does not allow.
+description: A safe XML writer and a strict reader. Elements, attributes and texts written with every text escaped, and read back with no DTD and no entity expansion.
 category: Data formats
-keywords: [xml, sitemap, atom, rss, feed, writer]
+keywords: [xml, sitemap, atom, rss, feed, writer, parser, reader]
 ---
 
-`xml` writes XML for the files an app serves to others: a sitemap, an Atom or RSS feed, an OPML list. You build a tree of elements, attributes and texts, and `Xml.to_s` writes it. It is written in Agentica, with no C.
+`xml` writes XML for the files an app serves to others: a sitemap, an Atom or RSS feed, an OPML list. You build a tree of elements, attributes and texts, and `Xml.to_s` writes it; `Xml.parse` reads XML from others back into the same tree. It is written in Agentica, with no C.
 
-It writes well-formed XML 1.0, or fails. Every text and attribute value is escaped, so what a user typed cannot become markup, and a name or a character that XML 1.0 does not allow is an error, so no app writes its own checker. Namespaces are not checked: a prefix with no `xmlns` attribute is written as it is, and a namespace-aware reader will refuse it. This is the writer; a reader is planned.
+It writes well-formed XML 1.0, or fails. Every text and attribute value is escaped, so what a user typed cannot become markup, and a name or a character that XML 1.0 does not allow is an error, so no app writes its own checker. Namespaces are not checked: a prefix with no `xmlns` attribute is written as it is, and a namespace-aware reader will refuse it.
 
 ## Install
 
@@ -112,7 +112,98 @@ end
 
 The names `xml` and `xmlns` and their prefixes are not checked: the namespace rules are the caller's.
 
+## Reading
+
+`Xml.parse` reads a document into the tree that `Xml.to_s` writes. It is strict: what is not well-formed XML 1.0 is an error, never a guess. It reads no DTD, so a document cannot make it open a file or a URL (XXE), and it expands only the five predefined entities and character references, so a small document cannot grow into a large tree ("billion laughs").
+
+```agentica
+import Xml from "pkg/xml/xml"
+
+def main() -> Void
+  text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n  <url><loc>https://example.com/?a=1&amp;b=2</loc></url>\n  <url><loc>https://example.com/about</loc></url>\n</urlset>\n"
+  document = Xml.parse(text).unwrap!
+  for child in document.root.children
+    case child
+      Xml.Node.Element(url) -> puts(url.children)
+      Xml.Node.Text(space) -> puts(space.inspect)
+    end
+  end
+end
+```
+
+```output
+"\n  "
+[Node.Element(Element(name: "loc", attributes: [], children: [Node.Text("https://example.com/?a=1&b=2")]))]
+"\n  "
+[Node.Element(Element(name: "loc", attributes: [], children: [Node.Text("https://example.com/about")]))]
+"\n"
+```
+
+- Every run of text in an element, the space between elements included, is one text node: character data, references and CDATA sections are joined. An empty element has no children, so `<a></a>` and `<a/>` read the same.
+- A line end (`\r\n` or `\r`) is read as `\n`. In an attribute value a tab or a line end is a space; a character reference keeps its character (`&#10;` is a line feed), which is how the writer writes one.
+- The XML declaration, comments and processing instructions are read and dropped. The declaration may name only the encoding UTF-8, the encoding of a `String`.
+- A namespace is a prefixed name and an `xmlns` attribute, as in the writer: nothing resolves it.
+- What `parse` reads, `to_s` writes back with the same meaning, and `parse` reads that back to the same tree.
+
+`parse` returns an error, with the line and the column (in characters, from 1) in the message and in `details["line"]` and `details["column"]`, for:
+
+- XML that is not well-formed: a tag that does not end or does not match, text after the root, `]]>` in text, `--` in a comment, a `<` in an attribute value, an attribute with no space before it (`xml.syntax`);
+- a DOCTYPE (`xml.doctype`) and an entity other than `lt`, `gt`, `amp`, `quot` and `apos` (`xml.entity`);
+- a name, a character (in the text or in a character reference) or an attribute written twice, with the rules of the writer (`xml.invalid_name`, `xml.invalid_char`, `xml.duplicate_attribute`);
+- a document over a limit of `Xml.ParseOptions`: its size in bytes, its nodes, the depth of its elements, the attributes of one element (`xml.limit`).
+
+```agentica
+import Xml from "pkg/xml/xml"
+
+def main() -> Void
+  for text in ["<a>\n  <b></c>\n</a>", "<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>", "<a>&nbsp;</a>"]
+    case Xml.parse(text)
+      ok(_) -> puts("read")
+      error(e) -> puts("#{e.kind} at #{e.details["line"]}:#{e.details["column"]}")
+    end
+  end
+end
+```
+
+```output
+xml.syntax at 2:8
+xml.doctype at 1:1
+xml.entity at 1:4
+```
+
 ## API
+
+### Xml.parse(text, options = Xml.ParseOptions())
+
+```text
+Xml.parse(text: String, options: Xml.ParseOptions = Xml.ParseOptions()) -> Result[Xml.Document]
+```
+
+The tree of `text`, as the section above says. It fails with `xml.syntax`, `xml.doctype`, `xml.entity`, `xml.limit`, `xml.invalid_name`, `xml.invalid_char` or `xml.duplicate_attribute`, at the first problem in the text.
+
+### Xml.ParseOptions
+
+```text
+struct Xml.ParseOptions
+  max_bytes: Int = 10_000_000
+  max_nodes: Int = 100_000
+  max_depth: Int = 256
+  max_attributes: Int = 256
+end
+```
+
+The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` and `&` of the text, wherever they are, plus each attribute: a start tag, an end tag, a comment, a CDATA section, a processing instruction and a reference each take one. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one.
+
+### Xml.Document
+
+```text
+struct Xml.Document
+  root: Xml.Element
+end
+```
+
+What `parse` reads: the root element.
+
 
 ### Xml.to_s(root, declaration = true)
 

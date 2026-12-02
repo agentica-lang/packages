@@ -1,4 +1,4 @@
-## The tree that `Xml.to_s` writes.
+## The tree that `Xml.to_s` writes and `Xml.parse` reads.
 
 ## A name and a value of an attribute. The name may carry a prefix (`xml:lang`, `xmlns:atom`); nothing resolves it.
 struct Attr
@@ -17,4 +17,10 @@ end
 enum Node
   Element(Element)
   Text(String)
+end
+
+## What `Xml.parse` reads: the root element. The declaration, the comments and the processing instructions are not
+## kept.
+struct Document
+  root: Element
 end
