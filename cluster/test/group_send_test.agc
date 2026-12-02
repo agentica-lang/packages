@@ -11,6 +11,8 @@ POLL_MS = 10
 TRIES = 40
 SEND_MS = 1000
 ROUNDS = 20
+# How long a node waits for the first frame of a peer before the test says that it did not keep the link yet.
+QUIET_MS = 200
 
 # A peer that reads every frame and tells the time that each one arrived.
 struct Reader
@@ -249,16 +251,18 @@ def test_a_message_to_a_group_right_after_node_up_reaches_the_new_peer_every_tim
   Test.eq(Task.pending_count(), before)
 end
 
-# The first frame after the welcome is the groups of the node, and a peer of 0.3.0, which writes nothing then, is kept
-# at its first frame of any kind: here its address, as such a node writes first.
+# The first frames after the welcome are the groups of the node and a ping. A peer of 0.3.0 writes nothing first: the
+# node waits, and keeps it at its first frame of any kind, its address or, as here, the pong of that ping.
 def older_peer(alpha: Cluster.Node) -> Result[Void]
   inbox: Channel[Cluster.Delivery] = Channel.new(1)
   try Cluster.register(alpha, "jobs", inbox.address, ->(delivery) { delivery })
   try Cluster.group_join(alpha, "workers", "jobs")
   peer = try RawPeer.shake_only(Cluster.port(alpha), "old")
   first = RawPeer.read_frame(peer)
+  second = RawPeer.read_frame(peer)
+  Task.sleep(QUIET_MS)
   linked_before = Cluster.nodes(alpha)
-  try RawPeer.write(peer, Types.Message.Address("127.0.0.1:1"))
+  try RawPeer.write(peer, Types.Message.Pong)
   deadline = Time.monotonic_ms() + READ_MS
   while Cluster.nodes(alpha).empty? and Time.monotonic_ms() < deadline
     Task.sleep(POLL_MS)
@@ -267,6 +271,7 @@ def older_peer(alpha: Cluster.Node) -> Result[Void]
   linked_after = Cluster.nodes(alpha)
   TCP.close(peer)
   try Test.eq(first, ok(Types.Message.Groups(1, [Types.Membership(group: "workers", mailbox: "jobs")])))
+  try Test.eq(second, ok(Types.Message.Ping))
   try Test.eq(linked_before, [])
   Test.eq(linked_after, ["old"])
 end

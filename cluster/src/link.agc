@@ -63,11 +63,13 @@ end
 def serve(served: Served) -> Void
   config = served.config
   socket = served.socket
-  result = server_handshake(config, socket, Time.monotonic_ms() + config.connect_ms)
+  deadline = Time.monotonic_ms() + config.connect_ms
+  result = server_handshake(config, socket, deadline)
+  opening = opened_after(result, config, socket, deadline)
   _ = config.counts.add(Types.PENDING, -1)
   case result
     error(e) -> refuse(config, socket, e)
-    ok(peer) -> run_link(config, socket, peer)
+    ok(peer) -> run_link(config, socket, peer, opening)
   end
 end
 
@@ -124,11 +126,18 @@ ITSELF = 1
 PREAMBLE_BYTES = 6
 HEADER_BYTES = 4
 
-## What opened a link: the groups of the peer, when its first frame said them, or else that first frame, which the
-## reader handles first.
+## What opened a link: what the node is told of it, and the first frame of the peer when it was not its groups, which
+## the reader handles first.
 struct Opening
-  groups: Optional[Types.Remote]
+  opened: Types.Opened
   first: Optional[Types.Message]
+end
+
+## What the task that writes the first frames of a link needs.
+struct First
+  socket: TCP.Socket
+  frames: Bytes
+  deadline: Int
 end
 
 ## What the task that watches a link needs: the socket, and when the reader last heard something (`seen`).
@@ -171,7 +180,7 @@ def run_client(args: Dial, socket: TCP.Socket, deadline: Int) -> Void
       fail(args, error(e.message, kind: e.kind))
 
     ok(peer) ->
-      case opened(config, socket)
+      case opened(config, socket, deadline)
         error(e) ->
           TCP.close(socket)
           fail(args, error(e.message, kind: e.kind))
@@ -187,33 +196,58 @@ def run_client(args: Dial, socket: TCP.Socket, deadline: Int) -> Void
   end
 end
 
-def run_link(config: Types.Config, socket: TCP.Socket, peer: Types.Peer) -> Void
-  case opened(config, socket)
-    ok(opening) if register(config, peer, opening) -> keep_reading(config, socket, peer, opening.first)
+def run_link(config: Types.Config, socket: TCP.Socket, peer: Types.Peer, opening: Result[Opening]) -> Void
+  case opening
+    ok(opened) if register(config, peer, opened) -> keep_reading(config, socket, peer, opened.first)
     _ -> TCP.close(socket)
   end
 end
 
-# Right after the welcome each side writes its groups (a `pong` when it is in none), and reads the first frame of the
-# other before the node keeps the link: so `node_up` comes with the groups of the peer known. A peer of an older
-# version writes no such frame, so its first frame of any kind (its address, its groups, a ping) opens the link, and
-# one that is a `groups` is kept as its memberships.
-def opened(config: Types.Config, socket: TCP.Socket) -> Result[Opening]
-  frame = try opening_frame(config)
-  wait_ms = SILENT_HEARTBEATS * config.heartbeat_ms
-  return closed("the connection ended") if not TCP.send_bytes(socket, frame, wait_ms).ok?
+def opened_after(
+  handshake: Result[Types.Peer],
+  config: Types.Config,
+  socket: TCP.Socket,
+  deadline: Int,
+) -> Result[Opening]
+  _ = try handshake
+  opened(config, socket, deadline)
+end
 
-  first = try read_message(socket, config.max_frame_bytes, Time.monotonic_ms() + wait_ms, none)
+# Right after the welcome each side writes its groups (a `pong` when it is in none) and a `ping`, and reads the first
+# frame of the other before the node keeps the link: so `node_up` comes with the groups of the peer known. The write
+# runs beside the read, so two sides with big frames do not wait for each other. A peer of an older version writes no
+# such frame, so its first frame of any kind (its address, its groups, or the `pong` of our ping) opens the link, and
+# one that is a `groups` is kept as its memberships. It all ends by the deadline of the handshake.
+def opened(config: Types.Config, socket: TCP.Socket, deadline: Int) -> Result[Opening]
+  said = try opening_frame(config)
+  frames = said.frame + Wire.encode(Types.Message.Ping).unwrap!
+  writer = Task.spawn(&write_first, First(socket: socket, frames: frames, deadline: deadline))
+  read = read_message(socket, config.max_frame_bytes, deadline, none)
+  if not read.ok?
+    Task.cancel(writer)
+    return closed("the connection ended")
+  end
+
+  try Task.await(writer)
+  first = read.unwrap!
   case first
     Types.Message.Groups(version, memberships) ->
-      ok(Opening(groups: some(Types.Remote(version: version, memberships: memberships)), first: none))
-    _ -> ok(Opening(groups: none, first: some(first)))
+      groups = some(Types.Remote(version: version, memberships: memberships))
+      ok(Opening(opened: Types.Opened(groups: groups, told: said.version), first: none))
+    _ -> ok(Opening(opened: Types.Opened(groups: none, told: said.version), first: some(first)))
   end
 end
 
-def opening_frame(config: Types.Config) -> Result[Bytes]
+def write_first(first: First) -> Result[Void]
+  case TCP.send_bytes(first.socket, first.frames, try left(first.deadline))
+    ok(_) -> ok()
+    error(_) -> closed("the connection ended")
+  end
+end
+
+def opening_frame(config: Types.Config) -> Result[Types.Said]
   case Actor.call(config.node, REGISTER_MS, ->(reply) { Types.Msg.Opening(reply) })
-    ok(frame) -> ok(frame)
+    ok(said) -> ok(said)
     error(_) -> closed("the node is stopped or too busy")
   end
 end
@@ -232,7 +266,7 @@ end
 # nodes made at the same moment from both sides).
 def register(config: Types.Config, peer: Types.Peer, opening: Opening) -> Bool
   reply: Channel[Bool] = Channel.new(1)
-  case Actor.cast(config.node, Types.Msg.Linked(peer, opening.groups, reply))
+  case Actor.cast(config.node, Types.Msg.Linked(peer, opening.opened, reply))
     ok(_) ->
       case reply.recv(REGISTER_MS)
         ok(kept) -> kept

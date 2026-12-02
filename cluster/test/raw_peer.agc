@@ -21,10 +21,11 @@ def connect(port: Int, name: String) -> Result[TCP.Socket]
 end
 
 ## Connects to the node on `port` as `name`, shakes hands, and opens the link as a node of this version does: it writes
-## a `pong` (no groups) and reads the first frame of the node.
+## a `pong` (no groups) and reads the first frames of the node, its groups (or a `pong`) and a `ping`.
 def shake(port: Int, name: String) -> Result[TCP.Socket]
   socket = try shake_only(port, name)
   try write(socket, Types.Message.Pong)
+  _ = try read_frame(socket)
   _ = try read_frame(socket)
   ok(socket)
 end

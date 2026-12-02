@@ -74,7 +74,7 @@ end
 
 def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
   case message
-    Types.Msg.Linked(peer, groups, reply) -> Actor.continue(link(state, peer, groups, reply))
+    Types.Msg.Linked(peer, opened, reply) -> Actor.continue(link(state, peer, opened, reply))
     Types.Msg.Opening(reply) -> answer(state, reply, opening(state))
     Types.Msg.Closed(name, id) -> Actor.continue(unlink(state, name, id, false))
     Types.Msg.Left(name, id) -> Actor.continue(unlink(state, name, id, true))
@@ -177,7 +177,7 @@ def terminate(state: Types.State) -> Void
   end
 end
 
-def link(state: Types.State, peer: Types.Peer, groups: Optional[Types.Remote], reply: Channel[Bool]) -> Types.State
+def link(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Channel[Bool]) -> Types.State
   if state.leaving
     _ = Actor.reply(reply, false)
     return state
@@ -185,11 +185,11 @@ def link(state: Types.State, peer: Types.Peer, groups: Optional[Types.Remote], r
 
   current = state.peers.get(peer.name)
   case current
-    none -> up(keep(state, peer, groups, reply), peer.name)
+    none -> up(keep(state, peer, opened, reply), peer.name)
     some(old) ->
       if replaces?(peer.dialer, old.dialer)
         Task.cancel(old.link)
-        keep(state, peer, groups, reply)
+        keep(state, peer, opened, reply)
       else
         _ = Actor.reply(reply, false)
         state
@@ -197,18 +197,29 @@ def link(state: Types.State, peer: Types.Peer, groups: Optional[Types.Remote], r
   end
 end
 
+# What a new link of a peer said of its groups. A link that replaces another one keeps what the old one said when that
+# is newer: the peer made its first frame before a change that the old link already brought.
+def remote_of(state: Types.State, name: String, groups: Optional[Types.Remote]) -> Map[String, Types.Remote]
+  case groups
+    some(said) if not state.remote.get(name).map { |held| held.version > said.version }.unwrap_or(false) ->
+      state.remote.put(name, said)
+    some(_) -> state.remote
+    none -> state.remote.delete(name)
+  end
+end
+
 # A link that this node dialed answers the callers that wait for it here, not through its task: a link from a smaller
-# name may replace it, and that cancels the task before it tells.
-def keep(state: Types.State, peer: Types.Peer, groups: Optional[Types.Remote], reply: Channel[Bool]) -> Types.State
+# name may replace it, and that cancels the task before it tells. The link was told the groups of its first frame, so
+# its writer says them again only when they changed since.
+def keep(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Channel[Bool]) -> Types.State
   _ = Actor.reply(reply, true)
-  remote = case groups
-    some(said) -> state.remote.put(peer.name, said)
-    none -> state.remote.delete(peer.name)
+  fresh = state.with(peers: state.peers.put(peer.name, peer), remote: remote_of(state, peer.name, opened.groups))
+  written = told_address(with_sender(fresh, peer), [peer.name])
+  if written.version != opened.told
+    written = told_groups(written, [written.senders[peer.name]])
   end
 
-  fresh = state.with(peers: state.peers.put(peer.name, peer), remote: remote)
-  written = told_address(with_sender(fresh, peer), [peer.name])
-  linked = named(told_groups(written, [written.senders[peer.name]]), peer.endpoint, peer.name)
+  linked = named(written, peer.endpoint, peer.name)
   kept = settled(linked, peer.name)
   return kept if peer.endpoint.empty?
 
@@ -558,15 +569,15 @@ def leave(state: Types.State, entry: Types.Membership, reply: Channel[Bool]) -> 
 end
 
 # The first frame of a link: all the memberships, or a `pong` (a frame that every version takes) when there are none.
-def opening(state: Types.State) -> Bytes
+def opening(state: Types.State) -> Types.Said
   if state.version > 0
     case Wire.encode(Types.Message.Groups(state.version, state.groups), state.config.max_frame_bytes)
-      ok(frame) -> return frame
+      ok(frame) -> return Types.Said(version: state.version, frame: frame)
       error(_) -> nil
     end
   end
 
-  Wire.encode(Types.Message.Pong).unwrap!
+  Types.Said(version: 0, frame: Wire.encode(Types.Message.Pong).unwrap!)
 end
 
 # The writers of the links get all the memberships. A frame that cannot be made (it is over the limit, since another

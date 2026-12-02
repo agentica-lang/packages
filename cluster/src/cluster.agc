@@ -217,19 +217,19 @@ def group_members(node: Types.Node, group: String) -> Result[List[Types.Member]]
 end
 
 ## Sends `body` (the bytes of `Term.encode(value)`, as for `send`) to the mailbox of each member of the group `group`.
-## This node's own members get it through the queue of the node. The members of a peer are written to its link one
-## after the other, in the order of `group_members`, and the peers are written at the same time (at most 64 at once).
-## `timeout_ms` is for all the frames of one peer: a write that fails or times out closes the link, and the members
-## not yet written are not counted, while the other peers are not held. When the time passes between two frames, the
-## link stays open and the rest are not counted. With more than 64 peers the call can take `ceil(peers / 64)` times
-## `timeout_ms`. It gives how many members it reached, which says that the
-## bytes are in the socket of the link (or in the queue of this node), not that the mailbox took them: the mailbox may
-## be full, not registered there, or the peer may die after the write. A member of this node is not counted if the
-## queue of the node is full. A peer that is not connected is not counted, and the call goes on, so it is `0` for a
-## group with no members. The memberships are the ones that this node has now: a peer's memberships from when its
-## link opened are known at its `NodeUp`, but a peer that joined a group a moment ago may not get it. Delivery is at most once, as for `send`. It fails with `cluster.argument` (a name that is not valid, or
-## `timeout_ms` is less than 1), `cluster.too_large` (a frame is over `max_frame_bytes`: then nothing is sent) or
-## `cluster.closed` (the node is stopped).
+## This node's own members get it through the queue of the node. The members of a peer are written to its link one after
+## the other, in the order of `group_members`, and the peers are written at the same time (at most 64 at once).
+## `timeout_ms` is for all the frames of one peer: a write that fails or times out closes the link, and the members not
+## yet written are not counted, while the other peers are not held. When the time passes between two frames, the link
+## stays open and the rest are not counted. With more than 64 peers the call can take `ceil(peers / 64)` times
+## `timeout_ms`. It gives how many members it reached, which says that the bytes are in the socket of the link (or in
+## the queue of this node), not that the mailbox took them: the mailbox may be full, not registered there, or the peer
+## may die after the write. A member of this node is not counted if the queue of the node is full. A peer that is not
+## connected is not counted, and the call goes on, so it is `0` for a group with no members. The memberships are the
+## ones that this node has now: a peer's memberships from when its link opened are known at its `NodeUp`, but a peer
+## that joined a group a moment ago may not get it. Delivery is at most once, as for `send`. It fails with
+## `cluster.argument` (a name that is not valid, or `timeout_ms` is less than 1), `cluster.too_large` (a frame is over
+## `max_frame_bytes`: then nothing is sent) or `cluster.closed` (the node is stopped).
 def group_send(node: Types.Node, group: String, body: Bytes, timeout_ms: Int = ASK_MS) -> Result[Int]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
