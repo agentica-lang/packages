@@ -128,7 +128,9 @@ def request(step):
 
 def leave_after_first(message):
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-    headers.update({"Mcp-Session-Id": STATE["session"], "MCP-Protocol-Version": STATE["version"]})
+    headers["MCP-Protocol-Version"] = STATE["version"]
+    if STATE["session"]:
+        headers["Mcp-Session-Id"] = STATE["session"]
     connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
     connection.request("POST", URL.path, body=json.dumps(message), headers=headers)
     response = connection.getresponse()

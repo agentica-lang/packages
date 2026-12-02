@@ -144,8 +144,10 @@ Feature: A server on Streamable HTTP
       | cancelling it        |
       | deleting the session |
 
-  Scenario: A client that leaves an SSE answer cancels its request
-    Given the spec server on HTTP
+  Scenario Outline: A client that leaves an SSE answer cancels its request
+    Given the spec server on HTTP with:
+      | setting  | value      |
+      | sessions | <sessions> |
     And the Python HTTP client
     When the HTTP client initializes
     And the HTTP client asks "tools/call", leaving after the first event, with:
@@ -154,6 +156,26 @@ Feature: A server on Streamable HTTP
       """
     And 1000 ms pass
     Then the server wrote "wait stopped" to stderr
+
+    Examples:
+      | sessions |
+      | 1        |
+      | 0        |
+
+  Scenario: Without sessions, a notifications/cancelled cancels no request, as requests of many clients share ids
+    Given the spec server on HTTP with:
+      | setting  | value |
+      | sessions | 0     |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call", cancelling it after 300 ms, with:
+      """
+      {"name": "wait", "arguments": {}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "done"}], "isError": false}
+      """
 
   Scenario: The GET stream tells the changes of a live registry, and resumes after Last-Event-ID
     Given the spec server on HTTP with:

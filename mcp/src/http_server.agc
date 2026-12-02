@@ -134,7 +134,8 @@ VERSION = "mcp-protocol-version"
 UNSAID_VERSION = "2025-03-26"
 
 # The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
-# level of log messages it wants; the requests in flight (`session|id`), true once cancelled; and the number of its
+# level of log messages it wants; the requests in flight (`session|id`, or `~random|id` with no sessions), true once
+# cancelled; and the number of its
 # last GET stream, the one that sends, and the last change of the registry when it opened.
 struct Sessions
   versions: ATS[String, String]
@@ -315,8 +316,8 @@ def handled_in(
   handled
 end
 
-# A message with no session. Its requests in flight are kept under its identity, so that only who sent one can cancel
-# it.
+# A message with no session. Each one is in flight under a key of its own, since many clients may send the same id: a
+# `notifications/cancelled` finds nothing to cancel, and a request stops when its client leaves its SSE answer.
 def alone(
   registry: Offer.Registry,
   options: HttpOptions,
@@ -325,7 +326,8 @@ def alone(
   request: HTTP.Request,
   message: Message,
 ) -> HTTP.Answer
-  quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "~#{who}|")
+  key = "~#{OpenSSL.Random.hex(8)}"
+  quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "#{key}|")
   if initialize?(message)
     return replied(
       options,
@@ -342,9 +344,9 @@ def alone(
   return empty(400, []) if not Lifecycle.supported?(version)
 
   session = Dispatch.Session(version: version, identity: who)
-  return answered(registry, options, sessions, "~#{who}", session, message) if request?(message)
+  return answered(registry, options, sessions, key, session, message) if request?(message)
 
-  _ = handled_in(registry, sessions, "~#{who}", session, quiet, message)
+  _ = handled_in(registry, sessions, key, session, quiet, message)
   empty(202, [])
 end
 
