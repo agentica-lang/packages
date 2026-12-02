@@ -26,25 +26,25 @@ webauthn = { git = "https://github.com/agentica-lang/packages", tag = "webauthn-
 
 ## Example
 
-```agentica {mode="check"}
+Start a registration and read the options that go to the browser. The challenge in them is random; the relying party and the user are the ones given:
+
+```agentica
 import Webauthn from "pkg/webauthn/webauthn"
 
 def main() -> Void
-  rp = Webauthn.RelyingParty(
-    id: "example.com",
-    origin: "https://example.com",
-    name: "Example",
-  )
-
-  start = Webauthn.start_registration(
-    rp,
-    OpenSSL.Random.uuid(),
-    "alice",
-    "Alice",
-  ).unwrap!
-
-  puts(start.options_json)
+  rp = Webauthn.RelyingParty(id: "example.com", origin: "https://example.com", name: "Example")
+  start = Webauthn.start_registration(rp, OpenSSL.Random.uuid(), "alice", "Alice").unwrap!
+  options = JSON.parse(start.options_json).unwrap!.get("publicKey").unwrap!
+  puts(options.get("rp").unwrap!)
+  puts(options.get("user").unwrap!.get("name").unwrap!.string.unwrap!)
+  puts(Webauthn.start_authentication(rp, []).ok?)
 end
+```
+
+```output
+{"name":"Example","id":"example.com"}
+alice
+false
 ```
 
 ## Server-side state
@@ -83,7 +83,7 @@ Verifies the browser's `RegisterPublicKeyCredential` JSON against `state_json` a
 
 Starts passkey authentication for a non-empty list of stored `passkeys` JSON strings.
 
-```agentica {mode="check"}
+```agentica
 import Webauthn from "pkg/webauthn/webauthn"
 
 def start_login(rp: Webauthn.RelyingParty, stored_passkeys: List[String]) -> Result[Webauthn.AuthenticationStart]
@@ -99,7 +99,7 @@ Verifies the browser's `PublicKeyCredential` assertion JSON against `state_json`
 
 Applies counter and backup-flag updates from `outcome` to a stored `passkey_json` string and returns the updated passkey JSON. Fails if `outcome` belongs to a different credential ID.
 
-```agentica {mode="check"}
+```agentica
 import Webauthn from "pkg/webauthn/webauthn"
 
 def save_updated(passkey_json: String, outcome: Webauthn.AuthenticationOutcome) -> Result[String]
