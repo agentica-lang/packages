@@ -60,8 +60,16 @@ def replicate() -> Result[Void]
   try Test.eq(answer(third), ok("ok"))
   try Test.eq(agreed([first, again, third], "race"), ok())
 
+  try Test.eq(ask(third, "set spaced a   b"), ok("ok"))
+  try Test.eq(wait_value(first, "spaced", "a   b"), ok())
+  try Test.eq(ask(first, "set a/b 1"), ok("error: a key has no spaces, control characters or /"))
+
+  # A write right before the end of the input still reaches the others, and the node ends.
+  try say(third, "set bye now")
   try Process.close_stdin(third.process, WAIT_MS)
-  saw(first, "* node3 left")
+  try saw(first, "* node3 left")
+  try Test.eq(Process.wait(third.process, WAIT_MS), ok(0))
+  wait_value(first, "bye", "now")
 end
 
 # node3 is stopped (SIGSTOP) until the others find it down; a delete on node1 then is newer than the value that node3
@@ -125,7 +133,17 @@ end
 
 # A node with its HTTP API on a free port; it says its ports on its first line.
 def start(name: String, join: String) -> Result[Node]
-  env = {"NODE_NAME": name, "JOIN": join, "HTTP_PORT": "0"}
+  env = {
+    "NODE_NAME": name,
+    "JOIN": join,
+    "NODE_HOST": "127.0.0.1",
+    "NODE_PORT": "0",
+    "ADVERTISE": "",
+    "HTTP_HOST": "127.0.0.1",
+    "HTTP_PORT": "0",
+    "CLUSTER_COOKIE": "the-cookie-of-the-kv-example-test",
+  }
+
   options = Process.Options(timeout_ms: WAIT_MS * 6, env: env)
   process = try Process.spawn("agentica", ["examples/kv/kv.agc"], options)
   first = try Process.read_line(process, WAIT_MS)

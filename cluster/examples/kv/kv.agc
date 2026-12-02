@@ -31,9 +31,11 @@ struct Entry
   node: String
 end
 
-# What a node sends a peer: one write, or all its entries when the peer comes up.
+# What a node sends a peer: one write, or all its entries when the peer comes up; `ask` asks for the peer's in return,
+# so that both sides catch up even when only one of them saw the link come up.
 struct Sync
   entries: List[Entry]
+  ask: Bool
 end
 
 struct State
@@ -46,7 +48,7 @@ end
 enum Msg
   Mail(Cluster.Delivery)
   Event(Cluster.Event)
-  Write(String, String, Bool, Channel[Bool])
+  Write(String, String, Bool, Channel[Outgoing])
   Read(String, Channel[Optional[String]])
   Keys(Channel[List[String]])
 end
@@ -57,12 +59,13 @@ struct Kv
   store: Address[Msg]
 end
 
-# Entries on their way to peers, sent by a task of their own so that a slow peer does not hold the store.
+# Entries on their way to peers, sent out of the store so that a slow peer does not hold it.
 struct Outgoing
   node: Cluster.Node
   me: String
   peers: List[String]
   entries: List[Entry]
+  ask: Bool
 end
 
 struct Rejoin
@@ -101,6 +104,8 @@ def run(node: Cluster.Node, name: String) -> Void
   kv = Kv(node: node, me: name, store: store.address)
   _ = Cluster.watch(node, store.address, ->(event) { Msg.Event(event) })
   _ = Cluster.register(node, MAILBOX, store.address, ->(delivery) { Msg.Mail(delivery) })
+  # Peers that linked before the watch was on: ask them for their entries.
+  deliver(Outgoing(node: node, me: name, peers: Cluster.nodes(node), entries: [], ask: true))
   http = serve(kv)
   puts("* #{name} listens on #{Cluster.port(node)}#{http}")
   join(node)
@@ -147,14 +152,26 @@ def command(kv: Kv, line: String) -> String
   return "" if words.empty?
 
   n = words.size
+  return "error: a key has no spaces, control characters or /" if n >= 2 and not key?(words[1])
+
   case words[0]
-    "set" if n >= 3 -> answer(write(kv, words[1], words.drop(2).join(" "), false))
+    "set" if n >= 3 -> answer(write(kv, words[1], rest(line, words[1]), false))
     "del" if n == 2 -> answer(write(kv, words[1], "", true))
-    "get" if n == 2 -> read(kv, words[1]).unwrap_or("(nil)")
-    "keys" if n == 1 -> keys(kv).join(" ")
+    "get" if n == 2 -> shown(read(kv, words[1]))
+    "keys" if n == 1 -> listed_keys(keys(kv))
     "members" if n == 1 -> members(kv).join(" ")
     _ -> "usage: set KEY VALUE | get KEY | del KEY | keys | members"
   end
+end
+
+# The value of `set KEY VALUE` as it was typed, spaces and all.
+def rest(line: String, key: String) -> String
+  start = line.index_of(" #{key} ").unwrap_or(0) + key.length + 2
+  line.slice(start, line.length - start).strip
+end
+
+def key?(key: String) -> Bool
+  not key.empty? and key.split("").all? { |char| char.code > 32 and char.code != 127 and char != "/" }
 end
 
 def answer(done: Result[Void]) -> String
@@ -164,26 +181,49 @@ def answer(done: Result[Void]) -> String
   end
 end
 
+def listed_keys(names: Result[List[String]]) -> String
+  case names
+    ok(list) -> list.join(" ")
+    error(e) -> "error: #{e.message}"
+  end
+end
+
+def shown(found: Result[Optional[String]]) -> String
+  case found
+    ok(some(text)) -> text
+    ok(none) -> "(nil)"
+    error(e) -> "error: #{e.message}"
+  end
+end
+
 def write(kv: Kv, key: String, value: String, deleted: Bool) -> Result[Void]
   return error("a value is #{MAX_VALUE_BYTES} bytes at most", kind: "kv.too_large") if value.bytesize > MAX_VALUE_BYTES
 
-  done = Actor.call(kv.store, CALL_MS) do |reply| Msg.Write(key, value, deleted, reply) end
+  done: Result[Outgoing] = Actor.call(kv.store, CALL_MS) do |reply| Msg.Write(key, value, deleted, reply) end
 
-  return error("the store did not answer") if not done.unwrap_or(false)
-
-  ok()
+  case done
+    # The write is applied; it is sent before the answer, so that `ok` means it is on its way to each peer.
+    ok(out) ->
+      deliver(out)
+      ok()
+    error(_) -> error("the store did not answer")
+  end
 end
 
-def read(kv: Kv, key: String) -> Optional[String]
-  found = Actor.call(kv.store, CALL_MS) do |reply| Msg.Read(key, reply) end
+def read(kv: Kv, key: String) -> Result[Optional[String]]
+  found: Result[Optional[String]] = Actor.call(kv.store, CALL_MS) do |reply| Msg.Read(key, reply) end
 
-  found.unwrap_or(none)
+  return error("the store did not answer") if not found.ok?
+
+  found
 end
 
-def keys(kv: Kv) -> List[String]
-  live = Actor.call(kv.store, CALL_MS) do |reply| Msg.Keys(reply) end
+def keys(kv: Kv) -> Result[List[String]]
+  live: Result[List[String]] = Actor.call(kv.store, CALL_MS) do |reply| Msg.Keys(reply) end
 
-  live.unwrap_or([])
+  return error("the store did not answer") if not live.ok?
+
+  live
 end
 
 def members(kv: Kv) -> List[String] = ([kv.me] + Cluster.nodes(kv.node)).sort
@@ -193,8 +233,8 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Write(key, value, deleted, reply) ->
       stamp = [Time.now_ms(), state.clock + 1].max.unwrap!
       entry = Entry(key: key, value: value, deleted: deleted, stamp: stamp, node: state.me)
-      _ = Actor.reply(reply, true)
-      send(state, Cluster.nodes(state.node), [entry])
+      out = Outgoing(node: state.node, me: state.me, peers: Cluster.nodes(state.node), entries: [entry], ask: false)
+      _ = Actor.reply(reply, out)
       Actor.continue(merge(state, [entry]))
     Msg.Read(key, reply) ->
       _ = Actor.reply(reply, value_of(state, key))
@@ -205,7 +245,12 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
       Actor.continue(state)
     Msg.Mail(delivery) ->
       case Term.decode(delivery.body, Sync)
-        ok(sync) -> Actor.continue(merge(state, sync.entries))
+        ok(sync) ->
+          if sync.ask
+            send(state, [delivery.from], state.data.values, false)
+          end
+
+          Actor.continue(merge(state, sync.entries))
         error(_) -> Actor.continue(state)
       end
 
@@ -224,7 +269,7 @@ def on_event(state: State, event: Cluster.Event) -> State
   case event
     Cluster.Event.NodeUp(peer) ->
       puts("* #{peer} joined")
-      send(state, [peer], state.data.values)
+      send(state, [peer], state.data.values, true)
     Cluster.Event.NodeLeft(peer) -> puts("* #{peer} left")
     Cluster.Event.NodeDown(peer) -> puts("* #{peer} is down")
   end
@@ -232,15 +277,17 @@ def on_event(state: State, event: Cluster.Event) -> State
   state
 end
 
-def send(state: State, peers: List[String], entries: List[Entry]) -> Void
-  return if entries.empty? or peers.empty?
-
-  _ = Task.spawn(&deliver, Outgoing(node: state.node, me: state.me, peers: peers, entries: entries))
+def send(state: State, peers: List[String], entries: List[Entry], ask: Bool) -> Void
+  _ = Task.spawn(&deliver, Outgoing(node: state.node, me: state.me, peers: peers, entries: entries, ask: ask))
 end
 
 def deliver(out: Outgoing) -> Void
+  return if out.peers.empty? or (out.entries.empty? and not out.ask)
+
+  ask = out.ask
   for batch in batches(out.entries)
-    body = Term.encode(Sync(entries: batch)).unwrap!
+    body = Term.encode(Sync(entries: batch, ask: ask)).unwrap!
+    ask = false
     for peer in out.peers
       case Cluster.send(out.node, peer, MAILBOX, body)
         ok(_) -> nil
@@ -266,7 +313,7 @@ def batches(entries: List[Entry]) -> List[List[Entry]]
     size += bytes
   end
 
-  return done if batch.empty?
+  return done if batch.empty? and not done.empty?
 
   done.push(batch)
 end
@@ -305,20 +352,23 @@ end
 
 def route(kv: Kv, request: HTTP.Request) -> Result[HTTP.Response]
   path = request.path
-  return ok(listed(request, JSON.encode(keys(kv)))) if path == "/kv"
-  return ok(listed(request, JSON.encode(members(kv)))) if path == "/members"
+  return ok(listed(request, keys(kv))) if path == "/kv"
+  return ok(listed(request, ok(members(kv)))) if path == "/members"
   return ok(reply(404, "", "")) if not path.start_with?("/kv/")
 
   case key_of(path)
     ok(key) -> ok(on_key(kv, request, key))
-    error(_) -> ok(reply(400, "a key is a path segment with no space\n", "text/plain"))
+    error(_) -> ok(reply(400, "a key has no spaces, control characters or /\n", "text/plain"))
   end
 end
 
-def listed(request: HTTP.Request, json: String) -> HTTP.Response
+def listed(request: HTTP.Request, names: Result[List[String]]) -> HTTP.Response
   return refused("GET") if request.method != "GET"
 
-  reply(200, json, "application/json")
+  case names
+    ok(list) -> reply(200, JSON.encode(list), "application/json")
+    error(_) -> reply(503, "", "")
+  end
 end
 
 def on_key(kv: Kv, request: HTTP.Request, key: String) -> HTTP.Response
@@ -342,15 +392,16 @@ end
 # The key of `/kv/KEY`, percent-decoded, so that HTTP and the commands name the same keys.
 def key_of(path: String) -> Result[String]
   key = try URI.decode_uri_component(path.slice(4, path.length - 4))
-  return error("not a key") if key.empty? or key.include?(" ") or key.include?("/")
+  return error("not a key") if not key?(key)
 
   ok(key)
 end
 
-def found(value: Optional[String]) -> HTTP.Response
+def found(value: Result[Optional[String]]) -> HTTP.Response
   case value
-    some(text) -> reply(200, text, "text/plain; charset=utf-8")
-    none -> reply(404, "", "")
+    ok(some(text)) -> reply(200, text, "text/plain; charset=utf-8")
+    ok(none) -> reply(404, "", "")
+    error(_) -> reply(503, "", "")
   end
 end
 
