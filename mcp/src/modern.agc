@@ -36,29 +36,32 @@ end
 
 ## Whether `call` speaks a modern version: its `_meta` names a version that `initialize` does not speak, or its
 ## `MCP-Protocol-Version` header (`header`) does. A version that no era speaks counts as modern, so that it gets
-## `UNSUPPORTED_VERSION`.
+## `UNSUPPORTED_VERSION`. `initialize` is never modern: it starts the older protocol.
 def modern?(call: Call, header: String) -> Bool
+  return false if call.method == Lifecycle.INITIALIZE
   return VERSIONS.include?(header) if not JSON.get(meta_of(call), PROTOCOL).ok?
 
   not Lifecycle.supported?(text_at(meta_of(call), PROTOCOL))
 end
 
-## The refusal of a modern request that cannot be served, in the order of the spec: a `_meta` without its version or
-## the capabilities of its client, or with a log level that is not one, is `INVALID_PARAMS`; a version not spoken
-## `UNSUPPORTED_VERSION`; headers that do not match `HEADER_MISMATCH`. On HTTP each one is a 400.
+## The refusal of a modern request that cannot be served: a `_meta` without its version is `INVALID_PARAMS`; a version
+## not spoken `UNSUPPORTED_VERSION`, before any other check, since a later version may carry other fields; a `_meta`
+## without the capabilities of its client, or with a log level that is not one, `INVALID_PARAMS`; headers that do not
+## match `HEADER_MISMATCH`. On HTTP each one is a 400.
 def refusal(call: Call, headers: Mirrored) -> Optional[Message]
   meta = meta_of(call)
   version = text_at(meta, PROTOCOL)
-  capabilities = JSON.kind(JSON.get(meta, CAPABILITIES).unwrap_or(JSON.null()))
-  return refused(call, -32602, "_meta needs #{PROTOCOL} and #{CAPABILITIES}", none) if version.empty?
-  return refused(call, -32602, "_meta needs #{PROTOCOL} and #{CAPABILITIES}", none) if capabilities != "object"
-  return refused(call, -32602, "an unknown #{LOG_LEVEL}", none) if level_of(call) == "?"
+  return refused(call, -32602, "_meta needs #{PROTOCOL}", none) if version.empty?
 
   if not VERSIONS.include?(version)
     supported = JSON.array((VERSIONS + Lifecycle.VERSIONS).map { |v| JSON.from(v) })
     data = JSON.object({"supported": supported, "requested": JSON.from(version)})
     return refused(call, UNSUPPORTED_VERSION, "Unsupported protocol version", some(data))
   end
+
+  capabilities = JSON.kind(JSON.get(meta, CAPABILITIES).unwrap_or(JSON.null()))
+  return refused(call, -32602, "_meta needs #{CAPABILITIES}", none) if capabilities != "object"
+  return refused(call, -32602, "an unknown #{LOG_LEVEL}", none) if level_of(call) == "?"
 
   return mismatch(call, "MCP-Protocol-Version", headers.version, version) if headers.version != version
   return mismatch(call, "Mcp-Method", headers.method, call.method) if headers.method != call.method
@@ -91,7 +94,7 @@ def version_of(call: Call) -> String = text_at(meta_of(call), PROTOCOL)
 def discovered(registry: Offer.Registry, call: Call) -> Message
   fields = {
     "supportedVersions": JSON.array(VERSIONS.map { |v| JSON.from(v) }),
-    "capabilities": JSON.object({"tools": JSON.object({})}),
+    "capabilities": JSON.object({"tools": JSON.object({}), "logging": JSON.object({})}),
   }
 
   if not registry.instructions.empty?
@@ -156,6 +159,7 @@ end
 # A header value as the client meant it: Base64 between `=?base64?` and `?=`, else as it is.
 def decoded(value: String) -> Optional[String]
   return some(value) if not value.start_with?(BASE64_OPEN) or not value.end_with?(BASE64_CLOSE)
+  return none if value.length < BASE64_OPEN.length + BASE64_CLOSE.length
 
   inner = value.slice(BASE64_OPEN.length, value.length - BASE64_OPEN.length - BASE64_CLOSE.length)
   bytes = Base64.strict_decode64(inner)

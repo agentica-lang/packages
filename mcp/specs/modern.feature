@@ -14,7 +14,7 @@ Feature: MCP 2026-07-28 on Streamable HTTP
     And the HTTP answer has no session id
     And the result is:
       """
-      {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}, "instructions": "Use echo to test.",
+      {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}, "logging": {}}, "instructions": "Use echo to test.",
        "resultType": "complete", "ttlMs": 300000, "cacheScope": "private",
        "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "spec-server", "version": "1.0.0"}}}
       """
@@ -79,6 +79,8 @@ Feature: MCP 2026-07-28 on Streamable HTTP
       | Mcp-Name             | -          |
       | Mcp-Name             | =?base64?YWRk?= |
       | Mcp-Name             | =?base64?!!?=   |
+      | Mcp-Name             | =?base64?=      |
+      | Mcp-Name             | =?base64??=     |
 
   Scenario Outline: A modern request may encode its tool name in Base64, and carries no session
     Given the spec server on HTTP
@@ -126,6 +128,42 @@ Feature: MCP 2026-07-28 on Streamable HTTP
       {"supported": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"], "requested": "2099-01-01"}
       """
 
+  Scenario: A version not spoken is refused before the other fields of _meta are read
+    Given the spec server on HTTP
+    And the modern HTTP client
+    When the modern HTTP client sends:
+      """
+      {"call": "tools/call", "params": {"name": "echo", "arguments": {"text": "hello"}},
+       "meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01", "io.modelcontextprotocol/clientCapabilities": null,
+                "io.modelcontextprotocol/logLevel": "trace"}}
+      """
+    Then the HTTP status is 400
+    And the answer is the error "-32022"
+
+  Scenario: An initialize is always of the older protocol, whatever its _meta says
+    Given the spec server on HTTP
+    And the modern HTTP client
+    When the modern HTTP client sends:
+      """
+      {"call": "initialize",
+       "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}}}
+      """
+    Then the HTTP status is 200
+    And the HTTP answer has a session id and came as "application/json"
+
+  Scenario: A live registry tells modern clients not to keep its lists
+    Given the spec server on HTTP with:
+      | setting | value |
+      | live    | 1     |
+    And the modern HTTP client
+    When the modern HTTP client asks "server/discover"
+    Then the result is:
+      """
+      {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}, "logging": {}}, "instructions": "Use echo to test.",
+       "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+       "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "spec-server", "version": "1.0.0"}}}
+      """
+
   Scenario Outline: A method that the modern era does not serve is 404
     Given the spec server on HTTP
     And the modern HTTP client
@@ -137,7 +175,6 @@ Feature: MCP 2026-07-28 on Streamable HTTP
       | method         |
       | ping           |
       | resources/list |
-      | initialize     |
 
   Scenario Outline: A modern request gets log messages only at the level its _meta asks for
     Given the spec server on HTTP

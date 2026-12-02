@@ -109,6 +109,9 @@ def main() -> Void
     BDD.step("the modern HTTP client asks {string} with the _meta {string} set to {string}, with:") do |ctx, args|
       modern_changed(ctx, args, "meta")
     end,
+    BDD.step("the modern HTTP client sends:") do |ctx, _args|
+      http_step(ctx, JSON.parse(BDD.doc_string(ctx)).unwrap!)
+    end,
     BDD.step("the dual-era HTTP client asks {string} at the version {string} with:") do |ctx, args|
       step = {
         "dual": JSON.from(args[0]),
