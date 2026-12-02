@@ -202,7 +202,8 @@ end
 ## An error has a kind: `http_client.timeout.pool`, `.connect`, `.read` or `.request` (all
 ## `http_client.timeout`), `http_client.pool_full` (1000 requests wait already), `http_client.network`,
 ## `http_client.too_large` (a body over `max_body_bytes`), `http_client.redirect.too_many` (over `max_redirects`),
-## `http_client.redirect.location` (a `Location` that cannot be followed), `http_client.decode` (a body that does not
+## `http_client.redirect.location` (a `Location` that cannot be followed), `http_client.redirect.body` (a redirect
+## that would send the body to another origin), `http_client.decode` (a body that does not
 ## decode), `http_client.closed`, `http_client.crashed` (a bug: the request's task crashed) or `argument` (a bad URL,
 ## method or header, or a bad client field), or that of a step.
 def request(

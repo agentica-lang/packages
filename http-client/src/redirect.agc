@@ -1,9 +1,12 @@
 ## Where a redirect leads: the next hop of a request after a 301, 302, 303, 307 or 308 with a `Location`.
 ##
 ## A 303 turns the method into GET (HEAD stays HEAD), and so do a 301 and a 302 for a POST, as browsers and Req do; a
-## 307 and a 308 keep the method and the body (to another origin too). A hop that turns into GET has no body and no
-## `Content-Type`. A hop to another origin than the first request's goes without `Authorization` and `Cookie`, and
-## without `Proxy-Authorization` unless a proxy carries every hop. A redirect from https to http is refused.
+## 307 and a 308 keep the method and the body. A hop that turns into GET has no body and no `Content-Type`. A hop to
+## another origin than the first request's keeps only the headers that name no one (`ANONYMOUS`), and
+## `Proxy-Authorization` when a proxy carries every hop and the hop is `http` (an `https` request goes inside the
+## tunnel, where the target reads it): the caller set the others for the first origin, and an API key may have any name.
+## A hop that keeps its body (a 307 or 308, or a 301 or 302 of another method than POST) to another origin is refused,
+## and so is a redirect from https to http.
 
 import Exchange from "exchange"
 import HTTP from "std/http"
@@ -27,7 +30,8 @@ end
 
 ## The hop after `hop` was answered with `status` and `location`. `first` is the target of the first hop, and
 ## `proxied` says that a proxy carries every hop. A `Location` that does not read as an http or https URL, that has a
-## space or a control character, or that goes from https to http is an `http_client.redirect.location` error.
+## space or a control character, or that goes from https to http is an `http_client.redirect.location` error; a body
+## for another origin is an `http_client.redirect.body` error.
 def next(first: Url.Target, hop: Hop, status: Int, location: String, proxied: Bool) -> Result[Hop]
   target = Url.follow(hop.target, location)
   if not target.ok? or not plain?(target.unwrap!.target)
@@ -47,10 +51,16 @@ def next(first: Url.Target, hop: Hop, status: Int, location: String, proxied: Bo
   end
 
   if target.unwrap!.origin != first.origin
-    headers = without(headers, CREDENTIALS)
-    if not proxied
-      headers = without(headers, ["proxy-authorization"])
+    if not body.empty?
+      return Exchange.failure("the redirect to #{location} would send the body to another origin", "redirect.body")
     end
+
+    kept = ANONYMOUS
+    if proxied and target.unwrap!.scheme == "http"
+      kept = kept + ["proxy-authorization"]
+    end
+
+    headers = headers.select { |header| kept.include?(header.name.downcase) }
   end
 
   ok(Hop(method: method, target: target.unwrap!, headers: headers, body: body))
@@ -59,7 +69,19 @@ end
 private
 
 REDIRECTS = [301, 302, 303, 307, 308]
-CREDENTIALS = ["authorization", "cookie"]
+ANONYMOUS = [
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "user-agent",
+  "range",
+  "if-match",
+  "if-none-match",
+  "if-modified-since",
+  "if-unmodified-since",
+  "if-range",
+  "last-event-id",
+]
 NO_BODY = "".bytes
 
 def next_method(method: String, status: Int) -> String
