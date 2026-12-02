@@ -493,10 +493,7 @@ def read_stream(
       first = 0
       next_piece = stream.body.recv(WAIT_MS)
       while next_piece.ok?
-        case next_piece.unwrap!
-          ok(piece) -> pieces = pieces.push(piece)
-          error(e) -> return Outcome(result: error(e), elapsed: 0)
-        end
+        pieces = pieces.push(next_piece.unwrap!)
 
         if first == 0
           first = Time.monotonic_ms() - began
@@ -517,6 +514,11 @@ def read_stream(
         end
 
         next_piece = stream.body.recv(WAIT_MS)
+      end
+
+      case cut_by(next_piece)
+        some(e) -> return Outcome(result: error(e), elapsed: 0)
+        none -> nil
       end
 
       if how == Reading.Cancelled
@@ -555,17 +557,23 @@ def pause(ms: Int) -> Void
   end
 end
 
-def read_events(events: Result[Channel[Result[HttpClient.Event]]], began: Int, pace_ms: Int) -> Outcome
+# The reason a channel was closed with, when a receive ended with one; none at a plain close or a wait that ran out.
+def cut_by[T](received: Result[T]) -> Optional[Error]
+  case received
+    error(e) if not e.is_a?("channel.closed") and not e.is_a?("channel.timeout") -> some(e)
+    _ -> none
+  end
+end
+
+def read_events(events: Result[Channel[HttpClient.Event]], began: Int, pace_ms: Int) -> Outcome
   case events
     ok(channel) ->
       seen: List[String] = []
       first = 0
       next_event = channel.recv(WAIT_MS)
       while next_event.ok?
-        case next_event.unwrap!
-          ok(event) -> seen = seen.push("#{event.event}:#{event.data.replace("\n", "/")}")
-          error(e) -> return Outcome(result: error(e), elapsed: 0)
-        end
+        event = next_event.unwrap!
+        seen = seen.push("#{event.event}:#{event.data.replace("\n", "/")}")
 
         if first == 0
           first = Time.monotonic_ms() - began
@@ -574,6 +582,11 @@ def read_events(events: Result[Channel[Result[HttpClient.Event]]], began: Int, p
         pause(pace_ms)
 
         next_event = channel.recv(WAIT_MS)
+      end
+
+      case cut_by(next_event)
+        some(e) -> return Outcome(result: error(e), elapsed: 0)
+        none -> nil
       end
 
       response = HttpClient.Response(status: 200, headers: [], body: seen.join("|").bytes, url: "")

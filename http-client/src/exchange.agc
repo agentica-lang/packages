@@ -21,8 +21,8 @@ struct Response
   url: String
 end
 
-## The head of a streamed response, and the channel of its body: `ok(piece)` for each piece as it comes, then one
-## `error` if the body fails or is cut short, and the close at its end. The body holds one piece at a time, which the
+## The head of a streamed response, and the channel of its body: each piece as it comes, then the close at its end,
+## with the error as its reason if the body fails or is cut short. The body holds one piece at a time, which the
 ## reader has `read_timeout_ms` to take, unless `relayed` is closed: the reader is then the relay of the events, which
 ## holds its own reader to that time. `relay_down` gets a value when that relay task ends, however it ends. `ended`
 ## closes once the task of the body gave its last piece or its error, so a cancel that finds it open has a read to
@@ -31,7 +31,7 @@ struct Head
   status: Int
   headers: List[HTTP.Header]
   url: String
-  body: Channel[Result[Bytes]]
+  body: Channel[Bytes]
   relayed: Channel[Bool]
   relay_down: Channel[Bool]
   ended: Channel[Bool]
@@ -82,13 +82,6 @@ def run(link: Link.Link, call: Call) -> Result[Response]
 
     none -> fresh(link, call)
   end
-end
-
-## Ends `channel` with `failed`, in the place kept free for it (a channel of 2 that is given one value at a time), and
-## closes it.
-def cut[T](channel: Channel[Result[T]], failed: Error) -> Void
-  _ = channel.send(error(failed), 0)
-  channel.close
 end
 
 ## An error of the request with its kind, below `http_client`.
@@ -202,7 +195,7 @@ def h2_streamed(
   streaming: Streaming,
   running: Task[Result[H2.Response]],
 ) -> Result[Response]
-  body: Channel[Result[Bytes]] = Channel.new(BODY_PLACES)
+  body: Channel[Bytes] = Channel.new(1)
   relayed: Channel[Bool] = Channel.new(1)
   relay_down: Channel[Bool] = Channel.new(1)
   ended: Channel[Bool] = Channel.new(1)
@@ -232,7 +225,7 @@ def h2_streamed(
       Task.cancel(running)
       _ = Task.await(running, 1_000)
       ended.close
-      cut(body, e)
+      body.close(e)
       error(e)
     ok(_) ->
       ended.close
@@ -243,7 +236,7 @@ def h2_streamed(
         error(e) ->
           Task.cancel(running)
           _ = Task.await(running, 1_000)
-          cut(body, e)
+          body.close(e)
           error(e)
       end
   end
@@ -305,9 +298,7 @@ private
 READ_BYTES = 65_536
 # A year, past any deadline: a body with no idle limit is bounded by the whole request alone.
 LONGEST_WAIT_MS = 31_536_000_000
-# A streamed body holds one piece, and a place for the error that ends it; how often the pump looks whether the reader
-# took the piece. (A close with a reason, agentica#1790, will make the place for the error needless.)
-BODY_PLACES = 2
+# How often the pump looks whether the reader took the piece, the client closed or the relay of the events ended.
 TAKE_POLL_MS = 5
 NO_BYTES = "".bytes
 # The longest `Keep-Alive: timeout=` that is taken as it is: a day.
@@ -422,7 +413,7 @@ end
 # Gives the head to the caller, then each piece of the body to the reader, until its end. A failure, of the body or
 # of the reader, ends the channel with its error.
 def streamed(held: Held, call: Call, response: Response, streaming: Streaming) -> Result[Void]
-  body: Channel[Result[Bytes]] = Channel.new(BODY_PLACES)
+  body: Channel[Bytes] = Channel.new(1)
   relayed: Channel[Bool] = Channel.new(1)
   relay_down: Channel[Bool] = Channel.new(1)
   ended: Channel[Bool] = Channel.new(1)
@@ -446,7 +437,7 @@ def streamed(held: Held, call: Call, response: Response, streaming: Streaming) -
       ok()
     error(e) ->
       ended.close
-      cut(body, e)
+      body.close(e)
       error(e)
   end
 end
@@ -479,7 +470,7 @@ def hand(head: Head, piece: Bytes, given_at: Int, wait_ms: Int, stopping: Channe
   return failure("the reader of the events ended", "closed") if not head.relay_down.empty?
   return failure("the client is closed", "closed") if stopping.closed?
 
-  case head.body.send(ok(piece), 0)
+  case head.body.send(piece, 0)
     ok(_) -> ok(Time.monotonic_ms())
     error(e) -> failure("the reader closed the stream", "closed", some(e))
   end

@@ -36,15 +36,15 @@ struct Request
   body: Bytes
 end
 
-## A response whose body comes in pieces (`stream`): `body` gives `ok(piece)` for each piece as the server sends it,
-## then one `error` if the body fails or is cut short (no piece for `body_idle_ms`, a reader that took nothing for
-## `read_timeout_ms`, the client closed, or `cancel`), and closes at its end. A body that closes without an error came
-## whole.
+## A response whose body comes in pieces (`stream`): `body` gives each piece as the server sends it, and closes at its
+## end. When the body fails or is cut short (no piece for `body_idle_ms`, a reader that took nothing for
+## `read_timeout_ms`, the client closed, or `cancel`), that error is the reason of the close: a `recv` gives it once
+## the pieces left are taken. A body whose `recv` ends with `channel.closed` came whole.
 struct Stream
   status: Int
   headers: List[HTTP.Header]
   url: String
-  body: Channel[Result[Bytes]]
+  body: Channel[Bytes]
 
   private
 
@@ -248,9 +248,9 @@ def stream(
   case got.stream
     some(streamed) -> ok(streamed)
     none ->
-      pieces: Channel[Result[Bytes]] = Channel.new(1)
+      pieces: Channel[Bytes] = Channel.new(1)
       if not got.response.body.empty?
-        _ = pieces.send(ok(got.response.body), 0)
+        _ = pieces.send(got.response.body, 0)
       end
 
       pieces.close
@@ -287,25 +287,32 @@ def cancel(stream: Stream) -> Void
       none -> nil
     end
 
-    _ = stream.body.send(Exchange.failure("the stream was cancelled", "cancelled"), 0)
+    cancelled: Result[Void] = Exchange.failure("the stream was cancelled", "cancelled")
+    case cancelled
+      error(e) -> stream.body.close(e)
+      ok(_) -> nil
+    end
   end
 
   stream.body.close
 end
 
-## The server-sent events of `stream`, read by a task of their own: `ok(event)` for each, then one `error` if the body
-## fails or is cut short, an event is over `max_event_bytes` (`http_client.too_large`), or the reader took no event
-## for `read_timeout_ms` (`http_client.timeout.read`); the channel closes at the end of the body. Closing it early
-## closes the body, and so do the end of the task that called `events` (its relay ends with it) and `cancel` of the
-## stream. It reads the body whatever the status and type of the response; `get_events` checks them. A stream has one
-## reader of events: a second call gives a channel with an `argument` error. The client does not reconnect: a reader
-## that wants to goes again with the `last-event-id` header, from the `id` of the last event.
-def events(stream: Stream, max_event_bytes: Int = 1_048_576) -> Channel[Result[Sse.Event]]
-  out: Channel[Result[Sse.Event]] = Channel.new(EVENT_PLACES)
+## The server-sent events of `stream`, read by a task of their own: each event, then the close at the end of the body,
+## with the error as its reason if the body fails or is cut short, an event is over `max_event_bytes`
+## (`http_client.too_large`), or the reader took no event for `read_timeout_ms` (`http_client.timeout.read`). Closing
+## it early closes the body, and so do the end of the task that called `events` (its relay ends with it) and `cancel`
+## of the stream. It reads the body whatever the status and type of the response; `get_events` checks them. A stream
+## has one reader of events: a second call gives a channel closed with an `argument` error. The client does not
+## reconnect: a reader that wants to goes again with the `last-event-id` header, from the `id` of the last event.
+def events(stream: Stream, max_event_bytes: Int = 1_048_576) -> Channel[Sse.Event]
+  out: Channel[Sse.Event] = Channel.new(1)
   if stream.relayed.closed?
-    refused: Result[Sse.Event] = argument("the events of this stream are read already")
-    _ = out.send(refused, 0)
-    out.close
+    refused: Result[Void] = argument("the events of this stream are read already")
+    case refused
+      error(e) -> out.close(e)
+      ok(_) -> nil
+    end
+
     return out
   end
 
@@ -325,7 +332,7 @@ def get_events(
   params: List[URI.Pair] = [],
   headers: List[HTTP.Header] = [],
   max_event_bytes: Int = 1_048_576,
-) -> Result[Channel[Result[Sse.Event]]]
+) -> Result[Channel[Sse.Event]]
   streamed = try stream(client, "GET", url, params: params, headers: merge([EVENT_STREAM], headers))
   type = HTTP.header_values(streamed.headers, "content-type").join(",")
   if streamed.status < 200 or streamed.status > 299 or not type.downcase.strip.start_with?("text/event-stream")
@@ -484,11 +491,10 @@ HEALTH_MS = 5_000
 CANCEL_MS = 1_000
 EVENT_STREAM = HTTP.Header(name: "accept", value: "text/event-stream")
 # The events read and not yet given that the relay holds before it stops reading the body; the channel of the events
-# holds one, and a place for the error that ends it. A piece of the body comes within `body_idle_ms`, or the body
+# holds one. A piece of the body comes within `body_idle_ms`, or the body
 # ends: the relay waits that long, and a little more. It looks at its channels every `RELAY_POLL_MS` while it holds
 # events, and every `RELAY_IDLE_MS` while it waits for the body alone, which is when a reader's close is seen.
 EVENTS = 16
-EVENT_PLACES = 2
 RELAY_SLACK_MS = 1_000
 RELAY_POLL_MS = 5
 RELAY_IDLE_MS = 100
@@ -623,10 +629,10 @@ end
 
 # Reads the body into events until its end, then closes `out`, or ends `out` with the error that cut it short. The
 # client waits for this task when it closes.
-def relay(stream: Stream, out: Channel[Result[Sse.Event]], max_bytes: Int) -> Void
+def relay(stream: Stream, out: Channel[Sse.Event], max_bytes: Int) -> Void
   case relayed(stream, out, max_bytes)
     ok(_) -> out.close
-    error(e) -> Exchange.cut(out, e)
+    error(e) -> out.close(e)
   end
 
   stream.body.close
@@ -635,7 +641,7 @@ end
 # Gives an event once the reader took the last one, and reads the body while it holds few events, so that each event
 # has `read_timeout_ms` from when it is given, and a reader that closed `out` closes the body at once, even when the
 # body brings no events.
-def relayed(stream: Stream, out: Channel[Result[Sse.Event]], max_bytes: Int) -> Result[Void]
+def relayed(stream: Stream, out: Channel[Sse.Event], max_bytes: Int) -> Result[Void]
   try Pools.watch(stream.pools, Task.current, "")
   now = Time.monotonic_ms()
   state = Relaying(parser: Sse.parser(), pending: [], given_at: now, heard_at: now, ended: false)
@@ -646,13 +652,13 @@ def relayed(stream: Stream, out: Channel[Result[Sse.Event]], max_bytes: Int) -> 
   ok()
 end
 
-def relay_step(stream: Stream, out: Channel[Result[Sse.Event]], state: Relaying, max_bytes: Int) -> Result[Relaying]
+def relay_step(stream: Stream, out: Channel[Sse.Event], state: Relaying, max_bytes: Int) -> Result[Relaying]
   return Exchange.failure("the client is closed", "closed") if stream.pools.stopping.closed?
 
   now = Time.monotonic_ms()
   if not state.pending.empty?
     if out.empty?
-      _ = out.send(ok(state.pending[0]), 0)
+      _ = out.send(state.pending[0], 0)
       return ok(state.with(pending: state.pending.drop(1), given_at: now))
     end
 
@@ -672,10 +678,13 @@ def relay_step(stream: Stream, out: Channel[Result[Sse.Event]], state: Relaying,
   end
 
   case stream.body.recv(wait_ms)
-    ok(item) ->
-      fed = try Sse.feed(state.parser, try item, max_bytes)
+    ok(piece) ->
+      fed = try Sse.feed(state.parser, piece, max_bytes)
       ok(state.with(parser: fed.parser, pending: state.pending + fed.events, heard_at: now))
-    error(_) if stream.body.closed? and stream.body.empty? -> ok(state.with(ended: true))
+    error(e) if stream.body.closed? and stream.body.empty? ->
+      return error(e) if not e.is_a?("channel.closed")
+
+      ok(state.with(ended: true))
     error(_) if body_stalled?(stream, now, state) ->
       Exchange.failure("no piece of the body came within #{stream.body_idle_ms} ms", "timeout.read")
     error(_) -> ok(state)
