@@ -204,6 +204,18 @@ Feature: Streamed bodies and server-sent events
     And "r" has the body "after"
     And "r" came on connection 2
 
+  Scenario: Events whose body is cut short end with the error of the body
+    Given the raw peer "a" listens with the script:
+      """
+      chunks 1000 data:_1\n\n,data:_2\n\n
+      """
+    And a client of "a" with:
+      | setting         | value |
+      | read_timeout_ms | 4000  |
+      | body_idle_ms    | 300   |
+    When "e" reads the events of "/events"
+    Then "e" fails with the kind "http_client.timeout.read"
+
   Scenario: A stream with no body idle limit waits past read_timeout_ms for its pieces
     Given the raw peer "a" listens with the script:
       """

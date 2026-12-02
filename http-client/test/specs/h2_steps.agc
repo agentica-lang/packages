@@ -87,11 +87,11 @@ def streamed_chunks(client: HttpClient.Client, resumed: Channel[Bool]) -> Result
   stream = try HttpClient.stream(client, "GET", "/stream")
   return error("unexpected HTTP/2 stream head") if stream.status != 200
   first = try stream.body.recv(1_000)
-  return error("first HTTP/2 chunk did not arrive independently") if try first != "first".bytes
+  return error("first HTTP/2 chunk did not arrive independently") if first != "first".bytes
 
   try resumed.send(true, 5_000)
   second = try stream.body.recv(1_000)
-  return error("second HTTP/2 chunk did not arrive") if try second != "second".bytes
+  return error("second HTTP/2 chunk did not arrive") if second != "second".bytes
   case stream.body.recv(1_000)
     error(e) if e.is_a?("channel.closed") -> ok()
     error(e) -> error(e)
@@ -118,9 +118,9 @@ def cancelled_stream(client: HttpClient.Client) -> Result[Void]
   stream = try HttpClient.stream(client, "GET", "/cancel")
   return error("unexpected HTTP/2 cancel head") if stream.status != 200
   first = try stream.body.recv(1_000)
-  return error("cancelled stream missed its first chunk") if try first != "first".bytes
+  return error("cancelled stream missed its first chunk") if first != "first".bytes
   HttpClient.cancel(stream)
-  inner = try stream.body.recv(1_000)
+  inner = stream.body.recv(1_000)
   case inner
     error(e) if e.is_a?("http_client.cancelled") -> nil
     error(e) -> return error("expected cancelled error, got #{e.kind}: #{e.message}")
@@ -153,8 +153,8 @@ def idle_stream(client: HttpClient.Client) -> Result[Void]
   stream = try HttpClient.stream(client, "GET", "/idle")
   return error("unexpected HTTP/2 idle head") if stream.status != 200
   first = try stream.body.recv(1_000)
-  return error("idle stream missed its first chunk") if try first != "first".bytes
-  inner = try stream.body.recv(5_000)
+  return error("idle stream missed its first chunk") if first != "first".bytes
+  inner = stream.body.recv(5_000)
   case inner
     error(e) if e.is_a?("http_client.timeout.read") -> ok()
     error(e) -> error("expected idle timeout, got #{e.kind}: #{e.message}")
@@ -183,15 +183,15 @@ def flow_stream(client: HttpClient.Client, quiet: Channel[Bool]) -> Result[Void]
   return error("unexpected HTTP/2 flow head") if stream.status != 200
   _ = try quiet.recv(5_000)
   first = try stream.body.recv(5_000)
-  return error("wrong first flow piece") if (try first).size != 4_096
+  return error("wrong first flow piece") if first.size != 4_096
   second = try stream.body.recv(5_000)
-  return error("wrong second flow piece") if (try second).size != 4_096
+  return error("wrong second flow piece") if second.size != 4_096
   third = try stream.body.recv(5_000)
-  return error("wrong third flow piece") if (try third).size != 4_096
+  return error("wrong third flow piece") if third.size != 4_096
   fourth = try stream.body.recv(5_000)
-  return error("wrong fourth flow piece") if (try fourth).size != 4_096
+  return error("wrong fourth flow piece") if fourth.size != 4_096
   tail = try stream.body.recv(5_000)
-  return error("missing flow tail") if try tail != "tail".bytes
+  return error("missing flow tail") if tail != "tail".bytes
   case stream.body.recv(1_000)
     error(e) if e.is_a?("channel.closed") -> ok()
     error(e) -> error(e)
@@ -220,7 +220,7 @@ def retry_stream(client: HttpClient.Client) -> Result[Void]
   stream = try HttpClient.stream(client, "GET", "/retry")
   return error("retried stream leaked its first head") if stream.status != 200
   piece = try stream.body.recv(5_000)
-  return error("retried stream missed its body") if try piece != "ok".bytes
+  return error("retried stream missed its body") if piece != "ok".bytes
   case stream.body.recv(1_000)
     error(e) if e.is_a?("channel.closed") -> ok()
     error(e) -> error(e)

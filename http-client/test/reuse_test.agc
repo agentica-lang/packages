@@ -58,8 +58,8 @@ def test_close_ends_the_tasks_of_a_stream_whose_reader_is_gone() -> Result[Void]
   waited = events.recv(0)
   last = events.recv(0)
   try Test.eq(first.ok?, true)
-  try Test.eq(waited.unwrap!.ok?, true)
-  try Test.eq(failed_kind(last.unwrap!), "http_client.closed")
+  try Test.eq(waited.ok?, true)
+  try Test.eq(failed_kind(last), "http_client.closed")
   try Test.eq(closing_ms < 2_000, true)
   Test.eq(left, before)
 end
