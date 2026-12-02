@@ -4,7 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Add `Xml.parse`, a strict XML 1.0 reader into the tree that `Xml.to_s` writes: no DTD (`xml.doctype`), no entity but the five predefined ones and character references (`xml.entity`), limits on size, depth and attributes (`Xml.ParseOptions`, `xml.limit`), and the line and column of each error in `details`.
+- Add `Xml.parse`, a strict XML 1.0 reader into the tree that `Xml.to_s` writes: no DTD (`xml.doctype`), no entity but the five predefined ones and character references (`xml.entity`), limits on size, nodes, depth and attributes (`Xml.ParseOptions`, `xml.limit`), and the line and column of each error in `details`.
 
 ## [0.2.0] - 2026-11-30
 

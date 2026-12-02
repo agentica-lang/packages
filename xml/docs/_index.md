@@ -150,7 +150,7 @@ end
 - XML that is not well-formed: a tag that does not end or does not match, text after the root, `]]>` in text, `--` in a comment, a `<` in an attribute value, an attribute with no space before it (`xml.syntax`);
 - a DOCTYPE (`xml.doctype`) and an entity other than `lt`, `gt`, `amp`, `quot` and `apos` (`xml.entity`);
 - a name, a character (in the text or in a character reference) or an attribute written twice, with the rules of the writer (`xml.invalid_name`, `xml.invalid_char`, `xml.duplicate_attribute`);
-- a document over a limit of `Xml.ParseOptions`: its size in bytes, the depth of its elements, the attributes of one element (`xml.limit`).
+- a document over a limit of `Xml.ParseOptions`: its size in bytes, its nodes, the depth of its elements, the attributes of one element (`xml.limit`).
 
 ```agentica
 import Xml from "pkg/xml/xml"
@@ -186,12 +186,13 @@ The tree of `text`, as the section above says. It fails with `xml.syntax`, `xml.
 ```text
 struct Xml.ParseOptions
   max_bytes: Int = 10_000_000
+  max_nodes: Int = 100_000
   max_depth: Int = 256
   max_attributes: Int = 256
 end
 ```
 
-The limits of `parse`: the size of the text in bytes, how deep elements may nest (the root is level 1), and how many attributes one element may have. While it reads, `parse` holds the text and about 85 bytes per `<` in it: a 10 MB document made only of `<` (in a comment) takes close to 1 GB, and 10 MB of short elements take about 7 s. A server that reads documents from strangers lowers `max_bytes` to what it can hold several times over.
+The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` of the text: a start tag, an end tag, a comment, a CDATA section, a processing instruction, and each `<` inside one of the last three. While it reads, `parse` holds copies of the text and about 85 bytes per `<`: at the defaults, a 10 MB document peaks at about 40 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one.
 
 ### Xml.Document
 

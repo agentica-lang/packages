@@ -11,10 +11,13 @@ import Errors from "errors"
 import Rules from "rules"
 import Tree from "tree"
 
-## The limits of `parse`: the size of the text in bytes, the depth of the elements (the root is level 1) and the
-## attributes of one element. Reading holds the text and about 85 bytes per `<` in it.
+## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` of the text: a start tag, an end
+## tag, a comment, a CDATA section, a processing instruction, and a `<` inside one of the last three), the depth of the
+## elements (the root is level 1) and the attributes of one element. Reading holds the text and about 85 bytes per `<`
+## in it, so `max_nodes` bounds the memory past the text.
 struct ParseOptions
   max_bytes: Int = 10_000_000
+  max_nodes: Int = 100_000
   max_depth: Int = 256
   max_attributes: Int = 256
 end
@@ -22,6 +25,11 @@ end
 def parse(text: String, options: ParseOptions) -> Result[Tree.Document]
   if text.bytesize > options.max_bytes
     return Errors.at("xml.limit", "the document is over #{options.max_bytes} bytes", 1, 1)
+  end
+
+  nodes = text.bytesize - text.replace("<", "").bytesize
+  if nodes > options.max_nodes
+    return Errors.at("xml.limit", "the document has over #{options.max_nodes} nodes (its < marks)", 1, 1)
   end
 
   try forbidden_char(text)
