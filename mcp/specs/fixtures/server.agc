@@ -1,5 +1,5 @@
 ## The server of the specs: what each feature asks of a server, declared with the package. PAGE_SIZE sets the size of
-## a page of the lists. With MCP_LIVE set the registry is live, with one more tool, `grow`, which adds the tool `extra`
+## a page of the lists. With MCP_LIVE=1 the registry is live, with one more tool, `grow`, which adds the tool `extra`
 ## (an echo), or takes it away when it is there.
 ##
 ## Tools: `echo` (the `text` argument), `add` (the sum of `a` and `b`, as JSON), `fail` (a handler error) and `shout`
@@ -12,9 +12,10 @@
 ## With MCP_HTTP set it serves Streamable HTTP on 127.0.0.1, port 0, prints the port and serves until stdin ends:
 ## `/mcp` is the endpoint and any other path answers `the rest` (a mount). PEER_TOKEN is the bearer token, MCP_ORIGIN
 ## the one allowed Origin, MCP_STREAM=1 answers with SSE, MCP_MAX_SESSIONS limits the sessions, MCP_IDLE_MS ends the
-## idle ones and MCP_SESSIONS=0 serves with no sessions. With MCP_USERS=1 the `X-User` header is who sends a request,
-## and MCP_PER_IDENTITY limits the sessions of each. On stdio MCP_IDENTITY is who sends every request. With MCP_USERS
-## or MCP_IDENTITY there is one more tool, `whoami`, which gives the identity of its context.
+## idle ones, and MCP_SESSIONS is 1 (sessions, unless given), 0 (none) or auto (the default of the package). With
+## MCP_USERS=1 the `X-User` header is who sends a request, and MCP_PER_IDENTITY limits the sessions of each. On stdio
+## MCP_IDENTITY is who sends every request. With MCP_USERS or MCP_IDENTITY there is one more tool, `whoami`, which
+## gives the identity of its context.
 
 import HTTP from "std/http"
 import Server from "../../src/server"
@@ -58,7 +59,7 @@ def main() -> Void
     described = Server.context_tool(described, "whoami", "Who calls.", JSON.schema(Nothing), Nothing.codec, &whoami)
   end
 
-  if System.env("MCP_LIVE").ok?
+  if System.env("MCP_LIVE").unwrap_or("") == "1"
     described = living(described)
   end
 
@@ -84,7 +85,7 @@ def serve_http(registry: Server.Registry) -> Result[Void]
     max_sessions: System.env("MCP_MAX_SESSIONS").unwrap_or("1000").to_i.unwrap_or(1000),
     max_sessions_per_identity: System.env("MCP_PER_IDENTITY").unwrap_or("100").to_i.unwrap_or(100),
     idle_ms: System.env("MCP_IDLE_MS").unwrap_or("60000").to_i.unwrap_or(60000),
-    sessions: System.env("MCP_SESSIONS").unwrap_or("1") == "1",
+    sessions: sessions_of(System.env("MCP_SESSIONS").unwrap_or("1")),
   )
 
   token = System.env("PEER_TOKEN").unwrap_or("")
@@ -206,3 +207,9 @@ def greet(args: Map[String, String]) -> Result[List[Server.PromptMessage]]
 end
 
 def broken_prompt(_args: Map[String, String]) -> Result[List[Server.PromptMessage]] = error("no template")
+
+def sessions_of(given: String) -> Optional[Bool]
+  return none if given == "auto"
+
+  some(given == "1")
+end

@@ -2,6 +2,11 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- The HTTP server speaks MCP 2026-07-28 to the clients that speak it (no session and no `initialize`; `server/discover`, `tools/list` and `tools/call`), and the older versions to the others, request by request.
+- **Breaking:** `HttpOptions.sessions` is `Optional[Bool]`, and by default only a live registry has sessions; a server whose registry is not live answers `initialize` with no `Mcp-Session-Id` unless it sets `sessions: some(true)`.
+
 ## [0.3.0] - 2026-12-02
 
 - `HttpOptions(sessions: false)` serves Streamable HTTP with no sessions, for clients that open a session for every call; sessions stay the default.
