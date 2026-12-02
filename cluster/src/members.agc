@@ -43,7 +43,7 @@ private
 
 GONE_MS = 1000
 # The dials of a member found by a join that may fail in a row before the node forgets it: with the waits of the
-# defaults, about 7 minutes.
+# defaults, about 8 minutes, and longer when the dials time out.
 JOINED_TRIES = 20
 OWN_PERIODS = 10
 
@@ -478,7 +478,12 @@ end
 def failed(state: Types.State, key: String, e: Error) -> Types.State
   case state.joined.get(key)
     some(count) if e.is_a?(Types.REFUSED) or count + 1 >= JOINED_TRIES ->
-      state.with(kept: state.kept.delete(key), joined: state.joined.delete(key), delays: state.delays.delete(key))
+      state.with(
+        kept: state.kept.delete(key),
+        joined: state.joined.delete(key),
+        delays: state.delays.delete(key),
+        names: state.names.delete(key),
+      )
     some(count) -> state.with(joined: state.joined.put(key, count + 1))
     none -> state
   end
