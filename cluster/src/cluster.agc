@@ -28,20 +28,69 @@ export Types.Member
 
 ## Starts a node: it listens on `host` and `port` (0 picks a free port) and dials each of `peers` in the background.
 ## A bad option is a `cluster.argument` error. Plain TCP is only for this machine unless `insecure_plaintext` is set.
+## It is `new` and then `listen`: a peer may link before the program calls `watch` or `register`.
 def start(options: Types.Options) -> Result[Types.Node]
+  node = try new(options)
+  try listen(node)
+  ok(node)
+end
+
+## Makes a node that is not live yet: it takes its port (so `port` knows it) but accepts no connection and dials
+## nobody until `listen`, so the program can `watch` and `register` first and miss no peer. A peer that connects in
+## between waits, until `listen` or the end of its handshake time (`connect_ms`). It fails as `start` does.
+def new(options: Types.Options) -> Result[Types.Node]
   endpoints = try Check.check(options)
   discovery = try Check.discovery(options)
   try Check.advertise(options)
   counts: ATS[String, Int] = ATS.new()
   actor = Actor.start(Members.behaviour(options, counts))
   ready: Channel[Result[Int]] = Channel.new(1)
+  live: Channel[Bool] = Channel.new(1)
   config = Members.config(options, actor.address, counts)
-  accept = Listener.Accept(config: config, host: options.host, port: options.port, ready: ready)
+  accept = Listener.Accept(config: config, host: options.host, port: options.port, ready: ready, live: live)
   acceptor = Task.spawn(&Listener.run, accept)
-  case ready.recv(options.connect_ms)
-    ok(listened) -> up(options, actor, acceptor, counts, listened, Plan(endpoints: endpoints, discovery: discovery))
-    error(_) -> abort(actor, acceptor, error("cluster: the node did not start", kind: Types.ARGUMENT))
+  case port_of(ready, options.connect_ms)
+    error(e) -> abort(actor, acceptor, error(e.message, kind: e.kind))
+    ok(port) ->
+      plan = Types.Plan(endpoints: endpoints, discovery: discovery, advertise: advertise_of(options, port))
+      ok(
+        Types.Node(
+          name: options.name,
+          port: port,
+          plan: plan,
+          live: live,
+          connect_ms: options.connect_ms,
+          max_frame_bytes: options.max_frame_bytes,
+          insecure_plaintext: options.insecure_plaintext,
+          counts: counts,
+          actor: actor,
+          acceptor: acceptor,
+        ),
+      )
   end
+end
+
+## Makes a node of `new` live: it accepts connections and dials the peers of its list, and looks up `discover`. A
+## second call does nothing. It fails with `cluster.closed` when the node is stopped.
+def listen(node: Types.Node) -> Result[Void]
+  return ok() if node.counts.add(Types.LISTENING, 1) > 1
+
+  case Actor.cast(node.actor.address, Types.Msg.Keep(node.plan.endpoints))
+    error(_) -> return error("cluster: the node is stopped", kind: Types.CLOSED)
+    ok(_) -> nil
+  end
+
+  if not node.plan.advertise.empty?
+    _ = Actor.cast(node.actor.address, Types.Msg.Advertise(node.plan.advertise))
+  end
+
+  case node.plan.discovery
+    some(endpoint) -> _ = Actor.cast(node.actor.address, Types.Msg.Discover(endpoint))
+    none -> nil
+  end
+
+  _ = node.live.send(true, 0)
+  ok()
 end
 
 ## The port that the node listens on.
@@ -248,12 +297,6 @@ MAX_DIALS_AT_ONCE = 32
 MIN_STOP_MS = 100
 POLL_MS = 10
 
-# What a node dials once it listens: the peers of its list, and the name to look up.
-struct Plan
-  endpoints: List[Types.Endpoint]
-  discovery: Optional[Types.Endpoint]
-end
-
 # What the task that tells one peer that the node leaves needs.
 struct Goodbye
   actor: Address[Types.Msg]
@@ -442,40 +485,11 @@ def answer_of(reply: Channel[Result[String]], connect_ms: Int) -> Result[String]
   end
 end
 
-def up(
-  options: Types.Options,
-  actor: Actor.Ref[Types.State, Types.Msg],
-  acceptor: Task[Void],
-  counts: ATS[String, Int],
-  listened: Result[Int],
-  plan: Plan,
-) -> Result[Types.Node]
-  case listened
-    error(e) -> abort(actor, acceptor, error(e.message, kind: e.kind))
-    ok(port) ->
-      _ = Actor.cast(actor.address, Types.Msg.Keep(plan.endpoints))
-      advertised = advertise_of(options, port)
-      if not advertised.empty?
-        _ = Actor.cast(actor.address, Types.Msg.Advertise(advertised))
-      end
-
-      case plan.discovery
-        some(endpoint) -> _ = Actor.cast(actor.address, Types.Msg.Discover(endpoint))
-        none -> nil
-      end
-
-      ok(
-        Types.Node(
-          name: options.name,
-          port: port,
-          connect_ms: options.connect_ms,
-          max_frame_bytes: options.max_frame_bytes,
-          insecure_plaintext: options.insecure_plaintext,
-          counts: counts,
-          actor: actor,
-          acceptor: acceptor,
-        ),
-      )
+# The port that the listener took, or why it could not.
+def port_of(ready: Channel[Result[Int]], wait_ms: Int) -> Result[Int]
+  case ready.recv(wait_ms)
+    ok(listened) -> listened
+    error(_) -> error("cluster: the node did not start", kind: Types.ARGUMENT)
   end
 end
 

@@ -4,6 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Add `Cluster.new` and `Cluster.listen`: `new` makes a node that takes its port but accepts and dials nothing until `listen`, so a program can `watch` and `register` before any peer links (`start` is `new` and then `listen`).
 - Add `examples/kv/kv.agc`, a distributed key-value store: commands on stdin and an HTTP API, writes sent to every node, the keys handed to a node that joins or comes back, and the last writer wins.
 
 ## [0.3.0] - 2026-11-30

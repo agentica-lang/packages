@@ -66,7 +66,7 @@ def main() -> Void
     advertise: settings.advertise,
   )
 
-  case Cluster.start(options)
+  case Cluster.new(options)
     error(e) -> IO.warn("#{settings.name}: #{e.message}")
     ok(node) -> run(node, settings)
   end
@@ -109,6 +109,7 @@ def run(node: Cluster.Node, settings: Settings) -> Void
   notes: Channel[Note] = Channel.new(64)
   _ = Cluster.watch(node, notes.address, ->(event) { Note.Event(event) })
   _ = Cluster.register(node, "greetings", notes.address, ->(delivery) { Note.Mail(delivery) })
+  _ = Cluster.listen(node)
   puts("#{settings.name} listens on #{settings.host}:#{Cluster.port(node)}")
   join(node, settings)
   _ = Task.spawn(&greet, Greeter(node: node, me: settings.name))
