@@ -193,7 +193,7 @@ Discovery: `discover` (empty) is a `host:port` whose host is a name that has the
 
 ### Cluster.new(options: Cluster.Options) -> Result[Cluster.Node]
 
-Makes a node that is not live yet: it takes its port (so `Cluster.port` knows it), but it accepts no connection and dials nobody until `listen`. In between, the program calls `watch` and `register`, so it hears every peer that comes up and loses no message to a mailbox that is not registered yet. A peer that connects in between waits until `listen`, or until its handshake time (`connect_ms`) ends. It takes the options of `start` and fails as `start` does.
+Makes a node that is not live yet: it takes its port (so `Cluster.port` knows it), but it accepts no connection, dials none of its `peers` and looks up nothing until `listen` (`connect` and `join` still work). In between, the program calls `watch` and `register`, so it hears every peer that comes up and loses no message to a mailbox that is not registered yet. A peer that connects in between waits until `listen`, or until its handshake time (`connect_ms`) ends, so call `listen` soon. It takes the options of `start` and fails as `start` does.
 
 ```agentica
 import Cluster from "pkg/cluster/cluster"
@@ -214,7 +214,7 @@ end
 
 ### Cluster.listen(node: Cluster.Node) -> Result[Void]
 
-Makes a node of `new` live: it accepts connections, dials the peers of its list and looks up `discover`. A second call does nothing. It fails with `cluster.closed` when the node is stopped.
+Makes a node of `new` live: it accepts connections, dials the peers of its list and looks up `discover`. Once a call succeeded, another one does nothing, even after `stop`. It fails with `cluster.closed` when the node is stopped or too busy to take it, and then a later call tries again.
 
 ### Cluster.connect(node: Cluster.Node, address: String) -> Result[String]
 

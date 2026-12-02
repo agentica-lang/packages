@@ -31,13 +31,18 @@ export Types.Member
 ## It is `new` and then `listen`: a peer may link before the program calls `watch` or `register`.
 def start(options: Types.Options) -> Result[Types.Node]
   node = try new(options)
-  try listen(node)
-  ok(node)
+  case listen(node)
+    ok(_) -> ok(node)
+    error(e) ->
+      _ = stop(node, ASK_MS)
+      error(e.message, kind: e.kind)
+  end
 end
 
-## Makes a node that is not live yet: it takes its port (so `port` knows it) but accepts no connection and dials
-## nobody until `listen`, so the program can `watch` and `register` first and miss no peer. A peer that connects in
-## between waits, until `listen` or the end of its handshake time (`connect_ms`). It fails as `start` does.
+## Makes a node that is not live yet: it takes its port (so `port` knows it) but accepts no connection, dials none of
+## `peers` and looks up nothing until `listen`, so the program can `watch` and `register` first and miss no peer. A peer
+## that connects in between waits, until `listen` or the end of its handshake time (`connect_ms`), so call `listen`
+## soon. It fails as `start` does.
 def new(options: Types.Options) -> Result[Types.Node]
   endpoints = try Check.check(options)
   discovery = try Check.discovery(options)
@@ -70,13 +75,16 @@ def new(options: Types.Options) -> Result[Types.Node]
   end
 end
 
-## Makes a node of `new` live: it accepts connections and dials the peers of its list, and looks up `discover`. A
-## second call does nothing. It fails with `cluster.closed` when the node is stopped.
+## Makes a node of `new` live: it accepts connections and dials the peers of its list, and looks up `discover`. Once a
+## call succeeded, another one does nothing, even after `stop`. It fails with `cluster.closed` when the node is stopped
+## or too busy to take it; then a later call tries again.
 def listen(node: Types.Node) -> Result[Void]
   return ok() if node.counts.add(Types.LISTENING, 1) > 1
 
   case Actor.cast(node.actor.address, Types.Msg.Keep(node.plan.endpoints))
-    error(_) -> return error("cluster: the node is stopped", kind: Types.CLOSED)
+    error(_) ->
+      _ = node.counts.add(Types.LISTENING, -1)
+      return error("cluster: the node is stopped or too busy", kind: Types.CLOSED)
     ok(_) -> nil
   end
 

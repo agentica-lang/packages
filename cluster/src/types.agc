@@ -284,8 +284,8 @@ struct Plan
   advertise: String
 end
 
-## A running node. `Cluster.new` and `Cluster.start` make it; `live` lets its listener accept, and `plan` is what it
-## dials then.
+## A running node. `Cluster.new` and `Cluster.start` make it. `live` and `plan` are for `Cluster.listen` only: `live`
+## lets the listener accept, and `plan` is what the node dials then.
 struct Node
   name: String
   port: Int

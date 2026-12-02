@@ -8,10 +8,12 @@ HEARTBEAT_MS = 10_000
 # Longer than a handshake on this machine: a node that were live would link to the peer in that time.
 WINDOW_MS = 300
 WAIT_MS = 3000
+# Much longer than the window, so that a peer that waits for the node does not give up.
+CONNECT_MS = 5000
 POLL_MS = 10
 
 def options(name: String, peers: List[String] = []) -> Cluster.Options
-  Cluster.Options(name: name, cookie: RawPeer.COOKIE, peers: peers, heartbeat_ms: HEARTBEAT_MS)
+  Cluster.Options(name: name, cookie: RawPeer.COOKIE, peers: peers, heartbeat_ms: HEARTBEAT_MS, connect_ms: CONNECT_MS)
 end
 
 def has_peer(node: Cluster.Node, peer: String) -> Bool
@@ -25,8 +27,15 @@ end
 
 # A peer dials the node before the program watches and registers: it waits, and once the node listens the watcher
 # hears it come up and its first message arrives.
-def peer_in_the_window(alpha: Cluster.Node, beta_events: Channel[Cluster.Event]) -> Result[Void]
+def peer_in_the_window(alpha: Cluster.Node) -> Result[Void]
   beta = try Cluster.new(options("beta", ["alpha@127.0.0.1:#{Cluster.port(alpha)}"]))
+  outcome = linked_in_the_window(alpha, beta)
+  try Cluster.stop(beta, 1000)
+  outcome
+end
+
+def linked_in_the_window(alpha: Cluster.Node, beta: Cluster.Node) -> Result[Void]
+  beta_events: Channel[Cluster.Event] = Channel.new(8)
   try Cluster.watch(beta, beta_events.address, ->(event) { event })
   try Cluster.listen(beta)
   Task.sleep(WINDOW_MS)
@@ -40,7 +49,6 @@ def peer_in_the_window(alpha: Cluster.Node, beta_events: Channel[Cluster.Event])
   try Test.eq(beta_events.recv(WAIT_MS), ok(Cluster.Event.NodeUp("alpha")))
   try Cluster.send(beta, "alpha", "inbox", "hi".bytes)
   got = try inbox.recv(WAIT_MS)
-  try Cluster.stop(beta, 1000)
   try Test.eq(got.body, "hi".bytes)
   Test.eq(Cluster.dropped(alpha), 0)
 end
@@ -74,8 +82,7 @@ end
 def test_a_peer_that_links_before_the_watch_is_told_and_its_mail_arrives() -> Result[Void]
   before = Task.pending_count()
   alpha = Cluster.new(options("alpha")).unwrap!
-  beta_events: Channel[Cluster.Event] = Channel.new(8)
-  finished(before, alpha, peer_in_the_window(alpha, beta_events))
+  finished(before, alpha, peer_in_the_window(alpha))
 end
 
 def test_a_node_that_is_not_live_answers_no_handshake_until_listen() -> Result[Void]
