@@ -92,7 +92,7 @@ DOCTYPE_HEAD = /\A!DOCTYPE[ \t\r\n]+([^ \t\r\n\[>]+)(?:[ \t\r\n]+(?:SYSTEM[ \t\r
 # notation.
 ELEMENT_DECLARATION = /\A!ELEMENT[ \t\r\n]+([^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+)[ \t\r\n]+(EMPTY|ANY|\([^<>\[\]"'%&]*\)[?*+]?)[ \t\r\n]*>/
 # A mixed content model: `(#PCDATA)`, or `(#PCDATA|name|...)*`.
-MIXED = /\A\([ \t\r\n]*#PCDATA(?:[ \t\r\n]*\)|((?:[ \t\r\n]*\|[ \t\r\n]*[^ \t\r\n|()]+)+)[ \t\r\n]*\)\*)\z/
+MIXED = /\A\([ \t\r\n]*#PCDATA(?:[ \t\r\n]*\)\*?|((?:[ \t\r\n]*\|[ \t\r\n]*[^ \t\r\n|()]+)+)[ \t\r\n]*\)\*)\z/
 NOTATION_DECLARATION = /\A!NOTATION[ \t\r\n]+([^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+)[ \t\r\n]+(?:SYSTEM[ \t\r\n]+(?:"[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+(?:"[-'()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*"|'[-()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*')(?:[ \t\r\n]+(?:"[^"]*"|'[^']*'))?)[ \t\r\n]*>/
 PREDEFINED = {"lt": "<", "gt": ">", "amp": "&", "quot": "\"", "apos": "'"}
 
@@ -440,8 +440,25 @@ def declared_type(doc: Doc, p: Int) -> Result[Spot]
         return syntax_at(doc, doc.starts[p] - 1, "a declaration of the DOCTYPE is malformed")
       end
 
-      if rule == ELEMENT_DECLARATION and found.groups[2].text.start_with?("(") and not model?(found.groups[2].text)
-        return syntax_at(doc, doc.starts[p] - 1, "the content model of an element type is malformed")
+      model = ""
+      if rule == ELEMENT_DECLARATION
+        model = found.groups[2].text
+      end
+
+      if model.start_with?("(")
+        marks = model.bytesize - model.replace("(", "").replace("|", "").replace(",", "").bytesize
+        if marks > doc.options.max_nodes
+          return fail_at(
+            doc,
+            doc.starts[p] - 1,
+            "xml.limit",
+            "a content model has over #{doc.options.max_nodes} parts",
+          )
+        end
+
+        if not model?(doc, model)
+          return syntax_at(doc, doc.starts[p] - 1, "the content model of an element type is malformed")
+        end
       end
 
       ok(Spot(piece: p, at: found.text.bytesize))
@@ -462,8 +479,9 @@ end
 def name?(text: String) -> Bool = Rules.check_name(text, "DOCTYPE").ok?
 
 # A content model of an element type (XML 1.0, rules 46 to 51): mixed, or groups of names, each group with one kind
-# of separator (`|` with two names or more, or `,`), and `?`, `*` or `+` after a name or a group.
-def model?(text: String) -> Bool
+# of separator (`|` with two names or more, or `,`), and `?`, `*` or `+` right after a name or a group. Its marks are
+# counted against `max_nodes` before, and its groups nest no deeper than `max_depth`.
+def model?(doc: Doc, text: String) -> Bool
   if text.include?("#PCDATA")
     case Regex.match(text, MIXED)
       ok(found) -> return found.groups[1].text.split("|").drop(1).all? { |part| name?(part.strip) }
@@ -481,12 +499,13 @@ def model?(text: String) -> Bool
   while i < bytes.size
     byte = bytes[i]
     if space?(byte)
+      after_particle = false
       i += 1
       next
     end
 
     if byte == 40
-      return false if not expect
+      return false if not expect or separators.size >= doc.options.max_depth
 
       separators = separators.push(0)
       counts = counts.push(0)

@@ -78,13 +78,16 @@ def test_a_doctype_is_refused_unless_allowed_and_then_skipped() -> Result[Void]
   try Test.eq(root(rss, allowed), ok(Xml.Element(name: "rss")))
   try refused("<!DOCTYPE 1a><a/>", "xml.invalid_name", allowed)
   try refused(laughs, "xml.doctype", allowed)
-  models = ["EMPTY", "ANY", "(#PCDATA)", "(#PCDATA|b|c)*", "(b)", "(b?,(c|d)+,e*)*", "( b | c )"]
+  models = ["EMPTY", "ANY", "(#PCDATA)", "(#PCDATA)*", "(#PCDATA|b|c)*", "(b)", "(b?,(c|d)+,e*)*", "( b | c )"]
   for model in models
     try must(Xml.parse("<!DOCTYPE a [<!ELEMENT a #{model}>]><a/>", allowed).ok?, model)
   end
 
   try refused("<!DOCTYPE a [<!ELEMENT a %m;>]><a/>", "xml.doctype", allowed)
   try refused("<a/>", "xml.limit", Xml.ParseOptions(max_prefixes: 0))
+  wide = Xml.ParseOptions(allow_doctype: true, max_nodes: 10)
+  try refused("<!DOCTYPE a [<!ELEMENT a (b#{"|b" * 10})>]><a/>", "xml.limit", wide)
+  try refused("<!DOCTYPE a [<!ELEMENT a (#PCDATA#{"|b" * 10})*>]><a/>", "xml.limit", wide)
   for text in [
     "<!DOCTYPE a [<![IGNORE[ ]]><a>leak</a>",
     "<!DOCTYPE a [<![INCLUDE[ ]]>]><a/>",
@@ -124,6 +127,9 @@ def test_a_doctype_is_refused_unless_allowed_and_then_skipped() -> Result[Void]
     "<!DOCTYPE a [<!ELEMENT a FOO>]><a/>",
     "<!DOCTYPE a [<!NOTATION n>]><a/>",
     "<!DOCTYPE a [<!ELEMENT 1 EMPTY>]><a/>",
+    "<!DOCTYPE a [<!ELEMENT a (b ?)>]><a/>",
+    "<!DOCTYPE a [<!ELEMENT a ((b) *)>]><a/>",
+    "<!DOCTYPE a [<!ELEMENT a #{"(" * 300}b#{")" * 300}>]><a/>",
     "<!DOCTYPE a [<!ELEMENT -a EMPTY>]><a/>",
     "<!DOCTYPE a [<!ELEMENT a:b:c EMPTY>]><a/>",
     "<!DOCTYPE a [<!NOTATION 1 SYSTEM \"x\">]><a/>",

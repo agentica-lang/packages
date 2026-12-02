@@ -37,7 +37,7 @@ DOCTYPES = ["", "<!DOCTYPE a>\n", '<!DOCTYPE rss PUBLIC "-//N//DTD RSS 0.91//EN"
             '<!DOCTYPE a [<!ENTITY e "<]>"><!ATTLIST a k CDATA #IMPLIED>]>', '<!DOCTYPE a [<!ATTLIST a k CDATA "d">]>',
             '<!DOCTYPE a [ <!NOTATION n SYSTEM "x"> ]  >\n', "<!DOCTYPE a [<!NOTATION n PUBLIC 'p\n q'>]>",
             '<!DOCTYPE a SYSTEM "a\r\nb">', "<!DOCTYPE a [<!ELEMENT a (#PCDATA|b|c)*><!ELEMENT b (c?,(d|e)+,f*)*>]>",
-            "<!DOCTYPE a [<!ELEMENT b EMPTY><!ELEMENT c ( d | e )>]>"]
+            "<!DOCTYPE a [<!ELEMENT b EMPTY><!ELEMENT c ( d | e )>]>", "<!DOCTYPE a [<!ELEMENT a (#PCDATA)*>]>"]
 # What makes a document wrong, each picked now and then.
 BAD_NAMES = ["1a", "a:b:c", "-a", "a:1b", "a:-b", "xmlns:e"]
 BAD_TEXTS = ["]]>", "&nbsp;", "&#0;", "&#xD800;", "&", "<", "&amp", "&#x110000;"]
@@ -50,7 +50,8 @@ BAD_DOCTYPES = ['<!DOCTYPE a [ " ]><evil/>" ]>', "<!DOCTYPE >", "<!DOCTYPE a [ g
                 "<!DOCTYPE a [<!ELEMENT a (b c)>]>",
                 "<!DOCTYPE a [<!ELEMENT a (b|c,d)>]>", "<!DOCTYPE a [<!ELEMENT a (#PCDATA|b)>]>",
                 "<!DOCTYPE a [<!ELEMENT a (b,#PCDATA)>]>", "<!DOCTYPE a [<!ELEMENT a (b)?+>]>",
-                "<!DOCTYPE a [<!ELEMENT a %m;>]>", '<!DOCTYPE a [<!NOTATION n PUBLIC "p" "s" "t">]>']
+                "<!DOCTYPE a [<!ELEMENT a %m;>]>", "<!DOCTYPE a [<!ELEMENT a (b ?)>]>",
+                '<!DOCTYPE a [<!NOTATION n PUBLIC "p" "s" "t">]>']
 BAD_EXTRAS = ["<!-- a -- b -->", "<?xml v?>", "<!--->", "<![CDATA[x", "<!-- <a> --->", "<?pi a<b"]
 
 
