@@ -11,8 +11,8 @@ import Errors from "errors"
 import Rules from "rules"
 import Tree from "tree"
 
-## The limits of `parse`: the size of the text in bytes, the nodes (a start tag, an end tag, a comment, a CDATA section,
-## a processing instruction, a `<` inside one of the last three, a reference, and an attribute), the depth of the
+## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text, wherever
+## they are, plus each attribute), the depth of the
 ## elements (the root is level 1) and the attributes of one element. Reading holds copies of the text and up to about 200
 ## bytes per node, so `max_nodes` bounds the memory past the text.
 struct ParseOptions

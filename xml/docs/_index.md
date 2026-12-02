@@ -192,7 +192,7 @@ struct Xml.ParseOptions
 end
 ```
 
-The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are a start tag, an end tag, a comment, a CDATA section, a processing instruction, each `<` inside one of the last three, each reference and each attribute. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one.
+The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` and `&` of the text, wherever they are, plus each attribute: a start tag, an end tag, a comment, a CDATA section, a processing instruction and a reference each take one. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one.
 
 ### Xml.Document
 
