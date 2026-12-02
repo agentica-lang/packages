@@ -11,7 +11,8 @@ import Errors from "errors"
 import Rules from "rules"
 import Tree from "tree"
 
-## The limits of `parse`: the size of the text in bytes, the depth of the elements and the attributes of one element.
+## The limits of `parse`: the size of the text in bytes, the depth of the elements (the root is level 1) and the
+## attributes of one element. Reading holds the text and about 60 bytes per `<` in it.
 struct ParseOptions
   max_bytes: Int = 10_000_000
   max_depth: Int = 256
@@ -215,7 +216,7 @@ def span(doc: Doc, k: Int, skip: Int, mark: String, what: String) -> Result[Span
   while last < doc.pieces.size
     case doc.pieces[last].index_of(mark)
       some(index) ->
-        text = doc.pieces.drop(k).take(last - k + 1).join("<")
+        text = (k..last).map { |i| doc.pieces[i] }.join("<")
         return ok(Span(text: text, mark: text.length - doc.pieces[last].length + index, last: last))
       none -> last += 1
     end
@@ -238,7 +239,7 @@ end
 def comment(doc: Doc, k: Int) -> Result[Span]
   found = try span(doc, k, 3, "--", "comment")
   if found.mark + 2 >= found.text.length or found.text.at(found.mark + 2) != ">"
-    return syntax_at(doc, doc.starts[k] - 1, "a comment has -- that does not end it")
+    return syntax_at(doc, doc.starts[k] + found.mark, "a comment has -- that does not end it")
   end
 
   ok(found)
@@ -343,7 +344,11 @@ def declaration(doc: Doc, found: Span) -> Result[Void]
   groups = matched.unwrap!.groups
   encoding = groups[1].text + groups[2].text
   if not encoding.empty? and encoding.downcase != "utf-8"
-    return syntax_at(doc, doc.starts[1] - 1, "the encoding #{encoding} is not UTF-8, which the text of a String is")
+    return syntax_at(
+      doc,
+      doc.starts[1] - 1,
+      "the encoding #{Errors.shown(encoding)} is not UTF-8, which the text of a String is",
+    )
   end
 
   ok()
@@ -368,6 +373,15 @@ end
 
 # The root element and everything in it, from piece `k`, with an explicit stack of the open elements.
 def body_of(doc: Doc, start: Int) -> Result[Read]
+  if doc.options.max_depth < 1
+    return fail_at(
+      doc,
+      doc.starts[start] - 1,
+      "xml.limit",
+      "max_depth #{doc.options.max_depth} leaves no level for the root",
+    )
+  end
+
   first = try start_tag(piece_at(doc, start))
   stack = [first.open]
   k = start
@@ -385,11 +399,17 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
     if text.start_with?("/")
       piece = piece_at(doc, k)
       ended = try name(piece, 1, "element")
-      return syntax(piece, 1, "the end tag </#{ended.text}> does not close <#{top.name}>") if ended.text != top.name
+      if ended.text != top.name
+        return syntax(
+          piece,
+          1,
+          "the end tag </#{Errors.shown(ended.text)}> does not close <#{Errors.shown(top.name)}>",
+        )
+      end
 
       close = skip_space(piece, ended.next)
       if close >= piece.bytes.size or piece.bytes[close] != GT
-        return syntax(piece, close, "the end tag </#{ended.text}> does not end with >")
+        return syntax(piece, close, "the end tag </#{Errors.shown(ended.text)}> does not end with >")
       end
 
       stack = stack.take(stack.size - 1)
@@ -436,7 +456,7 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
     end
   end
 
-  syntax_at(doc, doc.text.length, "the element <#{stack[stack.size - 1].name}> does not end")
+  syntax_at(doc, doc.text.length, "the element <#{Errors.shown(stack[stack.size - 1].name)}> does not end")
 end
 
 # Text of an element: references read, line ends as `\n`, and `]]>` refused.
@@ -448,7 +468,7 @@ def with_text(doc: Doc, stack: List[Open], after: Tail) -> Result[List[Open]]
     none -> nil
   end
 
-  ok(with_cdata(stack, try referenced(doc, after.text, after.base, &lines)))
+  ok(with_cdata(stack, try referenced(doc, after.text, ->(i) { after.base + i }, &lines)))
 end
 
 def with_cdata(stack: List[Open], text: String) -> List[Open]
@@ -459,18 +479,18 @@ def with_cdata(stack: List[Open], text: String) -> List[Open]
 end
 
 # `text` with each reference replaced by its character, and `plain` applied to the text between them (a reference
-# keeps its character as it is); `base` is the index of `text` in the document, for errors.
-def referenced(doc: Doc, text: String, base: Int, plain: Fn[String, String]) -> Result[String]
+# keeps its character as it is); `locate` gives the index in the document of a character of `text`, for errors.
+def referenced(doc: Doc, text: String, locate: Fn[Int, Int], plain: Fn[String, String]) -> Result[String]
   return ok(plain.call(text)) if not text.include?("&")
 
   parts = text.split("&")
   out = [plain.call(parts[0])]
-  at = base + parts[0].length
+  at = parts[0].length
   for part in parts.drop(1)
     close = part.index_of(";")
-    return syntax_at(doc, at, "a reference does not end with ;") if close.none?
+    return syntax_at(doc, locate.call(at), "a reference does not end with ;") if close.none?
 
-    out = out.push(try resolved(doc, part.slice(0, close.unwrap!), at))
+    out = out.push(try resolved(doc, part.slice(0, close.unwrap!), at, locate))
     out = out.push(plain.call(part.slice(close.unwrap! + 1, part.length - close.unwrap! - 1)))
     at += part.length + 1
   end
@@ -478,13 +498,18 @@ def referenced(doc: Doc, text: String, base: Int, plain: Fn[String, String]) -> 
   ok(out.join(""))
 end
 
-# The character of `&inside;` at `at`.
-def resolved(doc: Doc, inside: String, at: Int) -> Result[String]
+# The character of `&inside;`, which is at `locate.call(at)`.
+def resolved(doc: Doc, inside: String, at: Int, locate: Fn[Int, Int]) -> Result[String]
   if inside.start_with?("#")
     code = character_code(inside)
-    return syntax_at(doc, at, "&#{inside}; is not a character reference") if code < 0
+    return syntax_at(doc, locate.call(at), "&#{Errors.shown(inside)}; is not a character reference") if code < 0
     if not allowed?(code)
-      return fail_at(doc, at, "xml.invalid_char", "&#{inside}; is a character XML 1.0 does not allow")
+      return fail_at(
+        doc,
+        locate.call(at),
+        "xml.invalid_char",
+        "&#{Errors.shown(inside)}; is a character XML 1.0 does not allow",
+      )
     end
 
     return ok(String.from_code(code))
@@ -494,10 +519,15 @@ def resolved(doc: Doc, inside: String, at: Int) -> Result[String]
     some(text) -> ok(text)
     none ->
       if not Regex.match?(inside, /\A[^\s&<>"';]+\z/)
-        return syntax_at(doc, at, "& starts a reference: write &amp; for the character")
+        return syntax_at(doc, locate.call(at), "& starts a reference: write &amp; for the character")
       end
 
-      fail_at(doc, at, "xml.entity", "the entity &#{inside}; is not one of the five that XML predefines")
+      fail_at(
+        doc,
+        locate.call(at),
+        "xml.entity",
+        "the entity &#{Errors.shown(inside)}; is not one of the five that XML predefines",
+      )
   end
 end
 
@@ -524,10 +554,11 @@ def start_tag(piece: Piece) -> Result[Tag]
   element = try name(piece, 0, "element")
   pos = element.next
   attributes: List[Tree.Attr] = []
+  seen: Set[String] = Set.new([])
   size = piece.bytes.size
   while true
     after = skip_space(piece, pos)
-    return syntax(piece, 0, "the start tag <#{element.text}> does not end") if after >= size
+    return syntax(piece, 0, "the start tag <#{Errors.shown(element.text)}> does not end") if after >= size
 
     byte = piece.bytes[after]
     if byte == GT or (byte == SLASH and after + 1 < size and piece.bytes[after + 1] == GT)
@@ -543,23 +574,24 @@ def start_tag(piece: Piece) -> Result[Tag]
 
     return syntax(piece, after, "a space goes before an attribute") if after == pos
     if attributes.size >= piece.doc.options.max_attributes
-      message = "<#{element.text}> has over #{piece.doc.options.max_attributes} attributes"
+      message = "<#{Errors.shown(element.text)}> has over #{piece.doc.options.max_attributes} attributes"
       return fail(piece, after, "xml.limit", message)
     end
 
     key = try name(piece, after, "attribute")
-    if attributes.any? { |attribute| attribute.name == key.text }
-      message = "the attribute \"#{key.text}\" is written twice on <#{element.text}>"
+    if seen.include?(key.text)
+      message = "the attribute \"#{Errors.shown(key.text)}\" is written twice on <#{Errors.shown(element.text)}>"
       return fail(piece, after, "xml.duplicate_attribute", message)
     end
 
     equals = skip_space(piece, key.next)
     if equals >= size or piece.bytes[equals] != EQUALS
-      return syntax(piece, equals, "= goes after the attribute #{key.text}")
+      return syntax(piece, equals, "= goes after the attribute #{Errors.shown(key.text)}")
     end
 
     quoted = try value(piece, skip_space(piece, equals + 1))
     attributes = attributes.push(Tree.Attr(name: key.text, value: quoted.text))
+    seen = seen.add(key.text)
     pos = quoted.next
   end
 
@@ -583,7 +615,7 @@ def value(piece: Piece, pos: Int) -> Result[Name]
   return syntax(piece, pos, "the attribute value has < or does not end") if close >= size
 
   raw = String.from_bytes(piece.bytes.slice(pos + 1, close - pos - 1)).unwrap!
-  read = try referenced(piece.doc, raw, index_of_byte(piece, pos + 1), &spaced)
+  read = try referenced(piece.doc, raw, ->(i) { index_of_byte(piece, pos + 1) + i }, &spaced)
   ok(Name(text: read, next: close + 1))
 end
 

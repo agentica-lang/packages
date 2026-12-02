@@ -35,7 +35,7 @@ def check_name(name: String, what: String) -> Result[Void]
   parts = name.split(":")
   return ok() if parts.size <= 2 and !name.end_with?(":") and parts.all? { |part| ncname?(part) }
 
-  Errors.invalid_name("#{what} name #{name.inspect} is not a valid XML name")
+  Errors.invalid_name("#{what} name #{Errors.shown(name).inspect} is not a valid XML name")
 end
 
 private

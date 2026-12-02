@@ -191,7 +191,7 @@ struct Xml.ParseOptions
 end
 ```
 
-The limits of `parse`: the size of the text in bytes, how deep elements may nest, and how many attributes one element may have.
+The limits of `parse`: the size of the text in bytes, how deep elements may nest (the root is level 1), and how many attributes one element may have. While it reads, `parse` holds the text and about 60 bytes per `<` in it, so a server that reads documents from strangers keeps `max_bytes` to what it can hold several times over.
 
 ### Xml.Document
 

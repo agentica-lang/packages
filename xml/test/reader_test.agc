@@ -136,12 +136,30 @@ def test_limits_are_kept() -> Result[Void]
   try must(Xml.parse(deep, Xml.ParseOptions(max_depth: 300)).ok?, "300 levels with max_depth 300")
   try refused("<a>#{"x" * 100}</a>", "xml.limit", Xml.ParseOptions(max_bytes: 50))
   attributes = (1..10).map { |n| " k#{n}=\"#{n}\"" }.join("")
-  refused("<a#{attributes}/>", "xml.limit", Xml.ParseOptions(max_attributes: 9))
+  try refused("<a#{attributes}/>", "xml.limit", Xml.ParseOptions(max_attributes: 9))
+  refused("<a/>", "xml.limit", Xml.ParseOptions(max_depth: 0))
+end
+
+def test_an_error_shows_a_long_name_cut() -> Result[Void]
+  case Xml.parse("<a>&#{"x" * 10_000};</a>")
+    ok(_) -> error("parsed")
+    error(e) -> must(e.message.length < 200, e.message)
+  end
+end
+
+def test_markup_that_holds_many_lt_is_read_in_one_pass() -> Result[Void]
+  comments = "<!--<-->" * 20_000
+  read = try root("<a>#{comments}x</a>")
+  try Test.eq(read.children.size, 1)
+  values = (1..200).map { |n| " k#{n}=\"#{"x" * 2_000}&amp;\"" }.join("")
+  element = try root("<a#{values}/>")
+  Test.eq(element.attributes.size, 200)
 end
 
 def test_an_error_says_its_line_and_column() -> Result[Void]
   try Test.eq(at("<a>\n  <b>é</c>\n</a>"), "2:9")
   try Test.eq(at("<a>\r\n<b>&bad;</b></a>"), "2:4")
   try Test.eq(at("<a/>"), "parsed")
-  Test.eq(at("<a>é#{String.from_code(1)}</a>"), "1:5")
+  try Test.eq(at("<a>é#{String.from_code(1)}</a>"), "1:5")
+  Test.eq(at("<a><!-- x -- y --></a>"), "1:11")
 end

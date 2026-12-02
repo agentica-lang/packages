@@ -16,3 +16,10 @@ def at[T](kind: String, message: String, line: Int, column: Int) -> Result[T]
     details: {"line": "#{line}", "column": "#{column}"},
   )
 end
+
+## `text` as a message shows it: its first 64 characters, and `...` when there are more.
+def shown(text: String) -> String
+  return text if text.length <= 64
+
+  "#{text.slice(0, 64)}..."
+end

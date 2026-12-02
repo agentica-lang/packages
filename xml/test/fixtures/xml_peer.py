@@ -4,10 +4,12 @@ Usage: python3 -I xml_peer.py SEED COUNT
 
 It prints one JSON line per document, {"doc": TEXT, "tree": TREE}, where TREE is null when expat refuses the
 document, else [name, [[attribute, value], ...], [child, ...]], a child being a text or such a list, with
-adjacent texts joined. expat (the standard library's, at the version Python links) is the reference, with one rule
-of the package on top: a document with a DOCTYPE is refused, and so is a name of an element or an attribute with
-more than one colon or a colon at an end (the writer's rule). Prefixes are names otherwise, as for the reader: expat
-runs without namespace processing. Only the standard library is used.
+adjacent texts joined. expat (the standard library's, at the version Python links) is the reference, with the
+rules of the package on top. A document is refused when it has a DOCTYPE, an encoding other than UTF-8 (Python lends
+expat its codecs, which take aliases such as UTF8), or a name of an element or an attribute that is not one or two
+NCNames joined by a colon (the writer's rule; the peer checks the colons and the first character of each part).
+Prefixes are names otherwise, as for the reader: expat runs without namespace processing. XML 1.0 fifth edition
+names past ASCII, which the reader allows and expat (fourth edition) does not, are not generated. Only the standard library is used.
 """
 
 import json
@@ -19,12 +21,13 @@ NAMES = ["a", "b", "item", "x:e", "y:k", "é", "_n", "n-1", "n.2"]
 TEXTS = ["", " ", "plain", "a&amp;b", "&lt;&gt;&quot;&apos;", "&#65;&#x1F600;", "\r\n", "\r", "\t", "]]", "é✓",
          "&#13;", "&#10;", "]>"]
 VALUES = ["v", "", "a b", "x\ty\nz\r\nw", "&amp;&#10;&#9;", "'", "\"", "urn:x", "urn:y", ">"]
-EXTRAS = ["<!-- c -->", "<?pi data?>", "<![CDATA[<x>&amp;]]>", "<![CDATA[]]>", "<!---->"]
+EXTRAS = ["<!-- c -->", "<?pi data?>", "<![CDATA[<x>&amp;]]>", "<![CDATA[]]>", "<!---->", "<!-- <a> < -->",
+          "<?pi a<b <c>?>", "<![CDATA[<<]]]]>"]
 # What makes a document wrong, each picked now and then.
-BAD_NAMES = ["1a", "a:b:c", "z:e", "-a"]
+BAD_NAMES = ["1a", "a:b:c", "z:e", "-a", "a:1b", "a:-b"]
 BAD_TEXTS = ["]]>", "&nbsp;", "&#0;", "&#xD800;", "&", "<", "&amp", "&#x110000;"]
 BAD_VALUES = ["<", "&", "&x;", "http://www.w3.org/XML/1998/namespace"]
-BAD_EXTRAS = ["<!-- a -- b -->", "<?xml v?>", "<!--->", "<![CDATA[x"]
+BAD_EXTRAS = ["<!-- a -- b -->", "<?xml v?>", "<!--->", "<![CDATA[x", "<!-- <a> --->", "<?pi a<b"]
 
 
 def pick(rng: random.Random, good: list, bad: list) -> str:
@@ -38,7 +41,7 @@ def element(rng: random.Random, depth: int) -> str:
         attributes = ['xmlns:x="urn:x"', "xmlns:y='urn:y'"]
     keys = ["k", "id", "x:k", "y:k", "xml:lang", "xmlns:z", "b"]
     for key in rng.sample(keys, rng.randrange(3)):
-        key = pick(rng, [key], ["xmlns:xml", "q:k", "xmlns:p", "xmlns:z"])
+        key = pick(rng, [key], ["xmlns:xml", "q:k", "xmlns:p", "xmlns:z", "b:1", "z:--"])
         quote = rng.choice(['"', "'"])
         value = pick(rng, VALUES, BAD_VALUES).replace(quote, "")
         if key.startswith("xmlns:") and value == "":
@@ -61,8 +64,11 @@ def element(rng: random.Random, depth: int) -> str:
 
 def document(rng: random.Random) -> str:
     prolog = pick(rng, ["", '<?xml version="1.0"?>\n', '<?xml version="1.0" encoding="UTF-8"?>', "<!-- p -->\n",
-                        "\ufeff", "\n"], ["<!DOCTYPE a>", ' <?xml version="1.0"?>'])
-    text = prolog + element(rng, 0) + pick(rng, ["", "\n", "<!-- e -->", "<?e?>"], ["x", "<b/>"])
+                        "\ufeff", "\n", "<?xml version='1.0' standalone='yes'?>",
+                        '<?xml version="1.0" encoding="utf-8" standalone="no" ?>', "<!-- <p> -->", "<?p <q>?>"],
+                  ["<!DOCTYPE a>", ' <?xml version="1.0"?>', '<?xml version="1.0" standalone="yes" encoding="UTF-8"?>',
+                   '<?xml encoding="UTF-8"?>', "<?xml version='1.0'?><?xml version='1.0'?>"])
+    text = prolog + element(rng, 0) + pick(rng, ["", "\n", "<!-- e -->", "<?e?>", "<!--<-->"], ["x", "<b/>", "<!--<"])
     if rng.random() < 0.05:
         cut = rng.randrange(len(text))
         text = text[:cut] + rng.choice(["<", "&", "", ">", "\"", "</a>"]) + text[cut + 1:]
@@ -74,13 +80,16 @@ def tree(text: str):
     doctype = []
     bad = []
     parser.StartDoctypeDeclHandler = lambda *args: doctype.append(True)
+    parser.XmlDeclHandler = lambda _version, encoding, _standalone: bad.extend(
+        [encoding] if encoding and encoding.lower() != "utf-8" else [])
     parser.ordered_attributes = True
     root = ["", [], []]
     stack = [root]
 
     def start(name, attributes):
         for qualified in [name] + attributes[0::2]:
-            if len(qualified.split(":")) > 2 or "" in qualified.split(":"):
+            parts = qualified.split(":")
+            if len(parts) > 2 or "" in parts or any(part[0] in "0123456789-." for part in parts if part):
                 bad.append(qualified)
         node = [name, [[attributes[i], attributes[i + 1]] for i in range(0, len(attributes), 2)], []]
         stack[-1][2].append(node)
@@ -102,7 +111,7 @@ def tree(text: str):
     parser.EndElementHandler = end
     parser.CharacterDataHandler = data
     try:
-        parser.Parse(text, True)
+        parser.Parse(text.encode("utf-8"), True)
     except xml.parsers.expat.ExpatError:
         return None
     return None if doctype or bad else root[2][0]
