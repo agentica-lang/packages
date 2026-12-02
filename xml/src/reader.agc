@@ -11,10 +11,11 @@ import Errors from "errors"
 import Rules from "rules"
 import Tree from "tree"
 
-## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` of the text: a start tag, an end
-## tag, a comment, a CDATA section, a processing instruction, and a `<` inside one of the last three), the depth of the
-## elements (the root is level 1) and the attributes of one element. Reading holds the text and about 85 bytes per `<`
-## in it, so `max_nodes` bounds the memory past the text.
+## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text: a start tag,
+## an end tag, a comment, a CDATA section, a processing instruction, a `<` inside one of the last three, and a
+## reference), the depth of the
+## elements (the root is level 1) and the attributes of one element. Reading holds copies of the text and up to about 200
+## bytes per node, so `max_nodes` bounds the memory past the text.
 struct ParseOptions
   max_bytes: Int = 10_000_000
   max_nodes: Int = 100_000
@@ -27,9 +28,9 @@ def parse(text: String, options: ParseOptions) -> Result[Tree.Document]
     return Errors.at("xml.limit", "the document is over #{options.max_bytes} bytes", 1, 1)
   end
 
-  nodes = text.bytesize - text.replace("<", "").bytesize
+  nodes = text.bytesize - text.replace("<", "").replace("&", "").bytesize
   if nodes > options.max_nodes
-    return Errors.at("xml.limit", "the document has over #{options.max_nodes} nodes (its < marks)", 1, 1)
+    return Errors.at("xml.limit", "the document has over #{options.max_nodes} nodes (its < and & marks)", 1, 1)
   end
 
   try forbidden_char(text)
@@ -77,7 +78,6 @@ FORBIDDEN = ((0...32).select { |code| code != 9 and code != 10 and code != 13 } 
 
 # The XML declaration after `<?xml`: version, then encoding and standalone, each optional, in this order.
 DECLARATION = /\A\s+version\s*=\s*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:\s+encoding\s*=\s*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\z/
-HEX_DIGITS = "0123456789abcdef"
 PREDEFINED = {"lt": "<", "gt": ">", "amp": "&", "quot": "\"", "apos": "'"}
 
 # The text, cut at each `<`: `pieces[0]` is what comes before the first, and each other piece what follows one, up to
@@ -135,8 +135,9 @@ end
 
 def fail_at[T](doc: Doc, index: Int, kind: String, message: String) -> Result[T]
   before = doc.text.slice(0, [index, doc.text.length].min.unwrap!).replace("\r\n", "\n").replace("\r", "\n")
-  lines = before.split("\n")
-  Errors.at(kind, message, lines.size, lines[lines.size - 1].length + 1)
+  line = before.bytesize - before.replace("\n", "").bytesize + 1
+  column = before.reverse.index_of("\n").unwrap_or(before.length) + 1
+  Errors.at(kind, message, line, column)
 end
 
 def syntax_at[T](doc: Doc, index: Int, message: String) -> Result[T] = fail_at(doc, index, "xml.syntax", message)
@@ -634,8 +635,8 @@ def character_code(text: String) -> Int
   return -1 if digits.empty?
 
   code = 0
-  for char in digits.split("")
-    digit = HEX_DIGITS.index_of(char.downcase).unwrap_or(-1)
+  for byte in digits.bytes
+    digit = digit_of(byte)
     return -1 if digit < 0 or digit >= base
 
     code = code * base + digit
@@ -643,6 +644,14 @@ def character_code(text: String) -> Int
   end
 
   code
+end
+
+def digit_of(byte: Int) -> Int
+  return byte - 48 if byte >= 48 and byte <= 57
+  return byte - 87 if byte >= 97 and byte <= 102
+  return byte - 55 if byte >= 65 and byte <= 70
+
+  -1
 end
 
 def allowed?(code: Int) -> Bool

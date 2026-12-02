@@ -32,13 +32,19 @@ end
 def check_name(name: String, what: String) -> Result[Void]
   return ok() if Regex.match?(name, ASCII_NAME)
 
+  return invalid(name, what) if name.bytesize - name.replace(":", "").bytesize > 1
+
   parts = name.split(":")
   return ok() if parts.size <= 2 and !name.end_with?(":") and parts.all? { |part| ncname?(part) }
 
-  Errors.invalid_name("#{what} name #{Errors.shown(name).inspect} is not a valid XML name")
+  invalid(name, what)
 end
 
 private
+
+def invalid(name: String, what: String) -> Result[Void]
+  Errors.invalid_name("#{what} name #{Errors.shown(name).inspect} is not a valid XML name")
+end
 
 def ncname?(part: String) -> Bool
   return false if part.empty?
