@@ -3,9 +3,10 @@
 ## A 303 turns the method into GET (HEAD stays HEAD), and so do a 301 and a 302 for a POST, as browsers and Req do; a
 ## 307 and a 308 keep the method and the body. A hop that turns into GET has no body and no `Content-Type`. A hop to
 ## another origin than the first request's keeps only the headers that name no one (`ANONYMOUS`), and
-## `Proxy-Authorization` when a proxy carries every hop: the caller set the others for the first origin, and an API key
-## may have any name. A 307 or 308 that would send a body to another origin is refused, and so is a redirect
-## from https to http.
+## `Proxy-Authorization` when a proxy carries every hop and the hop is `http` (an `https` request goes inside the
+## tunnel, where the target reads it): the caller set the others for the first origin, and an API key may have any name.
+## A hop that keeps its body (a 307 or 308, or a 301 or 302 of another method than POST) to another origin is refused,
+## and so is a redirect from https to http.
 
 import Exchange from "exchange"
 import HTTP from "std/http"
@@ -55,7 +56,7 @@ def next(first: Url.Target, hop: Hop, status: Int, location: String, proxied: Bo
     end
 
     kept = ANONYMOUS
-    if proxied
+    if proxied and target.unwrap!.scheme == "http"
       kept = kept + ["proxy-authorization"]
     end
 

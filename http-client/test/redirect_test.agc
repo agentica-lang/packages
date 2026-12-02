@@ -41,6 +41,9 @@ def test_proxy_authorization_goes_to_another_origin_only_through_the_proxy() -> 
   )
 
   try Test.eq(names(Redirect.next(first.target, first, 302, "http://b.example/y", true)), ["Proxy-Authorization"])
+  try Test.eq(names(Redirect.next(first.target, first, 302, "https://b.example/y", true)), [])
+  secure = hop("https://a.example/x", [HTTP.Header(name: "Proxy-Authorization", value: "p")])
+  try Test.eq(names(Redirect.next(secure.target, secure, 302, "https://b.example/y", true)), [])
   Test.eq(names(Redirect.next(first.target, first, 302, "http://b.example/y", false)), [])
 end
 
@@ -76,6 +79,11 @@ def test_a_body_never_goes_to_another_origin() -> Result[Void]
       kind(Redirect.next(first.target, first, status, "http://b.example/y", false)),
       "http_client.redirect.body",
     )
+  end
+
+  put = first.with(method: "PUT")
+  for status in [301, 302]
+    try Test.eq(kind(Redirect.next(put.target, put, status, "http://b.example/y", false)), "http_client.redirect.body")
   end
 
   try Test.eq(kind(Redirect.next(first.target, first, 303, "http://b.example/y", false)), "ok")
