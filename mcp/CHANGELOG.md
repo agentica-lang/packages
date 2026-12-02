@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- `HttpOptions(sessions: false)` serves Streamable HTTP with no sessions: `initialize` gives no `Mcp-Session-Id`, each request stands alone with its `MCP-Protocol-Version` (2025-03-26 when it has none), DELETE and GET are 405, and the limits of sessions do not apply. For clients that open a session for every call. Sessions stay the default.
+
 ## [0.2.0] - 2026-12-01
 
 Needs Agentica 0.40.0.

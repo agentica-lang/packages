@@ -167,6 +167,14 @@ def main() -> Void
       )
     end,
     BDD.step("the HTTP answer has a session id and came as {string}", &session_answer),
+    BDD.step("the HTTP answer has no session id") do |ctx, _args|
+      session = field(ctx, LAST_HTTP, "session")
+      BDD.assert(
+        ctx,
+        session == JSON.null(),
+        "the HTTP answer is #{JSON.string(BDD.get(ctx, LAST_HTTP).unwrap!).unwrap!}",
+      )
+    end,
     BDD.step("the HTTP answer says to retry after {int} to {int} seconds") do |ctx, args|
       seconds = JSON.string(field(ctx, LAST_HTTP, "retry_after")).unwrap_or("").to_i.unwrap_or(0)
       BDD.assert(ctx, seconds >= args[0].to_i! and seconds <= args[1].to_i!, "Retry-After is #{seconds}")
@@ -642,7 +650,7 @@ def no_cursor(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 # The spec server on HTTP, its stderr in the folder of the scenario, from a table of settings (`token`, `origin`,
-# `stream`, `max_sessions`); it prints its port.
+# `stream`, `max_sessions`, `sessions`); it prints its port.
 def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
   names = {
     "token": "PEER_TOKEN",
@@ -653,6 +661,7 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
     "users": "MCP_USERS",
     "max_sessions_per_identity": "MCP_PER_IDENTITY",
     "live": "MCP_LIVE",
+    "sessions": "MCP_SESSIONS",
   }
 
   env = {"MCP_HTTP": "1"}
