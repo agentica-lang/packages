@@ -1,6 +1,6 @@
 # xml
 
-A safe XML writer for sitemaps, Atom and RSS feeds: a tree of elements, attributes and texts, written with every text escaped, and an error for a name or a character that XML 1.0 does not allow.
+A safe XML writer and a strict reader for sitemaps, Atom and RSS feeds: a tree of elements, attributes and texts, written with every text escaped, and read back with no DTD and no entity expansion.
 
 Add it in a project with an `agentica.toml`:
 

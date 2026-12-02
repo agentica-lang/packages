@@ -1,0 +1,119 @@
+"""The peer of the reader's differential test: random documents, and what expat makes of each.
+
+Usage: python3 -I xml_peer.py SEED COUNT
+
+It prints one JSON line per document, {"doc": TEXT, "tree": TREE}, where TREE is null when expat refuses the
+document, else [name, [[attribute, value], ...], [child, ...]], a child being a text or such a list, with
+adjacent texts joined. expat (the standard library's, at the version Python links) is the reference, with one rule
+of the package on top: a document with a DOCTYPE is refused, and so is a name of an element or an attribute with
+more than one colon or a colon at an end (the writer's rule). Prefixes are names otherwise, as for the reader: expat
+runs without namespace processing. Only the standard library is used.
+"""
+
+import json
+import random
+import sys
+import xml.parsers.expat
+
+NAMES = ["a", "b", "item", "x:e", "y:k", "é", "_n", "n-1", "n.2"]
+TEXTS = ["", " ", "plain", "a&amp;b", "&lt;&gt;&quot;&apos;", "&#65;&#x1F600;", "\r\n", "\r", "\t", "]]", "é✓",
+         "&#13;", "&#10;", "]>"]
+VALUES = ["v", "", "a b", "x\ty\nz\r\nw", "&amp;&#10;&#9;", "'", "\"", "urn:x", "urn:y", ">"]
+EXTRAS = ["<!-- c -->", "<?pi data?>", "<![CDATA[<x>&amp;]]>", "<![CDATA[]]>", "<!---->"]
+# What makes a document wrong, each picked now and then.
+BAD_NAMES = ["1a", "a:b:c", "z:e", "-a"]
+BAD_TEXTS = ["]]>", "&nbsp;", "&#0;", "&#xD800;", "&", "<", "&amp", "&#x110000;"]
+BAD_VALUES = ["<", "&", "&x;", "http://www.w3.org/XML/1998/namespace"]
+BAD_EXTRAS = ["<!-- a -- b -->", "<?xml v?>", "<!--->", "<![CDATA[x"]
+
+
+def pick(rng: random.Random, good: list, bad: list) -> str:
+    return rng.choice(bad) if rng.random() < 0.04 else rng.choice(good)
+
+
+def element(rng: random.Random, depth: int) -> str:
+    name = pick(rng, NAMES, BAD_NAMES)
+    attributes = []
+    if depth == 0:
+        attributes = ['xmlns:x="urn:x"', "xmlns:y='urn:y'"]
+    keys = ["k", "id", "x:k", "y:k", "xml:lang", "xmlns:z", "b"]
+    for key in rng.sample(keys, rng.randrange(3)):
+        key = pick(rng, [key], ["xmlns:xml", "q:k", "xmlns:p", "xmlns:z"])
+        quote = rng.choice(['"', "'"])
+        value = pick(rng, VALUES, BAD_VALUES).replace(quote, "")
+        if key.startswith("xmlns:") and value == "":
+            value = pick(rng, ["urn:z"], [""])
+        attributes.append(f"{key}={quote}{value}{quote}")
+    head = " ".join([name] + attributes)
+    if depth > 4 or rng.random() < 0.2:
+        return f"<{head}/>"
+    parts = []
+    for _ in range(rng.randrange(4)):
+        roll = rng.random()
+        if roll < 0.4:
+            parts.append(pick(rng, TEXTS, BAD_TEXTS))
+        elif roll < 0.6:
+            parts.append(pick(rng, EXTRAS, BAD_EXTRAS))
+        else:
+            parts.append(element(rng, depth + 1))
+    return f"<{head}>{''.join(parts)}</{name}>"
+
+
+def document(rng: random.Random) -> str:
+    prolog = pick(rng, ["", '<?xml version="1.0"?>\n', '<?xml version="1.0" encoding="UTF-8"?>', "<!-- p -->\n",
+                        "\ufeff", "\n"], ["<!DOCTYPE a>", ' <?xml version="1.0"?>'])
+    text = prolog + element(rng, 0) + pick(rng, ["", "\n", "<!-- e -->", "<?e?>"], ["x", "<b/>"])
+    if rng.random() < 0.05:
+        cut = rng.randrange(len(text))
+        text = text[:cut] + rng.choice(["<", "&", "", ">", "\"", "</a>"]) + text[cut + 1:]
+    return text
+
+
+def tree(text: str):
+    parser = xml.parsers.expat.ParserCreate()
+    doctype = []
+    bad = []
+    parser.StartDoctypeDeclHandler = lambda *args: doctype.append(True)
+    parser.ordered_attributes = True
+    root = ["", [], []]
+    stack = [root]
+
+    def start(name, attributes):
+        for qualified in [name] + attributes[0::2]:
+            if len(qualified.split(":")) > 2 or "" in qualified.split(":"):
+                bad.append(qualified)
+        node = [name, [[attributes[i], attributes[i + 1]] for i in range(0, len(attributes), 2)], []]
+        stack[-1][2].append(node)
+        stack.append(node)
+
+    def end(_name):
+        stack.pop()
+
+    def data(chunk):
+        if len(stack) == 1:
+            return
+        children = stack[-1][2]
+        if children and isinstance(children[-1], str):
+            children[-1] += chunk
+        else:
+            children.append(chunk)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = data
+    try:
+        parser.Parse(text, True)
+    except xml.parsers.expat.ExpatError:
+        return None
+    return None if doctype or bad else root[2][0]
+
+
+def main() -> None:
+    rng = random.Random(int(sys.argv[1]))
+    for _ in range(int(sys.argv[2])):
+        text = document(rng)
+        sys.stdout.write(json.dumps({"doc": text, "tree": tree(text)}, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()
