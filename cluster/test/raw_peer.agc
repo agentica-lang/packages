@@ -20,8 +20,17 @@ def connect(port: Int, name: String) -> Result[TCP.Socket]
   end
 end
 
-## Connects to the node on `port` as `name` and shakes hands.
+## Connects to the node on `port` as `name`, shakes hands, and opens the link as a node of this version does: it writes
+## a `pong` (no groups) and reads the first frame of the node.
 def shake(port: Int, name: String) -> Result[TCP.Socket]
+  socket = try shake_only(port, name)
+  try write(socket, Types.Message.Pong)
+  _ = try read_frame(socket)
+  ok(socket)
+end
+
+## Connects to the node on `port` as `name` and shakes hands, and writes nothing more, as a node of 0.3.0 does.
+def shake_only(port: Int, name: String) -> Result[TCP.Socket]
   socket = try TCP.connect("127.0.0.1", port, READ_MS)
   nonce = Handshake.fresh_nonce()
   try TCP.send_bytes(socket, Wire.preamble() + try Wire.encode(Types.Message.Hello(name, nonce)), READ_MS)

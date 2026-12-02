@@ -172,8 +172,9 @@ struct Delivery
   body: Bytes
 end
 
-## What the actor of a node hears. `Linked` is a connection that passed the handshake, and its channel gets whether
-## the node keeps it. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
+## What the actor of a node hears. `Linked` is a connection that passed the handshake and the first frame after it,
+## with the groups that the peer said there, and its channel gets whether the node keeps it. `Opening` asks for that
+## first frame of this node. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
 ## peer: a second `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that
 ## answer, from the task that dialed, for the address that it dialed. `Found` is the whole answer of a lookup of the
 ## name, and `Own` the address of a dial that reached the node itself. `Advertise` is the address of this node once it
@@ -181,7 +182,8 @@ end
 ## `Await` makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what
 ## the seed handed.
 enum Msg
-  Linked(Peer, Channel[Bool])
+  Linked(Peer, Optional[Remote], Channel[Bool])
+  Opening(Channel[Bytes])
   Closed(String, Int)
   Left(String, Int)
   Depart(Channel[Bool])

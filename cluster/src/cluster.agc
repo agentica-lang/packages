@@ -226,8 +226,8 @@ end
 ## bytes are in the socket of the link (or in the queue of this node), not that the mailbox took them: the mailbox may
 ## be full, not registered there, or the peer may die after the write. A member of this node is not counted if the
 ## queue of the node is full. A peer that is not connected is not counted, and the call goes on, so it is `0` for a
-## group with no members. The memberships are the ones that this node has now, so a peer that joined a moment ago may
-## not get it. Delivery is at most once, as for `send`. It fails with `cluster.argument` (a name that is not valid, or
+## group with no members. The memberships are the ones that this node has now: a peer's memberships from when its
+## link opened are known at its `NodeUp`, but a peer that joined a group a moment ago may not get it. Delivery is at most once, as for `send`. It fails with `cluster.argument` (a name that is not valid, or
 ## `timeout_ms` is less than 1), `cluster.too_large` (a frame is over `max_frame_bytes`: then nothing is sent) or
 ## `cluster.closed` (the node is stopped).
 def group_send(node: Types.Node, group: String, body: Bytes, timeout_ms: Int = ASK_MS) -> Result[Int]
@@ -253,7 +253,8 @@ def group_send(node: Types.Node, group: String, body: Bytes, timeout_ms: Int = A
   ok(reached + written.map { |count| count.unwrap_or(0) }.sum)
 end
 
-## Tells `address` when a peer comes or goes: `Event.NodeUp(name)` when the first link to a peer is kept,
+## Tells `address` when a peer comes or goes: `Event.NodeUp(name)` when the first link to a peer is kept, with the
+## groups that the peer was in when the link opened known by then,
 ## `Event.NodeDown(name)` when its link ends (the socket closed, or it was silent for 3 heartbeats), and
 ## `Event.NodeLeft(name)` when the peer said that it leaves (`leave`).
 ## `wrap` makes the message of that address from the event, and it runs in the actor of the node, so it must be pure

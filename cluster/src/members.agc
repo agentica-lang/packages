@@ -74,7 +74,8 @@ end
 
 def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
   case message
-    Types.Msg.Linked(peer, reply) -> Actor.continue(link(state, peer, reply))
+    Types.Msg.Linked(peer, groups, reply) -> Actor.continue(link(state, peer, groups, reply))
+    Types.Msg.Opening(reply) -> answer(state, reply, opening(state))
     Types.Msg.Closed(name, id) -> Actor.continue(unlink(state, name, id, false))
     Types.Msg.Left(name, id) -> Actor.continue(unlink(state, name, id, true))
     Types.Msg.Depart(reply) -> answer(departing(state), reply, true)
@@ -176,7 +177,7 @@ def terminate(state: Types.State) -> Void
   end
 end
 
-def link(state: Types.State, peer: Types.Peer, reply: Channel[Bool]) -> Types.State
+def link(state: Types.State, peer: Types.Peer, groups: Optional[Types.Remote], reply: Channel[Bool]) -> Types.State
   if state.leaving
     _ = Actor.reply(reply, false)
     return state
@@ -184,11 +185,11 @@ def link(state: Types.State, peer: Types.Peer, reply: Channel[Bool]) -> Types.St
 
   current = state.peers.get(peer.name)
   case current
-    none -> up(keep(state, peer, reply), peer.name)
+    none -> up(keep(state, peer, groups, reply), peer.name)
     some(old) ->
       if replaces?(peer.dialer, old.dialer)
         Task.cancel(old.link)
-        keep(state, peer, reply)
+        keep(state, peer, groups, reply)
       else
         _ = Actor.reply(reply, false)
         state
@@ -198,9 +199,14 @@ end
 
 # A link that this node dialed answers the callers that wait for it here, not through its task: a link from a smaller
 # name may replace it, and that cancels the task before it tells.
-def keep(state: Types.State, peer: Types.Peer, reply: Channel[Bool]) -> Types.State
+def keep(state: Types.State, peer: Types.Peer, groups: Optional[Types.Remote], reply: Channel[Bool]) -> Types.State
   _ = Actor.reply(reply, true)
-  fresh = state.with(peers: state.peers.put(peer.name, peer), remote: state.remote.delete(peer.name))
+  remote = case groups
+    some(said) -> state.remote.put(peer.name, said)
+    none -> state.remote.delete(peer.name)
+  end
+
+  fresh = state.with(peers: state.peers.put(peer.name, peer), remote: remote)
   written = told_address(with_sender(fresh, peer), [peer.name])
   linked = named(told_groups(written, [written.senders[peer.name]]), peer.endpoint, peer.name)
   kept = settled(linked, peer.name)
@@ -549,6 +555,18 @@ def leave(state: Types.State, entry: Types.Membership, reply: Channel[Bool]) -> 
 
   changed = state.with(groups: state.groups.select { |held| held != entry }, version: state.version + 1)
   answer(told_groups(changed, changed.senders.values), reply, true)
+end
+
+# The first frame of a link: all the memberships, or a `pong` (a frame that every version takes) when there are none.
+def opening(state: Types.State) -> Bytes
+  if state.version > 0
+    case Wire.encode(Types.Message.Groups(state.version, state.groups), state.config.max_frame_bytes)
+      ok(frame) -> return frame
+      error(_) -> nil
+    end
+  end
+
+  Wire.encode(Types.Message.Pong).unwrap!
 end
 
 # The writers of the links get all the memberships. A frame that cannot be made (it is over the limit, since another
