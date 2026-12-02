@@ -33,6 +33,9 @@ def parse(text: String, options: ParseOptions) -> Result[Tree.Document]
 
   nodes = text.bytesize - text.replace("<", "").replace("&", "").bytesize
   return Errors.at("xml.limit", "the document has over #{options.max_nodes} nodes", 1, 1) if nodes > options.max_nodes
+  if options.max_prefixes < 1
+    return Errors.at("xml.limit", "max_prefixes #{options.max_prefixes} leaves no room for the prefix xml", 1, 1)
+  end
 
   try forbidden_char(text)
   body = text
@@ -81,12 +84,16 @@ FORBIDDEN = ((0...32).select { |code| code != 9 and code != 10 and code != 13 } 
 
 # The XML declaration after `<?xml`: version, then encoding and standalone, each optional, in this order.
 DECLARATION = /\A\s+version\s*=\s*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:\s+encoding\s*=\s*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\z/
+# The bytes that end a name in a content model: space and the marks of the model.
+ENDS_MODEL = (0...256).map { |byte| [32, 9, 10, 13, 40, 41, 124, 44, 63, 42, 43].include?(byte) }
 # The start of a DOCTYPE up to its internal subset or its end: the root name, then a SYSTEM or PUBLIC external ID.
 DOCTYPE_HEAD = /\A!DOCTYPE[ \t\r\n]+([^ \t\r\n\[>]+)(?:[ \t\r\n]+(?:SYSTEM[ \t\r\n]+(?:"[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+(?:"[-'()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*"|'[-()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*')[ \t\r\n]+(?:"[^"]*"|'[^']*')))?[ \t\r\n]*([\[>])/
 # The declarations a skipped internal subset may hold, which change nothing in the tree: an element type and a
 # notation.
-ELEMENT_DECLARATION = /\A!ELEMENT[ \t\r\n]+[^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+[ \t\r\n]+(?:EMPTY|ANY|\([^<>\[\]"'%&]*\)[?*+]?)[ \t\r\n]*>/
-NOTATION_DECLARATION = /\A!NOTATION[ \t\r\n]+[^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+[ \t\r\n]+(?:SYSTEM[ \t\r\n]+(?:"[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+(?:"[-'()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*"|'[-()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*')(?:[ \t\r\n]+(?:"[^"]*"|'[^']*'))?)[ \t\r\n]*>/
+ELEMENT_DECLARATION = /\A!ELEMENT[ \t\r\n]+([^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+)[ \t\r\n]+(EMPTY|ANY|\([^<>\[\]"'%&]*\)[?*+]?)[ \t\r\n]*>/
+# A mixed content model: `(#PCDATA)`, or `(#PCDATA|name|...)*`.
+MIXED = /\A\([ \t\r\n]*#PCDATA(?:[ \t\r\n]*\)|((?:[ \t\r\n]*\|[ \t\r\n]*[^ \t\r\n|()]+)+)[ \t\r\n]*\)\*)\z/
+NOTATION_DECLARATION = /\A!NOTATION[ \t\r\n]+([^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+)[ \t\r\n]+(?:SYSTEM[ \t\r\n]+(?:"[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+(?:"[-'()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*"|'[-()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*')(?:[ \t\r\n]+(?:"[^"]*"|'[^']*'))?)[ \t\r\n]*>/
 PREDEFINED = {"lt": "<", "gt": ">", "amp": "&", "quot": "\"", "apos": "'"}
 
 # The text, cut at each `<`: `pieces[0]` is what comes before the first, and each other piece what follows one, up to
@@ -426,10 +433,113 @@ def declared_type(doc: Doc, p: Int) -> Result[Spot]
     rule = NOTATION_DECLARATION
   end
 
-  case Regex.match(doc.pieces[p], rule)
-    ok(found) -> ok(Spot(piece: p, at: found.text.bytesize))
-    error(_) -> syntax_at(doc, doc.starts[p] - 1, "a declaration of the DOCTYPE is malformed")
+  text = doc.pieces[p]
+  case Regex.match(text, rule)
+    ok(found) ->
+      if not name?(found.groups[1].text)
+        return syntax_at(doc, doc.starts[p] - 1, "a declaration of the DOCTYPE is malformed")
+      end
+
+      if rule == ELEMENT_DECLARATION and found.groups[2].text.start_with?("(") and not model?(found.groups[2].text)
+        return syntax_at(doc, doc.starts[p] - 1, "the content model of an element type is malformed")
+      end
+
+      ok(Spot(piece: p, at: found.text.bytesize))
+    error(_) ->
+      if text.slice(0, text.index_of(">").unwrap_or(text.length)).include?("%")
+        return fail_at(
+          doc,
+          doc.starts[p] - 1,
+          "xml.doctype",
+          "a DOCTYPE with a parameter entity reference is not read",
+        )
+      end
+
+      syntax_at(doc, doc.starts[p] - 1, "a declaration of the DOCTYPE is malformed")
   end
+end
+
+def name?(text: String) -> Bool = Rules.check_name(text, "DOCTYPE").ok?
+
+# A content model of an element type (XML 1.0, rules 46 to 51): mixed, or groups of names, each group with one kind
+# of separator (`|` with two names or more, or `,`), and `?`, `*` or `+` after a name or a group.
+def model?(text: String) -> Bool
+  if text.include?("#PCDATA")
+    case Regex.match(text, MIXED)
+      ok(found) -> return found.groups[1].text.split("|").drop(1).all? { |part| name?(part.strip) }
+      error(_) -> return false
+    end
+  end
+
+  # The open groups: their separator (0 while none) and how many particles they hold.
+  separators: List[Int] = []
+  counts: List[Int] = []
+  expect = true
+  after_particle = false
+  bytes = text.bytes
+  i = 0
+  while i < bytes.size
+    byte = bytes[i]
+    if space?(byte)
+      i += 1
+      next
+    end
+
+    if byte == 40
+      return false if not expect
+
+      separators = separators.push(0)
+      counts = counts.push(0)
+      after_particle = false
+      i += 1
+    elsif byte == 41
+      return false if expect or separators.empty?
+
+      top = separators.size - 1
+      return false if separators[top] == 124 and counts[top] < 2
+
+      separators = separators.take(top)
+      counts = counts.take(top)
+      after_particle = true
+      if not counts.empty?
+        counts = counts.set(counts.size - 1, counts[counts.size - 1] + 1)
+      end
+
+      i += 1
+    elsif byte == 124 or byte == 44
+      return false if expect or separators.empty?
+
+      top = separators.size - 1
+      return false if separators[top] != 0 and separators[top] != byte
+
+      separators = separators.set(top, byte)
+      expect = true
+      after_particle = false
+      i += 1
+    elsif byte == 63 or byte == 42 or byte == 43
+      return false if not after_particle
+
+      after_particle = false
+      i += 1
+    else
+      return false if not expect or separators.empty?
+
+      start = i
+      while i < bytes.size and not ENDS_MODEL[bytes[i]]
+        i += 1
+      end
+
+      return false if not name?(String.from_bytes(bytes.slice(start, i - start)).unwrap_or(""))
+
+      top = separators.size - 1
+      counts = counts.set(top, counts[top] + 1)
+      expect = false
+      after_particle = true
+      next
+    end
+  end
+
+  separators.empty? and not expect
 end
 
 # What follows a declaration in the internal subset, up to the next `<`: space, or the `]` that ends the subset and
@@ -717,7 +827,7 @@ def start_tag(piece: Piece, inherited: Map[String, String]) -> Result[Tag]
         prefixes = try declared(piece, inherited, attributes, starts)
         if prefixes.size > piece.doc.options.max_prefixes
           message = "over #{piece.doc.options.max_prefixes} namespace prefixes are in scope"
-          return fail(piece, 0, "xml.limit", message)
+          return fail_at(piece.doc, piece.base - 1, "xml.limit", message)
         end
 
         try unique(piece, attributes, starts, prefixes)
