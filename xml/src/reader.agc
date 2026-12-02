@@ -13,10 +13,10 @@ import Tree from "tree"
 
 ## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text, wherever
 ## they are, plus each attribute and each `(`, `|` and `,` of a content model in a skipped DOCTYPE), the depth of the
-## elements (the root is level 1) and the attributes of one element. Reading holds copies of the text and up to about 200 bytes per node, so `max_nodes` bounds the memory past the text.
-## `max_prefixes` bounds the namespace prefixes in scope at once. `allow_doctype` skips a DOCTYPE instead of refusing
-## it, when its internal subset holds only space, comments, processing instructions and element type and notation
-## declarations.
+## elements (the root is level 1) and the attributes of one element. Reading holds copies of the text and up to about
+## 200 bytes per node, so `max_nodes` bounds the memory past the text. `max_prefixes` bounds the namespace prefixes in
+## scope at once. `allow_doctype` skips a DOCTYPE instead of refusing it, when its internal subset holds only space,
+## comments, processing instructions and element type and notation declarations.
 struct ParseOptions
   max_bytes: Int = 10_000_000
   max_nodes: Int = 100_000
