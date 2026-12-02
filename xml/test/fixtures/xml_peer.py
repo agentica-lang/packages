@@ -3,30 +3,55 @@
 Usage: python3 -I xml_peer.py SEED COUNT
 
 It prints one JSON line per document, {"doc": TEXT, "tree": TREE}, where TREE is null when expat refuses the
-document, else [name, [[attribute, value], ...], [child, ...]], a child being a text or such a list, with
-adjacent texts joined. expat (the standard library's, at the version Python links) is the reference, with the
-rules of the package on top. A document is refused when it has a DOCTYPE, an encoding other than UTF-8 (Python lends
-expat its codecs, which take aliases such as UTF8), or a name of an element or an attribute that is not one or two
-NCNames joined by a colon (the writer's rule; the peer checks the colons and the first character of each part).
-Prefixes are names otherwise, as for the reader: expat runs without namespace processing. XML 1.0 fifth edition
-names past ASCII, which the reader allows and expat (fourth edition) does not, are not generated. Only the standard library is used.
+document, else [name, [[attribute, value], ...], [child, ...]], a child being a text or such a list, with adjacent
+texts joined. expat (the standard library's, at the version Python links) is the reference, with the rules of the
+package on top, for a reader with `allow_doctype`. A DOCTYPE is skipped, so a document is refused when its internal
+subset declares an entity or attributes, when expat skips an entity (one the DTD would declare), or when a literal
+of the DOCTYPE holds a `<`. A document is also refused when it has an encoding other than UTF-8 (Python lends expat
+its codecs, which take aliases such as UTF8), or a name of an element or an attribute that is not one or two NCNames
+joined by a colon (the writer's rule; the peer checks the colons and the first character of each part). expat reads
+each document twice: in namespace mode, which decides whether the prefixes are declared and bound as Namespaces in
+XML says (its separator, `|`, is in no generated value, since expat refuses a namespace name that holds it), and
+then without namespaces, for the tree with its prefixed names, as the reader keeps them. XML 1.0 fifth edition names
+past ASCII, which the reader allows and expat (fourth edition) does not, are not generated. Only the standard
+library is used.
 """
 
 import json
 import random
+import re
 import sys
 import xml.parsers.expat
 
-NAMES = ["a", "b", "item", "x:e", "y:k", "é", "_n", "n-1", "n.2"]
+NAMES = ["a", "b", "item", "x:e", "y:k", "é", "_n", "n-1", "n.2", "xml:e"]
+# Prefixes that only some elements declare (`xmlns:z`, `xmlns:p`): good below such an element, bad elsewhere.
+SCOPED = ["z:e", "p:e", "z:k", "p:k"]
 TEXTS = ["", " ", "plain", "a&amp;b", "&lt;&gt;&quot;&apos;", "&#65;&#x1F600;", "\r\n", "\r", "\t", "]]", "é✓",
          "&#13;", "&#10;", "]>"]
 VALUES = ["v", "", "a b", "x\ty\nz\r\nw", "&amp;&#10;&#9;", "'", "\"", "urn:x", "urn:y", ">"]
 EXTRAS = ["<!-- c -->", "<?pi data?>", "<![CDATA[<x>&amp;]]>", "<![CDATA[]]>", "<!---->", "<!-- <a> < -->",
           "<?pi a<b <c>?>", "<![CDATA[<<]]]]>"]
+DOCTYPES = ["", "<!DOCTYPE a>\n", '<!DOCTYPE rss PUBLIC "-//N//DTD RSS 0.91//EN" "http://x/rss.dtd">',
+            "<!DOCTYPE a SYSTEM 'a.dtd' [ <!ELEMENT a ANY> ]>",
+            '<!DOCTYPE a [<!-- ] > < --><?p ]> < ?><!ELEMENT a (#PCDATA|b)*>\n]>',
+            '<!DOCTYPE a [<!ENTITY e "<]>"><!ATTLIST a k CDATA #IMPLIED>]>', '<!DOCTYPE a [<!ATTLIST a k CDATA "d">]>',
+            '<!DOCTYPE a [ <!NOTATION n SYSTEM "x"> ]  >\n', "<!DOCTYPE a [<!NOTATION n PUBLIC 'p\n q'>]>",
+            '<!DOCTYPE a SYSTEM "a\r\nb">', "<!DOCTYPE a [<!ELEMENT a (#PCDATA|b|c)*><!ELEMENT b (c?,(d|e)+,f*)*>]>",
+            "<!DOCTYPE a [<!ELEMENT b EMPTY><!ELEMENT c ( d | e )>]>", "<!DOCTYPE a [<!ELEMENT a (#PCDATA)*>]>"]
 # What makes a document wrong, each picked now and then.
-BAD_NAMES = ["1a", "a:b:c", "z:e", "-a", "a:1b", "a:-b"]
+BAD_NAMES = ["1a", "a:b:c", "-a", "a:1b", "a:-b", "xmlns:e"]
 BAD_TEXTS = ["]]>", "&nbsp;", "&#0;", "&#xD800;", "&", "<", "&amp", "&#x110000;"]
-BAD_VALUES = ["<", "&", "&x;", "http://www.w3.org/XML/1998/namespace"]
+BAD_VALUES = ["<", "&", "&x;", "http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/"]
+BAD_DOCTYPES = ['<!DOCTYPE a [ " ]><evil/>" ]>', "<!DOCTYPE >", "<!DOCTYPE a [ garbage ]>", "<!DOCTYPE a [ ]] >",
+                "<!DOCTYPE a [ <a> ]>", "<!DOCTYPE a [<!-- x", "<!DOCTYPE a SYSTEM>", "<!DOCTYPE a [<![INCLUDE[ ]]>]>",
+                "<!DOCTYPE a><!DOCTYPE a>", "<!DOCTYPE a [<!ENTITY>]>", "<!DOCTYPE a [<!ELEMENT 1 EMPTY>]>",
+                "<!DOCTYPE a [<!ELEMENT a:b:c EMPTY>]>", '<!DOCTYPE a [<!NOTATION 1 SYSTEM "x">]>',
+                "<!DOCTYPE a [<!ELEMENT a ()>]>", "<!DOCTYPE a [<!ELEMENT a (b|)>]>",
+                "<!DOCTYPE a [<!ELEMENT a (b c)>]>",
+                "<!DOCTYPE a [<!ELEMENT a (b|c,d)>]>", "<!DOCTYPE a [<!ELEMENT a (#PCDATA|b)>]>",
+                "<!DOCTYPE a [<!ELEMENT a (b,#PCDATA)>]>", "<!DOCTYPE a [<!ELEMENT a (b)?+>]>",
+                "<!DOCTYPE a [<!ELEMENT a %m;>]>", "<!DOCTYPE a [<!ELEMENT a (b ?)>]>",
+                '<!DOCTYPE a [<!NOTATION n PUBLIC "p" "s" "t">]>']
 BAD_EXTRAS = ["<!-- a -- b -->", "<?xml v?>", "<!--->", "<![CDATA[x", "<!-- <a> --->", "<?pi a<b"]
 
 
@@ -35,11 +60,13 @@ def pick(rng: random.Random, good: list, bad: list) -> str:
 
 
 def element(rng: random.Random, depth: int) -> str:
-    name = pick(rng, NAMES, BAD_NAMES)
+    name = pick(rng, NAMES, BAD_NAMES) if rng.random() > 0.05 else rng.choice(SCOPED[:2])
     attributes = []
     if depth == 0:
         attributes = ['xmlns:x="urn:x"', "xmlns:y='urn:y'"]
-    keys = ["k", "id", "x:k", "y:k", "xml:lang", "xmlns:z", "b"]
+    keys = ["k", "id", "x:k", "y:k", "xml:lang", "xmlns:z", "b", "xmlns"]
+    if rng.random() < 0.1:
+        keys.append(rng.choice(SCOPED[2:]))
     for key in rng.sample(keys, rng.randrange(3)):
         key = pick(rng, [key], ["xmlns:xml", "q:k", "xmlns:p", "xmlns:z", "b:1", "z:--"])
         quote = rng.choice(['"', "'"])
@@ -66,9 +93,11 @@ def document(rng: random.Random) -> str:
     prolog = pick(rng, ["", '<?xml version="1.0"?>\n', '<?xml version="1.0" encoding="UTF-8"?>', "<!-- p -->\n",
                         "\ufeff", "\n", "<?xml version='1.0' standalone='yes'?>",
                         '<?xml version="1.0" encoding="utf-8" standalone="no" ?>', "<!-- <p> -->", "<?p <q>?>"],
-                  ["<!DOCTYPE a>", ' <?xml version="1.0"?>', '<?xml version="1.0" standalone="yes" encoding="UTF-8"?>',
+                  [' <?xml version="1.0"?>', '<?xml version="1.0" standalone="yes" encoding="UTF-8"?>',
                    '<?xml encoding="UTF-8"?>', "<?xml version='1.0'?><?xml version='1.0'?>"])
-    text = prolog + element(rng, 0) + pick(rng, ["", "\n", "<!-- e -->", "<?e?>", "<!--<-->"], ["x", "<b/>", "<!--<"])
+    doctype = pick(rng, DOCTYPES, BAD_DOCTYPES) if rng.random() < 0.3 else ""
+    epilog = pick(rng, ["", "\n", "<!-- e -->", "<?e?>", "<!--<-->"], ["x", "<b/>", "<!--<"])
+    text = prolog + doctype + element(rng, 0) + epilog
     if rng.random() < 0.05:
         cut = rng.randrange(len(text))
         text = text[:cut] + rng.choice(["<", "&", "", ">", "\"", "</a>"]) + text[cut + 1:]
@@ -76,10 +105,23 @@ def document(rng: random.Random) -> str:
 
 
 def tree(text: str):
+    checker = xml.parsers.expat.ParserCreate(namespace_separator="|")
+    checker.SkippedEntityHandler = lambda name, _parameter: None
+    try:
+        checker.Parse(text.encode("utf-8"), True)
+    except xml.parsers.expat.ExpatError:
+        return None
+
     parser = xml.parsers.expat.ParserCreate()
-    doctype = []
     bad = []
-    parser.StartDoctypeDeclHandler = lambda *args: doctype.append(True)
+    parser.SkippedEntityHandler = lambda name, _parameter: bad.append(name)
+    parser.EntityDeclHandler = lambda name, *_args: bad.append(name)
+    parser.AttlistDeclHandler = lambda name, *_args: bad.append(name)
+    # The reader cuts the text at `<` first, so it refuses a `<` in a literal of the DOCTYPE.
+    parser.StartDoctypeDeclHandler = lambda _name, system, public, _subset: bad.extend(
+        [literal for literal in [system, public] if literal and "<" in literal])
+    parser.NotationDeclHandler = lambda _name, _base, system, public: bad.extend(
+        [literal for literal in [system, public] if literal and "<" in literal])
     parser.XmlDeclHandler = lambda _version, encoding, _standalone: bad.extend(
         [encoding] if encoding and encoding.lower() != "utf-8" else [])
     parser.ordered_attributes = True
@@ -114,7 +156,10 @@ def tree(text: str):
         parser.Parse(text.encode("utf-8"), True)
     except xml.parsers.expat.ExpatError:
         return None
-    return None if doctype or bad else root[2][0]
+    # With an external DTD, expat reads an unknown entity in an attribute value as one the DTD may declare.
+    if re.search(r"&(?!(?:amp|lt|gt|quot|apos);|#)[^\s&<;]*;", text):
+        return None
+    return None if bad else root[2][0]
 
 
 def main() -> None:

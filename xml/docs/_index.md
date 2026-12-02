@@ -7,7 +7,7 @@ keywords: [xml, sitemap, atom, rss, feed, writer, parser, reader]
 
 `xml` writes XML for the files an app serves to others: a sitemap, an Atom or RSS feed, an OPML list. You build a tree of elements, attributes and texts, and `Xml.to_s` writes it; `Xml.parse` reads XML from others back into the same tree. It is written in Agentica, with no C.
 
-It writes well-formed XML 1.0, or fails. Every text and attribute value is escaped, so what a user typed cannot become markup, and a name or a character that XML 1.0 does not allow is an error, so no app writes its own checker. Namespaces are not checked: a prefix with no `xmlns` attribute is written as it is, and a namespace-aware reader will refuse it.
+It writes well-formed XML 1.0, or fails. Every text and attribute value is escaped, so what a user typed cannot become markup, and a name or a character that XML 1.0 does not allow is an error, so no app writes its own checker. The writer does not check namespaces: a prefix with no `xmlns` attribute is written as it is, and a namespace-aware reader, `Xml.parse` too, will refuse it.
 
 ## Install
 
@@ -121,42 +121,63 @@ import Xml from "pkg/xml/xml"
 
 def main() -> Void
   text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n  <url><loc>https://example.com/?a=1&amp;b=2</loc></url>\n  <url><loc>https://example.com/about</loc></url>\n</urlset>\n"
-  document = Xml.parse(text).unwrap!
-  for child in document.root.children
-    case child
-      Xml.Node.Element(url) -> puts(url.children)
-      Xml.Node.Text(space) -> puts(space.inspect)
+  urlset = Xml.parse(text).unwrap!.root
+  for url in Xml.find_all(urlset, "url")
+    puts(Xml.find(url, "loc").map { |loc| Xml.text_of(loc) }.unwrap_or(""))
+  end
+end
+```
+
+```output
+https://example.com/?a=1&b=2
+https://example.com/about
+```
+
+`Xml.find` and `Xml.find_all` pick child elements by name, `Xml.text_of` joins the texts of an element and `Xml.attribute` reads an attribute. An Atom feed reads the same way:
+
+```agentica
+import Xml from "pkg/xml/xml"
+
+def main() -> Void
+  text = "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>Example</title>\n  <entry>\n    <title>First &amp; best</title>\n    <link href=\"https://example.com/1\"/>\n  </entry>\n  <entry>\n    <title><![CDATA[Second <b>]]></title>\n    <link href=\"https://example.com/2\"/>\n  </entry>\n</feed>\n"
+  feed = Xml.parse(text).unwrap!.root
+  puts(Xml.find(feed, "title").map { |title| Xml.text_of(title) }.unwrap_or(""))
+  for entry in Xml.find_all(feed, "entry")
+    title = Xml.find(entry, "title").map { |t| Xml.text_of(t) }.unwrap_or("")
+    case Xml.find(entry, "link")
+      some(link) -> puts("#{title}: #{Xml.attribute(link, "href").unwrap_or("")}")
+      none -> puts(title)
     end
   end
 end
 ```
 
 ```output
-"\n  "
-[Node.Element(Element(name: "loc", attributes: [], children: [Node.Text("https://example.com/?a=1&b=2")]))]
-"\n  "
-[Node.Element(Element(name: "loc", attributes: [], children: [Node.Text("https://example.com/about")]))]
-"\n"
+Example
+First & best: https://example.com/1
+Second <b>: https://example.com/2
 ```
 
 - Every run of text in an element, the space between elements included, is one text node: character data, references and CDATA sections are joined. An empty element has no children, so `<a></a>` and `<a/>` read the same.
 - A line end (`\r\n` or `\r`) is read as `\n`. In an attribute value a tab or a line end is a space; a character reference keeps its character (`&#10;` is a line feed), which is how the writer writes one.
 - The XML declaration, comments and processing instructions are read and dropped. The declaration may name only the encoding UTF-8, the encoding of a `String`.
-- A namespace is a prefixed name and an `xmlns` attribute, as in the writer: nothing resolves it.
+- A prefix must be declared by an `xmlns:` attribute of its element or of an ancestor (`xml` always is), with the rules of Namespaces in XML 1.0. A name keeps its prefix as written, and nothing resolves a namespace: the tree is the one the writer takes, so `find` looks for `"title"` in a feed whose `xmlns` is the default, and for `"atom:title"` in one that uses the prefix `atom`. To know which vocabulary a document is, read the `xmlns` attribute of its root (`Xml.attribute(feed, "xmlns")`).
+- A DOCTYPE is an error, unless `Xml.ParseOptions(allow_doctype: true)`: then it is skipped when it is a name, an optional `SYSTEM` or `PUBLIC` external ID, and an optional internal subset of only space, comments, processing instructions, and `<!ELEMENT` and `<!NOTATION` declarations. These change nothing in the tree, and the external DTD is never read: a parser that loads it (as some Java and libxml2 setups do) may add the default attributes it declares, so check a document and read it with the same parser. An internal subset that declares entities (`<!ENTITY`) or attributes (`<!ATTLIST`, whose defaults other parsers add to the tree), a parameter entity reference (`%name;`) or a conditional section (`<![`) is still `xml.doctype`, and a `<` in a literal of the DOCTYPE is `xml.syntax`. Old RSS 0.91 feeds start with a DOCTYPE that this reads.
 - What `parse` reads, `to_s` writes back with the same meaning, and `parse` reads that back to the same tree.
 
 `parse` returns an error, with the line and the column (in characters, from 1) in the message and in `details["line"]` and `details["column"]`, for:
 
 - XML that is not well-formed: a tag that does not end or does not match, text after the root, `]]>` in text, `--` in a comment, a `<` in an attribute value, an attribute with no space before it (`xml.syntax`);
-- a DOCTYPE (`xml.doctype`) and an entity other than `lt`, `gt`, `amp`, `quot` and `apos` (`xml.entity`);
+- a DOCTYPE, unless `allow_doctype` and its internal subset is one this reads (`xml.doctype`), and an entity other than `lt`, `gt`, `amp`, `quot` and `apos` (`xml.entity`);
+- a prefix that is not declared, a prefix bound to an empty name, and the declarations that Namespaces in XML forbids, such as `xmlns:xmlns` (`xml.namespace`);
 - a name, a character (in the text or in a character reference) or an attribute written twice, with the rules of the writer (`xml.invalid_name`, `xml.invalid_char`, `xml.duplicate_attribute`);
-- a document over a limit of `Xml.ParseOptions`: its size in bytes, its nodes, the depth of its elements, the attributes of one element (`xml.limit`).
+- a document over a limit of `Xml.ParseOptions`: its size in bytes, its nodes, the depth of its elements, the attributes of one element, the namespace prefixes in scope (`xml.limit`).
 
 ```agentica
 import Xml from "pkg/xml/xml"
 
 def main() -> Void
-  for text in ["<a>\n  <b></c>\n</a>", "<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>", "<a>&nbsp;</a>"]
+  for text in ["<a>\n  <b></c>\n</a>", "<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>", "<a>&nbsp;</a>", "<a><x:b/></a>"]
     case Xml.parse(text)
       ok(_) -> puts("read")
       error(e) -> puts("#{e.kind} at #{e.details["line"]}:#{e.details["column"]}")
@@ -169,6 +190,7 @@ end
 xml.syntax at 2:8
 xml.doctype at 1:1
 xml.entity at 1:4
+xml.namespace at 1:5
 ```
 
 ## API
@@ -179,7 +201,7 @@ xml.entity at 1:4
 Xml.parse(text: String, options: Xml.ParseOptions = Xml.ParseOptions()) -> Result[Xml.Document]
 ```
 
-The tree of `text`, as the section above says. It fails with `xml.syntax`, `xml.doctype`, `xml.entity`, `xml.limit`, `xml.invalid_name`, `xml.invalid_char` or `xml.duplicate_attribute`, at the first problem in the text.
+The tree of `text`, as the section above says. It fails with `xml.syntax`, `xml.doctype`, `xml.entity`, `xml.namespace`, `xml.limit`, `xml.invalid_name`, `xml.invalid_char` or `xml.duplicate_attribute`, at the first problem in the text.
 
 ### Xml.ParseOptions
 
@@ -189,10 +211,12 @@ struct Xml.ParseOptions
   max_nodes: Int = 100_000
   max_depth: Int = 256
   max_attributes: Int = 256
+  max_prefixes: Int = 1_000
+  allow_doctype: Bool = false
 end
 ```
 
-The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` and `&` of the text, wherever they are, plus each attribute: a start tag, an end tag, a comment, a CDATA section, a processing instruction and a reference each take one. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one.
+The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` and `&` of the text, wherever they are, plus each attribute and each `(`, `|` and `,` of the content models of a skipped DOCTYPE: a start tag, an end tag, a comment, a CDATA section, a processing instruction and a reference each take one. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one. `max_prefixes` bounds the namespace prefixes in scope at once (`xml` among them). `allow_doctype` skips a DOCTYPE whose internal subset changes nothing in the tree, as the section above says.
 
 ### Xml.Document
 
@@ -203,6 +227,38 @@ end
 ```
 
 What `parse` reads: the root element.
+
+### Xml.find(element, name)
+
+```text
+Xml.find(element: Xml.Element, name: String) -> Optional[Xml.Element]
+```
+
+The first child element of `element` named `name`, its prefix included.
+
+### Xml.find_all(element, name)
+
+```text
+Xml.find_all(element: Xml.Element, name: String) -> List[Xml.Element]
+```
+
+The child elements of `element` named `name`, in order.
+
+### Xml.text_of(element)
+
+```text
+Xml.text_of(element: Xml.Element) -> String
+```
+
+The texts of the children of `element`, joined; the texts inside its child elements are not in it.
+
+### Xml.attribute(element, name)
+
+```text
+Xml.attribute(element: Xml.Element, name: String) -> Optional[String]
+```
+
+The value of the attribute `name` of `element`.
 
 
 ### Xml.to_s(root, declaration = true)

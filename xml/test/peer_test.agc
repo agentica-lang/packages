@@ -1,6 +1,6 @@
 # The reader against expat: test/fixtures/xml_peer.py writes random documents, some of them broken, with the tree
 # expat reads from each or null when it refuses one. `Xml.parse` must accept the same documents and read the same
-# trees, and the writer must write each tree so that it reads back the same.
+# trees, with a DOCTYPE skipped, and the writer must write each tree so that it reads back the same.
 
 import Xml from "../src/xml"
 
@@ -8,6 +8,7 @@ private
 
 PEER = "test/fixtures/xml_peer.py"
 PEER_MS = 60_000
+OPTIONS = Xml.ParseOptions(allow_doctype: true)
 # Documents per test: a test has a budget of steps, so the seeds are spread over tests.
 COUNT = 50
 
@@ -64,7 +65,7 @@ def element_of(json: JSON.Value) -> Result[Xml.Element]
 end
 
 def agrees(item: Case) -> Result[Void]
-  read = Xml.parse(item.doc)
+  read = Xml.parse(item.doc, OPTIONS)
   case item.tree
     none ->
       return error("expat refuses #{item.doc.inspect}, parse reads it") if read.ok?
@@ -76,7 +77,7 @@ def agrees(item: Case) -> Result[Void]
         ok(document) ->
           try Test.eq(document.root, wanted)
           written = try Xml.to_s(document.root)
-          again = try Xml.parse(written)
+          again = try Xml.parse(written, OPTIONS)
           Test.eq(again.root, document.root)
         error(e) -> error("expat reads #{item.doc.inspect}, parse gives #{e.kind}: #{e.message}")
       end
