@@ -144,8 +144,10 @@ Feature: A server on Streamable HTTP
       | cancelling it        |
       | deleting the session |
 
-  Scenario: A client that leaves an SSE answer cancels its request
-    Given the spec server on HTTP
+  Scenario Outline: A client that leaves an SSE answer cancels its request
+    Given the spec server on HTTP with:
+      | setting  | value      |
+      | sessions | <sessions> |
     And the Python HTTP client
     When the HTTP client initializes
     And the HTTP client asks "tools/call", leaving after the first event, with:
@@ -154,6 +156,26 @@ Feature: A server on Streamable HTTP
       """
     And 1000 ms pass
     Then the server wrote "wait stopped" to stderr
+
+    Examples:
+      | sessions |
+      | 1        |
+      | 0        |
+
+  Scenario: Without sessions, a notifications/cancelled cancels no request, as requests of many clients share ids
+    Given the spec server on HTTP with:
+      | setting  | value |
+      | sessions | 0     |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client asks "tools/call", cancelling it after 300 ms, with:
+      """
+      {"name": "wait", "arguments": {}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "done"}], "isError": false}
+      """
 
   Scenario: The GET stream tells the changes of a live registry, and resumes after Last-Event-ID
     Given the spec server on HTTP with:
@@ -348,9 +370,10 @@ Feature: A server on Streamable HTTP
 
   Scenario Outline: The client of the package uses the server of the package over HTTP
     Given the spec server on HTTP with:
-      | setting | value    |
-      | token   | secret   |
-      | stream  | <stream> |
+      | setting  | value      |
+      | token    | secret     |
+      | stream   | <stream>   |
+      | sessions | <sessions> |
     And a client of the spec server on HTTP with the token "secret"
     When I list the tools
     Then the tools are "echo, add, fail, shout, count, wait"
@@ -360,6 +383,57 @@ Feature: A server on Streamable HTTP
     Then the call gives the tool error "the disk is full"
 
     Examples:
-      | stream |
-      | 0      |
-      | 1      |
+      | stream | sessions |
+      | 0      | 1        |
+      | 1      | 1        |
+      | 0      | 0        |
+      | 1      | 0        |
+
+  Scenario: Without sessions, initialize gives no session id, and no cap of sessions applies
+    Given the spec server on HTTP with:
+      | setting                   | value |
+      | sessions                  | 0     |
+      | users                     | 1     |
+      | max_sessions              | 1     |
+      | max_sessions_per_identity | 1     |
+    And the Python HTTP client with:
+      | setting | value |
+      | user    | ana   |
+    When the HTTP client initializes
+    Then the HTTP status is 200
+    And the HTTP answer has no session id
+    When the HTTP client sends the notification "notifications/initialized"
+    Then the HTTP status is 202
+    When the HTTP client initializes
+    Then the HTTP status is 200
+    When the HTTP client initializes
+    Then the HTTP status is 200
+    When the HTTP client asks "tools/list"
+    Then the HTTP status is 200
+    When the HTTP client asks "tools/call" with:
+      """
+      {"name": "whoami", "arguments": {}}
+      """
+    Then the result is:
+      """
+      {"content": [{"type": "text", "text": "ana"}], "isError": false}
+      """
+
+  Scenario Outline: Without sessions, a request is refused only for what it carries itself
+    Given the spec server on HTTP with:
+      | setting  | value |
+      | sessions | 0     |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client sends a ping as "<verb>" to "/mcp" with the header "<header>" set to "<value>"
+    Then the HTTP status is <status>
+
+    Examples:
+      | verb   | header               | value      | status |
+      | POST   | X-None               |            | 200    |
+      | POST   | Mcp-Session-Id       | nope       | 200    |
+      | POST   | MCP-Protocol-Version | 2025-11-25 | 200    |
+      | POST   | MCP-Protocol-Version |            | 200    |
+      | POST   | MCP-Protocol-Version | 2024-11-05 | 400    |
+      | DELETE | X-None               |            | 405    |
+      | GET    | X-None               |            | 405    |

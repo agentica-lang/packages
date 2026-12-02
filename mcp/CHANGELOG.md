@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- `HttpOptions(sessions: false)` serves Streamable HTTP with no sessions, for clients that open a session for every call; sessions stay the default.
+
 ## [0.2.0] - 2026-12-01
 
 Needs Agentica 0.40.0.

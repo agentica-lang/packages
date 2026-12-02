@@ -9,10 +9,15 @@
 ## page of another site, or DNS rebinding), and `auth`, when given, refuses with 401. No CORS headers are sent, so a
 ## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle
 ## for `idle_ms` ends. The requests of all the sessions run at once, each in a task of its own.
+##
+## With `sessions` false the endpoint holds no session: `initialize` gives no `Mcp-Session-Id`, each request stands
+## on its own with the version of its `MCP-Protocol-Version` (2025-03-26 when it has none, as the spec says), and DELETE
+## and GET are 405.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
 import JsonRpc from "jsonrpc"
+import Lifecycle from "lifecycle"
 import Offer from "registry"
 import {Message} from "jsonrpc"
 
@@ -38,6 +43,10 @@ struct HttpOptions
   max_sessions_per_identity: Int = 100
   ## How long a session lives with no request (30 minutes unless given); after it the session is 404.
   idle_ms: Int = 1_800_000
+  ## Holds a session for each `initialize`. When false, no request needs one, the limits of sessions do not apply, a
+  ## `logging/setLevel` lasts for its own request only, and the registry cannot be live (it has no stream to tell its
+  ## changes on).
+  sessions: Bool = true
 end
 
 ## A check of each request, before it is served: it gives who sent it (`""` when it does not tell people apart), or
@@ -61,7 +70,8 @@ def bearer(token: String) -> Auth
 end
 
 ## The endpoint as an `HTTP.App`. A registry that cannot be served is an `mcp.registry` error, and options that
-## cannot (`max_sessions`, `max_sessions_per_identity` or `idle_ms` under 1) an `mcp.options` error.
+## cannot (`max_sessions`, `max_sessions_per_identity` or `idle_ms` under 1, or a live registry with no `sessions`) an
+## `mcp.options` error.
 def http_app(
   registry: Offer.Registry,
   options: HttpOptions = HttpOptions(),
@@ -70,6 +80,10 @@ def http_app(
   ready = try Offer.check(registry)
   if [options.max_sessions, options.max_sessions_per_identity, options.idle_ms].min.unwrap! < 1
     return error("mcp: max_sessions, max_sessions_per_identity and idle_ms must be at least 1", kind: OPTIONS)
+  end
+
+  if not options.sessions and registry.live.some?
+    return error("mcp: a live registry needs sessions, to tell its changes on their streams", kind: OPTIONS)
   end
 
   sessions = Sessions(
@@ -116,10 +130,13 @@ LOOK_MS = 200
 # How often a GET stream looks for changes.
 POLL_MS = 100
 VERSION = "mcp-protocol-version"
+# The version of a request with no `MCP-Protocol-Version` and no session, as the spec says.
+UNSAID_VERSION = "2025-03-26"
 
 # The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
-# level of log messages it wants; the requests in flight (`session|id`), true once cancelled; and the number of its
-# last GET stream, the one that sends, and the last change of the registry when it opened.
+# level of log messages it wants; the requests in flight (`session|id`, or `~random|id` with no sessions), true once
+# cancelled; and the number of its last GET stream, the one that sends, and the last change of the registry when it
+# opened.
 struct Sessions
   versions: ATS[String, String]
   seen: ATS[String, Int]
@@ -151,9 +168,9 @@ def answer(
   who = checked.unwrap!
   case request.method
     "POST" -> post(registry, options, sessions, who, request, body)
-    "DELETE" -> delete(options, sessions, who, request)
+    "DELETE" if options.sessions -> delete(options, sessions, who, request)
     "GET" if registry.live.some? -> get(registry, options, sessions, who, request)
-    _ -> empty(405, [HTTP.Header(name: "Allow", value: allowed(registry))])
+    _ -> empty(405, [HTTP.Header(name: "Allow", value: allowed(registry, options))])
   end
 end
 
@@ -179,6 +196,7 @@ def post(
   end
 
   message = decoded.unwrap!
+  return alone(registry, options, sessions, who, request, message) if not options.sessions
   return opened(registry, options, sessions, who, message) if initialize?(message) and header(request, SESSION).empty?
 
   id = header(request, SESSION)
@@ -298,6 +316,41 @@ def handled_in(
   handled
 end
 
+# A message with no session. Each one is in flight under a key of its own, since many clients may send the same id: a
+# `notifications/cancelled` finds nothing to cancel, and a request stops when its client leaves its SSE answer (an
+# answer is SSE with `stream`, or once its handler sends a notification).
+def alone(
+  registry: Offer.Registry,
+  options: HttpOptions,
+  sessions: Sessions,
+  who: String,
+  request: HTTP.Request,
+  message: Message,
+) -> HTTP.Answer
+  key = "~#{OpenSSL.Random.hex(8)}"
+  quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "#{key}|")
+  if initialize?(message)
+    return replied(
+      options,
+      [],
+      Dispatch.handle(Offer.current(registry), Dispatch.Session(), message, quiet).reply.unwrap!,
+    )
+  end
+
+  version = header(request, VERSION)
+  if version.empty?
+    version = UNSAID_VERSION
+  end
+
+  return empty(400, []) if not Lifecycle.supported?(version)
+
+  session = Dispatch.Session(version: version, identity: who)
+  return answered(registry, options, sessions, key, session, message) if request?(message)
+
+  _ = handled_in(registry, sessions, key, session, quiet, message)
+  empty(202, [])
+end
+
 # A new session for `initialize`, kept only when the server agreed on a version.
 def opened(
   registry: Offer.Registry,
@@ -407,7 +460,8 @@ def live(options: HttpOptions, sessions: Sessions, id: String, who: String) -> O
   some(version.unwrap!)
 end
 
-def allowed(registry: Offer.Registry) -> String
+def allowed(registry: Offer.Registry, options: HttpOptions) -> String
+  return "POST" if not options.sessions
   return "GET, POST, DELETE" if registry.live.some?
 
   "POST, DELETE"

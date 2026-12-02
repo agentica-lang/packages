@@ -43,9 +43,10 @@ def connect(verb, body, headers, path=None):
         every["X-User"] = os.environ["PEER_USER"]
     if os.environ.get("PEER_ORIGIN"):
         every["Origin"] = os.environ["PEER_ORIGIN"]
+    if STATE["version"]:
+        every["MCP-Protocol-Version"] = STATE["version"]
     if STATE["session"]:
         every["Mcp-Session-Id"] = STATE["session"]
-        every["MCP-Protocol-Version"] = STATE["version"]
     every.update(headers)
     connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
     connection.request(verb, path or URL.path, body=body, headers=every)
@@ -128,7 +129,9 @@ def request(step):
 
 def leave_after_first(message):
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-    headers.update({"Mcp-Session-Id": STATE["session"], "MCP-Protocol-Version": STATE["version"]})
+    headers["MCP-Protocol-Version"] = STATE["version"]
+    if STATE["session"]:
+        headers["Mcp-Session-Id"] = STATE["session"]
     connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
     connection.request("POST", URL.path, body=json.dumps(message), headers=headers)
     response = connection.getresponse()
