@@ -133,11 +133,13 @@ def connect(node: Types.Node, address: String) -> Result[String]
 end
 
 ## Joins the cluster through `seed`, a member (`host:port` or `name@host:port`): it connects to the seed, asks it for
-## the members that it is linked with, and dials each one at the address that the member advertises (`advertise` of
-## its options). It gives the names of the peers that it linked to, the seed among them, in order; a member that cannot
-## be reached is left out, as is one at an address that plain TCP may not reach. It fails as `connect` does for the
-## seed, with `cluster.argument` (`timeout_ms` is less than 1) or with `cluster.closed` (the seed did not hand its
-## members within `timeout_ms`, or the node is stopped). The dials of the members take at most `connect_ms` more.
+## the members that it is linked with, and dials each one at the address that the member advertises (`advertise` of its
+## options). It gives the names of the peers that it linked to, the seed among them, in order; a member that cannot be
+## reached is left out, as is one at an address that plain TCP may not reach. The node dials the seed and the members
+## that it linked to again when their links end, as it does the peers of its list, until they leave, another node
+## answers there, or 20 dials in a row fail. It fails as `connect` does for the seed, with `cluster.argument`
+## (`timeout_ms` is less than 1) or with `cluster.closed` (the seed did not hand its members within `timeout_ms`, or the
+## node is stopped). The dials of the members take at most `connect_ms` more.
 def join(node: Types.Node, seed: String, timeout_ms: Int = ASK_MS) -> Result[List[String]]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
@@ -155,6 +157,9 @@ def join(node: Types.Node, seed: String, timeout_ms: Int = ASK_MS) -> Result[Lis
 
   dialed: List[Result[String]] = Task.map(jobs, jobs.size.clamp(1, MAX_DIALS_AT_ONCE), left_until(deadline), &dial)
   linked = dialed.select { |result| result.ok? }.map { |result| result.unwrap! }
+  seed_endpoint = try seed_of(node, seed, name, members)
+  reached = endpoints.select { |endpoint| linked.include?(endpoint.node) }
+  _ = Actor.cast(node.actor.address, Types.Msg.Remember([seed_endpoint] + reached))
   ok(([name] + linked).uniq.sort)
 end
 
@@ -390,6 +395,22 @@ def members_of(node: Types.Node, seed: String, deadline: Int) -> Result[List[Typ
       _ = Actor.cast(node.actor.address, Types.Msg.Unawait(seed), 0)
       error("cluster: the seed did not hand its members, or its link ended", kind: Types.CLOSED)
   end
+end
+
+# Where the seed is dialed again: the address that it advertises, since the one that the program gave may be shared by
+# several nodes (a service, a balancer); that one only when the seed advertises none.
+def seed_of(node: Types.Node, seed: String, name: String, members: List[Types.Contact]) -> Result[Types.Endpoint]
+  case members.find { |member| member.node == name }
+    ok(own) ->
+      case Check.endpoint("#{name}@#{own.address}", node.insecure_plaintext)
+        ok(endpoint) -> return ok(endpoint)
+        error(_) -> nil
+      end
+
+    error(_) -> nil
+  end
+
+  ok((try Check.endpoint(seed, node.insecure_plaintext)).with(node: name))
 end
 
 # A dial that the time of the join does not reach is not started; one that is still running when the time is up is not

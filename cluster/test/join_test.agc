@@ -14,6 +14,12 @@ EARLY_MS = 100
 SLOW_CONNECT_MS = 30_000
 POLL_MS = 10
 
+# One end of a proxy: what one socket reads, the other writes, until either ends.
+struct Pipe
+  from: TCP.Socket
+  to: TCP.Socket
+end
+
 def node(name: String = "alpha") -> Cluster.Node
   Cluster.start(Cluster.Options(name: name, cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS)).unwrap!
 end
@@ -225,4 +231,161 @@ def test_a_join_with_no_time_is_an_argument_error() -> Result[Void]
   before = Task.pending_count()
   alpha = node()
   finished(before, [alpha], Test.eq(kind_of(Cluster.join(alpha, "127.0.0.1:1", 0)), Types.ARGUMENT))
+end
+
+# A node that dials again fast, so that what it dials shows within the time of a test.
+def quick(name: String, port: Int = 0, max_ms: Int = 40) -> Result[Cluster.Node]
+  options = Cluster.Options(
+    name: name,
+    cookie: RawPeer.COOKIE,
+    port: port,
+    heartbeat_ms: HEARTBEAT_MS,
+    reconnect_ms: 5,
+    reconnect_max_ms: max_ms,
+  )
+
+  Cluster.start(options)
+end
+
+def linked_within(node: Cluster.Node, peers: List[String], wait_ms: Int) -> Bool
+  deadline = Time.monotonic_ms() + wait_ms
+  while Cluster.nodes(node) != peers and Time.monotonic_ms() < deadline
+    Task.sleep(POLL_MS)
+  end
+
+  Cluster.nodes(node) == peers
+end
+
+# A member that leaves while the join still waits for another one is not kept: when a node starts again at its
+# address, the node that joined does not dial it.
+def left_during_the_join(alpha: Cluster.Node) -> Result[Void]
+  hole = try TCP.listen("127.0.0.1", 0)
+  beta = try quick("beta")
+  port = Cluster.port(beta)
+  peer = try linked_raw(alpha)
+  joining = Task.spawn do Cluster.join(alpha, "raw@127.0.0.1:1", JOIN_MS) end
+
+  try Test.eq(try RawPeer.read_frame(peer), Types.Message.AskMembers)
+  hanging = Types.Contact(node: "delta", address: "127.0.0.1:#{TCP.local_port(hole)}")
+  try RawPeer.write(peer, Types.Message.Members([Types.Contact(node: "beta", address: "127.0.0.1:#{port}"), hanging]))
+  try Test.assert(linked_within(alpha, ["beta", "raw"], RawPeer.READ_MS), "alpha did not link to beta")
+  try Cluster.leave(beta, 1000)
+  joined = Task.await(joining)
+  TCP.close_listener(hole)
+  again = try quick("beta", port)
+  linked = linked_within(alpha, ["beta", "raw"], QUIET_MS)
+  TCP.close(peer)
+  try Cluster.stop(again, 1000)
+  try Test.eq(joined, ok(["beta", "raw"]))
+  Test.assert(not linked, "alpha dialed beta again after it left")
+end
+
+def test_a_member_that_leaves_during_the_join_is_not_dialed_again() -> Result[Void]
+  before = Task.pending_count()
+  alpha = quick("alpha").unwrap!
+  finished(before, [alpha], left_during_the_join(alpha))
+end
+
+# Gamma joined through alpha and linked to beta. Beta stops, and what answers at its address then decides.
+def joined_trio() -> Result[List[Cluster.Node]]
+  alpha = try quick("alpha")
+  beta = try quick("beta")
+  try Cluster.connect(beta, "alpha@127.0.0.1:#{Cluster.port(alpha)}")
+  gamma = try quick("gamma")
+  try Test.eq(Cluster.join(gamma, "127.0.0.1:#{Cluster.port(alpha)}"), ok(["alpha", "beta"]))
+  ok([alpha, beta, gamma])
+end
+
+# Another node answers at the address of the member: the dial is refused once, and the address is forgotten.
+def another_name_there(nodes: List[Cluster.Node]) -> Result[Void]
+  gamma = nodes[2]
+  port = Cluster.port(nodes[1])
+  try Cluster.stop(nodes[1], 1000)
+  delta = try quick("delta", port)
+  deadline = Time.monotonic_ms() + RawPeer.READ_MS
+  while Cluster.refused(gamma) == 0 and Time.monotonic_ms() < deadline
+    Task.sleep(POLL_MS)
+  end
+
+  Task.sleep(QUIET_MS)
+  refused = Cluster.refused(gamma)
+  try Cluster.stop(delta, 1000)
+  Test.eq(refused, 1)
+end
+
+# Nothing answers at the address of the member: after its dials fail in a row, it is forgotten, and a node that
+# starts there later is not dialed.
+def nobody_there(nodes: List[Cluster.Node]) -> Result[Void]
+  gamma = nodes[2]
+  port = Cluster.port(nodes[1])
+  try Cluster.stop(nodes[1], 1000)
+  try Test.assert(linked_within(gamma, ["alpha"], RawPeer.READ_MS), "gamma did not see beta go")
+  # 20 dials with waits of at most 40 ms (and a fifth more) take less than a second.
+  Task.sleep(4 * QUIET_MS)
+  again = try quick("beta", port)
+  linked = linked_within(gamma, ["alpha", "beta"], QUIET_MS)
+  try Cluster.stop(again, 1000)
+  Test.assert(not linked, "gamma still dials beta after its dials failed")
+end
+
+def test_a_member_whose_address_answers_under_another_name_is_forgotten() -> Result[Void]
+  before = Task.pending_count()
+  nodes = try joined_trio()
+  finished(before, nodes, another_name_there(nodes))
+end
+
+def test_a_member_whose_dials_keep_failing_is_forgotten() -> Result[Void]
+  before = Task.pending_count()
+  nodes = try joined_trio()
+  finished(before, nodes, nobody_there(nodes))
+end
+
+def pump(pipe: Pipe) -> Void
+  while true
+    case TCP.recv_bytes(pipe.from, 65_536)
+      ok(bytes) if not bytes.empty? and TCP.send_bytes(pipe.to, bytes, RawPeer.READ_MS).ok? -> nil
+      _ ->
+        TCP.close(pipe.from)
+        TCP.close(pipe.to)
+        return
+    end
+  end
+end
+
+# A second address of the seed, as a service in front of it would be: it takes one connection and relays it to the
+# seed. It gives the two sockets, so that the test can cut the link.
+def relay(listener: TCP.Listener, port: Int) -> Result[List[TCP.Socket]]
+  inner = try TCP.accept(listener, RawPeer.READ_MS)
+  outer = try TCP.connect("127.0.0.1", port, RawPeer.READ_MS)
+  _ = Task.spawn(&pump, Pipe(from: inner, to: outer))
+  _ = Task.spawn(&pump, Pipe(from: outer, to: inner))
+  ok([inner, outer])
+end
+
+# The node joined through another address of the seed; once that address is gone and the link is cut, the node dials
+# the seed at the address that the seed advertises.
+def seed_behind_a_relay(alpha: Cluster.Node, gamma: Cluster.Node) -> Result[Void]
+  events: Channel[Cluster.Event] = Channel.new(8)
+  try Cluster.watch(gamma, events.address, ->(event) { event })
+  listener = try TCP.listen("127.0.0.1", 0)
+  address = "127.0.0.1:#{TCP.local_port(listener)}"
+  joining = Task.spawn do Cluster.join(gamma, address) end
+
+  # The test task relays, so that it owns the sockets.
+  sockets = try relay(listener, Cluster.port(alpha))
+  joined = Task.await(joining)
+  TCP.close_listener(listener)
+  try Test.eq(joined, ok(["alpha"]))
+  try Test.eq(events.recv(RawPeer.READ_MS), ok(Cluster.Event.NodeUp("alpha")))
+  TCP.close(sockets[0])
+  TCP.close(sockets[1])
+  try Test.eq(events.recv(RawPeer.READ_MS), ok(Cluster.Event.NodeDown("alpha")))
+  Test.eq(events.recv(RawPeer.READ_MS), ok(Cluster.Event.NodeUp("alpha")))
+end
+
+def test_a_seed_is_dialed_again_at_the_address_that_it_advertises() -> Result[Void]
+  before = Task.pending_count()
+  alpha = quick("alpha").unwrap!
+  gamma = quick("gamma").unwrap!
+  finished(before, [alpha, gamma], seed_behind_a_relay(alpha, gamma))
 end
