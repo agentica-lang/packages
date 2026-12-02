@@ -11,9 +11,8 @@ import Errors from "errors"
 import Rules from "rules"
 import Tree from "tree"
 
-## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text: a start tag,
-## an end tag, a comment, a CDATA section, a processing instruction, a `<` inside one of the last three, and a
-## reference), the depth of the
+## The limits of `parse`: the size of the text in bytes, the nodes (a start tag, an end tag, a comment, a CDATA section,
+## a processing instruction, a `<` inside one of the last three, a reference, and an attribute), the depth of the
 ## elements (the root is level 1) and the attributes of one element. Reading holds copies of the text and up to about 200
 ## bytes per node, so `max_nodes` bounds the memory past the text.
 struct ParseOptions
@@ -29,9 +28,7 @@ def parse(text: String, options: ParseOptions) -> Result[Tree.Document]
   end
 
   nodes = text.bytesize - text.replace("<", "").replace("&", "").bytesize
-  if nodes > options.max_nodes
-    return Errors.at("xml.limit", "the document has over #{options.max_nodes} nodes (its < and & marks)", 1, 1)
-  end
+  return Errors.at("xml.limit", "the document has over #{options.max_nodes} nodes", 1, 1) if nodes > options.max_nodes
 
   try forbidden_char(text)
   body = text
@@ -49,7 +46,7 @@ def parse(text: String, options: ParseOptions) -> Result[Tree.Document]
     at += piece.length + 1
   end
 
-  doc = Doc(text: text, options: options, pieces: pieces, starts: starts)
+  doc = Doc(text: text, nodes: nodes, options: options, pieces: pieces, starts: starts)
   try blank(doc, 0, pieces[0], 0)
   k = try prolog(doc)
   read = try body_of(doc, k)
@@ -84,6 +81,7 @@ PREDEFINED = {"lt": "<", "gt": ">", "amp": "&", "quot": "\"", "apos": "'"}
 # the next; `starts` has the index (in characters) of each piece in the text.
 struct Doc
   text: String
+  nodes: Int
   options: ParseOptions
   pieces: List[String]
   starts: List[Int]
@@ -167,7 +165,7 @@ def forbidden_char(text: String) -> Result[Void]
   return ok() if first < 0
 
   code = format("%04x", text.at(first).code).upcase
-  doc = Doc(text: text, options: ParseOptions(), pieces: [], starts: [])
+  doc = Doc(text: text, nodes: 0, options: ParseOptions(), pieces: [], starts: [])
   fail_at(doc, first, "xml.invalid_char", "U+#{code} is a character XML 1.0 does not allow")
 end
 
@@ -385,6 +383,7 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
   end
 
   first = try start_tag(piece_at(doc, start))
+  attributes = try counted(doc, start, 0, first)
   stack = [first.open]
   k = start
   after = tail(doc, k, first.next)
@@ -446,6 +445,7 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
       end
 
       tag = try start_tag(piece_at(doc, k))
+      attributes = try counted(doc, k, attributes, tag)
       after = tail(doc, k, tag.next)
       if tag.empty
         stack = with_child(stack, Tree.Node.Element(closed(tag.open)))
@@ -459,6 +459,16 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
   end
 
   syntax_at(doc, doc.text.length, "the element <#{Errors.shown(stack[stack.size - 1].name)}> does not end")
+end
+
+# The attributes read so far with those of `tag`, which count with the `<` and `&` of the text against `max_nodes`.
+def counted(doc: Doc, k: Int, attributes: Int, tag: Tag) -> Result[Int]
+  total = attributes + tag.open.attributes.size
+  if doc.nodes + total > doc.options.max_nodes
+    return fail_at(doc, doc.starts[k] - 1, "xml.limit", "the document has over #{doc.options.max_nodes} nodes")
+  end
+
+  ok(total)
 end
 
 # Text of an element: references read, line ends as `\n`, and `]]>` refused.

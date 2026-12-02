@@ -141,8 +141,12 @@ def test_limits_are_kept() -> Result[Void]
   try must(Xml.parse("<a>&amp;</a>", Xml.ParseOptions(max_nodes: 3)).ok?, "a reference is a node")
   try refused("<a>&amp;</a>", "xml.limit", Xml.ParseOptions(max_nodes: 2))
   try refused("<a>#{"&lt;" * 120_000}</a>", "xml.limit")
-  attributes = (1..10).map { |n| " k#{n}=\"#{n}\"" }.join("")
-  try refused("<a#{attributes}/>", "xml.limit", Xml.ParseOptions(max_attributes: 9))
+  try must(Xml.parse("<a k=\"1\"><b j=\"2\"/></a>", Xml.ParseOptions(max_nodes: 5)).ok?, "an attribute is a node")
+  try refused("<a k=\"1\"><b j=\"2\"/></a>", "xml.limit", Xml.ParseOptions(max_nodes: 4))
+  attributes = (1..10).map { |n| " k#{n}=\"\"" }.join("")
+  try refused("<r>#{"<e#{attributes}/>" * 20}</r>", "xml.limit", Xml.ParseOptions(max_nodes: 200))
+  few = (1..10).map { |n| " k#{n}=\"#{n}\"" }.join("")
+  try refused("<a#{few}/>", "xml.limit", Xml.ParseOptions(max_attributes: 9))
   refused("<a/>", "xml.limit", Xml.ParseOptions(max_depth: 0))
 end
 
@@ -151,6 +155,12 @@ def test_an_error_shows_a_long_name_cut() -> Result[Void]
     ok(_) -> error("parsed")
     error(e) -> must(e.message.length < 200, e.message)
   end
+end
+
+def test_a_long_name_past_ascii_is_read() -> Result[Void]
+  name = "é" * 20_000
+  element = try root("<#{name}/>")
+  Test.eq(element.name.length, 20_000)
 end
 
 def test_markup_that_holds_many_lt_is_read_in_one_pass() -> Result[Void]
@@ -165,6 +175,7 @@ end
 def test_an_error_says_its_line_and_column() -> Result[Void]
   try Test.eq(at("<a>\n  <b>é</c>\n</a>"), "2:9")
   try Test.eq(at("<a>\r\n<b>&bad;</b></a>"), "2:4")
+  try Test.eq(at("<a>\r\ré&bad;</a>"), "3:2")
   try Test.eq(at("<a/>"), "parsed")
   try Test.eq(at("<a>é#{String.from_code(1)}</a>"), "1:5")
   Test.eq(at("<a><!-- x -- y --></a>"), "1:11")

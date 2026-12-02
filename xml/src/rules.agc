@@ -8,16 +8,14 @@ import Errors from "errors"
 # A lone surrogate is not here: a String holds only Unicode scalar values.
 FORBIDDEN_CHAR = /[\x00-\x08\x0B\x0C\x0E-\x1F\x{FFFE}\x{FFFF}]/
 
-# NameStartChar and NameChar, each in literals of one line. A name is valid when its first character is in a start
-# class and, taking out the characters of the name classes, nothing is left. Plain ASCII names, nearly all of them,
-# take the first literal.
+# NameStartChar and NameChar. A name is valid when its first character is in a start class and every character is a
+# name character, checked with one anchored match so that a long name costs no list. Plain ASCII names, nearly all of
+# them, take the first literal.
 ASCII_NAME = /\A[A-Za-z_][A-Za-z0-9_.\-]*(?::[A-Za-z_][A-Za-z0-9_.\-]*)?\z/
 START_LOW = /\A[A-Z_a-z\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{2FF}\x{370}-\x{37D}\x{37F}-\x{1FFF}\x{200C}\x{200D}]/
 START_MID = /\A[\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}]/
 START_HIGH = /\A[\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}]/
-CHAR_LOW = /[A-Za-z0-9_.\-\x{B7}\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{37D}\x{37F}-\x{1FFF}\x{200C}\x{200D}]/
-CHAR_MID = /[\x{203F}\x{2040}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}]/
-CHAR_HIGH = /[\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}]/
+NAME_CHARS = /\A[A-Za-z0-9_.\-\x{B7}\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{37D}\x{37F}-\x{1FFF}\x{200C}\x{200D}\x{203F}\x{2040}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}]*\z/
 
 ## An error when `text` has a character XML 1.0 forbids; `where` says what the text is, for the message.
 def check_text(text: String, where: String) -> Result[Void]
@@ -50,8 +48,5 @@ def ncname?(part: String) -> Bool
   return false if part.empty?
   return false if !(Regex.match?(part, START_LOW) or Regex.match?(part, START_MID) or Regex.match?(part, START_HIGH))
 
-  # An empty template cannot fail, so the replaces are not halting for want of a check.
-  rest = Regex.replace(part, CHAR_LOW, "").unwrap!
-  rest = Regex.replace(rest, CHAR_MID, "").unwrap!
-  Regex.replace(rest, CHAR_HIGH, "").unwrap!.empty?
+  Regex.match?(part, NAME_CHARS)
 end
