@@ -20,6 +20,8 @@ MAX_VALUE_BYTES = 65_536
 MAX_KEY_BYTES = 1024
 CALL_MS = 5000
 HEARTBEAT_MS = 500
+JOIN_RETRY_MS = 500
+JOIN_RETRY_MAX_MS = 30_000
 # The entries of one message: a frame of the cluster holds about 1 MiB, and a value is 64 KiB at most.
 BATCH_BYTES = 524_288
 
@@ -49,7 +51,7 @@ end
 enum Msg
   Mail(Cluster.Delivery)
   Event(Cluster.Event)
-  Write(String, String, Bool, Channel[Outgoing])
+  Write(String, String, Bool, Channel[Entry])
   Read(String, Channel[Optional[String]])
   Keys(Channel[List[String]])
 end
@@ -60,14 +62,18 @@ struct Kv
   store: Address[Msg]
 end
 
-# Entries on their way out of the store, so that a slow peer does not hold it: to the given peers, or to the group of
-# the stores when there are none.
+# Entries on their way to some peers, sent out of the store so that a slow peer does not hold it.
 struct Outgoing
   node: Cluster.Node
   me: String
   peers: List[String]
   entries: List[Entry]
   ask: Bool
+end
+
+struct Joining
+  node: Cluster.Node
+  seed: String
 end
 
 def main() -> Void
@@ -99,11 +105,14 @@ def run(node: Cluster.Node, name: String) -> Void
 
   store = Actor.start(behaviour)
   kv = Kv(node: node, me: name, store: store.address)
-  # The store hears every peer and every message: the node is live only once it watches and has its mailbox.
-  _ = Cluster.watch(node, store.address, ->(event) { Msg.Event(event) })
-  _ = Cluster.register(node, MAILBOX, store.address, ->(delivery) { Msg.Mail(delivery) })
-  _ = Cluster.group_join(node, GROUP, MAILBOX)
-  _ = Cluster.listen(node)
+  case live(node, store.address)
+    ok(_) -> nil
+    error(e) ->
+      IO.warn("#{name}: #{e.message}")
+      _ = Cluster.stop(node, CALL_MS)
+      return
+  end
+
   http = serve(kv)
   puts("* #{name} listens on #{Cluster.port(node)}#{http}")
   join(node)
@@ -114,15 +123,38 @@ def run(node: Cluster.Node, name: String) -> Void
   end
 end
 
-# Joins through `JOIN`. The node dials the members again when a link drops (a node that was silent for a while), so
-# one join is enough. A node with no `JOIN` dials nobody.
+# The store hears every peer and every message: the node is live only once it watches, has its mailbox and is in the
+# group.
+def live(node: Cluster.Node, store: Address[Msg]) -> Result[Void]
+  try Cluster.watch(node, store, ->(event) { Msg.Event(event) })
+  try Cluster.register(node, MAILBOX, store, ->(delivery) { Msg.Mail(delivery) })
+  try Cluster.group_join(node, GROUP, MAILBOX)
+  Cluster.listen(node)
+end
+
+# Joins through `JOIN`, and tries again with a wait that grows while the seed is not up. Once joined, the node
+# dials the
+# members again when a link drops (a node that was silent for a while), so one join is enough. A node with no `JOIN`
+# dials nobody.
 def join(node: Cluster.Node) -> Void
   seed = env("JOIN", "")
   return if seed.empty?
 
-  case Cluster.join(node, seed)
-    ok(peers) -> puts("* joined, linked to #{peers.join(", ")}")
-    error(e) -> IO.warn("the join failed: #{e.message}")
+  _ = Task.spawn(&join_until_joined, Joining(node: node, seed: seed))
+end
+
+def join_until_joined(joining: Joining) -> Void
+  wait_ms = JOIN_RETRY_MS
+  while true
+    case Cluster.join(joining.node, joining.seed)
+      ok(peers) ->
+        puts("* joined, linked to #{peers.join(", ")}")
+        return
+      error(e) -> IO.warn("the join failed: #{e.message}; again in #{wait_ms} ms")
+    end
+
+    Task.sleep(wait_ms)
+    wait_ms = [wait_ms * 2, JOIN_RETRY_MAX_MS].min.unwrap!
   end
 end
 
@@ -205,12 +237,12 @@ end
 def write(kv: Kv, key: String, value: String, deleted: Bool) -> Result[Void]
   return error("a value is #{MAX_VALUE_BYTES} bytes at most", kind: "kv.too_large") if value.bytesize > MAX_VALUE_BYTES
 
-  done: Result[Outgoing] = Actor.call(kv.store, CALL_MS) do |reply| Msg.Write(key, value, deleted, reply) end
+  done: Result[Entry] = Actor.call(kv.store, CALL_MS) do |reply| Msg.Write(key, value, deleted, reply) end
 
   case done
     # The write is applied; it is sent before the answer, so that `ok` means it is on its way to each peer.
-    ok(out) ->
-      deliver(out)
+    ok(entry) ->
+      broadcast(kv, entry)
       ok()
     error(_) -> error("the store did not answer")
   end
@@ -239,8 +271,7 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Write(key, value, deleted, reply) ->
       stamp = [Time.now_ms(), state.clock + 1].max.unwrap!
       entry = Entry(key: key, value: value, deleted: deleted, stamp: stamp, node: state.me)
-      out = Outgoing(node: state.node, me: state.me, peers: [], entries: [entry], ask: false)
-      _ = Actor.reply(reply, out)
+      _ = Actor.reply(reply, entry)
       Actor.continue(merge(state, [entry]))
     Msg.Read(key, reply) ->
       _ = Actor.reply(reply, value_of(state, key))
@@ -289,32 +320,32 @@ def send(state: State, peers: List[String], entries: List[Entry], ask: Bool) -> 
   _ = Task.spawn(&deliver, Outgoing(node: state.node, me: state.me, peers: peers, entries: entries, ask: ask))
 end
 
-# A peer that came up a moment ago is in the group already: its groups are known at its `node_up`, and a write made
-# before the store heard that `node_up` is in the entries that the store sends it then.
 def deliver(out: Outgoing) -> Void
-  return if out.entries.empty? and not out.ask
+  return if out.peers.empty? or (out.entries.empty? and not out.ask)
 
   ask = out.ask
   for batch in batches(out.entries)
     body = Term.encode(Sync(entries: batch, ask: ask)).unwrap!
     ask = false
-    if out.peers.empty?
-      broadcast(out, body)
-    else
-      for peer in out.peers
-        case Cluster.send(out.node, peer, MAILBOX, body)
-          ok(_) -> nil
-          error(e) -> IO.warn("#{out.me}: the sync to #{peer} failed: #{e.message}")
-        end
+    for peer in out.peers
+      case Cluster.send(out.node, peer, MAILBOX, body)
+        ok(_) -> nil
+        error(e) -> IO.warn("#{out.me}: the sync to #{peer} failed: #{e.message}")
       end
     end
   end
 end
 
-def broadcast(out: Outgoing, body: Bytes) -> Void
-  case Cluster.group_send(out.node, GROUP, body)
+# One write to the group of the stores, this node's own included (it skips it). A peer that came up a moment ago is in
+# the group already: its groups are known at its `node_up`, and a write made before the store heard that `node_up`
+# is in
+# the entries that the store sends it then. A peer whose link fails is not counted, and gets the write when the two
+# link again.
+def broadcast(kv: Kv, entry: Entry) -> Void
+  body = Term.encode(Sync(entries: [entry], ask: false)).unwrap!
+  case Cluster.group_send(kv.node, GROUP, body)
     ok(_) -> nil
-    error(e) -> IO.warn("#{out.me}: the write to the group failed: #{e.message}")
+    error(e) -> IO.warn("#{kv.me}: the write to the group failed: #{e.message}")
   end
 end
 

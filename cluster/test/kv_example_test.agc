@@ -33,6 +33,10 @@ def test_the_http_api_reads_and_writes_the_same_store_as_the_commands() -> Resul
   Task.await(Task.spawn(&over_http))
 end
 
+def test_a_node_started_before_its_seed_joins_once_the_seed_is_up() -> Result[Void]
+  Task.await(Task.spawn(&seed_comes_later))
+end
+
 def three() -> Result[List[Node]]
   first = try start("node1", "")
   second = try start("node2", "127.0.0.1:#{first.port}")
@@ -94,6 +98,19 @@ def split() -> Result[Void]
   Test.eq(wait_answer(third, "members", "node1 node2 node3"), ok())
 end
 
+def seed_comes_later() -> Result[Void]
+  free = try TCP.listen("127.0.0.1", 0)
+  port = TCP.local_port(free)
+  TCP.close_listener(free)
+  second = try spawn("node2", "127.0.0.1:#{port}", 0)
+  # Its first join fails at once: nothing listens there yet.
+  Task.sleep(500)
+  first = try spawn("node1", "", port)
+  try saw(second, "* joined, linked to node1")
+  try Test.eq(ask(first, "set color blue"), ok("ok"))
+  Test.eq(wait_value(second, "color", "blue"), ok())
+end
+
 def signal(name: String, pid: Int) -> Result[Void]
   kill = try Process.spawn("kill", ["-#{name}", pid.to_s])
   code = try Process.wait(kill, WAIT_MS)
@@ -139,11 +156,19 @@ end
 
 # A node with its HTTP API on a free port; it says its ports on its first line.
 def start(name: String, join: String) -> Result[Node]
+  node = try spawn(name, join, 0)
+  return ok(node) if join.empty?
+
+  try saw(node, "* joined, linked to node1")
+  ok(node)
+end
+
+def spawn(name: String, join: String, port: Int) -> Result[Node]
   env = {
     "NODE_NAME": name,
     "JOIN": join,
     "NODE_HOST": "127.0.0.1",
-    "NODE_PORT": "0",
+    "NODE_PORT": port.to_s,
     "ADVERTISE": "",
     "HTTP_HOST": "127.0.0.1",
     "HTTP_PORT": "0",
@@ -154,13 +179,9 @@ def start(name: String, join: String) -> Result[Node]
   process = try Process.spawn("agentica", ["examples/kv/kv.agc"], options)
   first = try Process.read_line(process, WAIT_MS)
   words = first.split(" ")
-  port = try words[4].split(",")[0].to_i
+  cluster = try words[4].split(",")[0].to_i
   http = try words.last.to_i
-  if not join.empty?
-    try saw(Node(process: process, port: port, http: http), "* joined, linked to node1")
-  end
-
-  ok(Node(process: process, port: port, http: http))
+  ok(Node(process: process, port: cluster, http: http))
 end
 
 def say(node: Node, line: String) -> Result[Void] = Process.send(node.process, "#{line}\n", WAIT_MS)
