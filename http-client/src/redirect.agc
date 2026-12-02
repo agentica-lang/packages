@@ -69,7 +69,19 @@ end
 private
 
 REDIRECTS = [301, 302, 303, 307, 308]
-ANONYMOUS = ["accept", "accept-encoding", "accept-language", "user-agent"]
+ANONYMOUS = [
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "user-agent",
+  "range",
+  "if-match",
+  "if-none-match",
+  "if-modified-since",
+  "if-unmodified-since",
+  "if-range",
+  "last-event-id",
+]
 NO_BODY = "".bytes
 
 def next_method(method: String, status: Int) -> String

@@ -1,10 +1,10 @@
 Feature: Redirects
   A 301, 302, 303, 307 or 308 with a `Location` is followed, at most `max_redirects` times. A 303 turns the request
   into a GET without a body, and so do a 301 and a 302 for a POST; a 307 and a 308 keep the method and the body. A
-  redirect to another origin goes with none of the caller's headers but `Accept`, `Accept-Encoding`, `Accept-Language`
-  and `User-Agent`; a redirect that keeps a body to another origin is refused, and so is one from https to http. The
-  server of `std/http` answers `/redirect/CODE?to=URL` with CODE and that `Location`, and `/echo` with the method,
-  target, body and the `x-`, `authorization` and `cookie` headers.
+  redirect to another origin goes with none of the caller's headers but those that name no one (`Accept`, `Range`,
+  `Last-Event-ID` and the like); a redirect that keeps a body to another origin is refused, and so is one from https
+  to http. The server of `std/http` answers `/redirect/CODE?to=URL` with CODE and that `Location`, and `/echo` with
+  the method, target, body and the `x-`, `authorization` and `cookie` headers.
 
   Scenario: A redirect is followed, and the response names where it ended
     Given the server "a" listens

@@ -57,15 +57,17 @@ def test_another_origin_gets_only_the_headers_that_name_no_one() -> Result[Void]
       HTTP.Header(name: "accept-encoding", value: "gzip"),
       HTTP.Header(name: "Accept-Language", value: "en"),
       HTTP.Header(name: "User-Agent", value: "agent"),
+      HTTP.Header(name: "Range", value: "bytes=100-"),
+      HTTP.Header(name: "Last-Event-ID", value: "7"),
       HTTP.Header(name: "Cookie", value: "c"),
     ],
     body: "".bytes,
   )
 
-  try Test.eq(names(Redirect.next(first.target, first, 302, "/y", false)).size, 6)
+  try Test.eq(names(Redirect.next(first.target, first, 302, "/y", false)).size, 8)
   try Test.eq(
     names(Redirect.next(first.target, first, 302, "http://a.example:8080/y", false)),
-    ["Accept", "accept-encoding", "Accept-Language", "User-Agent"],
+    ["Accept", "accept-encoding", "Accept-Language", "User-Agent", "Range", "Last-Event-ID"],
   )
 
   Test.eq(kind(Redirect.next(first.target, first, 307, "http://b.example/y", false)), "ok")
