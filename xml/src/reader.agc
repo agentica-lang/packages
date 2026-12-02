@@ -12,7 +12,7 @@ import Rules from "rules"
 import Tree from "tree"
 
 ## The limits of `parse`: the size of the text in bytes, the depth of the elements (the root is level 1) and the
-## attributes of one element. Reading holds the text and about 60 bytes per `<` in it.
+## attributes of one element. Reading holds the text and about 85 bytes per `<` in it.
 struct ParseOptions
   max_bytes: Int = 10_000_000
   max_depth: Int = 256
@@ -171,13 +171,6 @@ def skip_space(piece: Piece, pos: Int) -> Int
   end
 
   i
-end
-
-def starts?(piece: Piece, pos: Int, mark: String) -> Bool
-  bytes = mark.bytes
-  return false if pos + bytes.size > piece.bytes.size
-
-  piece.bytes.slice(pos, bytes.size) == bytes
 end
 
 def lines(text: String) -> String = text.replace("\r\n", "\n").replace("\r", "\n")
