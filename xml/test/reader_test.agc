@@ -69,17 +69,58 @@ def test_a_doctype_is_refused_unless_allowed_and_then_skipped() -> Result[Void]
   try refused(laughs, "xml.doctype")
   try refused("<!DOCTYPE a SYSTEM \"file:///etc/passwd\"><a/>", "xml.doctype")
   allowed = Xml.ParseOptions(allow_doctype: true)
-  try refused(laughs, "xml.entity", allowed)
-  subset = "<!DOCTYPE a [<!-- ] > < --><?p ]> < ?><!ENTITY e \"<]>\"><!ATTLIST a k CDATA '>'>]>\n<a>&amp;</a>"
+  subset = (
+    "<!DOCTYPE a [<!-- ] > < --><?p ]> < ?> <!ELEMENT a (#PCDATA|b)*><!NOTATION n SYSTEM \"n]>\">\n]>\n<a>&amp;</a>"
+  )
+
   try Test.eq(root(subset, allowed), ok(Xml.Element(name: "a", children: [Xml.text("&")])))
   rss = "<?xml version=\"1.0\"?>\n<!DOCTYPE rss PUBLIC \"-//Netscape//DTD RSS 0.91//EN\" \"rss-0.91.dtd\">\n<rss/>"
   try Test.eq(root(rss, allowed), ok(Xml.Element(name: "rss")))
-  try refused("<!DOCTYPE a><!DOCTYPE a><a/>", "xml.syntax", allowed)
-  try refused("<!DOCTYPE a <b>><a/>", "xml.syntax", allowed)
-  try refused("<!DOCTYPE a [<!-- <a/>", "xml.syntax", allowed)
-  try refused("<!DOCTYPEa><a/>", "xml.syntax", allowed)
-  try refused("<a/><!DOCTYPE a>", "xml.syntax", allowed)
-  refused("<!DOCTYPE a> x <a/>", "xml.syntax", allowed)
+  try refused("<!DOCTYPE 1a><a/>", "xml.invalid_name", allowed)
+  try refused(laughs, "xml.doctype", allowed)
+  for text in [
+    "<!DOCTYPE a [<![IGNORE[ ]]><a>leak</a>",
+    "<!DOCTYPE a [<![INCLUDE[ ]]>]><a/>",
+    "<!DOCTYPE a [ <!ATTLIST a b CDATA \"d\"> ]><a/>",
+    "<!DOCTYPE a [<!ATTLIST a x ID #IMPLIED>]><a x=\"  1  \"/>",
+    "<!DOCTYPE a [<!ATTLIST a xmlns:xml CDATA \"urn:x\">]><a/>",
+    "<!DOCTYPE a [<!ENTITY e \"x\">]><a/>",
+    "<!DOCTYPE a [ %pe; ]><a/>",
+  ]
+    try refused(text, "xml.doctype", allowed)
+  end
+
+  for text in [
+    "<!DOCTYPE a><!DOCTYPE a><a/>",
+    "<!DOCTYPE a <b>><a/>",
+    "<!DOCTYPE a [<!-- <a/>",
+    "<!DOCTYPEa><a/>",
+    "<a/><!DOCTYPE a>",
+    "<!DOCTYPE a> x <a/>",
+    "<!DOCTYPE a [ \" ]><evil/>\" ]><a/>",
+    "<!DOCTYPE >\n<a/>",
+    "<!DOCTYPE a [ garbage ]><a/>",
+    "<!DOCTYPE a [ ]] ><a/>",
+    "<!DOCTYPE a [ <a> ]><a/>",
+    "<!DOCTYPE a [<!ELEMENT a ]><a>leak</a>",
+    "<!DOCTYPE a [ <a/> ]><a/>",
+    "<!DOCTYPE a [\"]><a/>\"]><a/>",
+    "<!DOCTYPE a ]><a/>",
+    "<!DOCTYPE a [ ]x><a/>",
+    "<!DOCTYPE a [ ] [ ]><a/>",
+    "<!DOCTYPE ><a/>",
+    "<!DOCTYPE a b c><a/>",
+    "<!DOCTYPE a [ <!-- a -- b --> ]><a/>",
+    "<!DOCTYPE a [ <? ?> ]><a/>",
+    "<!DOCTYPE a [ <?xml version=\"1.0\"?> ]><a/>",
+    "<!DOCTYPE a PUBLIC \"p<\" \"s\"><a/>",
+    "<!DOCTYPE a [<!ELEMENT a FOO>]><a/>",
+    "<!DOCTYPE a [<!NOTATION n>]><a/>",
+  ]
+    try refused(text, "xml.syntax", allowed)
+  end
+
+  ok()
 end
 
 def test_entities_other_than_the_five_are_refused() -> Result[Void]
@@ -151,6 +192,9 @@ def test_a_prefix_is_declared_and_kept_in_the_name() -> Result[Void]
   try refused("<a xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>", "xml.namespace")
   try refused("<a xmlns=\"http://www.w3.org/2000/xmlns/\"/>", "xml.namespace")
   try must(Xml.parse("<a xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>").ok?, "xml bound to its own name")
+  prefixes = (1..5).map { |n| " xmlns:p#{n}=\"urn:#{n}\"" }.join("")
+  try must(Xml.parse("<a#{prefixes}/>", Xml.ParseOptions(max_prefixes: 6)).ok?, "5 prefixes and xml")
+  try refused("<a#{prefixes}/>", "xml.limit", Xml.ParseOptions(max_prefixes: 5))
   refused("<a xmlns:x=\"urn:u\" xmlns:y=\"urn:u\" x:k=\"1\" y:k=\"2\"/>", "xml.duplicate_attribute")
 end
 

@@ -161,17 +161,17 @@ Second <b>: https://example.com/2
 - Every run of text in an element, the space between elements included, is one text node: character data, references and CDATA sections are joined. An empty element has no children, so `<a></a>` and `<a/>` read the same.
 - A line end (`\r\n` or `\r`) is read as `\n`. In an attribute value a tab or a line end is a space; a character reference keeps its character (`&#10;` is a line feed), which is how the writer writes one.
 - The XML declaration, comments and processing instructions are read and dropped. The declaration may name only the encoding UTF-8, the encoding of a `String`.
-- A prefix must be declared by an `xmlns:` attribute of its element or of an ancestor (`xml` always is), with the rules of Namespaces in XML 1.0. A name keeps its prefix as written, and nothing resolves a namespace: the tree is the one the writer takes, so `find` looks for `"title"` in a feed whose `xmlns` is the default, and for `"atom:title"` in one that uses the prefix `atom`.
-- A DOCTYPE is an error, unless `Xml.ParseOptions(allow_doctype: true)`: then it is skipped, internal subset and all, and declares nothing, so an entity it defines is still unknown. Old RSS 0.91 feeds start with one.
+- A prefix must be declared by an `xmlns:` attribute of its element or of an ancestor (`xml` always is), with the rules of Namespaces in XML 1.0. A name keeps its prefix as written, and nothing resolves a namespace: the tree is the one the writer takes, so `find` looks for `"title"` in a feed whose `xmlns` is the default, and for `"atom:title"` in one that uses the prefix `atom`. To know which vocabulary a document is, read the `xmlns` attribute of its root (`Xml.attribute(feed, "xmlns")`).
+- A DOCTYPE is an error, unless `Xml.ParseOptions(allow_doctype: true)`: then it is skipped when it is a name, an optional `SYSTEM` or `PUBLIC` external ID, and an optional internal subset of only space, comments, processing instructions, and `<!ELEMENT` and `<!NOTATION` declarations. These change nothing in the tree, and the external DTD is never read. An internal subset that declares entities (`<!ENTITY`) or attributes (`<!ATTLIST`, whose defaults other parsers add to the tree), a parameter entity reference (`%name;`) or a conditional section (`<![`) is still `xml.doctype`, and a `<` in a literal of the DOCTYPE is `xml.syntax`. Old RSS 0.91 feeds start with a DOCTYPE that this reads.
 - What `parse` reads, `to_s` writes back with the same meaning, and `parse` reads that back to the same tree.
 
 `parse` returns an error, with the line and the column (in characters, from 1) in the message and in `details["line"]` and `details["column"]`, for:
 
 - XML that is not well-formed: a tag that does not end or does not match, text after the root, `]]>` in text, `--` in a comment, a `<` in an attribute value, an attribute with no space before it (`xml.syntax`);
-- a DOCTYPE, unless `allow_doctype` (`xml.doctype`), and an entity other than `lt`, `gt`, `amp`, `quot` and `apos` (`xml.entity`);
+- a DOCTYPE, unless `allow_doctype` and its internal subset is one this reads (`xml.doctype`), and an entity other than `lt`, `gt`, `amp`, `quot` and `apos` (`xml.entity`);
 - a prefix that is not declared, a prefix bound to an empty name, and the declarations that Namespaces in XML forbids, such as `xmlns:xmlns` (`xml.namespace`);
 - a name, a character (in the text or in a character reference) or an attribute written twice, with the rules of the writer (`xml.invalid_name`, `xml.invalid_char`, `xml.duplicate_attribute`);
-- a document over a limit of `Xml.ParseOptions`: its size in bytes, its nodes, the depth of its elements, the attributes of one element (`xml.limit`).
+- a document over a limit of `Xml.ParseOptions`: its size in bytes, its nodes, the depth of its elements, the attributes of one element, the namespace prefixes in scope (`xml.limit`).
 
 ```agentica
 import Xml from "pkg/xml/xml"
@@ -211,11 +211,12 @@ struct Xml.ParseOptions
   max_nodes: Int = 100_000
   max_depth: Int = 256
   max_attributes: Int = 256
+  max_prefixes: Int = 1_000
   allow_doctype: Bool = false
 end
 ```
 
-The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` and `&` of the text, wherever they are, plus each attribute: a start tag, an end tag, a comment, a CDATA section, a processing instruction and a reference each take one. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one. `allow_doctype` skips a DOCTYPE instead of refusing it.
+The limits of `parse`: the size of the text in bytes, how many nodes it has, how deep elements may nest (the root is level 1), and how many attributes one element may have. Nodes are counted by the `<` and `&` of the text, wherever they are, plus each attribute: a start tag, an end tag, a comment, a CDATA section, a processing instruction and a reference each take one. While it reads, `parse` holds a few copies of the text and up to about 200 bytes per node: at the defaults, a 10 MB document peaks at about 80 MB more than the text itself. A sitemap of 50,000 URLs has more than 100,000 nodes: raise `max_nodes` to read one. `max_prefixes` bounds the namespace prefixes in scope at once (`xml` among them). `allow_doctype` skips a DOCTYPE whose internal subset changes nothing in the tree, as the section above says.
 
 ### Xml.Document
 

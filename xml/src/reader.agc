@@ -14,13 +14,15 @@ import Tree from "tree"
 ## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text, wherever
 ## they are, plus each attribute), the depth of the elements (the root is level 1) and the attributes of one element.
 ## Reading holds copies of the text and up to about 200 bytes per node, so `max_nodes` bounds the memory past the text.
-## `allow_doctype` skips a DOCTYPE instead of refusing it; a skipped DOCTYPE declares nothing, so an entity it defines
-## is still unknown.
+## `max_prefixes` bounds the namespace prefixes in scope at once. `allow_doctype` skips a DOCTYPE instead of refusing
+## it, when its internal subset holds only space, comments, processing instructions and element type and notation
+## declarations.
 struct ParseOptions
   max_bytes: Int = 10_000_000
   max_nodes: Int = 100_000
   max_depth: Int = 256
   max_attributes: Int = 256
+  max_prefixes: Int = 1_000
   allow_doctype: Bool = false
 end
 
@@ -79,6 +81,12 @@ FORBIDDEN = ((0...32).select { |code| code != 9 and code != 10 and code != 13 } 
 
 # The XML declaration after `<?xml`: version, then encoding and standalone, each optional, in this order.
 DECLARATION = /\A\s+version\s*=\s*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:\s+encoding\s*=\s*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\z/
+# The start of a DOCTYPE up to its internal subset or its end: the root name, then a SYSTEM or PUBLIC external ID.
+DOCTYPE_HEAD = /\A!DOCTYPE[ \t\r\n]+([^ \t\r\n\[>]+)(?:[ \t\r\n]+(?:SYSTEM[ \t\r\n]+(?:"[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+(?:"[-'()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*"|'[-()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*')[ \t\r\n]+(?:"[^"]*"|'[^']*')))?[ \t\r\n]*([\[>])/
+# The declarations a skipped internal subset may hold, which change nothing in the tree: an element type and a
+# notation.
+ELEMENT_DECLARATION = /\A!ELEMENT[ \t\r\n]+[^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+[ \t\r\n]+(?:EMPTY|ANY|\([^<>\[\]"'%&]*\)[?*+]?)[ \t\r\n]*>/
+NOTATION_DECLARATION = /\A!NOTATION[ \t\r\n]+[^ \t\r\n<>\[\]"'()|,?*+%&;=\/!#]+[ \t\r\n]+(?:SYSTEM[ \t\r\n]+(?:"[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+(?:"[-'()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*"|'[-()+,.\/:=?;!*#@$_%a-zA-Z0-9 \r\n]*')(?:[ \t\r\n]+(?:"[^"]*"|'[^']*'))?)[ \t\r\n]*>/
 PREDEFINED = {"lt": "<", "gt": ">", "amp": "&", "quot": "\"", "apos": "'"}
 
 # The text, cut at each `<`: `pieces[0]` is what comes before the first, and each other piece what follows one, up to
@@ -96,6 +104,12 @@ struct Piece
   doc: Doc
   bytes: Bytes
   base: Int
+end
+
+# A place in the text: byte `at` of piece `piece`.
+struct Spot
+  piece: Int
+  at: Int
 end
 
 struct Name
@@ -339,67 +353,108 @@ def prolog(doc: Doc) -> Result[Int]
   syntax_at(doc, doc.text.length, "the document has no root element")
 end
 
-# Skips the DOCTYPE that starts piece `k`, piece by piece: its internal subset may hold quoted strings, comments and
-# processing instructions with `<`, `>`, `]` or a quote in them. The index of the first piece after it.
+# Skips the DOCTYPE that starts piece `k` (XML 1.0, rule 28): the root name, an external ID, and an internal subset of
+# space, comments, processing instructions and element type and notation declarations. A declaration of an entity or
+# of attributes (with defaults that a parser adds to the tree), a parameter entity reference or a conditional section
+# is `xml.doctype`: what other parsers read from it, this one would not. The index of the first piece after it.
 def skip_doctype(doc: Doc, k: Int) -> Result[Int]
+  head = doc.pieces[k]
+  matched = Regex.match(head, DOCTYPE_HEAD)
+  if not matched.ok?
+    return syntax_at(doc, doc.starts[k] - 1, "a DOCTYPE is a name, an optional external ID, then [ or >")
+  end
+
+  found = matched.unwrap!
   first = piece_at(doc, k)
-  return syntax(first, 8, "a space goes after <!DOCTYPE") if first.bytes.size <= 8 or not space?(first.bytes[8])
+  case Rules.check_name(found.groups[1].text, "DOCTYPE")
+    ok(_) -> nil
+    error(e) -> return fail(first, skip_space(first, 8), e.kind, e.message.replace("xml: ", ""))
+  end
 
-  quote = 0
-  subset = false
-  # What the bytes are in: markup (0), a comment (1) or a processing instruction (2) of the internal subset.
-  mode = 0
-  from = 9
-  p = k
-  while p < doc.pieces.size
-    piece = piece_at(doc, p)
-    if p > k and quote == 0 and mode == 0
-      return syntax_at(doc, doc.starts[p] - 1, "a < in a DOCTYPE is outside its internal subset") if not subset
+  at = found.text.bytesize
+  if found.groups[2].text == ">"
+    after = tail(doc, k, at)
+    try blank(doc, k, after.text, after.base - doc.starts[k])
+    return ok(k + 1)
+  end
 
-      if starts?(piece, 0, "!--")
-        mode = 1
-        from = 3
-      elsif starts?(piece, 0, "?")
-        mode = 2
-        from = 1
-      end
+  spot = Spot(piece: k, at: at)
+  while true
+    ended = try subset_gap(doc, spot)
+    if ended >= 0
+      after = tail(doc, spot.piece, ended)
+      try blank(doc, spot.piece, after.text, after.base - doc.starts[spot.piece])
+      return ok(spot.piece + 1)
     end
 
-    i = from
-    while i < piece.bytes.size
-      byte = piece.bytes[i]
-      if quote != 0
-        if byte == quote
-          quote = 0
-        end
-      elsif mode == 1
-        if byte == GT and i >= from + 2 and piece.bytes[i - 1] == 45 and piece.bytes[i - 2] == 45
-          mode = 0
-        end
-      elsif mode == 2
-        if byte == GT and i >= from + 1 and piece.bytes[i - 1] == 63
-          mode = 0
-        end
-      elsif byte == QUOTE or byte == APOSTROPHE
-        quote = byte
-      elsif byte == 91 and not subset
-        subset = true
-      elsif byte == 93 and subset
-        subset = false
-      elsif byte == GT and not subset
-        after = tail(doc, p, i + 1)
-        try blank(doc, p, after.text, after.base - doc.starts[p])
-        return ok(p + 1)
-      end
+    p = spot.piece + 1
+    return syntax_at(doc, doc.starts[k] - 1, "the DOCTYPE does not end") if p >= doc.pieces.size
 
-      i += 1
+    text = doc.pieces[p]
+    if text.start_with?("!--")
+      spot = spot_after(doc, try comment(doc, p))
+    elsif text.start_with?("?")
+      spot = spot_after(doc, try instruction(doc, p))
+    elsif text.start_with?("!ELEMENT") or text.start_with?("!NOTATION")
+      spot = try declared_type(doc, p)
+    elsif text.start_with?("!ATTLIST") or text.start_with?("!ENTITY") or text.start_with?("![")
+      return fail_at(
+        doc,
+        doc.starts[p] - 1,
+        "xml.doctype",
+        "a DOCTYPE that declares entities or attributes is not read",
+      )
+    else
+      message = "a DOCTYPE holds declarations, comments, processing instructions and space"
+      return syntax_at(doc, doc.starts[p] - 1, message)
     end
-
-    p += 1
-    from = 0
   end
 
   syntax_at(doc, doc.starts[k] - 1, "the DOCTYPE does not end")
+end
+
+# The place after a comment or a processing instruction of the internal subset.
+def spot_after(doc: Doc, found: Span) -> Spot
+  after = after_span(doc, found)
+  Spot(piece: found.last, at: doc.pieces[found.last].bytesize - after.text.bytesize)
+end
+
+# The place after the element type or notation declaration that starts piece `p`.
+def declared_type(doc: Doc, p: Int) -> Result[Spot]
+  rule = ELEMENT_DECLARATION
+  if doc.pieces[p].start_with?("!NOTATION")
+    rule = NOTATION_DECLARATION
+  end
+
+  case Regex.match(doc.pieces[p], rule)
+    ok(found) -> ok(Spot(piece: p, at: found.text.bytesize))
+    error(_) -> syntax_at(doc, doc.starts[p] - 1, "a declaration of the DOCTYPE is malformed")
+  end
+end
+
+# What follows a declaration in the internal subset, up to the next `<`: space, or the `]` that ends the subset and
+# then `>`. The byte after that `>`, or -1 when the subset goes on in the next piece.
+def subset_gap(doc: Doc, spot: Spot) -> Result[Int]
+  piece = piece_at(doc, spot.piece)
+  i = spot.at
+  while i < piece.bytes.size
+    byte = piece.bytes[i]
+    if space?(byte)
+      i += 1
+    elsif byte == 37
+      return fail(piece, i, "xml.doctype", "a DOCTYPE with a parameter entity reference is not read")
+    elsif byte == 93
+      close = skip_space(piece, i + 1)
+      return syntax(piece, i, "] ends the internal subset, and > the DOCTYPE") if close >= piece.bytes.size
+      return syntax(piece, close, "] ends the internal subset, and > the DOCTYPE") if piece.bytes[close] != GT
+
+      return ok(close + 1)
+    else
+      return syntax(piece, i, "a DOCTYPE holds declarations, comments, processing instructions and space")
+    end
+  end
+
+  ok(-1)
 end
 
 def starts?(piece: Piece, pos: Int, mark: String) -> Bool
@@ -660,6 +715,11 @@ def start_tag(piece: Piece, inherited: Map[String, String]) -> Result[Tag]
       prefixes = inherited
       if not attributes.empty?
         prefixes = try declared(piece, inherited, attributes, starts)
+        if prefixes.size > piece.doc.options.max_prefixes
+          message = "over #{piece.doc.options.max_prefixes} namespace prefixes are in scope"
+          return fail(piece, 0, "xml.limit", message)
+        end
+
         try unique(piece, attributes, starts, prefixes)
       end
 
@@ -805,10 +865,10 @@ def prefix_of(qualified: String) -> String
   end
 end
 
-# The prefix of an element or an attribute is declared; an attribute `xmlns:p` declares and is not bound.
+# The prefix of an element or an attribute is declared.
 def bound(piece: Piece, pos: Int, qualified: String, prefixes: Map[String, String], what: String) -> Result[Void]
   prefix = prefix_of(qualified)
-  return ok() if prefix.empty? or prefixes.key?(prefix) or (prefix == "xmlns" and what == "attribute")
+  return ok() if prefix.empty? or prefixes.key?(prefix)
 
   fail(piece, pos, "xml.namespace", "the prefix of the #{what} #{Errors.shown(qualified)} is not declared")
 end
