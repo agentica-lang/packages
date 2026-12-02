@@ -70,6 +70,10 @@ def steps() -> List[BDD.Step]
       "the node {string} starts with the cookie {string}, dials {string}, retries every {int} ms and leaves a node that left alone for {int} ms",
       &starts_retrying_left,
     ),
+    BDD.step(
+      "the node {string} starts with the cookie {string}, retries every {int} ms and leaves a node that left alone for {int} ms",
+      &starts_alone_retrying,
+    ),
     BDD.step("{string} dials {int} times in {int} ms", &dials),
     BDD.step(
       "the node {string} starts with the cookie {string}, dials {string} and advertises {string}",
@@ -425,6 +429,11 @@ def starts_retrying_left(ctx: BDD.Context, args: List[String]) -> BDD.Context
     left_ms: args[4].to_i!,
   )
 
+  send(ctx, Request.Start(spec))
+end
+
+def starts_alone_retrying(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  spec = Spec(name: args[0], cookie: args[1], reconnect_ms: args[2].to_i!, left_ms: args[3].to_i!)
   send(ctx, Request.Start(spec))
 end
 

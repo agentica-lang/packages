@@ -22,6 +22,32 @@ Feature: A node that joins a running cluster
     Then "gamma" has the peers "alpha" within 1 ms
     And "gamma" still has the peers "alpha" 500 ms later
 
+  Scenario: A node that joined dials the members again when their links end
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
+    And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    And "alpha" has the peers "beta" within 5000 ms
+    And the node "gamma" starts with the cookie "the-cookie-of-the-cluster", retries every 100 ms and leaves a node that left alone for 200 ms
+    And "gamma" joins the cluster through "alpha"
+    And "gamma" has the peers "alpha, beta" within 1 ms
+    When the node "beta" stops
+    And "gamma" has the peers "alpha" within 3000 ms
+    And the node "beta" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
+    And the node "alpha" stops
+    And the node "alpha" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
+    Then "gamma" has the peers "alpha, beta" within 5000 ms
+
+  Scenario: A member that left is not dialed again by the node that joined
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
+    And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    And "alpha" has the peers "beta" within 5000 ms
+    And the node "gamma" starts with the cookie "the-cookie-of-the-cluster", retries every 100 ms and leaves a node that left alone for 200 ms
+    And "gamma" joins the cluster through "alpha"
+    And "gamma" has the peers "alpha, beta" within 1 ms
+    When the node "beta" leaves
+    And "gamma" has the peers "alpha" within 3000 ms
+    And the node "beta" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
+    Then "gamma" still has the peers "alpha" 1000 ms later
+
   Scenario: Joining through an address where no node listens fails
     Given the node "gamma" starts with the cookie "the-cookie-of-the-cluster"
     Then "gamma" joins the cluster through the address "127.0.0.1:1" and it fails with "cluster.unreachable"

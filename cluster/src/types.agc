@@ -210,6 +210,7 @@ enum Msg
   Route(String, Channel[Optional[TCP.Socket]])
   Watch(Fn[Event, Bool], Channel[Bool])
   Keep(List[Endpoint])
+  Remember(List[Endpoint])
   Discover(Endpoint)
   Found(List[Endpoint])
   Join(String, String, Channel[Result[Void]])
@@ -240,7 +241,7 @@ struct Dialing
 end
 
 ## The state of the actor of a node: the peers by name, the addresses being dialed, and how many handshakes it refused.
-## `kept` are the peers of the list (`names` has the name that answers at each address, once it is known), which the
+## `kept` are the peers of the list and the members that a join linked to (`joined` has their addresses) (`names` has the name that answers at each address, once it is known), which the
 ## node dials again when a dial fails or a link of the peer ends: `delays` is the last wait for each one (it grows
 ## until `reconnect_max_ms`, and starts over when a link is kept) and `timers` are the waits that are running. `own`
 ## are the addresses where a dial reached this very node, with the time (`Time.monotonic_ms`) until which they are left
@@ -256,6 +257,7 @@ struct State
   mailboxes: Map[String, Fn[Delivery, Bool]]
   watchers: List[Fn[Event, Bool]]
   kept: Map[String, Endpoint]
+  joined: Map[String, Bool]
   found: Map[String, Endpoint]
   finders: List[Task[Void]]
   names: Map[String, String]

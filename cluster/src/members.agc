@@ -53,6 +53,7 @@ def start_state(options: Types.Options, counts: ATS[String, Int]) -> Types.State
     mailboxes: {},
     watchers: [],
     kept: {},
+    joined: {},
     found: {},
     finders: [],
     names: {},
@@ -82,6 +83,7 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
     Types.Msg.Dial(endpoint, reply) -> Actor.continue(dial(state, endpoint, reply))
     Types.Msg.Dialed(key, result) -> Actor.continue(retried(dialed(state, key, result), key, result))
     Types.Msg.Keep(endpoints) -> Actor.continue(keep_all(state, endpoints))
+    Types.Msg.Remember(endpoints) -> Actor.continue(remember(state, endpoints))
     Types.Msg.Redial(key) -> Actor.continue(redial(state, key))
     Types.Msg.Discover(endpoint) -> Actor.continue(discover(state, endpoint))
     Types.Msg.Found(endpoints) -> Actor.continue(found(state, endpoints))
@@ -272,6 +274,12 @@ def parted(state: Types.State, name: String, left: Bool) -> Types.State
   deadline = Time.monotonic_ms() + state.config.left_ms
   current = settled(state, name)
   for key in keys
+    if current.joined.has_key?(key)
+      current = current.with(kept: current.kept.delete(key), joined: current.joined.delete(key))
+    end
+  end
+
+  for key in keys
     current = current.with(left: current.left.put(key, deadline))
     if current.kept.has_key?(key)
       current = wait_for(current, key, state.config.left_ms)
@@ -396,8 +404,28 @@ def keep_all(state: Types.State, endpoints: List[Types.Endpoint]) -> Types.State
   current = state
   for endpoint in endpoints
     key = Endpoint.key(endpoint)
-    listed = current.with(kept: current.kept.put(key, endpoint))
+    listed = current.with(kept: current.kept.put(key, endpoint), joined: current.joined.delete(key))
     current = dial(named(listed, key, endpoint.node), endpoint, quiet_reply())
+  end
+
+  current
+end
+
+# The members that a join linked to are dialed again as the peers of the list are, until they leave. A member that
+# is of the list already stays as it is.
+def remember(state: Types.State, endpoints: List[Types.Endpoint]) -> Types.State
+  return state if state.leaving
+
+  current = state
+  for endpoint in endpoints
+    key = Endpoint.key(endpoint)
+    if not current.kept.has_key?(key)
+      joined = current.with(kept: current.kept.put(key, endpoint), joined: current.joined.put(key, true))
+      current = named(joined, key, endpoint.node)
+      if not current.peers.has_key?(endpoint.node)
+        current = retry(current, key)
+      end
+    end
   end
 
   current
