@@ -197,13 +197,12 @@ def link(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Chan
   end
 end
 
-# What a new link of a peer said of its groups. A link that replaces another one keeps what the old one said when that
-# is newer: the peer made its first frame before a change that the old link already brought.
+# What a new link of a peer said of its groups. A new link starts from them, even when it replaces another one: the
+# peer may be a new run of a node with that name, whose numbers start again, and a change that the old link brought
+# after the first frame of the new one comes again on the new one.
 def remote_of(state: Types.State, name: String, groups: Optional[Types.Remote]) -> Map[String, Types.Remote]
   case groups
-    some(said) if not state.remote.get(name).map { |held| held.version > said.version }.unwrap_or(false) ->
-      state.remote.put(name, said)
-    some(_) -> state.remote
+    some(said) -> state.remote.put(name, said)
     none -> state.remote.delete(name)
   end
 end

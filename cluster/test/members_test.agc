@@ -443,6 +443,27 @@ def test_a_peer_that_is_linked_again_is_heard_from_its_first_number() -> Result[
   Test.eq(Task.pending_count(), before)
 end
 
+# A new run of a peer starts its numbers again: a link that replaces the old one takes the groups of its first frame,
+# even with a lower number, and the frames after it.
+def test_a_link_that_replaces_another_takes_the_groups_of_its_first_frame() -> Result[Void]
+  before = Task.pending_count()
+  fix = fixture()
+  try Test.eq(try link(fix, "beta", "zeta", fix.address), true)
+  workers = [Types.Membership(group: "workers", mailbox: "jobs")]
+  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 5, workers))
+  try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
+  replacing = try peer(fix, "beta", "beta", "")
+  audit = [Types.Membership(group: "other", mailbox: "audit")]
+  opened = Types.Opened(groups: some(Types.Remote(version: 1, memberships: audit)), told: 0)
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(replacing, opened, reply) }), true)
+  try Test.eq(try members_of(fix, "workers"), [])
+  try Test.eq(try members_of(fix, "other"), [Types.Member(node: "beta", mailbox: "audit")])
+  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 2, workers))
+  try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
+  try finish(fix)
+  Test.eq(Task.pending_count(), before)
+end
+
 def test_the_members_of_a_peer_end_with_its_link() -> Result[Void]
   fix = fixture()
   linked = try peer(fix, "beta", "beta", "")

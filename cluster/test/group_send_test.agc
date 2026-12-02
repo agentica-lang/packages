@@ -233,13 +233,44 @@ def reached_beta(alpha: Cluster.Node, beta: Cluster.Node, events: Channel[Cluste
   Test.eq(got.body, "round #{round}".bytes)
 end
 
-def test_a_message_to_a_group_right_after_node_up_reaches_the_new_peer_every_time() -> Result[Void]
+# The side that dials: once `connect` gives the name of the peer, the groups of that peer are known.
+def reached_after_connect(round: Int) -> Result[Void]
+  beta = try Cluster.start(Cluster.Options(name: "beta", cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS))
+  outcome = connected_to(beta, round)
+  try Cluster.stop(beta, 1000)
+  outcome
+end
+
+def connected_to(beta: Cluster.Node, round: Int) -> Result[Void]
+  inbox: Channel[Cluster.Delivery] = Channel.new(8)
+  try Cluster.register(beta, "jobs", inbox.address, ->(delivery) { delivery })
+  try Cluster.group_join(beta, "workers", "jobs")
+  alpha = try Cluster.start(Cluster.Options(name: "alpha", cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS))
+  outcome = sent_after_connect(alpha, beta, inbox, round)
+  try Cluster.stop(alpha, 1000)
+  outcome
+end
+
+def sent_after_connect(
+  alpha: Cluster.Node,
+  beta: Cluster.Node,
+  inbox: Channel[Cluster.Delivery],
+  round: Int,
+) -> Result[Void]
+  try Test.eq(Cluster.connect(alpha, "beta@127.0.0.1:#{Cluster.port(beta)}"), ok("beta"))
+  try Test.eq(Cluster.group_send(alpha, "workers", "round #{round}".bytes), ok(1))
+  got = try inbox.recv(READ_MS)
+  Test.eq(got.body, "round #{round}".bytes)
+end
+
+# Each round a new pair of nodes, until one fails; then no task is left.
+def every_round(make: Fn[Int, Result[Void]]) -> Result[Void]
   before = Task.pending_count()
   outcome: Result[Void] = ok()
   round = 0
   while round < ROUNDS and outcome.ok?
     round += 1
-    outcome = reached_at_node_up(round)
+    outcome = make.call(round)
   end
 
   deadline = Time.monotonic_ms() + READ_MS
@@ -249,6 +280,14 @@ def test_a_message_to_a_group_right_after_node_up_reaches_the_new_peer_every_tim
 
   try outcome
   Test.eq(Task.pending_count(), before)
+end
+
+def test_a_message_to_a_group_right_after_node_up_reaches_the_new_peer_every_time() -> Result[Void]
+  every_round(&reached_at_node_up)
+end
+
+def test_a_message_to_a_group_right_after_connect_reaches_the_peer_every_time() -> Result[Void]
+  every_round(&reached_after_connect)
 end
 
 # The first frames after the welcome are the groups of the node and a ping. A peer of 0.3.0 writes nothing first: the

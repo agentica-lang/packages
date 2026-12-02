@@ -219,11 +219,12 @@ end
 # such frame, so its first frame of any kind (its address, its groups, or the `pong` of our ping) opens the link, and
 # one that is a `groups` is kept as its memberships. It all ends by the deadline of the handshake.
 def opened(config: Types.Config, socket: TCP.Socket, deadline: Int) -> Result[Opening]
-  said = try opening_frame(config)
+  said = try opening_frame(config, deadline)
   frames = said.frame + Wire.encode(Types.Message.Ping).unwrap!
   writer = Task.spawn(&write_first, First(socket: socket, frames: frames, deadline: deadline))
   read = read_message(socket, config.max_frame_bytes, deadline, none)
   if not read.ok?
+    # The caller closes the socket, which ends a write that is still running.
     Task.cancel(writer)
     return closed("the connection ended")
   end
@@ -245,8 +246,9 @@ def write_first(first: First) -> Result[Void]
   end
 end
 
-def opening_frame(config: Types.Config) -> Result[Types.Said]
-  case Actor.call(config.node, REGISTER_MS, ->(reply) { Types.Msg.Opening(reply) })
+def opening_frame(config: Types.Config, deadline: Int) -> Result[Types.Said]
+  wait_ms = [REGISTER_MS, try left(deadline)].min.unwrap!
+  case Actor.call(config.node, wait_ms, ->(reply) { Types.Msg.Opening(reply) })
     ok(said) -> ok(said)
     error(_) -> closed("the node is stopped or too busy")
   end
