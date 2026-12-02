@@ -40,7 +40,44 @@ def test_proxy_authorization_goes_to_another_origin_only_through_the_proxy() -> 
     ["Authorization", "Proxy-Authorization"],
   )
 
-  try Test.eq(names(Redirect.next(first.target, first, 307, "http://b.example/y", true)), ["Proxy-Authorization"])
-  try Test.eq(names(Redirect.next(first.target, first, 307, "http://b.example/y", false)), [])
-  Test.eq(Redirect.next(first.target, first, 307, "http://b.example/y", false).unwrap!.body, "data".bytes)
+  try Test.eq(names(Redirect.next(first.target, first, 302, "http://b.example/y", true)), ["Proxy-Authorization"])
+  Test.eq(names(Redirect.next(first.target, first, 302, "http://b.example/y", false)), [])
+end
+
+def test_another_origin_gets_only_the_headers_that_name_no_one() -> Result[Void]
+  first = Hop(
+    method: "GET",
+    target: Url.resolve("", "http://a.example/x").unwrap!,
+    headers: [
+      HTTP.Header(name: "X-Api-Key", value: "k"),
+      HTTP.Header(name: "Accept", value: "text/event-stream"),
+      HTTP.Header(name: "accept-encoding", value: "gzip"),
+      HTTP.Header(name: "Accept-Language", value: "en"),
+      HTTP.Header(name: "User-Agent", value: "agent"),
+      HTTP.Header(name: "Cookie", value: "c"),
+    ],
+    body: "".bytes,
+  )
+
+  try Test.eq(names(Redirect.next(first.target, first, 302, "/y", false)).size, 6)
+  try Test.eq(
+    names(Redirect.next(first.target, first, 302, "http://a.example:8080/y", false)),
+    ["Accept", "accept-encoding", "Accept-Language", "User-Agent"],
+  )
+
+  Test.eq(kind(Redirect.next(first.target, first, 307, "http://b.example/y", false)), "ok")
+end
+
+def test_a_body_never_goes_to_another_origin() -> Result[Void]
+  first = hop("http://a.example/x", [])
+  try Test.eq(Redirect.next(first.target, first, 307, "/y", false).unwrap!.body, "data".bytes)
+  for status in [307, 308]
+    try Test.eq(
+      kind(Redirect.next(first.target, first, status, "http://b.example/y", false)),
+      "http_client.redirect.body",
+    )
+  end
+
+  try Test.eq(kind(Redirect.next(first.target, first, 303, "http://b.example/y", false)), "ok")
+  Test.eq(kind(Redirect.next(first.target, first, 302, "http://b.example/y", false)), "ok")
 end

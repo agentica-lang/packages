@@ -203,7 +203,8 @@ A retried `PUT` or `DELETE` may have been applied already: a broken connection o
 A 301, 302, 303, 307 or 308 with a `Location` is followed, at most `max_redirects` times (0 gives the redirect back as the response); one more is an `http_client.redirect.too_many` error. The `Location` is read against the URL of the response, and the `url` of the final response says where the request ended.
 
 - A 303 turns the request into a `GET` (a `HEAD` stays one), and so do a 301 and a 302 for a `POST`. That `GET` has no body and no `Content-Type`. A 307 and a 308 keep the method and the body.
-- A redirect to another origin than the first request's goes without `Authorization` and `Cookie`, and so do the redirects after it; without `Proxy-Authorization` too, unless the client has a `proxy`, which carries every hop. Other headers, those of the client included, go on, and a 307 or 308 sends the body to the other origin as well.
+- A redirect to another origin than the first request's keeps only `Accept`, `Accept-Encoding`, `Accept-Language` and `User-Agent`, and `Proxy-Authorization` when the client has a `proxy`, which carries every hop. Every other header, those of the client included, was set for the first origin (an API key may have any name) and is dropped, for the redirects after it too.
+- A 307 or 308 that would send a body to another origin is an `http_client.redirect.body` error: send the request to the new URL yourself if the body may go there.
 - A redirect from `https` to `http`, and a `Location` that is not an `http` or `https` URL or has a space or a control character, are an `http_client.redirect.location` error.
 
 ## Resolving and public_only
@@ -244,6 +245,7 @@ Each error has a kind, so a caller tests `e.is_a?("http_client.timeout")` or a k
 | `http_client.address_denied` | `public_only` and the host has no public address |
 | `http_client.redirect.too_many` | more than `max_redirects` redirects |
 | `http_client.redirect.location` | a redirect whose `Location` cannot be followed |
+| `http_client.redirect.body` | a 307 or 308 that would send the body to another origin |
 | `http_client.closed` | the client is closed, before the request or during its stream |
 | `http_client.cancelled` | `HttpClient.cancel` ended the body of a stream before its end |
 | `http_client.crashed` | the task of the request crashed: a bug, which a retry does not fix |

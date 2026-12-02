@@ -2,6 +2,11 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **Breaking:** a redirect to another origin keeps only `Accept`, `Accept-Encoding`, `Accept-Language` and `User-Agent` of the caller's headers (and `Proxy-Authorization` through a proxy); before, only `Authorization` and `Cookie` were dropped.
+- **Breaking:** a 307 or 308 that would send a body to another origin is an `http_client.redirect.body` error.
+
 ## [0.7.0] - 2026-11-30
 
 - **Breaking:** needs Agentica 0.40.0. `http_client.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/http-client/http_client` only inside `src/` of a package that has one; the import does not change.
