@@ -64,7 +64,8 @@ struct FetchArgs
 end
 
 ## What a good call gives. `final_url` is the URL that answered (the request URL, or the last hop of the redirects
-## followed) in the form of `canonical_url`, so it compares with a URL put in that form.
+## followed) in the form of `canonical_url`, so it compares with a URL put in that form; a URL that `canonical_url`
+## refuses keeps the client's form (the port always written).
 struct Page
   status: Int
   final_url: String
