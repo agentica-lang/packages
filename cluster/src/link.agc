@@ -309,7 +309,7 @@ def keep_reading(config: Types.Config, socket: TCP.Socket, peer: Types.Peer, fir
       ok(Types.Message.Groups(version, memberships)) ->
         owed = some(Types.Msg.Groups(peer.name, peer.link.id, version, memberships))
       ok(Types.Message.Ping) -> pong(socket, config)
-      ok(Types.Message.Address(address)) -> told = some(Types.Msg.Addressed(peer.name, address))
+      ok(Types.Message.Address(address)) -> told = some(Types.Msg.Addressed(peer.name, peer.link.id, address))
       ok(Types.Message.AskMembers) -> _ = Actor.cast(config.node, Types.Msg.AskedMembers(peer.name), 0)
       ok(Types.Message.Members(members)) -> _ = Actor.cast(config.node, Types.Msg.Answered(peer.name, members), 0)
       ok(_) -> nil

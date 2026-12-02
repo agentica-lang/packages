@@ -58,10 +58,16 @@ end
 def silent_until_listen(alpha: Cluster.Node) -> Result[Void]
   opening = Task.spawn do went_live(alpha) end
 
-  peer = try RawPeer.connect(Cluster.port(alpha), "raw")
-  linked = has_peer(alpha, "raw")
-  TCP.close(peer)
+  connected = RawPeer.connect(Cluster.port(alpha), "raw")
+  linked = connected.ok? and has_peer(alpha, "raw")
+  case connected
+    ok(peer) -> TCP.close(peer)
+    error(_) -> nil
+  end
+
+  # What went wrong in the window says more than the connect that it held up.
   try Task.await(opening)
+  _ = try connected
   Test.assert(linked, "the raw peer is not linked after listen")
 end
 

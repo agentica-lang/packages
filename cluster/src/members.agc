@@ -106,7 +106,7 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
     Types.Msg.Route(name, reply) -> answer(state, reply, socket_of(state, name))
     Types.Msg.Watch(tell, reply) -> answer(state.with(watchers: state.watchers.push(tell)), reply, true)
     Types.Msg.Advertise(address) -> Actor.continue(advertised(state, address))
-    Types.Msg.Addressed(name, address) -> Actor.continue(addressed(state, name, address))
+    Types.Msg.Addressed(name, id, address) -> Actor.continue(addressed(state, name, id, address))
     Types.Msg.AskedMembers(name) -> Actor.continue(asked_members(state, name))
     Types.Msg.Unawait(name) -> Actor.continue(unawaited(state, name))
     Types.Msg.Await(name, members, reply) -> awaited(state, name, members, reply)
@@ -688,10 +688,14 @@ def without_sender(state: Types.State, name: String) -> Types.State
   end
 end
 
+def kept_link?(state: Types.State, name: String, id: Int) -> Bool
+  state.peers.get(name).map { |peer| peer.link.id == id }.unwrap_or(false)
+end
+
 # Only the link that is kept speaks for the peer: a frame that the reader of a link that was replaced still held says
 # nothing of the new one, whose numbers may have started again.
 def heard(state: Types.State, name: String, id: Int, version: Int, memberships: List[Types.Membership]) -> Types.State
-  return state if not state.peers.get(name).map { |peer| peer.link.id == id }.unwrap_or(false)
+  return state if not kept_link?(state, name, id)
   return state if state.remote.get(name).map { |held| held.version >= version }.unwrap_or(false)
 
   state.with(remote: state.remote.put(name, Types.Remote(version: version, memberships: memberships)))
@@ -752,8 +756,8 @@ def told_address(state: Types.State, names: List[String]) -> Types.State
   state
 end
 
-def addressed(state: Types.State, name: String, address: String) -> Types.State
-  return state if not state.peers.has_key?(name)
+def addressed(state: Types.State, name: String, id: Int, address: String) -> Types.State
+  return state if not kept_link?(state, name, id)
 
   state.with(addresses: state.addresses.put(name, address))
 end
