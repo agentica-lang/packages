@@ -63,9 +63,11 @@ struct FetchArgs
   json: Optional[String] = none
 end
 
-## What a good call gives.
+## What a good call gives. `final_url` is the URL that answered: the request URL, or the last hop of the redirects
+## followed.
 struct Page
   status: Int
+  final_url: String
   headers: Map[String, String]
   body: String
   content_type: String
@@ -266,6 +268,7 @@ def shaped(settings: Settings, stream: HttpClient.Stream, content: Bytes) -> Pag
 
   Page(
     status: stream.status,
+    final_url: stream.url,
     headers: first_headers(stream.headers),
     body: text,
     content_type: type,

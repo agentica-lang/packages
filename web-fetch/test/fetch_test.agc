@@ -117,6 +117,7 @@ def test_a_redirect_to_a_private_address_is_refused() -> Result[Void]
   base = "http://127.0.0.1:#{peer.port}"
   followed = try get(following, "#{base}/to?/text")
   try Test.eq(followed.body, "one two three")
+  try Test.eq(followed.final_url, "#{base}/text")
   for target in ["http://[::1]:#{TCP.local_port(listener)}/text", "http://127.0.0.2:#{peer.port}/text"]
     failed = try failure(following, args("#{base}/to?#{target}"))
     try Test.eq("#{target} #{failed.error_code}", "#{target} #{WebFetch.PRIVATE_ADDRESS}")
@@ -288,17 +289,20 @@ def test_the_request_is_sent_as_asked() -> Result[Void]
   stop_peer(peer)
 end
 
-# A redirect comes back as it is unless the settings follow it, and a loop of redirects ends in a failure.
+# A redirect comes back as it is unless the settings follow it, `final_url` is the URL that answered, and a loop of
+# redirects ends in a failure.
 def test_redirects_are_followed_only_when_asked() -> Result[Void]
   peer = try start_peer()
   base = "http://127.0.0.1:#{peer.port}"
   plain = try get(local(), "#{base}/redirect")
   try Test.eq(plain.status, 302)
   try Test.eq(plain.headers["location"], "/text")
+  try Test.eq(plain.final_url, "#{base}/redirect")
   following = local().with(follow_redirects: true, max_redirects: 3)
   followed = try get(following, "#{base}/redirect")
   try Test.eq(followed.status, 200)
   try Test.eq(followed.body, "one two three")
+  try Test.eq(followed.final_url, "#{base}/text")
   looped = try failure(following, args("#{base}/loop"))
   try Test.eq(looped.error_code, WebFetch.FAILED)
   try Test.assert(not looped.error.empty?, "an empty reason")

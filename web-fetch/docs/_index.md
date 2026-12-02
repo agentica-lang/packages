@@ -154,7 +154,7 @@ A request: `url`, and optional `method`, `headers`, `body` (text) and `json` (al
 
 ### `WebFetch.Page`
 
-What a good call gives: `status`, `headers` (the first `MAX_HEADERS`, 10), `body` (the text), `content_type`, `truncated` (the body was over `max_bytes`), `truncated_chars` (the text was over `max_chars`) and `processor_used` (`html_compact`, `plain` or `none`).
+What a good call gives: `status`, `final_url` (the URL that answered: the request URL, or the last hop when redirects are followed), `headers` (the first `MAX_HEADERS`, 10), `body` (the text), `content_type`, `truncated` (the body was over `max_bytes`), `truncated_chars` (the text was over `max_chars`) and `processor_used` (`html_compact`, `plain` or `none`).
 
 ### `WebFetch.Failure`
 
