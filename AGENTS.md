@@ -117,7 +117,7 @@ native-gen/          the C header of an `extern module` block: cli.agc is the co
                      as the goldens, a step makes the others: kinds, shapes, lists, options, resources), the files
                      that fail (errors/) and cxx.sh, a CC that builds a module as C++; bench/wide the codecs of a
                      struct of 26 fields; the features need cc and c++
-cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): src/cluster.agc is the API (start, connect,
+cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): src/cluster.agc is the API (start, new, listen, connect,
                      join, nodes, port, refused, register, send, group_join, group_leave, group_members, group_send, watch,
                      dropped, leave, stop, the error kinds), src/members.agc the actor of a node (its peers, mailboxes,
                      groups, dials in flight and reconnects, which of two links stays, the peers that left), src/listener.agc

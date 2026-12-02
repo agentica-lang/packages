@@ -23,6 +23,9 @@ CLOSED = "cluster.closed"
 PENDING = "pending"
 DIALS = "dials"
 
+## The key of the table that says whether `Cluster.listen` was called.
+LISTENING = "listening"
+
 ## The key of the table that counts the messages that the node dropped.
 DROPPED = "dropped"
 
@@ -273,10 +276,21 @@ struct Config
   node: Address[Msg]
 end
 
-## A running node. `Cluster.start` makes it.
+## What a node dials once it is live: the peers of its list, the name to look up, and the address that it tells its
+## peers (empty: none).
+struct Plan
+  endpoints: List[Endpoint]
+  discovery: Optional[Endpoint]
+  advertise: String
+end
+
+## A running node. `Cluster.new` and `Cluster.start` make it. `live` and `plan` are for `Cluster.listen` only: `live`
+## lets the listener accept, and `plan` is what the node dials then.
 struct Node
   name: String
   port: Int
+  plan: Plan
+  live: Channel[Bool]
   connect_ms: Int
   max_frame_bytes: Int
   insecure_plaintext: Bool

@@ -4,20 +4,24 @@
 import Link from "link"
 import Types from "types"
 
-## What the task needs, and the channel that gets the port that it listens on, or why it could not.
+## What the task needs, the channel that gets the port that it listens on (or why it could not), and the one that
+## tells it to accept.
 struct Accept
   config: Types.Config
   host: String
   port: Int
   ready: Channel[Result[Int]]
+  live: Channel[Bool]
 end
 
-## Listens, tells the port, and accepts until the task is cancelled or the listener fails.
+## Listens, tells the port, waits to be live, and accepts until the task is cancelled or the listener fails. Until it
+## is live, a peer that connects waits in the queue of the socket, with the deadline of its handshake.
 def run(args: Accept) -> Void
   case TCP.listen(args.host, args.port)
     error(e) -> _ = args.ready.send(error("cluster: cannot listen: #{e.message}", kind: Types.ARGUMENT), 0)
     ok(listener) ->
       _ = args.ready.send(ok(TCP.local_port(listener)), 0)
+      wait_until_live(args.live)
       accept_loop(listener, args.config)
   end
 end
@@ -34,6 +38,12 @@ def admit(config: Types.Config, socket: TCP.Socket) -> Void
     TCP.close(socket)
   else
     _ = Task.spawn_owning(&Link.serve, Link.Served(config: config, socket: socket))
+  end
+end
+
+def wait_until_live(live: Channel[Bool]) -> Void
+  while not live.recv(ACCEPT_MS).ok?
+    nil
   end
 end
 
