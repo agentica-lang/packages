@@ -423,7 +423,7 @@ static const an_function webauthn_native_functions[] = {
   {"start_authentication", "(RelyingParty, String) -> Result[AuthenticationStart]", webauthn_native_start_authentication, AN_DIRTY},
   {"finish_authentication", "(RelyingParty, String, String) -> Result[AuthenticationOutcome]", webauthn_native_finish_authentication, AN_DIRTY},
   {"start_discoverable_authentication", "(RelyingParty) -> Result[AuthenticationStart]", webauthn_native_start_discoverable_authentication, AN_DIRTY},
-  {"identify_discoverable_authentication", "(String) -> Result[DiscoverableIdentity]", webauthn_native_identify_discoverable_authentication, AN_SHORT},
+  {"identify_discoverable_authentication", "(String) -> Result[DiscoverableIdentity]", webauthn_native_identify_discoverable_authentication, AN_DIRTY},
   {"finish_discoverable_authentication", "(RelyingParty, String, String, String, String) -> Result[AuthenticationOutcome]", webauthn_native_finish_discoverable_authentication, AN_DIRTY},
   {"update_passkey", "(String, String) -> Result[String]", webauthn_native_update_passkey, AN_SHORT},
   {"credential_id", "(String) -> Result[String]", webauthn_native_credential_id, AN_SHORT},

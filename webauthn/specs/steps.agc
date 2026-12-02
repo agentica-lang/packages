@@ -40,7 +40,11 @@ def main() -> Void
       &when_answer_from_origin,
     ),
     BDD.step("I identify the discoverable assertion", &when_identify),
-    BDD.step("I finish the discoverable authentication as the user it names", &when_finish_as_named),
+    BDD.step("I finish the discoverable authentication as the stored owner", &when_finish_as_stored_owner),
+    BDD.step(
+      "another user answers the discoverable authentication with the user handle of {string}",
+      &when_other_claims_user,
+    ),
     BDD.step("I finish the discoverable authentication as another user", &when_finish_as_other_user),
     BDD.step(
       "I finish the discoverable authentication with another registered passkey",
@@ -415,9 +419,22 @@ def finish_discoverable(ctx: BDD.Context, user_id: String, passkey: String) -> B
   end
 end
 
-def when_finish_as_named(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+## As an app does: the claimed credential id finds the stored passkey, and its stored owner is the user id.
+def when_finish_as_stored_owner(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   identity = Webauthn.identify_discoverable_authentication(text(ctx, KEY_ASSERTION)).unwrap!
-  finish_discoverable(ctx, identity.user_id, text(ctx, KEY_PASSKEY))
+  stored = BDD.assert(ctx, identity.credential_id == text(ctx, KEY_CRED_ID), "unknown credential id")
+  finish_discoverable(stored, text(ctx, KEY_USER_ID), text(ctx, KEY_PASSKEY))
+end
+
+## Bob answers with his own key and Alice's user handle; the app finds Bob's passkey and passes Bob's stored id.
+def when_other_claims_user(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  rp = get_rp(ctx)
+  other_dir = "#{text(ctx, KEY_WORK_DIR)}/bob"
+  Dir.mkdir_private(other_dir).unwrap!
+  bob_cred = Authenticator.create(other_dir, rp.origin).unwrap!
+  bob = register_discoverable(rp, bob_cred, "bob")
+  forged = answer(ctx, bob_cred, 1, some(text(ctx, KEY_USER_HANDLE)))
+  finish_discoverable(forged, bob[0], bob[2])
 end
 
 def when_finish_as_other_user(ctx: BDD.Context, _args: List[String]) -> BDD.Context

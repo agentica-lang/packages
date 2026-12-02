@@ -405,15 +405,19 @@ fn finish_discoverable_authentication_inner(
     let passkey: Passkey =
         serde_json::from_str(passkey_json).map_err(|e| format!("invalid passkey JSON: {e}"))?;
     let expected = Uuid::parse_str(user_id).map_err(|e| format!("invalid user_id UUID: {e}"))?;
-    // The signature does not cover userHandle, so the owner the caller looked up must be the one
-    // the authenticator names (WebAuthn §7.2 step 6).
-    if user_handle(&cred)? != expected {
-        return Err("userHandle does not match user_id".to_string());
-    }
-
-    webauthn
+    let result = webauthn
         .finish_discoverable_authentication_v2(&cred, state, &passkey)
-        .map_err(|e| format!("finish_discoverable_authentication failed: {e}"))
+        .map_err(|e| format!("finish_discoverable_authentication failed: {e}"))?;
+    // The signature does not cover userHandle, so the owner the caller stored must be the one the
+    // authenticator names (WebAuthn §7.2 step 6). Checked after the signature, so an unsigned
+    // assertion learns nothing about who owns a credential.
+    if user_handle(&cred)? != expected {
+        return Err(
+            "finish_discoverable_authentication failed: userHandle does not match user_id"
+                .to_string(),
+        );
+    }
+    Ok(result)
 }
 
 fn update_passkey_inner(passkey_json: &str, result_json: &str) -> Result<String, String> {

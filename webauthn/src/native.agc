@@ -60,7 +60,7 @@ extern module "webauthn"
   ## Begins discoverable (usernameless) authentication: options with no allowed credentials and conditional mediation.
   compute def start_discoverable_authentication(rp: RelyingParty) -> Result[AuthenticationStart]
   ## Reads the user handle and the credential ID of a discoverable assertion, without verifying it.
-  def identify_discoverable_authentication(credential_json: String) -> Result[DiscoverableIdentity]
+  compute def identify_discoverable_authentication(credential_json: String) -> Result[DiscoverableIdentity]
   ## Verifies a discoverable assertion against the ceremony state and the one stored passkey of `user_id`.
   compute def finish_discoverable_authentication(
     rp: RelyingParty,

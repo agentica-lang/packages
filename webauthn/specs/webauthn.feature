@@ -100,7 +100,7 @@ Feature: Passkey registration and authentication
     Then the authentication options allow no credential and ask for conditional mediation
     When I answer the discoverable authentication at counter 1
     Then the assertion names the registered user and credential id
-    When I finish the discoverable authentication as the user it names
+    When I finish the discoverable authentication as the stored owner
     Then authentication succeeds with the same credential id and user verification
 
   Scenario: A discoverable assertion without a user handle is refused
@@ -121,6 +121,14 @@ Feature: Passkey registration and authentication
     And I finish the discoverable authentication as another user
     Then the ceremony fails
 
+  Scenario: A discoverable assertion that claims another user's handle is refused
+    Given a relying party "example.com" at "https://example.com" named "Example"
+    And a software authenticator for "https://example.com"
+    And a registered discoverable passkey for user "alice" named "Alice"
+    When I start a discoverable authentication
+    And another user answers the discoverable authentication with the user handle of "alice"
+    Then the ceremony fails
+
   Scenario: A discoverable assertion checked against another passkey is refused
     Given a relying party "example.com" at "https://example.com" named "Example"
     And a software authenticator for "https://example.com"
@@ -137,7 +145,7 @@ Feature: Passkey registration and authentication
     When I start a discoverable authentication
     And I answer the discoverable authentication at counter 1
     And I start a discoverable authentication
-    And I finish the discoverable authentication as the user it names
+    And I finish the discoverable authentication as the stored owner
     Then the ceremony fails
 
   Scenario: A discoverable assertion from another origin is refused
@@ -146,7 +154,7 @@ Feature: Passkey registration and authentication
     And a registered discoverable passkey for user "alice" named "Alice"
     When I start a discoverable authentication
     And I answer the discoverable authentication at counter 1 from origin "https://sub.example.com"
-    And I finish the discoverable authentication as the user it names
+    And I finish the discoverable authentication as the stored owner
     Then the ceremony fails
 
   Scenario: A discoverable assertion that does not raise the counter is refused
@@ -155,9 +163,9 @@ Feature: Passkey registration and authentication
     And a registered discoverable passkey for user "alice" named "Alice"
     When I start a discoverable authentication
     And I answer the discoverable authentication at counter 2
-    And I finish the discoverable authentication as the user it names
+    And I finish the discoverable authentication as the stored owner
     And I update the stored passkey from the authentication outcome
     And I start a discoverable authentication
     And I answer the discoverable authentication at counter 2
-    And I finish the discoverable authentication as the user it names
+    And I finish the discoverable authentication as the stored owner
     Then the ceremony fails

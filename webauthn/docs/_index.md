@@ -49,18 +49,18 @@ false
 
 ## Server-side state
 
-Store `state_json` from `start_registration` and `start_authentication` on the server (such as in a database or server-side session) and delete it immediately before or when `finish_registration` or `finish_authentication` runs so a challenge can never be replayed.
+Store `state_json` from `start_registration`, `start_authentication` and `start_discoverable_authentication` on the server (such as in a database or server-side session) and delete it immediately before or when the matching finish runs, so a challenge can never be replayed.
 
-When `finish_authentication` returns `needs_update == true`, call `Webauthn.update_passkey(passkey_json, outcome)` and persist the returned passkey JSON so cloned or replayed counters are rejected.
+When `finish_authentication` or `finish_discoverable_authentication` returns `needs_update == true`, call `Webauthn.update_passkey(passkey_json, outcome)` and persist the returned passkey JSON so cloned or replayed counters are rejected.
 
 ## Sign-in without a user name
 
 A passkey that the authenticator stores (a resident key) lets a person sign in without typing a name: the browser offers the passkeys of the site, and the assertion names its user.
 
-1. Register with `resident_key: Webauthn.ResidentKey.Required`, keep a `user_id` UUID per person (the same for each of their passkeys), and store each passkey with its `credential_id`.
+1. Register with `resident_key: Webauthn.ResidentKey.Required`, keep a `user_id` UUID per person (the same for each of their passkeys), and store each passkey with its `credential_id`. Keep `credential_id` unique (a unique index) and refuse a registration whose ID is already stored.
 2. `start_discoverable_authentication(rp)` gives options with no allowed credentials and `"mediation": "conditional"` (browser autofill); a page that signs in on a button click can drop `mediation`.
 3. `identify_discoverable_authentication(credential_json)` reads the `user_id` and `credential_id` that the assertion claims. Nothing is verified yet: use them only to look up one stored passkey.
-4. `finish_discoverable_authentication(rp, credential_json, state_json, user_id, passkey_json)` verifies the assertion against that passkey and checks that its user handle is `user_id`. Pass the `user_id` you stored for the owner of the passkey, not the one the assertion claims.
+4. `finish_discoverable_authentication(rp, credential_json, state_json, user_id, passkey_json)` verifies the assertion against that passkey and checks that its user handle is `user_id`. Pass the `user_id` you stored for the owner of the passkey, never the one the assertion claims, and sign in that stored owner: anybody can put another person's user handle in an assertion signed by their own key.
 
 ## API
 
@@ -82,7 +82,7 @@ Returned by `finish_authentication` and `finish_discoverable_authentication`: `c
 
 ### `Webauthn.DiscoverableIdentity`
 
-Returned by `identify_discoverable_authentication`: `user_id` (the UUID string of the assertion's user handle) and `credential_id` (base64url, as `credential_id` gives it). Both are claims, not verified.
+Returned by `identify_discoverable_authentication`: `user_id` (the UUID string of the assertion's user handle, lowercase with hyphens) and `credential_id` (base64url, as `credential_id` gives it). Both are claims, not verified.
 
 ### `Webauthn.ResidentKey`
 
