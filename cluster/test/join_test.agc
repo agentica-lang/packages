@@ -14,6 +14,12 @@ EARLY_MS = 100
 SLOW_CONNECT_MS = 30_000
 POLL_MS = 10
 
+# One end of a proxy: what one socket reads, the other writes, until either ends.
+struct Pipe
+  from: TCP.Socket
+  to: TCP.Socket
+end
+
 def node(name: String = "alpha") -> Cluster.Node
   Cluster.start(Cluster.Options(name: name, cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS)).unwrap!
 end
@@ -332,4 +338,54 @@ def test_a_member_whose_dials_keep_failing_is_forgotten() -> Result[Void]
   before = Task.pending_count()
   nodes = try joined_trio()
   finished(before, nodes, nobody_there(nodes))
+end
+
+def pump(pipe: Pipe) -> Void
+  while true
+    case TCP.recv_bytes(pipe.from, 65_536)
+      ok(bytes) if not bytes.empty? and TCP.send_bytes(pipe.to, bytes, RawPeer.READ_MS).ok? -> nil
+      _ ->
+        TCP.close(pipe.from)
+        TCP.close(pipe.to)
+        return
+    end
+  end
+end
+
+# A second address of the seed, as a service in front of it would be: it takes one connection and relays it to the
+# seed. It gives the two sockets, so that the test can cut the link.
+def relay(listener: TCP.Listener, port: Int) -> Result[List[TCP.Socket]]
+  inner = try TCP.accept(listener, RawPeer.READ_MS)
+  outer = try TCP.connect("127.0.0.1", port, RawPeer.READ_MS)
+  _ = Task.spawn(&pump, Pipe(from: inner, to: outer))
+  _ = Task.spawn(&pump, Pipe(from: outer, to: inner))
+  ok([inner, outer])
+end
+
+# The node joined through another address of the seed; once that address is gone and the link is cut, the node dials
+# the seed at the address that the seed advertises.
+def seed_behind_a_relay(alpha: Cluster.Node, gamma: Cluster.Node) -> Result[Void]
+  events: Channel[Cluster.Event] = Channel.new(8)
+  try Cluster.watch(gamma, events.address, ->(event) { event })
+  listener = try TCP.listen("127.0.0.1", 0)
+  address = "127.0.0.1:#{TCP.local_port(listener)}"
+  joining = Task.spawn do Cluster.join(gamma, address) end
+
+  # The test task relays, so that it owns the sockets.
+  sockets = try relay(listener, Cluster.port(alpha))
+  joined = Task.await(joining)
+  TCP.close_listener(listener)
+  try Test.eq(joined, ok(["alpha"]))
+  try Test.eq(events.recv(RawPeer.READ_MS), ok(Cluster.Event.NodeUp("alpha")))
+  TCP.close(sockets[0])
+  TCP.close(sockets[1])
+  try Test.eq(events.recv(RawPeer.READ_MS), ok(Cluster.Event.NodeDown("alpha")))
+  Test.eq(events.recv(RawPeer.READ_MS), ok(Cluster.Event.NodeUp("alpha")))
+end
+
+def test_a_seed_is_dialed_again_at_the_address_that_it_advertises() -> Result[Void]
+  before = Task.pending_count()
+  alpha = quick("alpha").unwrap!
+  gamma = quick("gamma").unwrap!
+  finished(before, [alpha, gamma], seed_behind_a_relay(alpha, gamma))
 end

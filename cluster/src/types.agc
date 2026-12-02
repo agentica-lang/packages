@@ -241,16 +241,17 @@ struct Dialing
 end
 
 ## The state of the actor of a node: the peers by name, the addresses being dialed, and how many handshakes it refused.
-## `kept` are the peers of the list and the members that a join linked to (`joined` has their addresses, with the dials
-## that failed in a row; `departed` the names of the peers that left, with the time until which a join does not keep
-## them) (`names` has the name that answers at each address, once it is known), which the node dials again when a dial
-## fails or a link of the peer ends: `delays` is the last wait for each one (it grows until `reconnect_max_ms`, and
-## starts over when a link is kept) and `timers` are the waits that are running. `own` are the addresses where a dial
-## reached this very node, with the time (`Time.monotonic_ms`) until which they are left alone. `groups` are the
-## memberships of this node and `version` counts their changes; `remote` has what each peer said of its own, until its
-## link ends, and `senders` the writer of each link. `left` are the addresses of the peers that left, with the time
-## until which discovery leaves them alone. `advertise` is the address of this node that its peers are told, `addresses`
-## the one that each peer told, until its link ends, and `awaiting` the joins that wait for the members of a seed.
+## `kept` are the peers of the list and the members that a join linked to, which the node dials again when a dial fails
+## or a link of the peer ends; `names` has the name that answers at each address, once it is known. `joined` are the
+## addresses of those members, with the dials of each that failed in a row, and `departed` the names of the peers that
+## left, with the time until which a join does not keep them. `delays` is the last wait for each address of `kept` (it grows until
+## `reconnect_max_ms`, and starts over when a link is kept) and `timers` are the waits that are running. `own` are the
+## addresses where a dial reached this very node, with the time (`Time.monotonic_ms`) until which they are left alone.
+## `groups` are the memberships of this node and `version` counts their changes; `remote` has what each peer said of its
+## own, until its link ends, and `senders` the writer of each link. `left` are the addresses of the peers that left,
+## with the time until which discovery leaves them alone. `advertise` is the address of this node that its peers are
+## told, `addresses` the one that each peer told, until its link ends, and `awaiting` the joins that wait for the
+## members of a seed.
 struct State
   config: Config
   peers: Map[String, Peer]
