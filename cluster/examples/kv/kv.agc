@@ -12,11 +12,15 @@
 import Actor from "std/actor"
 import Cluster from "../../src/cluster"
 import HTTP from "std/http"
+import URI from "std/uri"
 
 MAILBOX = "kv"
 MAX_VALUE_BYTES = 65_536
 CALL_MS = 5000
 HEARTBEAT_MS = 500
+REJOIN_MS = 2000
+# The entries of one message: a frame of the cluster holds about 1 MiB, and a value is 64 KiB at most.
+BATCH_BYTES = 524_288
 
 # A value, or a deletion when `deleted`, with what orders it against other writes of its key.
 struct Entry
@@ -51,6 +55,19 @@ struct Kv
   node: Cluster.Node
   me: String
   store: Address[Msg]
+end
+
+# Entries on their way to peers, sent by a task of their own so that a slow peer does not hold the store.
+struct Outgoing
+  node: Cluster.Node
+  me: String
+  peers: List[String]
+  entries: List[Entry]
+end
+
+struct Rejoin
+  node: Cluster.Node
+  seed: String
 end
 
 def main() -> Void
@@ -94,6 +111,8 @@ def run(node: Cluster.Node, name: String) -> Void
   end
 end
 
+# Joins through `JOIN`, then joins again every `REJOIN_MS`, so that a link that dropped (a node that was silent for a
+# while) comes back; a join keeps the links that are up. A node with no `JOIN` dials nobody.
 def join(node: Cluster.Node) -> Void
   seed = env("JOIN", "")
   return if seed.empty?
@@ -101,6 +120,15 @@ def join(node: Cluster.Node) -> Void
   case Cluster.join(node, seed)
     ok(peers) -> puts("* joined, linked to #{peers.join(", ")}")
     error(e) -> IO.warn("the join failed: #{e.message}")
+  end
+
+  _ = Task.spawn(&rejoin, Rejoin(node: node, seed: seed))
+end
+
+def rejoin(again: Rejoin) -> Void
+  while true
+    Task.sleep(REJOIN_MS)
+    _ = Cluster.join(again.node, again.seed)
   end
 end
 
@@ -120,8 +148,8 @@ def command(kv: Kv, line: String) -> String
 
   n = words.size
   case words[0]
-    "set" if n >= 3 -> answer(write(kv, words[1], words.drop(2).join(" "), false), "ok")
-    "del" if n == 2 -> answer(write(kv, words[1], "", true), "ok")
+    "set" if n >= 3 -> answer(write(kv, words[1], words.drop(2).join(" "), false))
+    "del" if n == 2 -> answer(write(kv, words[1], "", true))
     "get" if n == 2 -> read(kv, words[1]).unwrap_or("(nil)")
     "keys" if n == 1 -> keys(kv).join(" ")
     "members" if n == 1 -> members(kv).join(" ")
@@ -129,16 +157,21 @@ def command(kv: Kv, line: String) -> String
   end
 end
 
-def answer(done: Bool, text: String) -> String
-  return text if done
-
-  "error: the store did not answer"
+def answer(done: Result[Void]) -> String
+  case done
+    ok(_) -> "ok"
+    error(e) -> "error: #{e.message}"
+  end
 end
 
-def write(kv: Kv, key: String, value: String, deleted: Bool) -> Bool
+def write(kv: Kv, key: String, value: String, deleted: Bool) -> Result[Void]
+  return error("a value is #{MAX_VALUE_BYTES} bytes at most", kind: "kv.too_large") if value.bytesize > MAX_VALUE_BYTES
+
   done = Actor.call(kv.store, CALL_MS) do |reply| Msg.Write(key, value, deleted, reply) end
 
-  done.unwrap_or(false)
+  return error("the store did not answer") if not done.unwrap_or(false)
+
+  ok()
 end
 
 def read(kv: Kv, key: String) -> Optional[String]
@@ -160,13 +193,9 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Write(key, value, deleted, reply) ->
       stamp = [Time.now_ms(), state.clock + 1].max.unwrap!
       entry = Entry(key: key, value: value, deleted: deleted, stamp: stamp, node: state.me)
-      next = merge(state, [entry])
-      for peer in Cluster.nodes(state.node)
-        send(state, peer, [entry])
-      end
-
       _ = Actor.reply(reply, true)
-      Actor.continue(next)
+      send(state, Cluster.nodes(state.node), [entry])
+      Actor.continue(merge(state, [entry]))
     Msg.Read(key, reply) ->
       _ = Actor.reply(reply, value_of(state, key))
       Actor.continue(state)
@@ -195,7 +224,7 @@ def on_event(state: State, event: Cluster.Event) -> State
   case event
     Cluster.Event.NodeUp(peer) ->
       puts("* #{peer} joined")
-      send(state, peer, state.data.values)
+      send(state, [peer], state.data.values)
     Cluster.Event.NodeLeft(peer) -> puts("* #{peer} left")
     Cluster.Event.NodeDown(peer) -> puts("* #{peer} is down")
   end
@@ -203,14 +232,43 @@ def on_event(state: State, event: Cluster.Event) -> State
   state
 end
 
-def send(state: State, peer: String, entries: List[Entry]) -> Void
-  return if entries.empty?
+def send(state: State, peers: List[String], entries: List[Entry]) -> Void
+  return if entries.empty? or peers.empty?
 
-  body = Term.encode(Sync(entries: entries)).unwrap!
-  case Cluster.send(state.node, peer, MAILBOX, body)
-    ok(_) -> nil
-    error(e) -> IO.warn("#{state.me}: the sync to #{peer} failed: #{e.message}")
+  _ = Task.spawn(&deliver, Outgoing(node: state.node, me: state.me, peers: peers, entries: entries))
+end
+
+def deliver(out: Outgoing) -> Void
+  for batch in batches(out.entries)
+    body = Term.encode(Sync(entries: batch)).unwrap!
+    for peer in out.peers
+      case Cluster.send(out.node, peer, MAILBOX, body)
+        ok(_) -> nil
+        error(e) -> IO.warn("#{out.me}: the sync to #{peer} failed: #{e.message}")
+      end
+    end
   end
+end
+
+def batches(entries: List[Entry]) -> List[List[Entry]]
+  done: List[List[Entry]] = []
+  batch: List[Entry] = []
+  size = 0
+  for entry in entries
+    bytes = entry.key.bytesize + entry.value.bytesize + entry.node.bytesize + 32
+    if size + bytes > BATCH_BYTES and not batch.empty?
+      done = done.push(batch)
+      batch = []
+      size = 0
+    end
+
+    batch = batch.push(entry)
+    size += bytes
+  end
+
+  return done if batch.empty?
+
+  done.push(batch)
 end
 
 def merge(state: State, entries: List[Entry]) -> State
@@ -246,23 +304,47 @@ def serve(kv: Kv) -> String
 end
 
 def route(kv: Kv, request: HTTP.Request) -> Result[HTTP.Response]
-  key = key_of(request.path)
-  case request.method
-    "GET" if request.path == "/kv" -> ok(reply(200, JSON.encode(keys(kv)), "application/json"))
-    "GET" if request.path == "/members" -> ok(reply(200, JSON.encode(members(kv)), "application/json"))
-    "GET" if not key.empty? -> ok(found(read(kv, key)))
-    "PUT" if not key.empty? ->
-      value = try HTTP.text(request.body, request.headers)
-      ok(stored(write(kv, key, value, false)))
-    "DELETE" if not key.empty? -> ok(stored(write(kv, key, "", true)))
-    _ -> ok(reply(404, "", ""))
+  path = request.path
+  return ok(listed(request, JSON.encode(keys(kv)))) if path == "/kv"
+  return ok(listed(request, JSON.encode(members(kv)))) if path == "/members"
+  return ok(reply(404, "", "")) if not path.start_with?("/kv/")
+
+  case key_of(path)
+    ok(key) -> ok(on_key(kv, request, key))
+    error(_) -> ok(reply(400, "a key is a path segment with no space\n", "text/plain"))
   end
 end
 
-def key_of(path: String) -> String
-  return "" if not path.start_with?("/kv/")
+def listed(request: HTTP.Request, json: String) -> HTTP.Response
+  return refused("GET") if request.method != "GET"
 
-  path.slice(4, path.length - 4)
+  reply(200, json, "application/json")
+end
+
+def on_key(kv: Kv, request: HTTP.Request, key: String) -> HTTP.Response
+  case request.method
+    "GET" -> found(read(kv, key))
+    "PUT" ->
+      case HTTP.text(request.body, request.headers)
+        ok(value) -> stored(write(kv, key, value, false))
+        error(_) -> reply(400, "the value is not UTF-8 text\n", "text/plain")
+      end
+
+    "DELETE" -> stored(write(kv, key, "", true))
+    _ -> refused("GET, PUT, DELETE")
+  end
+end
+
+def refused(allow: String) -> HTTP.Response
+  HTTP.Response(status: 405, headers: [HTTP.Header(name: "Allow", value: allow)], body: "".bytes)
+end
+
+# The key of `/kv/KEY`, percent-decoded, so that HTTP and the commands name the same keys.
+def key_of(path: String) -> Result[String]
+  key = try URI.decode_uri_component(path.slice(4, path.length - 4))
+  return error("not a key") if key.empty? or key.include?(" ") or key.include?("/")
+
+  ok(key)
 end
 
 def found(value: Optional[String]) -> HTTP.Response
@@ -272,10 +354,12 @@ def found(value: Optional[String]) -> HTTP.Response
   end
 end
 
-def stored(done: Bool) -> HTTP.Response
-  return reply(204, "", "") if done
-
-  reply(503, "", "")
+def stored(done: Result[Void]) -> HTTP.Response
+  case done
+    ok(_) -> reply(204, "", "")
+    error(e) if e.kind == "kv.too_large" -> reply(413, "", "")
+    error(_) -> reply(503, "", "")
+  end
 end
 
 def reply(status: Int, body: String, type: String) -> HTTP.Response

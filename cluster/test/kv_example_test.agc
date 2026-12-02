@@ -19,40 +19,38 @@ struct Reply
   body: String
 end
 
+# Each test runs in a task of its own, which owns the node programs: when it ends, even on a failed check, they are
+# closed.
 def test_writes_reach_every_node_and_a_node_that_comes_back_gets_the_writes_it_missed() -> Result[Void]
-  first = try start("node1", "")
-  rest = start_peers(first)
-  outcome = replicate(first, rest)
-  stop([first] + rest.unwrap_or([]))
-  outcome
+  Task.await(Task.spawn(&replicate))
+end
+
+def test_a_node_that_was_cut_off_links_again_and_a_delete_made_meanwhile_wins() -> Result[Void]
+  Task.await(Task.spawn(&split))
 end
 
 def test_the_http_api_reads_and_writes_the_same_store_as_the_commands() -> Result[Void]
-  first = try start("node1", "")
-  rest = start_peers(first)
-  outcome = over_http(first, rest)
-  stop([first] + rest.unwrap_or([]))
-  outcome
+  Task.await(Task.spawn(&over_http))
 end
 
-def start_peers(first: Node) -> Result[List[Node]]
+def three() -> Result[List[Node]]
+  first = try start("node1", "")
   second = try start("node2", "127.0.0.1:#{first.port}")
   third = try start("node3", "127.0.0.1:#{first.port}")
-  ok([second, third])
+  ok([first, second, third])
 end
 
-def replicate(first: Node, rest: Result[List[Node]]) -> Result[Void]
-  nodes = try rest
-  second = nodes[0]
-  third = nodes[1]
+def replicate() -> Result[Void]
+  nodes = try three()
+  first = nodes[0]
+  third = nodes[2]
   try Test.eq(ask(first, "set color blue"), ok("ok"))
   try Test.eq(wait_value(third, "color", "blue"), ok())
   try Test.eq(ask(third, "members"), ok("node1 node2 node3"))
 
-  Process.close(second.process)
+  Process.close(nodes[1].process)
   try saw(first, "* node2 is down")
   try Test.eq(ask(first, "set color green"), ok("ok"))
-  try Test.eq(ask(first, "del missing"), ok("ok"))
   again = try start("node2", "127.0.0.1:#{first.port}")
   try Test.eq(wait_value(again, "color", "green"), ok())
 
@@ -63,14 +61,38 @@ def replicate(first: Node, rest: Result[List[Node]]) -> Result[Void]
   try Test.eq(agreed([first, again, third], "race"), ok())
 
   try Process.close_stdin(third.process, WAIT_MS)
-  try saw(first, "* node3 left")
-  Process.close(again.process)
-  ok()
+  saw(first, "* node3 left")
 end
 
-def over_http(first: Node, rest: Result[List[Node]]) -> Result[Void]
-  nodes = try rest
-  third = nodes[1]
+# node3 is stopped (SIGSTOP) until the others find it down; a delete on node1 then is newer than the value that node3
+# keeps, and wins on both sides once node3 joins again.
+def split() -> Result[Void]
+  nodes = try three()
+  first = nodes[0]
+  third = nodes[2]
+  try Test.eq(ask(first, "set fruit apple"), ok("ok"))
+  try Test.eq(wait_value(third, "fruit", "apple"), ok())
+  pid = try Process.pid(third.process)
+  try signal("STOP", pid)
+  try saw(first, "* node3 is down")
+  try Test.eq(ask(first, "del fruit"), ok("ok"))
+  try signal("CONT", pid)
+  try saw(first, "* node3 joined")
+  try Test.eq(wait_value(third, "fruit", "(nil)"), ok())
+  try Test.eq(ask(first, "get fruit"), ok("(nil)"))
+  Test.eq(wait_answer(third, "members", "node1 node2 node3"), ok())
+end
+
+def signal(name: String, pid: Int) -> Result[Void]
+  kill = try Process.spawn("kill", ["-#{name}", pid.to_s])
+  code = try Process.wait(kill, WAIT_MS)
+  Test.eq(code, 0)
+end
+
+def over_http() -> Result[Void]
+  nodes = try three()
+  first = nodes[0]
+  third = nodes[2]
   try Test.eq(request("PUT", first, "/kv/greeting", "hello there"), ok(Reply(status: 204, body: "")))
   try Test.eq(wait_value(third, "greeting", "hello there"), ok())
   try Test.eq(request("GET", third, "/kv/greeting", ""), ok(Reply(status: 200, body: "hello there")))
@@ -80,14 +102,32 @@ def over_http(first: Node, rest: Result[List[Node]]) -> Result[Void]
   try Test.eq(request("GET", first, "/members", ""), ok(Reply(status: 200, body: "[\"node1\",\"node2\",\"node3\"]")))
   try Test.eq(request("DELETE", third, "/kv/mood", ""), ok(Reply(status: 204, body: "")))
   try Test.eq(wait_value(first, "mood", "(nil)"), ok())
-  Test.eq(request("GET", first, "/kv/mood", ""), ok(Reply(status: 404, body: "")))
+  try Test.eq(request("GET", first, "/kv/mood", ""), ok(Reply(status: 404, body: "")))
+  try Test.eq(request("PUT", first, "/kv/caf%C3%A9", "au lait"), ok(Reply(status: 204, body: "")))
+  try Test.eq(ask(first, "get café"), ok("au lait"))
+  try Test.eq(request("POST", first, "/kv/mood", ""), ok(Reply(status: 405, body: "")))
+  try Test.eq(ask(first, "set huge #{"x" * 70_000}"), ok("error: a value is 65536 bytes at most"))
+  big_then_join(first)
+end
+
+# More than a frame of entries before a node joins: the snapshot goes in several messages, and the last key arrives.
+def big_then_join(first: Node) -> Result[Void]
+  big = "x" * 60_000
+  for n in 1..20
+    try Test.eq(request("PUT", first, "/kv/big#{n}", big), ok(Reply(status: 204, body: "")))
+  end
+
+  try Test.eq(request("PUT", first, "/kv/last", "here"), ok(Reply(status: 204, body: "")))
+  late = try start("node4", "127.0.0.1:#{first.port}")
+  try Test.eq(wait_value(late, "last", "here"), ok())
+  Test.eq(ask(late, "get big1"), ok(big))
 end
 
 # A node with its HTTP API on a free port; it says its ports on its first line.
 def start(name: String, join: String) -> Result[Node]
   env = {"NODE_NAME": name, "JOIN": join, "HTTP_PORT": "0"}
   options = Process.Options(timeout_ms: WAIT_MS * 6, env: env)
-  process = try Process.spawn(System.env("CLUSTER_AGENTICA").unwrap_or("agentica"), ["examples/kv/kv.agc"], options)
+  process = try Process.spawn("agentica", ["examples/kv/kv.agc"], options)
   first = try Process.read_line(process, WAIT_MS)
   words = first.split(" ")
   port = try words[4].split(",")[0].to_i
@@ -97,12 +137,6 @@ def start(name: String, join: String) -> Result[Node]
   end
 
   ok(Node(process: process, port: port, http: http))
-end
-
-def stop(nodes: List[Node]) -> Void
-  for node in nodes
-    Process.close(node.process)
-  end
 end
 
 def say(node: Node, line: String) -> Result[Void] = Process.send(node.process, "#{line}\n", WAIT_MS)
@@ -131,17 +165,19 @@ def saw(node: Node, expected: String) -> Result[Void]
   error("unreachable")
 end
 
-def wait_value(node: Node, key: String, expected: String) -> Result[Void]
+def wait_value(node: Node, key: String, expected: String) -> Result[Void] = wait_answer(node, "get #{key}", expected)
+
+def wait_answer(node: Node, line: String, expected: String) -> Result[Void]
   deadline = Time.monotonic_ms() + WAIT_MS
   last = ""
   while Time.monotonic_ms() < deadline
-    last = try ask(node, "get #{key}")
+    last = try ask(node, line)
     return ok() if last == expected
 
     Task.sleep(POLL_MS)
   end
 
-  error("#{key} is #{last}, not #{expected}")
+  error("#{line} gives #{last}, not #{expected}")
 end
 
 # The nodes end with one value for the key, one of the writes.
