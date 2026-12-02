@@ -10,6 +10,9 @@ READ_MS = 2000
 POLL_MS = 10
 TRIES = 40
 SEND_MS = 1000
+ROUNDS = 20
+# How long a node waits for the first frame of a peer before the test says that it did not keep the link yet.
+QUIET_MS = 200
 
 # A peer that reads every frame and tells the time that each one arrived.
 struct Reader
@@ -192,4 +195,128 @@ def test_a_body_that_is_too_large_sends_nothing() -> Result[Void]
   before = Task.pending_count()
   alpha = node()
   finished(before, alpha, too_large_sends_nothing(alpha))
+end
+
+# A peer that is in a group when it links is a member at its `node_up`: a message to the group right then reaches it.
+# Each round is a new pair of nodes, so each one is the first moment of a link.
+def reached_at_node_up(round: Int) -> Result[Void]
+  alpha = try Cluster.start(Cluster.Options(name: "alpha", cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS))
+  outcome = reached_by(alpha, round)
+  try Cluster.stop(alpha, 1000)
+  outcome
+end
+
+def reached_by(alpha: Cluster.Node, round: Int) -> Result[Void]
+  events: Channel[Cluster.Event] = Channel.new(8)
+  try Cluster.watch(alpha, events.address, ->(event) { event })
+  options = Cluster.Options(
+    name: "beta",
+    cookie: RawPeer.COOKIE,
+    heartbeat_ms: HEARTBEAT_MS,
+    peers: ["alpha@127.0.0.1:#{Cluster.port(alpha)}"],
+  )
+
+  beta = try Cluster.new(options)
+  outcome = reached_beta(alpha, beta, events, round)
+  try Cluster.stop(beta, 1000)
+  outcome
+end
+
+def reached_beta(alpha: Cluster.Node, beta: Cluster.Node, events: Channel[Cluster.Event], round: Int) -> Result[Void]
+  inbox: Channel[Cluster.Delivery] = Channel.new(8)
+  try Cluster.register(beta, "jobs", inbox.address, ->(delivery) { delivery })
+  try Cluster.group_join(beta, "workers", "jobs")
+  try Cluster.listen(beta)
+  try Test.eq(events.recv(READ_MS), ok(Cluster.Event.NodeUp("beta")))
+  try Test.eq(Cluster.group_send(alpha, "workers", "round #{round}".bytes), ok(1))
+  got = try inbox.recv(READ_MS)
+  Test.eq(got.body, "round #{round}".bytes)
+end
+
+# The side that dials: once `connect` gives the name of the peer, the groups of that peer are known.
+def reached_after_connect(round: Int) -> Result[Void]
+  beta = try Cluster.start(Cluster.Options(name: "beta", cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS))
+  outcome = connected_to(beta, round)
+  try Cluster.stop(beta, 1000)
+  outcome
+end
+
+def connected_to(beta: Cluster.Node, round: Int) -> Result[Void]
+  inbox: Channel[Cluster.Delivery] = Channel.new(8)
+  try Cluster.register(beta, "jobs", inbox.address, ->(delivery) { delivery })
+  try Cluster.group_join(beta, "workers", "jobs")
+  alpha = try Cluster.start(Cluster.Options(name: "alpha", cookie: RawPeer.COOKIE, heartbeat_ms: HEARTBEAT_MS))
+  outcome = sent_after_connect(alpha, beta, inbox, round)
+  try Cluster.stop(alpha, 1000)
+  outcome
+end
+
+def sent_after_connect(
+  alpha: Cluster.Node,
+  beta: Cluster.Node,
+  inbox: Channel[Cluster.Delivery],
+  round: Int,
+) -> Result[Void]
+  try Test.eq(Cluster.connect(alpha, "beta@127.0.0.1:#{Cluster.port(beta)}"), ok("beta"))
+  try Test.eq(Cluster.group_send(alpha, "workers", "round #{round}".bytes), ok(1))
+  got = try inbox.recv(READ_MS)
+  Test.eq(got.body, "round #{round}".bytes)
+end
+
+# Each round a new pair of nodes, until one fails; then no task is left.
+def every_round(make: Fn[Int, Result[Void]]) -> Result[Void]
+  before = Task.pending_count()
+  outcome: Result[Void] = ok()
+  round = 0
+  while round < ROUNDS and outcome.ok?
+    round += 1
+    outcome = make.call(round)
+  end
+
+  deadline = Time.monotonic_ms() + READ_MS
+  while Task.pending_count() > before and Time.monotonic_ms() < deadline
+    Task.sleep(POLL_MS)
+  end
+
+  try outcome
+  Test.eq(Task.pending_count(), before)
+end
+
+def test_a_message_to_a_group_right_after_node_up_reaches_the_new_peer_every_time() -> Result[Void]
+  every_round(&reached_at_node_up)
+end
+
+def test_a_message_to_a_group_right_after_connect_reaches_the_peer_every_time() -> Result[Void]
+  every_round(&reached_after_connect)
+end
+
+# The first frames after the welcome are the groups of the node and a ping. A peer of 0.3.0 writes nothing first: the
+# node waits, and keeps it at its first frame of any kind, its address or, as here, the pong of that ping.
+def older_peer(alpha: Cluster.Node) -> Result[Void]
+  inbox: Channel[Cluster.Delivery] = Channel.new(1)
+  try Cluster.register(alpha, "jobs", inbox.address, ->(delivery) { delivery })
+  try Cluster.group_join(alpha, "workers", "jobs")
+  peer = try RawPeer.shake_only(Cluster.port(alpha), "old")
+  first = RawPeer.read_frame(peer)
+  second = RawPeer.read_frame(peer)
+  Task.sleep(QUIET_MS)
+  linked_before = Cluster.nodes(alpha)
+  try RawPeer.write(peer, Types.Message.Pong)
+  deadline = Time.monotonic_ms() + READ_MS
+  while Cluster.nodes(alpha).empty? and Time.monotonic_ms() < deadline
+    Task.sleep(POLL_MS)
+  end
+
+  linked_after = Cluster.nodes(alpha)
+  TCP.close(peer)
+  try Test.eq(first, ok(Types.Message.Groups(1, [Types.Membership(group: "workers", mailbox: "jobs")])))
+  try Test.eq(second, ok(Types.Message.Ping))
+  try Test.eq(linked_before, [])
+  Test.eq(linked_after, ["old"])
+end
+
+def test_the_first_frame_is_the_groups_and_an_older_peer_is_kept_at_its_first_frame() -> Result[Void]
+  before = Task.pending_count()
+  alpha = node()
+  finished(before, alpha, older_peer(alpha))
 end

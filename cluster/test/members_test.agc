@@ -93,9 +93,12 @@ def dial(fix: Fixture, node: String) -> Channel[Result[String]]
   reply
 end
 
+# A link whose peer said no groups first.
+def unsaid() -> Types.Opened = Types.Opened(groups: none, told: 0)
+
 def link(fix: Fixture, name: String, dialer: String, endpoint: String) -> Result[Bool]
   linked = try peer(fix, name, dialer, endpoint)
-  Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) })
+  Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) })
 end
 
 # Two links to one peer: one dialed by the smaller name and one by the larger. Each node sees them in some order, and
@@ -163,7 +166,8 @@ end
 def test_stopping_the_node_ends_its_links() -> Result[Void]
   fix = fixture()
   linked = try peer(fix, "beta", "beta", "")
-  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) }), true)
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) }), true)
+
   gone: Channel[Int] = Channel.new(1)
   Task.monitor(linked.link, gone, ->(down) { down.task_id })
   try Actor.stop(fix.actor, 2000)
@@ -439,10 +443,32 @@ def test_a_peer_that_is_linked_again_is_heard_from_its_first_number() -> Result[
   Test.eq(Task.pending_count(), before)
 end
 
+# A new run of a peer starts its numbers again: a link that replaces the old one takes the groups of its first frame,
+# even with a lower number, and the frames after it.
+def test_a_link_that_replaces_another_takes_the_groups_of_its_first_frame() -> Result[Void]
+  before = Task.pending_count()
+  fix = fixture()
+  try Test.eq(try link(fix, "beta", "zeta", fix.address), true)
+  workers = [Types.Membership(group: "workers", mailbox: "jobs")]
+  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 5, workers))
+  try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
+  replacing = try peer(fix, "beta", "beta", "")
+  audit = [Types.Membership(group: "other", mailbox: "audit")]
+  opened = Types.Opened(groups: some(Types.Remote(version: 1, memberships: audit)), told: 0)
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(replacing, opened, reply) }), true)
+  try Test.eq(try members_of(fix, "workers"), [])
+  try Test.eq(try members_of(fix, "other"), [Types.Member(node: "beta", mailbox: "audit")])
+  try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 2, workers))
+  try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
+  try finish(fix)
+  Test.eq(Task.pending_count(), before)
+end
+
 def test_the_members_of_a_peer_end_with_its_link() -> Result[Void]
   fix = fixture()
   linked = try peer(fix, "beta", "beta", "")
-  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) }), true)
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) }), true)
+
   workers = [Types.Membership(group: "workers", mailbox: "jobs")]
   try Actor.cast(fix.actor.address, Types.Msg.Groups("beta", 2, workers))
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
@@ -463,7 +489,8 @@ def test_a_node_that_leaves_takes_no_link_and_dials_nobody() -> Result[Void]
   try Test.eq(try depart(fix), true)
   try Test.eq(kind_of(try waiting.recv(1000)), Types.CLOSED)
   linked = try peer(fix, "beta", "beta", "")
-  refused = Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) })
+  refused = Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) })
+
   Task.cancel(linked.link)
   try Test.eq(refused, ok(false))
   try Test.eq(kind_of(try dial(fix, "beta").recv(500)), Types.CLOSED)
@@ -487,7 +514,8 @@ def test_discovery_skips_the_address_of_a_peer_that_left_until_its_time_ends() -
   held = accepted(fix.listener, 500)
   try Test.eq(held.size, 1)
   linked = try peer(fix, "beta", "beta", "")
-  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, reply) }), true)
+  try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) }), true)
+
   try Actor.cast(fix.actor.address, Types.Msg.Dialed(address, ok("beta")))
   # The link of this test opened a connection of its own.
   try Test.eq(connections(fix.listener, 300), 1)

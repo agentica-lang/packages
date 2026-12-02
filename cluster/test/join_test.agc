@@ -128,13 +128,17 @@ def asked_twice(alpha: Cluster.Node) -> Result[Void]
   Test.eq(second, first)
 end
 
-# The groups go once on a link: an answer to a join does not send them again.
+# The groups go once on a link, as its first frame: neither the writer of the link nor an answer to a join sends them
+# again.
 def groups_once(alpha: Cluster.Node) -> Result[Void]
   inbox: Channel[Cluster.Delivery] = Channel.new(4)
   try Cluster.register(alpha, "jobs", inbox.address, ->(delivery) { delivery })
   try Cluster.group_join(alpha, "workers", "jobs")
-  peer = try RawPeer.connect(Cluster.port(alpha), "raw")
+  peer = try RawPeer.shake_only(Cluster.port(alpha), "raw")
+  try RawPeer.write(peer, Types.Message.Pong)
   groups = RawPeer.read_frame(peer)
+  try Test.eq(try RawPeer.read_frame(peer), Types.Message.Ping)
+  try Test.eq(try RawPeer.read_frame(peer), Types.Message.Address(address_of(alpha)))
   try RawPeer.write(peer, Types.Message.AskMembers)
   members = RawPeer.read_frame(peer)
   more = TCP.recv_bytes(peer, 1, QUIET_MS)

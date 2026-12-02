@@ -108,6 +108,19 @@ struct Sender
   once: Channel[Bytes]
 end
 
+## The first frame that this node writes on a link, and the number of the change of its groups that it says (0: none).
+struct Said
+  version: Int
+  frame: Bytes
+end
+
+## What opened a link: the groups that the peer said in its first frame, if it did, and the number of the change of
+## this node's groups that the link was told.
+struct Opened
+  groups: Optional[Remote]
+  told: Int
+end
+
 ## What a peer said of its groups: the number of its last change, and all its memberships.
 struct Remote
   version: Int
@@ -123,11 +136,11 @@ end
 
 ## What a node needs to start. `cookie` is the shared secret (16 bytes at least). `peers` are the `host:port` of the
 ## nodes to connect to. Plain TCP is only allowed on this machine unless `insecure_plaintext` is true. `connect_ms` is
-## the time that a connection has to finish its handshake, and `max_pending` how many connections may be in their
-## handshake at once: a new one over that is closed at once. `discover` is a `host:port` whose host is a name with the
-## addresses of the nodes (the A and AAAA records), which the node looks up every `discover_ms` and dials. `advertise`
-## is the `host:port` where the peers dial this node, as a seed hands it to a node that joins (empty: `host` and the
-## port that the node listens on).
+## the time that a connection has to finish its handshake and its first frames, and `max_pending` how many connections
+## may be in their handshake at once: a new one over that is closed at once. `discover` is a `host:port` whose host is a
+## name with the addresses of the nodes (the A and AAAA records), which the node looks up every `discover_ms` and dials.
+## `advertise` is the `host:port` where the peers dial this node, as a seed hands it to a node that joins (empty: `host`
+## and the port that the node listens on).
 struct Options
   name: String
   cookie: String
@@ -172,8 +185,9 @@ struct Delivery
   body: Bytes
 end
 
-## What the actor of a node hears. `Linked` is a connection that passed the handshake, and its channel gets whether
-## the node keeps it. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
+## What the actor of a node hears. `Linked` is a connection that passed the handshake and the first frame after it, with
+## the groups that the peer said there, and its channel gets whether the node keeps it. `Opening` asks for that first
+## frame of this node. `Dial` opens a connection in a task of the node and answers on its channel with the name of the
 ## peer: a second `Dial` of an address that is linked or being dialed waits for the same answer. `Dialed` is that
 ## answer, from the task that dialed, for the address that it dialed. `Found` is the whole answer of a lookup of the
 ## name, and `Own` the address of a dial that reached the node itself. `Advertise` is the address of this node once it
@@ -181,7 +195,8 @@ end
 ## `Await` makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what
 ## the seed handed.
 enum Msg
-  Linked(Peer, Channel[Bool])
+  Linked(Peer, Opened, Channel[Bool])
+  Opening(Channel[Said])
   Closed(String, Int)
   Left(String, Int)
   Depart(Channel[Bool])

@@ -4,6 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The groups of a peer are known at its `node_up`: right after the handshake each node writes its groups (or a `pong` when it is in none) and a `ping`, and a node keeps a link only after the first frame of the peer, so a `group_send` right after `node_up` reaches the new peer. No new frame kind; a node of 0.3.0 is kept at its first frame, at the latest its answer to that `ping`.
 - Add `Cluster.new` and `Cluster.listen`: `new` makes a node that takes its port but accepts and dials nothing until `listen`, so a program can `watch` and `register` before any peer links (`start` is `new` and then `listen`).
 - Add `examples/kv/kv.agc`, a distributed key-value store: commands on stdin and an HTTP API, writes sent to every node, the keys handed to a node that joins or comes back, and the last writer wins.
 
