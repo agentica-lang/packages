@@ -166,6 +166,23 @@ NODE_NAME=node2 NODE_HOST=::1 NODE_PORT=7000 DISCOVER=localhost:7000 DISCOVER_MS
 
 Each one finds the other, and its own address too, which it leaves alone. `examples/docker-compose.discover.yml` is the same with a service of three replicas that look up the service name (`DISCOVER=node:7000`, and `NAME_FROM_HOSTNAME=1` so that each replica has a name); `up --scale node=5` adds two that the others find within `DISCOVER_MS`. It sets `endpoint_mode: dnsrr` so that the service name answers with each replica, and it was written without running Docker.
 
+### A distributed key-value store
+
+`examples/kv/kv.agc` is a small key-value store on the cluster. Each node keeps the whole map: a write is applied on the node and sent to each connected peer, and a node and each peer that comes up swap all their keys (in messages of about 512 KiB), so a node that joins, or comes back after it was down, gets the keys written before. A node with `JOIN` joins through it again every 2 seconds, so its links come back after a pause or a network cut; a node with no `JOIN` (the first one) dials nobody, and if it is restarted it comes back empty and alone until another node joins it. A write that a peer misses (a full mailbox, say) is repaired only when the two link again. Two writes of one key end the same on every node: the one with the larger stamp wins, and on equal stamps the larger node name. The stamp is the wall clock in milliseconds, raised above every stamp that the node has seen, so a node's own later write always wins over what it saw (with clocks that differ, the faster clock wins: fine for an example, not for data you care about). A deletion is kept as a mark, so that an older value does not come back. Three terminals, from the folder of the package:
+
+```sh
+NODE_NAME=node1 NODE_PORT=7201 HTTP_PORT=8201 agentica examples/kv/kv.agc
+NODE_NAME=node2 JOIN=127.0.0.1:7201 agentica examples/kv/kv.agc
+NODE_NAME=node3 JOIN=127.0.0.1:7201 HTTP_PORT=8203 agentica examples/kv/kv.agc
+```
+
+Type `set color blue` in one of them and `get color` in another; `del KEY`, `keys` and `members` work too, and the end of the input (Ctrl-D) leaves the cluster. The nodes print `* node2 joined`, `* node2 left` and `* node2 is down`. Stop `node2` with Ctrl-C, write a key on `node1`, and start `node2` again with the same line: it has the new key. `HTTP_PORT` turns on an HTTP API on `HTTP_HOST` (`127.0.0.1`) with the same store: `GET /kv/KEY` (404 when it is missing), `PUT /kv/KEY` with the value as UTF-8 text in the body (64 KiB at most, for the commands too), `DELETE /kv/KEY`, and `GET /kv` and `GET /members` as JSON lists. `KEY` is percent-decoded, so `/kv/caf%C3%A9` is the key `café`; a key is 1024 bytes at most, with no spaces, control characters or `/`, for the commands too, and a value is one line of text. `ok` and 204 say that the write is applied here and handed to each linked peer; a peer that misses it gets it when the two link again.
+
+```sh
+curl -X PUT --data 'hello' http://127.0.0.1:8201/kv/greeting
+curl http://127.0.0.1:8203/kv/greeting
+```
+
 ## API
 
 ### Cluster.start(options: Cluster.Options) -> Result[Cluster.Node]
