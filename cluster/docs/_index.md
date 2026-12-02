@@ -218,7 +218,7 @@ Makes a node of `new` live: it accepts connections, dials the peers of its list 
 
 ### Cluster.connect(node: Cluster.Node, address: String) -> Result[String]
 
-Connects to `host:port` or `name@host:port` and waits for the handshake. It gives the name of the peer, or an error: `cluster.unreachable`, `cluster.refused`, `cluster.closed` or `cluster.protocol`. A node that is already connected to that address, or is dialing it, answers with the name of the peer and makes no second connection.
+Connects to `host:port` or `name@host:port` and waits for the handshake. It gives the name of the peer, or an error: `cluster.unreachable`, `cluster.refused`, `cluster.closed`, `cluster.protocol` or `cluster.too_large` (the first frame of the peer is over `max_frame_bytes`). A node that is already connected to that address, or is dialing it, answers with the name of the peer and makes no second connection.
 
 ### Cluster.join(node: Cluster.Node, seed: String, timeout_ms: Int = 5000) -> Result[List[String]]
 

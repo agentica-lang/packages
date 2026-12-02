@@ -121,7 +121,8 @@ end
 
 ## Connects to `host:port` (or `name@host:port`, which also checks the name of the node there) and waits for the
 ## handshake: it gives the name of the peer, or an error of the kind `cluster.unreachable`, `cluster.refused`,
-## `cluster.closed` or `cluster.protocol`. A node already connected to that peer keeps its link.
+## `cluster.closed`, `cluster.protocol` or `cluster.too_large` (the first frame of the peer is over `max_frame_bytes`).
+## A node already connected to that peer keeps its link.
 def connect(node: Types.Node, address: String) -> Result[String]
   endpoint = try Check.endpoint(address, node.insecure_plaintext)
   reply: Channel[Result[String]] = Channel.new(1)

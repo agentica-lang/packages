@@ -217,9 +217,8 @@ end
 # frame of the other before the node keeps the link: so `node_up` comes with the groups of the peer known. The write
 # runs beside the read, so two sides with big frames do not wait for each other. A peer of an older version writes no
 # such frame, so its first frame of any kind (its address, its groups, or the `pong` of our ping) opens the link, and
-# one that is a `groups` is kept as its memberships (the `ping` is there for such a peer). It all ends by the
-# deadline of
-# the handshake.
+# one that is a `groups` is kept as its memberships (the `ping` is there for such a peer). It all ends by the deadline
+# of the handshake.
 def opened(config: Types.Config, socket: TCP.Socket, deadline: Int) -> Result[Opening]
   said = try opening_frame(config, deadline)
   frames = [said.frame, Wire.encode(Types.Message.Ping).unwrap!]
