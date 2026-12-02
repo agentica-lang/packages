@@ -101,6 +101,7 @@ end
 def seed_comes_later() -> Result[Void]
   free = try TCP.listen("127.0.0.1", 0)
   port = TCP.local_port(free)
+  # The port is free again until node1 takes it; another program could take it first, a rare failure that we accept.
   TCP.close_listener(free)
   second = try spawn("node2", "127.0.0.1:#{port}", 0)
   # Its first join fails at once: nothing listens there yet.

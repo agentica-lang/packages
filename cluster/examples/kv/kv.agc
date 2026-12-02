@@ -115,8 +115,13 @@ def run(node: Cluster.Node, name: String) -> Void
 
   http = serve(kv)
   puts("* #{name} listens on #{Cluster.port(node)}#{http}")
-  join(node)
+  joining = join(node)
   commands(kv)
+  case joining
+    some(task) -> Task.cancel(task)
+    none -> nil
+  end
+
   case Cluster.leave(node)
     ok(_) -> nil
     error(e) -> IO.warn("#{name}: the leave failed: #{e.message}")
@@ -132,15 +137,14 @@ def live(node: Cluster.Node, store: Address[Msg]) -> Result[Void]
   Cluster.listen(node)
 end
 
-# Joins through `JOIN`, and tries again with a wait that grows while the seed is not up. Once joined, the node
-# dials the
-# members again when a link drops (a node that was silent for a while), so one join is enough. A node with no `JOIN`
-# dials nobody.
-def join(node: Cluster.Node) -> Void
+# Joins through `JOIN` in a task, and tries again with a wait that grows while the seed is not up. Once joined, the
+# node dials the members again when a link drops (a node that was silent for a while), so one join is enough. A member
+# that the join could not reach is not dialed. A node with no `JOIN` dials nobody.
+def join(node: Cluster.Node) -> Optional[Task[Void]]
   seed = env("JOIN", "")
-  return if seed.empty?
+  return none if seed.empty?
 
-  _ = Task.spawn(&join_until_joined, Joining(node: node, seed: seed))
+  some(Task.spawn(&join_until_joined, Joining(node: node, seed: seed)))
 end
 
 def join_until_joined(joining: Joining) -> Void
@@ -149,6 +153,9 @@ def join_until_joined(joining: Joining) -> Void
     case Cluster.join(joining.node, joining.seed)
       ok(peers) ->
         puts("* joined, linked to #{peers.join(", ")}")
+        return
+      error(e) if e.is_a?(Cluster.ARGUMENT) or e.is_a?(Cluster.REFUSED) ->
+        IO.warn("the join failed: #{e.message}")
         return
       error(e) -> IO.warn("the join failed: #{e.message}; again in #{wait_ms} ms")
     end
@@ -337,9 +344,8 @@ def deliver(out: Outgoing) -> Void
 end
 
 # One write to the group of the stores, this node's own included (it skips it). A peer that came up a moment ago is in
-# the group already: its groups are known at its `node_up`, and a write made before the store heard that `node_up`
-# is in
-# the entries that the store sends it then. A peer whose link fails is not counted, and gets the write when the two
+# the group already: its groups are known at its `node_up`, and a write made before the store heard that `node_up` is
+# in the entries that the store sends it then. A peer whose link fails is not counted, and gets the write when the two
 # link again.
 def broadcast(kv: Kv, entry: Entry) -> Void
   body = Term.encode(Sync(entries: [entry], ask: false)).unwrap!
