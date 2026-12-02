@@ -84,6 +84,14 @@ def run(link: Link.Link, call: Call) -> Result[Response]
   end
 end
 
+## Closes `channel` with the error of `failed` as its reason (an `Error` is only made inside a `Result`).
+def close_with[T](channel: Channel[T], failed: Result[Void]) -> Void
+  case failed
+    error(e) -> channel.close(e)
+    ok(_) -> channel.close
+  end
+end
+
 ## An error of the request with its kind, below `http_client`.
 def failure[T](text: String, kind: String, cause: Optional[Error] = none) -> Result[T]
   case cause
