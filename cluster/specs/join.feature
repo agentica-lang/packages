@@ -36,6 +36,7 @@ Feature: A node that joins a running cluster
     And the node "alpha" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
     Then "gamma" has the peers "alpha, beta" within 5000 ms
 
+  # Nothing else dials beta here (alpha has no list), so a link to beta again could only come from gamma.
   Scenario: A member that left is not dialed again by the node that joined
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
     And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"

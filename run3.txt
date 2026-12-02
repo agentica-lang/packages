@@ -1,0 +1,224 @@
+PASS Finding the nodes of a cluster by a name / A node finds another one by the name of its host
+PASS Finding the nodes of a cluster by a name / A node that is linked is not dialed again in the 10 lookups of a second
+PASS Finding the nodes of a cluster by a name / A name that no machine has finds nobody, and the node goes on
+PASS Finding the nodes of a cluster by a name / A node that was down is found when it comes back
+PASS Finding the nodes of a cluster by a name / The name needs a port
+PASS Finding the nodes of a cluster by a name / A name that is not this machine needs the node to trust the network
+PASS Events of the peers / A peer that connects and then stops is told as up and then down
+PASS Events of the peers / A link with no traffic stays up for longer than the time that a silent peer is given
+PASS Events of the peers / A heartbeat has a bound
+PASS Groups of mailboxes / The nodes see each other's members
+PASS Groups of mailboxes / A node that connects later is told the members
+PASS Groups of mailboxes / A member that leaves is gone for the peers
+PASS Groups of mailboxes / The members of a node that goes down are gone
+PASS Groups of mailboxes / A node that comes back with the same name says its new members
+PASS Groups of mailboxes / A mailbox that is not registered cannot join
+PASS Groups of mailboxes / A message to a group reaches each member
+PASS Groups of mailboxes / A member of a node that is down is not reached
+PASS Groups of mailboxes / A group with no members is reached by nobody
+PASS Groups of mailboxes / A message over the limit of the frame is sent to nobody
+PASS Two nodes that share a cookie shake hands / Two nodes with the same cookie accept each other
+PASS Two nodes that share a cookie shake hands / A node with another cookie is not accepted by the one that connects to it
+PASS Two nodes that share a cookie shake hands / A node with another cookie is not accepted by the one that it connects to
+PASS Two nodes that share a cookie shake hands / What a node saw on an earlier connection does not let another one in
+PASS Two nodes that share a cookie shake hands / A node that answers under another name is refused
+PASS Two nodes that share a cookie shake hands / The proof of a node cannot be sent back to it
+PASS Two nodes that share a cookie shake hands / A stranger that guesses an answer is refused
+PASS Two nodes that share a cookie shake hands / A cookie needs 16 bytes (short, refused)
+PASS Two nodes that share a cookie shake hands / A cookie needs 16 bytes (123456789012345, refused)
+PASS Two nodes that share a cookie shake hands / A cookie needs 16 bytes (1234567890123456, accepted)
+PASS Two nodes that share a cookie shake hands / A cookie needs 16 bytes (a-long-cookie-of-32-bytes-or-more, accepted)
+PASS Two nodes that share a cookie shake hands / A node cannot connect to a node with its own name or with a bad name (alpha, alpha)
+PASS Two nodes that share a cookie shake hands / A node cannot connect to a node with its own name or with a bad name (Alpha, beta)
+PASS Two nodes that share a cookie shake hands / A node cannot connect to a node with its own name or with a bad name (alpha, b e)
+PASS Two nodes that share a cookie shake hands / A node cannot connect to a node with its own name or with a bad name (1alpha, beta)
+PASS A node that joins a running cluster / A node that joins through a seed links to every member
+PASS A node that joins a running cluster / A member is dialed at the address that it advertises
+PASS A node that joins a running cluster / A node that joined dials the members again when their links end
+PASS A node that joins a running cluster / A member that left is not dialed again by the node that joined
+PASS A node that joins a running cluster / Joining through an address where no node listens fails
+PASS A node that joins a running cluster / An advertised address that is not valid is refused at start (nowhere)
+PASS A node that joins a running cluster / An advertised address that is not valid is refused at start (beta@127.0.0.1:7000)
+PASS A node that joins a running cluster / An advertised address that is not valid is refused at start (127.0.0.1:0)
+PASS A node that joins a running cluster / An advertised address that is not valid is refused at start (192.0.2.10:7000)
+PASS A node that leaves / A peer that leaves is told as left, not as down
+PASS A node that leaves / A node that leaves hears no event of its own
+PASS A node that leaves / A peer of the list that left is not dialed while its time runs
+PASS A node that leaves / A peer of the list that left is dialed again when its time ends
+PASS A node that leaves / A node with no peers leaves
+PASS Messages to the mailboxes of other nodes / A job sent to a mailbox arrives, decoded into the type of the receiver
+PASS Messages to the mailboxes of other nodes / The other node can send back
+PASS Messages to the mailboxes of other nodes / Messages from one task to one mailbox arrive in the order they were sent
+PASS Messages to the mailboxes of other nodes / A message that does not fit the type is an error for that message only
+PASS Messages to the mailboxes of other nodes / A message for a mailbox that does not exist is dropped and counted
+PASS Messages to the mailboxes of other nodes / A mailbox that is registered again takes the next messages
+PASS Messages to the mailboxes of other nodes / A mailbox that nobody reads holds what its capacity allows and the node drops the rest
+PASS Messages to the mailboxes of other nodes / A message that nearly fills the limit of the frame goes through
+PASS Messages to the mailboxes of other nodes / A node that stopped cannot send
+PASS Messages to the mailboxes of other nodes / A send needs a time to write
+PASS Messages to the mailboxes of other nodes / A message to a node that is not a peer fails
+PASS Messages to the mailboxes of other nodes / A message over the limit of the frame is not sent
+PASS Messages to the mailboxes of other nodes / A mailbox needs a name
+PASS Nodes that share a cookie connect / A node that dials another one is its peer, and so is the other
+PASS Nodes that share a cookie connect / A node connects to another one when it is told to
+PASS Nodes that share a cookie connect / Three nodes with static lists know each other
+PASS Nodes that share a cookie connect / A node dialed by its name is the one that answers
+PASS Nodes that share a cookie connect / A node with another cookie is not a peer
+PASS Nodes that share a cookie connect / A node that dials with a wrong cookie in its list does not become a peer
+PASS Nodes that share a cookie connect / A node does not connect to itself
+PASS Nodes that share a cookie connect / A node dialed by a name that is not its own is refused
+PASS Nodes that share a cookie connect / Nothing listens at the address
+PASS Nodes that share a cookie connect / Two nodes that connect to each other at the same moment keep one link
+PASS Nodes that share a cookie connect / A peer that stops is forgotten
+PASS Nodes that share a cookie connect / Dialing an address twice at the same moment makes one link
+PASS Nodes that share a cookie connect / A node that never answers is given up on when the deadline passes
+PASS Nodes that share a cookie connect / Stopping a node ends the connections that it is dialing
+PASS Nodes that share a cookie connect / A node closes the connections over its cap of handshakes at once
+PASS Nodes that share a cookie connect / A frame limit over what one write takes is refused
+PASS Nodes that share a cookie connect / A node does not listen on a public address with plain TCP
+PASS Nodes that share a cookie connect / A node does not dial a public address with plain TCP
+PASS Nodes that share a cookie connect / A node does not start with a short cookie
+PASS Nodes that share a cookie connect / A node does not start with a name that is not valid
+PASS Nodes that share a cookie connect / A stranger that writes a web request is disconnected
+PASS Nodes that share a cookie connect / A stranger that sends a big frame before the handshake is disconnected
+PASS Nodes that share a cookie connect / A stranger that sends a frame out of order is disconnected
+PASS Nodes that share a cookie connect / A stranger that makes up a proof is disconnected and told nothing
+PASS Nodes that share a cookie connect / A stranger that says nothing is disconnected when the deadline passes
+PASS Peers of the list that go away and come back / A peer that is down when the node starts is dialed until it answers
+PASS Peers of the list that go away and come back / A peer that is killed and started again is told as down and then up
+PASS Peers of the list that go away and come back / A listed peer whose link came in is dialed again when that link ends
+PASS Peers of the list that go away and come back / A wait before a new dial needs a time
+PASS The frames that nodes write and read / A message is read back as it was written (ping)
+PASS The frames that nodes write and read / A message is read back as it was written (pong)
+PASS The frames that nodes write and read / A message is read back as it was written (welcome)
+PASS The frames that nodes write and read / A message is read back as it was written (bye done)
+PASS The frames that nodes write and read / A message is read back as it was written (bye)
+PASS The frames that nodes write and read / A message is read back as it was written (mail jobs hello)
+PASS The frames that nodes write and read / A message is read back as it was written (mail jobs)
+PASS The frames that nodes write and read / A message is read back as it was written (mail a-b_c.d 1 2 3)
+PASS The frames that nodes write and read / A greeting that is not from a node is refused (GET / HTTP/1.1)
+PASS The frames that nodes write and read / A greeting that is not from a node is refused (AGCN)
+PASS The frames that nodes write and read / A greeting that is not from a node is refused ("")
+PASS The frames that nodes write and read / A greeting that is not from a node is refused (AGCN2 and more bytes)
+PASS The frames that nodes write and read / The greeting of a node is accepted
+PASS The frames that nodes write and read / A frame that says too many bytes is refused before its body is read (1001, 1000, cluster.too_large)
+PASS The frames that nodes write and read / A frame that says too many bytes is refused before its body is read (4294967295, 1000, cluster.too_large)
+PASS The frames that nodes write and read / A frame that says too many bytes is refused before its body is read (0, 1000, cluster.protocol)
+PASS The frames that nodes write and read / A frame that says exactly the limit is accepted
+PASS The frames that nodes write and read / A message that would not fit the limit is not written
+PASS The frames that nodes write and read / A mailbox has a name of one to 255 bytes (0, refused as "cluster.protocol")
+PASS The frames that nodes write and read / A mailbox has a name of one to 255 bytes (1, accepted)
+PASS The frames that nodes write and read / A mailbox has a name of one to 255 bytes (255, accepted)
+PASS The frames that nodes write and read / A mailbox has a name of one to 255 bytes (256, refused as "cluster.protocol")
+PASS The frames that nodes write and read / A frame that lost its end is refused
+PASS The frames that nodes write and read / A frame that got more bytes is refused
+PASS The frames that nodes write and read / A frame that is cut inside its length is refused
+PASS The frames that nodes write and read / A frame of a kind that is not known (68, ignored)
+PASS The frames that nodes write and read / A frame of a kind that is not known (127, ignored)
+PASS The frames that nodes write and read / A frame of a kind that is not known (63, refused as "cluster.protocol")
+PASS The frames that nodes write and read / A frame of a kind that is not known (128, refused as "cluster.protocol")
+PASS The frames that nodes write and read / A frame of a kind that is not known (255, refused as "cluster.protocol")
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/endpoint_test.agc / a peer is a host and a port
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/endpoint_test.agc / a peer may come with the name of its node
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/endpoint_test.agc / a peer without a host or with a bad port is refused
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/endpoint_test.agc / loopback is this machine
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / the members of one peer get the message in order
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / a peer that reads nothing costs one call its time and no task
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / a silent peer does not hold a healthy one
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / a body that is too large sends nothing
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / a message to a group right after node up reaches the new peer every time
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / a message to a group right after connect reaches the peer every time
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/group_send_test.agc / the first frame is the groups and an older peer is kept at its first frame
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/groups_test.agc / a peer ends with the members of the node after many changes
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/groups_test.agc / a message to a group needs a valid name and a time
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / the transcript of each role is the cbor of its fields
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / the challenge carries the server proof
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / the client answers with its proof once the server proof is right
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / the client refuses a server proof that is wrong or is its own
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / the server welcomes the proof of the client
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / another cookie gives other proofs
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / a cookie has at least 16 bytes
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / a session needs two names and two different nonces
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / an error does not repeat what the peer wrote
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / a node that answers under another name fails the proof
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / every frame of the handshake fits before the welcome
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/handshake_test.agc / a nonce has 32 bytes and is new each time
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/heartbeat_test.agc / a quiet link gets a ping
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/heartbeat_test.agc / a peer that goes silent is down in three heartbeats
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/heartbeat_test.agc / a peer that answers pings is not down
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/heartbeat_test.agc / a peer that reads nothing is down even when a send holds the socket
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/heartbeat_test.agc / an event with no room is counted as a drop
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/itself_test.agc / a hello with the name of the node and the nonce of a dial is not counted
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/itself_test.agc / a hello with the name of the node and a nonce that no dial made is refused
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / two asks together get two answers
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / an answer to a join does not send the groups again
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a member that hangs is left out when the time of the join is up
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a node tells its address on each link
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a seed that does not answer fails the join in its time
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / the members that a seed hands are dialed
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a seed whose link ends fails the join at once
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / an address on every interface cannot be advertised
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a join with no time is an argument error
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a member that leaves during the join is not dialed again
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a member whose address answers under another name is forgotten
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/join_test.agc / a member whose dials keep failing is forgotten
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/kv_example_test.agc / writes reach every node and a node that comes back gets the writes it missed
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/kv_example_test.agc / a node that was cut off links again and a delete made meanwhile wins
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/kv_example_test.agc / the http api reads and writes the same store as the commands
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/leave_test.agc / a bye of another reason is down
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/leave_test.agc / a bye of the reason leave is left
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/leave_test.agc / a peer that never closes holds the leave for its time
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/leave_test.agc / a leave with no time is an argument error
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/leave_test.agc / the calls after a leave are closed
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/listen_test.agc / a peer that links before the watch is told and its mail arrives
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/listen_test.agc / a node that is not live answers no handshake until listen
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/listen_test.agc / a node that never listens stops and cannot listen after
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / both nodes keep the link that the smaller name dialed whatever the order
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / the four combinations of dialers
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a link that replaces the dialed one still answers the callers
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a peer that dialed us gets no second socket
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / each caller gets the answer for the name that it gave
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / stopping the node answers the callers that wait
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / stopping the node ends its links
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a peer of the list is dialed again with a wait that doubles up to the bound
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an address that the name gave is not dialed again once its peer is linked
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a dial that fails makes the node forget the address
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an address of the list that the name gives is dialed with the name of the list
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an ipv6 address is dialed
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an address of the list that is this node is not dialed again when its wait ends
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an address that the name gives and is this node is not dialed
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an address is dialed again when the time that it was left alone ends
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / an address that leaves the answer is not this nodes any more
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a node that finds its own address dials it once and counts no refusal
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a peer that is linked gives its highest snapshot and a stranger gives none
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a peer that is linked again is heard from its first number
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a link that replaces another takes the groups of its first frame
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / the members of a peer end with its link
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / a node that leaves takes no link and dials nobody
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/members_test.agc / discovery skips the address of a peer that left until its time ends
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/reconnect_test.agc / a peer that refuses every handshake is tried again with a wait that grows
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/reconnect_test.agc / stopping a node during a wait leaves no task
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / the preamble is agcn then the major version
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a ping is a length a kind and an empty map
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a mail carries the mailbox and the bytes of the body
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a bye carries its reason
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a frame reads back as it was written
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / the length is checked before the body is read
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a frame over the limit is not written
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a frame of exactly the limit is written and one byte more is not
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a mailbox has one to 255 bytes
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a kind from 68 to 127 is ignored and any other unknown kind is refused
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a body that is not the cbor of its kind is refused
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a frame with bytes after it or cut short is refused
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a key that the reader does not know is ignored
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / hostile cbor is a protocol error and never halts
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / the handshake messages read back as they were written
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a hello is a name and a nonce of 32 bytes
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a handshake frame with a bad name nonce or proof is refused
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / groups read back as they were written
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / groups with a version or a name that is not valid are not written or read
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a group with the same mailbox twice is not written or read
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / a groups frame with a pair twice is refused when read
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / an address an ask and the members read back as they were written
+PASS /tmp/claude-1000/-home-sonic182-apps-agentica/4e4bfd5f-3e59-4b85-93aa-a908ae1c5f48/scratchpad/cluster-api/w367/cluster/test/wire_test.agc / an address or a member that is not valid is not written
+223 passed, 0 failed, 0 skipped, 0 not executed, 0 file errors

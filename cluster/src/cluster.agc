@@ -136,10 +136,10 @@ end
 ## the members that it is linked with, and dials each one at the address that the member advertises (`advertise` of its
 ## options). It gives the names of the peers that it linked to, the seed among them, in order; a member that cannot be
 ## reached is left out, as is one at an address that plain TCP may not reach. The node dials the seed and the members
-## that it linked to again when their links end, as it does the peers of its list, until they leave. It fails as
-## `connect` does for the seed, with `cluster.argument` (`timeout_ms` is less than 1) or with `cluster.closed` (the seed
-## did not hand its members within `timeout_ms`, or the node is stopped). The dials of the members take at most
-## `connect_ms` more.
+## that it linked to again when their links end, as it does the peers of its list, until they leave, another node
+## answers there, or 20 dials in a row fail. It fails as `connect` does for the seed, with `cluster.argument`
+## (`timeout_ms` is less than 1) or with `cluster.closed` (the seed did not hand its members within `timeout_ms`, or the
+## node is stopped). The dials of the members take at most `connect_ms` more.
 def join(node: Types.Node, seed: String, timeout_ms: Int = ASK_MS) -> Result[List[String]]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 

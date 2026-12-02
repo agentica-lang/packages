@@ -42,6 +42,9 @@ end
 private
 
 GONE_MS = 1000
+# The dials of a member found by a join that may fail in a row before the node forgets it: with the waits of the
+# defaults, about 7 minutes.
+JOINED_TRIES = 20
 OWN_PERIODS = 10
 
 def start_state(options: Types.Options, counts: ATS[String, Int]) -> Types.State
@@ -54,6 +57,7 @@ def start_state(options: Types.Options, counts: ATS[String, Int]) -> Types.State
     watchers: [],
     kept: {},
     joined: {},
+    departed: {},
     found: {},
     finders: [],
     names: {},
@@ -272,7 +276,7 @@ def parted(state: Types.State, name: String, left: Bool) -> Types.State
 
   keys = addresses_of(state, name)
   deadline = Time.monotonic_ms() + state.config.left_ms
-  current = settled(state, name)
+  current = settled(departed(state, name, deadline), name)
   for key in keys
     if current.joined.has_key?(key)
       current = current.with(kept: current.kept.delete(key), joined: current.joined.delete(key))
@@ -287,6 +291,19 @@ def parted(state: Types.State, name: String, left: Bool) -> Types.State
   end
 
   told(unfound_all(current, name), Types.Event.NodeLeft(name))
+end
+
+# A peer that left, by name, so that a join that is still running does not keep it; the names whose time is over go.
+def departed(state: Types.State, name: String, deadline: Int) -> Types.State
+  now = Time.monotonic_ms()
+  names = state.departed
+  for held in state.departed.keys
+    if state.departed[held] <= now
+      names = names.delete(held)
+    end
+  end
+
+  state.with(departed: names.put(name, deadline))
 end
 
 # A node that leaves dials nobody: the dials and the waits end, and links that come in are refused.
@@ -412,15 +429,20 @@ def keep_all(state: Types.State, endpoints: List[Types.Endpoint]) -> Types.State
 end
 
 # The members that a join linked to are dialed again as the peers of the list are, until they leave. A member that
-# is of the list already stays as it is.
+# is of the list already, or kept at another address, stays as it is, and one that left while the join ran is not
+# kept.
 def remember(state: Types.State, endpoints: List[Types.Endpoint]) -> Types.State
   return state if state.leaving
 
   current = state
   for endpoint in endpoints
     key = Endpoint.key(endpoint)
-    if not current.kept.has_key?(key)
-      joined = current.with(kept: current.kept.put(key, endpoint), joined: current.joined.put(key, true))
+    if (
+      not current.kept.has_key?(key) and
+      addresses_of(current, endpoint.node).empty? and
+      not gone?(current, endpoint.node)
+    )
+      joined = current.with(kept: current.kept.put(key, endpoint), joined: current.joined.put(key, 0))
       current = named(joined, key, endpoint.node)
       if not current.peers.has_key?(endpoint.node)
         current = retry(current, key)
@@ -429,6 +451,12 @@ def remember(state: Types.State, endpoints: List[Types.Endpoint]) -> Types.State
   end
 
   current
+end
+
+def gone?(state: Types.State, name: String) -> Bool
+  return false if state.peers.has_key?(name)
+
+  state.departed.get(name).map { |deadline| deadline > Time.monotonic_ms() }.unwrap_or(false)
 end
 
 # The name that answers at an address, once it is known: it is how a link that came in is matched to the list.
@@ -441,7 +469,18 @@ end
 def retried(state: Types.State, key: String, result: Result[String]) -> Types.State
   case result
     ok(name) -> named(state, key, name)
-    error(_) -> unfound(retry(state, key), key)
+    error(e) -> unfound(retry(failed(state, key, e), key), key)
+  end
+end
+
+# A member found by a join is forgotten when another node answers at its address (or with another cookie), or when
+# `JOINED_TRIES` dials of it failed in a row: an address of a node that died for good is not dialed for ever.
+def failed(state: Types.State, key: String, e: Error) -> Types.State
+  case state.joined.get(key)
+    some(count) if e.is_a?(Types.REFUSED) or count + 1 >= JOINED_TRIES ->
+      state.with(kept: state.kept.delete(key), joined: state.joined.delete(key), delays: state.delays.delete(key))
+    some(count) -> state.with(joined: state.joined.put(key, count + 1))
+    none -> state
   end
 end
 
@@ -469,6 +508,9 @@ def settled(state: Types.State, name: String) -> Types.State
     end
 
     current = current.with(timers: current.timers.delete(key), delays: current.delays.delete(key))
+    if current.joined.has_key?(key)
+      current = current.with(joined: current.joined.put(key, 0))
+    end
   end
 
   current
