@@ -22,8 +22,8 @@ def at(text: String) -> String
   end
 end
 
-def root(text: String) -> Result[Xml.Element]
-  document = try Xml.parse(text)
+def root(text: String, options: Xml.ParseOptions = Xml.ParseOptions()) -> Result[Xml.Element]
+  document = try Xml.parse(text, options)
   ok(document.root)
 end
 
@@ -64,9 +64,22 @@ def test_what_the_writer_writes_reads_back_the_same() -> Result[Void]
   Test.eq(root(try Xml.to_s(Xml.Element(name: "a", children: [Xml.text("")]))), ok(Xml.Element(name: "a")))
 end
 
-def test_a_doctype_is_refused() -> Result[Void]
-  try refused("<!DOCTYPE a [<!ENTITY l \"lol\"><!ENTITY l2 \"&l;&l;\">]><a>&l2;</a>", "xml.doctype")
-  refused("<!DOCTYPE a SYSTEM \"file:///etc/passwd\"><a/>", "xml.doctype")
+def test_a_doctype_is_refused_unless_allowed_and_then_skipped() -> Result[Void]
+  laughs = "<!DOCTYPE a [<!ENTITY l \"lol\"><!ENTITY l2 \"&l;&l;\">]><a>&l2;</a>"
+  try refused(laughs, "xml.doctype")
+  try refused("<!DOCTYPE a SYSTEM \"file:///etc/passwd\"><a/>", "xml.doctype")
+  allowed = Xml.ParseOptions(allow_doctype: true)
+  try refused(laughs, "xml.entity", allowed)
+  subset = "<!DOCTYPE a [<!-- ] > < --><?p ]> < ?><!ENTITY e \"<]>\"><!ATTLIST a k CDATA '>'>]>\n<a>&amp;</a>"
+  try Test.eq(root(subset, allowed), ok(Xml.Element(name: "a", children: [Xml.text("&")])))
+  rss = "<?xml version=\"1.0\"?>\n<!DOCTYPE rss PUBLIC \"-//Netscape//DTD RSS 0.91//EN\" \"rss-0.91.dtd\">\n<rss/>"
+  try Test.eq(root(rss, allowed), ok(Xml.Element(name: "rss")))
+  try refused("<!DOCTYPE a><!DOCTYPE a><a/>", "xml.syntax", allowed)
+  try refused("<!DOCTYPE a <b>><a/>", "xml.syntax", allowed)
+  try refused("<!DOCTYPE a [<!-- <a/>", "xml.syntax", allowed)
+  try refused("<!DOCTYPEa><a/>", "xml.syntax", allowed)
+  try refused("<a/><!DOCTYPE a>", "xml.syntax", allowed)
+  refused("<!DOCTYPE a> x <a/>", "xml.syntax", allowed)
 end
 
 def test_entities_other_than_the_five_are_refused() -> Result[Void]
@@ -119,15 +132,26 @@ def test_names_characters_and_attributes_are_checked() -> Result[Void]
   refused("<a k=\"1\" k=\"2\"/>", "xml.duplicate_attribute")
 end
 
-def test_a_prefix_is_a_name_that_nothing_resolves() -> Result[Void]
-  text = "<x:a xmlns:x=\"urn:x\"><y:b y:k=\"1\"/></x:a>"
+def test_a_prefix_is_declared_and_kept_in_the_name() -> Result[Void]
+  text = "<x:a xmlns:x=\"urn:x\"><x:b x:k=\"1\" xml:lang=\"en\"/></x:a>"
   wanted = Xml.Element(
     name: "x:a",
     attributes: [Xml.attr("xmlns:x", "urn:x")],
-    children: [Xml.element("y:b", [Xml.attr("y:k", "1")])],
+    children: [Xml.element("x:b", [Xml.attr("x:k", "1"), Xml.attr("xml:lang", "en")])],
   )
 
-  Test.eq(root(text), ok(wanted))
+  try Test.eq(root(text), ok(wanted))
+  try refused("<x:a/>", "xml.namespace")
+  try refused("<a x:k=\"1\"/>", "xml.namespace")
+  try refused("<a><x:b xmlns:x=\"urn:x\"/><x:c/></a>", "xml.namespace")
+  try refused("<xmlns:a/>", "xml.namespace")
+  try refused("<a xmlns:x=\"\"/>", "xml.namespace")
+  try refused("<a xmlns:xmlns=\"urn:x\"/>", "xml.namespace")
+  try refused("<a xmlns:xml=\"urn:x\"/>", "xml.namespace")
+  try refused("<a xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>", "xml.namespace")
+  try refused("<a xmlns=\"http://www.w3.org/2000/xmlns/\"/>", "xml.namespace")
+  try must(Xml.parse("<a xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>").ok?, "xml bound to its own name")
+  refused("<a xmlns:x=\"urn:u\" xmlns:y=\"urn:u\" x:k=\"1\" y:k=\"2\"/>", "xml.duplicate_attribute")
 end
 
 def test_limits_are_kept() -> Result[Void]
@@ -179,4 +203,13 @@ def test_an_error_says_its_line_and_column() -> Result[Void]
   try Test.eq(at("<a/>"), "parsed")
   try Test.eq(at("<a>é#{String.from_code(1)}</a>"), "1:5")
   Test.eq(at("<a><!-- x -- y --></a>"), "1:11")
+end
+
+def test_the_helpers_find_children_text_and_attributes() -> Result[Void]
+  feed = try root("<feed><title>A &amp; B</title><entry id=\"1\"/><entry id=\"2\">x<b/>y</entry></feed>")
+  try Test.eq(Xml.find_all(feed, "entry").map { |e| Xml.attribute(e, "id") }, [some("1"), some("2")])
+  try Test.eq(Xml.find(feed, "title").map { |e| Xml.text_of(e) }, some("A & B"))
+  try Test.eq(Xml.find(feed, "nope"), none)
+  try Test.eq(Xml.text_of(Xml.find_all(feed, "entry")[1]), "xy")
+  Test.eq(Xml.attribute(feed, "id"), none)
 end

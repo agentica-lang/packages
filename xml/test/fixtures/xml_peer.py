@@ -8,8 +8,11 @@ adjacent texts joined. expat (the standard library's, at the version Python link
 rules of the package on top. A document is refused when it has a DOCTYPE, an encoding other than UTF-8 (Python lends
 expat its codecs, which take aliases such as UTF8), or a name of an element or an attribute that is not one or two
 NCNames joined by a colon (the writer's rule; the peer checks the colons and the first character of each part).
-Prefixes are names otherwise, as for the reader: expat runs without namespace processing. XML 1.0 fifth edition
-names past ASCII, which the reader allows and expat (fourth edition) does not, are not generated. Only the standard library is used.
+expat reads each document twice: in namespace mode, which decides whether the prefixes are declared and bound as
+Namespaces in XML says (its separator, `|`, is in no generated value, since expat refuses a namespace name that holds
+it), and then without namespaces, for the tree with its prefixed names, as the reader keeps them. XML 1.0 fifth
+edition names past ASCII, which the reader allows and expat (fourth edition) does not, are not generated. Only the
+standard library is used.
 """
 
 import json
@@ -17,16 +20,16 @@ import random
 import sys
 import xml.parsers.expat
 
-NAMES = ["a", "b", "item", "x:e", "y:k", "é", "_n", "n-1", "n.2"]
+NAMES = ["a", "b", "item", "x:e", "y:k", "é", "_n", "n-1", "n.2", "xml:e"]
 TEXTS = ["", " ", "plain", "a&amp;b", "&lt;&gt;&quot;&apos;", "&#65;&#x1F600;", "\r\n", "\r", "\t", "]]", "é✓",
          "&#13;", "&#10;", "]>"]
 VALUES = ["v", "", "a b", "x\ty\nz\r\nw", "&amp;&#10;&#9;", "'", "\"", "urn:x", "urn:y", ">"]
 EXTRAS = ["<!-- c -->", "<?pi data?>", "<![CDATA[<x>&amp;]]>", "<![CDATA[]]>", "<!---->", "<!-- <a> < -->",
           "<?pi a<b <c>?>", "<![CDATA[<<]]]]>"]
 # What makes a document wrong, each picked now and then.
-BAD_NAMES = ["1a", "a:b:c", "z:e", "-a", "a:1b", "a:-b"]
+BAD_NAMES = ["1a", "a:b:c", "z:e", "-a", "a:1b", "a:-b", "xmlns:e"]
 BAD_TEXTS = ["]]>", "&nbsp;", "&#0;", "&#xD800;", "&", "<", "&amp", "&#x110000;"]
-BAD_VALUES = ["<", "&", "&x;", "http://www.w3.org/XML/1998/namespace"]
+BAD_VALUES = ["<", "&", "&x;", "http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/"]
 BAD_EXTRAS = ["<!-- a -- b -->", "<?xml v?>", "<!--->", "<![CDATA[x", "<!-- <a> --->", "<?pi a<b"]
 
 
@@ -39,7 +42,7 @@ def element(rng: random.Random, depth: int) -> str:
     attributes = []
     if depth == 0:
         attributes = ['xmlns:x="urn:x"', "xmlns:y='urn:y'"]
-    keys = ["k", "id", "x:k", "y:k", "xml:lang", "xmlns:z", "b"]
+    keys = ["k", "id", "x:k", "y:k", "xml:lang", "xmlns:z", "b", "xmlns"]
     for key in rng.sample(keys, rng.randrange(3)):
         key = pick(rng, [key], ["xmlns:xml", "q:k", "xmlns:p", "xmlns:z", "b:1", "z:--"])
         quote = rng.choice(['"', "'"])
@@ -76,6 +79,12 @@ def document(rng: random.Random) -> str:
 
 
 def tree(text: str):
+    checker = xml.parsers.expat.ParserCreate(namespace_separator="|")
+    try:
+        checker.Parse(text.encode("utf-8"), True)
+    except xml.parsers.expat.ExpatError:
+        return None
+
     parser = xml.parsers.expat.ParserCreate()
     doctype = []
     bad = []

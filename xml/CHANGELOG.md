@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - Add `Xml.parse`, a strict XML 1.0 reader into the tree that `Xml.to_s` writes: no DTD (`xml.doctype`), no entity but the five predefined ones and character references (`xml.entity`), limits on size, nodes, depth and attributes (`Xml.ParseOptions`, `xml.limit`), and the line and column of each error in `details`.
+- `Xml.parse` checks namespaces: an undeclared prefix or a forbidden declaration is `xml.namespace`.
+- `Xml.ParseOptions(allow_doctype: true)` skips a DOCTYPE instead of refusing it; it still declares nothing.
+- Add `Xml.find`, `Xml.find_all`, `Xml.text_of` and `Xml.attribute` to read a parsed tree.
 
 ## [0.2.0] - 2026-11-30
 

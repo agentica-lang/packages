@@ -1,9 +1,9 @@
-## The reader: a strict, non-validating XML 1.0 parser. The text is cut at each `<` once, so a run of text costs a few
-## string calls, not a step per character; each piece is markup (read byte by byte: a tag is short) and then text.
-## Markup that may hold a `<` (a comment, a CDATA section, a processing instruction) joins the pieces it spans. A
-## stack of open elements replaces nested calls, so no input makes the reader recurse. A DOCTYPE is refused and no
-## entity is expanded but the five predefined ones and character references, so a document cannot make it read a
-## file or grow (no XXE, no "billion laughs"). Every error has the line and the column (in characters).
+## The reader: a strict, non-validating XML 1.0 parser that checks namespaces. The text is cut at each `<` once, so a
+## run of text costs a few string calls, not a step per character; each piece is markup (read byte by byte: a tag is
+## short) and then text. Markup that may hold a `<` (a comment, a CDATA section, a processing instruction, a DOCTYPE)
+## joins the pieces it spans. A stack of open elements replaces nested calls, so no input makes the reader recurse. It
+## reads no DTD and expands no entity but the five predefined ones and character references, so a document cannot make
+## it read a file or grow (no XXE, no "billion laughs"). Every error has the line and the column (in characters).
 
 import Regex from "std/regex"
 
@@ -12,14 +12,16 @@ import Rules from "rules"
 import Tree from "tree"
 
 ## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text, wherever
-## they are, plus each attribute), the depth of the
-## elements (the root is level 1) and the attributes of one element. Reading holds copies of the text and up to about 200
-## bytes per node, so `max_nodes` bounds the memory past the text.
+## they are, plus each attribute), the depth of the elements (the root is level 1) and the attributes of one element.
+## Reading holds copies of the text and up to about 200 bytes per node, so `max_nodes` bounds the memory past the text.
+## `allow_doctype` skips a DOCTYPE instead of refusing it; a skipped DOCTYPE declares nothing, so an entity it defines
+## is still unknown.
 struct ParseOptions
   max_bytes: Int = 10_000_000
   max_nodes: Int = 100_000
   max_depth: Int = 256
   max_attributes: Int = 256
+  allow_doctype: Bool = false
 end
 
 def parse(text: String, options: ParseOptions) -> Result[Tree.Document]
@@ -56,6 +58,8 @@ end
 
 private
 
+XML_NS = "http://www.w3.org/XML/1998/namespace"
+XMLNS_NS = "http://www.w3.org/2000/xmlns/"
 BOM = String.from_code(0xFEFF)
 GT = 62
 AMP = 38
@@ -109,6 +113,8 @@ struct Open
   attributes: List[Tree.Attr]
   children: List[Tree.Node]
   text: List[String]
+  # The prefixes in scope, the inherited ones included.
+  prefixes: Map[String, String]
 end
 
 struct Tag
@@ -297,8 +303,8 @@ def ascii_name_byte?(byte: Int, first: Bool) -> Bool
   (byte >= 48 and byte <= 57) or byte == 46 or byte == 45
 end
 
-# The pieces before the root: the XML declaration first, then comments, processing instructions and space; a DOCTYPE
-# is refused. The index of the piece of the root.
+# The pieces before the root: the XML declaration first, then comments, processing instructions, space and a DOCTYPE
+# (refused, or skipped once with `allow_doctype`). The index of the piece of the root.
 def prolog(doc: Doc) -> Result[Int]
   k = 1
   if doc.pieces.size > 1 and doc.pieces[0].empty? and doc.pieces[1].start_with?("?xml")
@@ -312,6 +318,7 @@ def prolog(doc: Doc) -> Result[Int]
     end
   end
 
+  doctype = false
   while k < doc.pieces.size
     text = doc.pieces[k]
     if text.start_with?("!--")
@@ -319,13 +326,87 @@ def prolog(doc: Doc) -> Result[Int]
     elsif text.start_with?("?")
       k = try markup_then_blank(doc, try instruction(doc, k))
     elsif text.start_with?("!DOCTYPE")
-      return fail_at(doc, doc.starts[k] - 1, "xml.doctype", "a DOCTYPE is not read")
+      return fail_at(doc, doc.starts[k] - 1, "xml.doctype", "a DOCTYPE is not read") if not doc.options.allow_doctype
+      return syntax_at(doc, doc.starts[k] - 1, "a document has one DOCTYPE") if doctype
+
+      doctype = true
+      k = try skip_doctype(doc, k)
     else
       return ok(k)
     end
   end
 
   syntax_at(doc, doc.text.length, "the document has no root element")
+end
+
+# Skips the DOCTYPE that starts piece `k`, piece by piece: its internal subset may hold quoted strings, comments and
+# processing instructions with `<`, `>`, `]` or a quote in them. The index of the first piece after it.
+def skip_doctype(doc: Doc, k: Int) -> Result[Int]
+  first = piece_at(doc, k)
+  return syntax(first, 8, "a space goes after <!DOCTYPE") if first.bytes.size <= 8 or not space?(first.bytes[8])
+
+  quote = 0
+  subset = false
+  # What the bytes are in: markup (0), a comment (1) or a processing instruction (2) of the internal subset.
+  mode = 0
+  from = 9
+  p = k
+  while p < doc.pieces.size
+    piece = piece_at(doc, p)
+    if p > k and quote == 0 and mode == 0
+      return syntax_at(doc, doc.starts[p] - 1, "a < in a DOCTYPE is outside its internal subset") if not subset
+
+      if starts?(piece, 0, "!--")
+        mode = 1
+        from = 3
+      elsif starts?(piece, 0, "?")
+        mode = 2
+        from = 1
+      end
+    end
+
+    i = from
+    while i < piece.bytes.size
+      byte = piece.bytes[i]
+      if quote != 0
+        if byte == quote
+          quote = 0
+        end
+      elsif mode == 1
+        if byte == GT and i >= from + 2 and piece.bytes[i - 1] == 45 and piece.bytes[i - 2] == 45
+          mode = 0
+        end
+      elsif mode == 2
+        if byte == GT and i >= from + 1 and piece.bytes[i - 1] == 63
+          mode = 0
+        end
+      elsif byte == QUOTE or byte == APOSTROPHE
+        quote = byte
+      elsif byte == 91 and not subset
+        subset = true
+      elsif byte == 93 and subset
+        subset = false
+      elsif byte == GT and not subset
+        after = tail(doc, p, i + 1)
+        try blank(doc, p, after.text, after.base - doc.starts[p])
+        return ok(p + 1)
+      end
+
+      i += 1
+    end
+
+    p += 1
+    from = 0
+  end
+
+  syntax_at(doc, doc.starts[k] - 1, "the DOCTYPE does not end")
+end
+
+def starts?(piece: Piece, pos: Int, mark: String) -> Bool
+  bytes = mark.bytes
+  return false if pos + bytes.size > piece.bytes.size
+
+  piece.bytes.slice(pos, bytes.size) == bytes
 end
 
 def markup_then_blank(doc: Doc, found: Span) -> Result[Int]
@@ -382,7 +463,7 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
     )
   end
 
-  first = try start_tag(piece_at(doc, start))
+  first = try start_tag(piece_at(doc, start), {"xml": XML_NS})
   attributes = try counted(doc, start, 0, first)
   stack = [first.open]
   k = start
@@ -444,7 +525,7 @@ def body_of(doc: Doc, start: Int) -> Result[Read]
         return fail_at(doc, doc.starts[k] - 1, "xml.limit", message)
       end
 
-      tag = try start_tag(piece_at(doc, k))
+      tag = try start_tag(piece_at(doc, k), top.prefixes)
       attributes = try counted(doc, k, attributes, tag)
       after = tail(doc, k, tag.next)
       if tag.empty
@@ -560,12 +641,13 @@ def closed(open: Open) -> Tree.Element
   Tree.Element(name: done.name, attributes: done.attributes, children: done.children)
 end
 
-# The start tag that a piece starts with: the name, the attributes, whether it is empty (`/>`), and the byte after its
-# `>`.
-def start_tag(piece: Piece) -> Result[Tag]
+# The start tag that a piece starts with: the name, the attributes (with their prefixes declared), whether it is
+# empty (`/>`), and the byte after its `>`.
+def start_tag(piece: Piece, inherited: Map[String, String]) -> Result[Tag]
   element = try name(piece, 0, "element")
   pos = element.next
   attributes: List[Tree.Attr] = []
+  starts: List[Int] = []
   seen: Set[String] = Set.new([])
   size = piece.bytes.size
   while true
@@ -575,7 +657,14 @@ def start_tag(piece: Piece) -> Result[Tag]
     byte = piece.bytes[after]
     if byte == GT or (byte == SLASH and after + 1 < size and piece.bytes[after + 1] == GT)
       empty = byte == SLASH
-      open = Open(name: element.text, attributes: attributes, children: [], text: [])
+      prefixes = inherited
+      if not attributes.empty?
+        prefixes = try declared(piece, inherited, attributes, starts)
+        try unique(piece, attributes, starts, prefixes)
+      end
+
+      try bound(piece, 0, element.text, prefixes, "element")
+      open = Open(name: element.text, attributes: attributes, children: [], text: [], prefixes: prefixes)
       next_pos = after + 1
       if empty
         next_pos = after + 2
@@ -604,6 +693,7 @@ def start_tag(piece: Piece) -> Result[Tag]
     quoted = try value(piece, skip_space(piece, equals + 1))
     attributes = attributes.push(Tree.Attr(name: key.text, value: quoted.text))
     seen = seen.add(key.text)
+    starts = starts.push(after)
     pos = quoted.next
   end
 
@@ -668,4 +758,81 @@ def allowed?(code: Int) -> Bool
   return true if code == 9 or code == 10 or code == 13
 
   (code >= 0x20 and code <= 0xD7FF) or (code >= 0xE000 and code <= 0xFFFD) or (code >= 0x10000 and code <= 0x10FFFF)
+end
+
+# The prefixes in scope after the `xmlns` attributes of a tag, with the rules of Namespaces in XML 1.0.
+def declared(
+  piece: Piece,
+  inherited: Map[String, String],
+  attributes: List[Tree.Attr],
+  starts: List[Int],
+) -> Result[Map[String, String]]
+  prefixes = inherited
+  for i in 0...attributes.size
+    attribute = attributes[i]
+    uri = attribute.value
+    if attribute.name == "xmlns" and (uri == XML_NS or uri == XMLNS_NS)
+      return fail(piece, starts[i], "xml.namespace", "#{uri} is not a default namespace")
+    end
+
+    next if not attribute.name.start_with?("xmlns:")
+
+    prefix = attribute.name.slice(6, attribute.name.length - 6)
+    return fail(piece, starts[i], "xml.namespace", "the prefix xmlns is not declared") if prefix == "xmlns"
+    if prefix == "xml" and uri != XML_NS
+      return fail(piece, starts[i], "xml.namespace", "the prefix xml is bound to #{XML_NS} only")
+    end
+
+    if prefix != "xml" and (uri == XML_NS or uri == XMLNS_NS)
+      return fail(piece, starts[i], "xml.namespace", "#{uri} is bound to no other prefix")
+    end
+
+    if uri.empty?
+      return fail(piece, starts[i], "xml.namespace", "the prefix #{Errors.shown(prefix)} is bound to an empty name")
+    end
+
+    prefixes = prefixes.put(prefix, uri)
+  end
+
+  ok(prefixes)
+end
+
+# The prefix of a name, `""` for none; a name has one colon at most.
+def prefix_of(qualified: String) -> String
+  case qualified.index_of(":")
+    some(colon) -> qualified.slice(0, colon)
+    none -> ""
+  end
+end
+
+# The prefix of an element or an attribute is declared; an attribute `xmlns:p` declares and is not bound.
+def bound(piece: Piece, pos: Int, qualified: String, prefixes: Map[String, String], what: String) -> Result[Void]
+  prefix = prefix_of(qualified)
+  return ok() if prefix.empty? or prefixes.key?(prefix) or (prefix == "xmlns" and what == "attribute")
+
+  fail(piece, pos, "xml.namespace", "the prefix of the #{what} #{Errors.shown(qualified)} is not declared")
+end
+
+# Each prefixed attribute is bound, and no two name the same namespace and local name.
+def unique(piece: Piece, attributes: List[Tree.Attr], starts: List[Int], prefixes: Map[String, String]) -> Result[Void]
+  seen: Set[String] = Set.new([])
+  for i in 0...attributes.size
+    attribute = attributes[i]
+    prefix = prefix_of(attribute.name)
+    next if prefix.empty? or prefix == "xmlns"
+
+    try bound(piece, starts[i], attribute.name, prefixes, "attribute")
+    expanded = (
+      "#{prefixes[prefix]} #{attribute.name.slice(prefix.length + 1, attribute.name.length - prefix.length - 1)}"
+    )
+
+    if seen.include?(expanded)
+      message = "the attribute #{Errors.shown(attribute.name)} is written twice on one element, by namespace"
+      return fail(piece, starts[i], "xml.duplicate_attribute", message)
+    end
+
+    seen = seen.add(expanded)
+  end
+
+  ok()
 end
