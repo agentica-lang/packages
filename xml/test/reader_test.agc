@@ -88,6 +88,10 @@ def test_a_doctype_is_refused_unless_allowed_and_then_skipped() -> Result[Void]
   wide = Xml.ParseOptions(allow_doctype: true, max_nodes: 10)
   try refused("<!DOCTYPE a [<!ELEMENT a (b#{"|b" * 10})>]><a/>", "xml.limit", wide)
   try refused("<!DOCTYPE a [<!ELEMENT a (#PCDATA#{"|b" * 10})*>]><a/>", "xml.limit", wide)
+  try must(Xml.parse("<!DOCTYPE a [<!ELEMENT a (b#{"|b" * 6})>]><a/>", wide).ok?, "9 nodes with max_nodes 10")
+  try refused("<!DOCTYPE a [<!ELEMENT a (b|b|b|b)><!ELEMENT b (c|c|c|c)>]><a/>", "xml.limit", wide)
+  try must(Xml.parse("<!DOCTYPE a [<!ELEMENT a #{"(" * 256}b#{")" * 256}>]><a/>", allowed).ok?, "256 groups deep")
+  try refused("<!DOCTYPE a [<!ELEMENT a #{"(" * 257}b#{")" * 257}>]><a/>", "xml.limit", allowed)
   for text in [
     "<!DOCTYPE a [<![IGNORE[ ]]><a>leak</a>",
     "<!DOCTYPE a [<![INCLUDE[ ]]>]><a/>",
@@ -129,7 +133,6 @@ def test_a_doctype_is_refused_unless_allowed_and_then_skipped() -> Result[Void]
     "<!DOCTYPE a [<!ELEMENT 1 EMPTY>]><a/>",
     "<!DOCTYPE a [<!ELEMENT a (b ?)>]><a/>",
     "<!DOCTYPE a [<!ELEMENT a ((b) *)>]><a/>",
-    "<!DOCTYPE a [<!ELEMENT a #{"(" * 300}b#{")" * 300}>]><a/>",
     "<!DOCTYPE a [<!ELEMENT -a EMPTY>]><a/>",
     "<!DOCTYPE a [<!ELEMENT a:b:c EMPTY>]><a/>",
     "<!DOCTYPE a [<!NOTATION 1 SYSTEM \"x\">]><a/>",

@@ -12,7 +12,7 @@ import Rules from "rules"
 import Tree from "tree"
 
 ## The limits of `parse`: the size of the text in bytes, the nodes (counted by the `<` and `&` of the text, wherever
-## they are, plus each attribute), the depth of the elements (the root is level 1) and the attributes of one element.
+## they are, plus each attribute and each `(`, `|` and `,` of a content model in a skipped DOCTYPE), the depth of the elements (the root is level 1) and the attributes of one element.
 ## Reading holds copies of the text and up to about 200 bytes per node, so `max_nodes` bounds the memory past the text.
 ## `max_prefixes` bounds the namespace prefixes in scope at once. `allow_doctype` skips a DOCTYPE instead of refusing
 ## it, when its internal subset holds only space, comments, processing instructions and element type and notation
@@ -84,6 +84,10 @@ FORBIDDEN = ((0...32).select { |code| code != 9 and code != 10 and code != 13 } 
 
 # The XML declaration after `<?xml`: version, then encoding and standalone, each optional, in this order.
 DECLARATION = /\A\s+version\s*=\s*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:\s+encoding\s*=\s*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\z/
+# What `model_check` finds in a content model.
+MODEL_OK = 0
+MALFORMED = 1
+TOO_DEEP = 2
 # The bytes that end a name in a content model: space and the marks of the model.
 ENDS_MODEL = (0...256).map { |byte| [32, 9, 10, 13, 40, 41, 124, 44, 63, 42, 43].include?(byte) }
 # The start of a DOCTYPE up to its internal subset or its end: the root name, then a SYSTEM or PUBLIC external ID.
@@ -113,10 +117,12 @@ struct Piece
   base: Int
 end
 
-# A place in the text: byte `at` of piece `piece`.
+# A place in the internal subset of a DOCTYPE: byte `at` of piece `piece`, and the marks of the content models read
+# so far, which count against `max_nodes`.
 struct Spot
   piece: Int
   at: Int
+  marks: Int = 0
 end
 
 struct Name
@@ -399,11 +405,11 @@ def skip_doctype(doc: Doc, k: Int) -> Result[Int]
 
     text = doc.pieces[p]
     if text.start_with?("!--")
-      spot = spot_after(doc, try comment(doc, p))
+      spot = spot_after(doc, try comment(doc, p)).with(marks: spot.marks)
     elsif text.start_with?("?")
-      spot = spot_after(doc, try instruction(doc, p))
+      spot = spot_after(doc, try instruction(doc, p)).with(marks: spot.marks)
     elsif text.start_with?("!ELEMENT") or text.start_with?("!NOTATION")
-      spot = try declared_type(doc, p)
+      spot = try declared_type(doc, p, spot.marks)
     elsif text.start_with?("!ATTLIST") or text.start_with?("!ENTITY") or text.start_with?("![")
       return fail_at(
         doc,
@@ -427,7 +433,7 @@ def spot_after(doc: Doc, found: Span) -> Spot
 end
 
 # The place after the element type or notation declaration that starts piece `p`.
-def declared_type(doc: Doc, p: Int) -> Result[Spot]
+def declared_type(doc: Doc, p: Int, marks: Int) -> Result[Spot]
   rule = ELEMENT_DECLARATION
   if doc.pieces[p].start_with?("!NOTATION")
     rule = NOTATION_DECLARATION
@@ -445,23 +451,25 @@ def declared_type(doc: Doc, p: Int) -> Result[Spot]
         model = found.groups[2].text
       end
 
+      total = marks
       if model.start_with?("(")
-        marks = model.bytesize - model.replace("(", "").replace("|", "").replace(",", "").bytesize
-        if marks > doc.options.max_nodes
-          return fail_at(
-            doc,
-            doc.starts[p] - 1,
-            "xml.limit",
-            "a content model has over #{doc.options.max_nodes} parts",
-          )
+        total += model.bytesize - model.replace("(", "").replace("|", "").replace(",", "").bytesize
+        if doc.nodes + total > doc.options.max_nodes
+          return fail_at(doc, doc.starts[p] - 1, "xml.limit", "the document has over #{doc.options.max_nodes} nodes")
         end
 
-        if not model?(doc, model)
+        checked = model_check(doc, model)
+        if checked == TOO_DEEP
+          message = "a content model nests over #{doc.options.max_depth} groups"
+          return fail_at(doc, doc.starts[p] - 1, "xml.limit", message)
+        end
+
+        if checked == MALFORMED
           return syntax_at(doc, doc.starts[p] - 1, "the content model of an element type is malformed")
         end
       end
 
-      ok(Spot(piece: p, at: found.text.bytesize))
+      ok(Spot(piece: p, at: found.text.bytesize, marks: total))
     error(_) ->
       if text.slice(0, text.index_of(">").unwrap_or(text.length)).include?("%")
         return fail_at(
@@ -480,12 +488,16 @@ def name?(text: String) -> Bool = Rules.check_name(text, "DOCTYPE").ok?
 
 # A content model of an element type (XML 1.0, rules 46 to 51): mixed, or groups of names, each group with one kind
 # of separator (`|` with two names or more, or `,`), and `?`, `*` or `+` right after a name or a group. Its marks are
-# counted against `max_nodes` before, and its groups nest no deeper than `max_depth`.
-def model?(doc: Doc, text: String) -> Bool
+# counted against `max_nodes` before; it is TOO_DEEP when its groups nest deeper than `max_depth`.
+def model_check(doc: Doc, text: String) -> Int
   if text.include?("#PCDATA")
     case Regex.match(text, MIXED)
-      ok(found) -> return found.groups[1].text.split("|").drop(1).all? { |part| name?(part.strip) }
-      error(_) -> return false
+      ok(found) ->
+        names = found.groups[1].text.split("|").drop(1)
+        return MODEL_OK if names.all? { |part| name?(part.strip) }
+
+        return MALFORMED
+      error(_) -> return MALFORMED
     end
   end
 
@@ -505,17 +517,18 @@ def model?(doc: Doc, text: String) -> Bool
     end
 
     if byte == 40
-      return false if not expect or separators.size >= doc.options.max_depth
+      return MALFORMED if not expect
+      return TOO_DEEP if separators.size >= doc.options.max_depth
 
       separators = separators.push(0)
       counts = counts.push(0)
       after_particle = false
       i += 1
     elsif byte == 41
-      return false if expect or separators.empty?
+      return MALFORMED if expect or separators.empty?
 
       top = separators.size - 1
-      return false if separators[top] == 124 and counts[top] < 2
+      return MALFORMED if separators[top] == 124 and counts[top] < 2
 
       separators = separators.take(top)
       counts = counts.take(top)
@@ -526,29 +539,29 @@ def model?(doc: Doc, text: String) -> Bool
 
       i += 1
     elsif byte == 124 or byte == 44
-      return false if expect or separators.empty?
+      return MALFORMED if expect or separators.empty?
 
       top = separators.size - 1
-      return false if separators[top] != 0 and separators[top] != byte
+      return MALFORMED if separators[top] != 0 and separators[top] != byte
 
       separators = separators.set(top, byte)
       expect = true
       after_particle = false
       i += 1
     elsif byte == 63 or byte == 42 or byte == 43
-      return false if not after_particle
+      return MALFORMED if not after_particle
 
       after_particle = false
       i += 1
     else
-      return false if not expect or separators.empty?
+      return MALFORMED if not expect or separators.empty?
 
       start = i
       while i < bytes.size and not ENDS_MODEL[bytes[i]]
         i += 1
       end
 
-      return false if not name?(String.from_bytes(bytes.slice(start, i - start)).unwrap_or(""))
+      return MALFORMED if not name?(String.from_bytes(bytes.slice(start, i - start)).unwrap_or(""))
 
       top = separators.size - 1
       counts = counts.set(top, counts[top] + 1)
@@ -558,7 +571,9 @@ def model?(doc: Doc, text: String) -> Bool
     end
   end
 
-  separators.empty? and not expect
+  return MODEL_OK if separators.empty? and not expect
+
+  MALFORMED
 end
 
 # What follows a declaration in the internal subset, up to the next `<`: space, or the `]` that ends the subset and
