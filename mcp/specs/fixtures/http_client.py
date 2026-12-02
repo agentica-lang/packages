@@ -43,9 +43,10 @@ def connect(verb, body, headers, path=None):
         every["X-User"] = os.environ["PEER_USER"]
     if os.environ.get("PEER_ORIGIN"):
         every["Origin"] = os.environ["PEER_ORIGIN"]
+    if STATE["version"]:
+        every["MCP-Protocol-Version"] = STATE["version"]
     if STATE["session"]:
         every["Mcp-Session-Id"] = STATE["session"]
-        every["MCP-Protocol-Version"] = STATE["version"]
     every.update(headers)
     connection = http.client.HTTPConnection(URL.hostname, URL.port, timeout=30)
     connection.request(verb, path or URL.path, body=body, headers=every)

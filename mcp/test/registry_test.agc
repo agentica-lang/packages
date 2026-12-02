@@ -56,6 +56,7 @@ def test_http_options_that_cannot_be_served_are_refused() -> Result[Void]
     try Test.eq(kind_of(HttpServer.http_app(registry, options)), HttpServer.OPTIONS)
   end
 
+  try Test.eq(HttpServer.http_app(registry).ok?, true)
   live = try Registry.live(registry)
   try Test.eq(kind_of(HttpServer.http_app(live, HttpServer.HttpOptions(sessions: false))), HttpServer.OPTIONS)
   Registry.close(live)

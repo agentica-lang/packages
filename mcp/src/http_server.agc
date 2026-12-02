@@ -10,9 +10,9 @@
 ## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle
 ## for `idle_ms` ends. The requests of all the sessions run at once, each in a task of its own.
 ##
-## With `sessions` false the endpoint holds no session: `initialize` gives no `Mcp-Session-Id`, each request stands on
-## its own with the version of its `MCP-Protocol-Version` (2025-03-26 when it has none, as the spec says), and DELETE and
-## GET are 405.
+## With `sessions` false the endpoint holds no session: `initialize` gives no `Mcp-Session-Id`, each request stands
+## on its own with the version of its `MCP-Protocol-Version` (2025-03-26 when it has none, as the spec says), and DELETE
+## and GET are 405.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
@@ -135,8 +135,8 @@ UNSAID_VERSION = "2025-03-26"
 
 # The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
 # level of log messages it wants; the requests in flight (`session|id`, or `~random|id` with no sessions), true once
-# cancelled; and the number of its
-# last GET stream, the one that sends, and the last change of the registry when it opened.
+# cancelled; and the number of its last GET stream, the one that sends, and the last change of the registry when it
+# opened.
 struct Sessions
   versions: ATS[String, String]
   seen: ATS[String, Int]
@@ -317,7 +317,8 @@ def handled_in(
 end
 
 # A message with no session. Each one is in flight under a key of its own, since many clients may send the same id: a
-# `notifications/cancelled` finds nothing to cancel, and a request stops when its client leaves its SSE answer.
+# `notifications/cancelled` finds nothing to cancel, and a request stops when its client leaves its SSE answer (an
+# answer is SSE with `stream`, or once its handler sends a notification).
 def alone(
   registry: Offer.Registry,
   options: HttpOptions,

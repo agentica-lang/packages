@@ -433,6 +433,7 @@ Feature: A server on Streamable HTTP
       | POST   | X-None               |            | 200    |
       | POST   | Mcp-Session-Id       | nope       | 200    |
       | POST   | MCP-Protocol-Version | 2025-11-25 | 200    |
+      | POST   | MCP-Protocol-Version |            | 200    |
       | POST   | MCP-Protocol-Version | 2024-11-05 | 400    |
       | DELETE | X-None               |            | 405    |
       | GET    | X-None               |            | 405    |
