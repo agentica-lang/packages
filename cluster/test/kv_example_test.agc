@@ -62,7 +62,10 @@ def replicate() -> Result[Void]
 
   try Test.eq(ask(third, "set spaced a   b"), ok("ok"))
   try Test.eq(wait_value(first, "spaced", "a   b"), ok())
-  try Test.eq(ask(first, "set a/b 1"), ok("error: a key has no spaces, control characters or /"))
+  try Test.eq(
+    ask(first, "set a/b 1"),
+    ok("error: a key is 1024 bytes at most, with no spaces, control characters or /"),
+  )
 
   # A write right before the end of the input still reaches the others, and the node ends.
   try say(third, "set bye now")
@@ -114,6 +117,9 @@ def over_http() -> Result[Void]
   try Test.eq(request("PUT", first, "/kv/caf%C3%A9", "au lait"), ok(Reply(status: 204, body: "")))
   try Test.eq(ask(first, "get café"), ok("au lait"))
   try Test.eq(request("POST", first, "/kv/mood", ""), ok(Reply(status: 405, body: "")))
+  try Test.eq((try request("PUT", first, "/kv/huge", "x" * 70_000)).status, 413)
+  try Test.eq((try request("PUT", first, "/kv/a%2Fb", "1")).status, 400)
+  try Test.eq((try request("PUT", first, "/kv/lines", "one\ntwo")).status, 400)
   try Test.eq(ask(first, "set huge #{"x" * 70_000}"), ok("error: a value is 65536 bytes at most"))
   big_then_join(first)
 end

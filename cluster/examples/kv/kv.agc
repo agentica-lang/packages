@@ -16,6 +16,7 @@ import URI from "std/uri"
 
 MAILBOX = "kv"
 MAX_VALUE_BYTES = 65_536
+MAX_KEY_BYTES = 1024
 CALL_MS = 5000
 HEARTBEAT_MS = 500
 REJOIN_MS = 2000
@@ -141,7 +142,12 @@ end
 def commands(kv: Kv) -> Void
   while true
     case IO.gets()
-      ok(line) -> puts(command(kv, line.strip))
+      ok(line) ->
+        text = command(kv, line.strip)
+        if not text.empty?
+          puts(text)
+        end
+
       error(_) -> return
     end
   end
@@ -152,7 +158,7 @@ def command(kv: Kv, line: String) -> String
   return "" if words.empty?
 
   n = words.size
-  return "error: a key has no spaces, control characters or /" if n >= 2 and not key?(words[1])
+  return "error: a key is 1024 bytes at most, with no spaces, control characters or /" if n >= 2 and not key?(words[1])
 
   case words[0]
     "set" if n >= 3 -> answer(write(kv, words[1], rest(line, words[1]), false))
@@ -171,7 +177,19 @@ def rest(line: String, key: String) -> String
 end
 
 def key?(key: String) -> Bool
-  not key.empty? and key.split("").all? { |char| char.code > 32 and char.code != 127 and char != "/" }
+  (
+    not key.empty? and
+    key.bytesize <= MAX_KEY_BYTES and
+    key.split("").all? { |char| printable?(char) and char != " " and char != "/" }
+  )
+end
+
+# A value over HTTP is one line too, so that each command answers with one line.
+def value?(value: String) -> Bool = not value.empty? and value.split("").all? { |char| printable?(char) }
+
+def printable?(char: String) -> Bool
+  code = char.code
+  code >= 32 and not (code >= 127 and code <= 159)
 end
 
 def answer(done: Result[Void]) -> String
@@ -352,19 +370,18 @@ end
 
 def route(kv: Kv, request: HTTP.Request) -> Result[HTTP.Response]
   path = request.path
-  return ok(listed(request, keys(kv))) if path == "/kv"
-  return ok(listed(request, ok(members(kv)))) if path == "/members"
+  return ok(refused("GET")) if (path == "/kv" or path == "/members") and request.method != "GET"
+  return ok(listed(keys(kv))) if path == "/kv"
+  return ok(listed(ok(members(kv)))) if path == "/members"
   return ok(reply(404, "", "")) if not path.start_with?("/kv/")
 
   case key_of(path)
     ok(key) -> ok(on_key(kv, request, key))
-    error(_) -> ok(reply(400, "a key has no spaces, control characters or /\n", "text/plain"))
+    error(_) -> ok(reply(400, "a key is 1024 bytes at most, with no spaces, control characters or /\n", "text/plain"))
   end
 end
 
-def listed(request: HTTP.Request, names: Result[List[String]]) -> HTTP.Response
-  return refused("GET") if request.method != "GET"
-
+def listed(names: Result[List[String]]) -> HTTP.Response
   case names
     ok(list) -> reply(200, JSON.encode(list), "application/json")
     error(_) -> reply(503, "", "")
@@ -376,7 +393,8 @@ def on_key(kv: Kv, request: HTTP.Request, key: String) -> HTTP.Response
     "GET" -> found(read(kv, key))
     "PUT" ->
       case HTTP.text(request.body, request.headers)
-        ok(value) -> stored(write(kv, key, value, false))
+        ok(value) if value?(value) -> stored(write(kv, key, value, false))
+        ok(_) -> reply(400, "a value is one line of text, not empty\n", "text/plain")
         error(_) -> reply(400, "the value is not UTF-8 text\n", "text/plain")
       end
 
