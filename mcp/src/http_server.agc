@@ -1,5 +1,7 @@
-## MCP on Streamable HTTP, the server side: one endpoint, where each message from the client is a POST. `initialize`
-## starts a session, whose id the answer gives in `Mcp-Session-Id`; each later request carries it, and a DELETE ends
+## MCP on Streamable HTTP, the server side: one endpoint, where each message from the client is a POST. A request of
+## MCP 2026-07-28 (`_meta` with its version) is served with no session (`src/modern.agc`); `initialize` starts the
+## older protocol, 2025-03-26 to 2025-11-25, with or without sessions (`sessions`). With sessions, `initialize` starts
+## a session, whose id the answer gives in `Mcp-Session-Id`; each later request carries it, and a DELETE ends
 ## it. A request is answered with JSON, or with an SSE stream: of one event when `stream` is set, and of the
 ## notifications of its handler and then the answer once the handler sends one. A notification or an answer gets 202.
 ## A GET opens the stream of a session, which tells the changes of a live registry and resumes after `Last-Event-ID`;
@@ -10,16 +12,17 @@
 ## browser page can call only from its own origin, and only when that origin is in `origins`. A session that is idle
 ## for `idle_ms` ends. The requests of all the sessions run at once, each in a task of its own.
 ##
-## With `sessions` false the endpoint holds no session: `initialize` gives no `Mcp-Session-Id`, each request stands
-## on its own with the version of its `MCP-Protocol-Version` (2025-03-26 when it has none, as the spec says), and DELETE
-## and GET are 405.
+## Without sessions the endpoint holds none: `initialize` gives no `Mcp-Session-Id`, each request stands on its own
+## with the version of its `MCP-Protocol-Version` (2025-03-26 when it has none, as the spec says), and DELETE and GET
+## are 405.
 
 import Dispatch from "dispatch"
 import HTTP from "std/http"
 import JsonRpc from "jsonrpc"
 import Lifecycle from "lifecycle"
+import Modern from "modern"
 import Offer from "registry"
-import {Message} from "jsonrpc"
+import {Call, Message} from "jsonrpc"
 
 ## The kind of the error of options that cannot be served.
 OPTIONS = "mcp.options"
@@ -43,10 +46,10 @@ struct HttpOptions
   max_sessions_per_identity: Int = 100
   ## How long a session lives with no request (30 minutes unless given); after it the session is 404.
   idle_ms: Int = 1_800_000
-  ## Holds a session for each `initialize`. When false, no request needs one, the limits of sessions do not apply, a
-  ## `logging/setLevel` lasts for its own request only, and the registry cannot be live (it has no stream to tell its
-  ## changes on).
-  sessions: Bool = true
+  ## Whether `initialize` starts a session; by default only for a live registry, whose changes go out on the GET
+  ## stream of each session. Without sessions no request needs one, the limits of sessions do not apply, and a
+  ## `logging/setLevel` lasts for its own request only; a live registry needs them.
+  sessions: Optional[Bool] = none
 end
 
 ## A check of each request, before it is served: it gives who sent it (`""` when it does not tell people apart), or
@@ -82,11 +85,13 @@ def http_app(
     return error("mcp: max_sessions, max_sessions_per_identity and idle_ms must be at least 1", kind: OPTIONS)
   end
 
-  if not options.sessions and registry.live.some?
+  held = options.sessions.unwrap_or(registry.live.some?)
+  if not held and registry.live.some?
     return error("mcp: a live registry needs sessions, to tell its changes on their streams", kind: OPTIONS)
   end
 
   sessions = Sessions(
+    held: held,
     versions: ATS.new(),
     seen: ATS.new(),
     owners: ATS.new(),
@@ -136,7 +141,7 @@ UNSAID_VERSION = "2025-03-26"
 # The version of each session, which only `opened` writes, and the time of its last request; who opened it and the
 # level of log messages it wants; the requests in flight (`session|id`, or `~random|id` with no sessions), true once
 # cancelled; and the number of its last GET stream, the one that sends, and the last change of the registry when it
-# opened.
+# opened. `held` says whether `initialize` starts a session.
 struct Sessions
   versions: ATS[String, String]
   seen: ATS[String, Int]
@@ -145,6 +150,7 @@ struct Sessions
   running: ATS[String, Bool]
   streams: ATS[String, Int]
   starts: ATS[String, Int]
+  held: Bool
 end
 
 def answer(
@@ -168,9 +174,9 @@ def answer(
   who = checked.unwrap!
   case request.method
     "POST" -> post(registry, options, sessions, who, request, body)
-    "DELETE" if options.sessions -> delete(options, sessions, who, request)
+    "DELETE" if sessions.held -> delete(options, sessions, who, request)
     "GET" if registry.live.some? -> get(registry, options, sessions, who, request)
-    _ -> empty(405, [HTTP.Header(name: "Allow", value: allowed(registry, options))])
+    _ -> empty(405, [HTTP.Header(name: "Allow", value: allowed(registry, sessions))])
   end
 end
 
@@ -196,7 +202,13 @@ def post(
   end
 
   message = decoded.unwrap!
-  return alone(registry, options, sessions, who, request, message) if not options.sessions
+  case message
+    Message.Request(call) if Modern.modern?(call, header(request, VERSION)) ->
+      return modern(registry, options, sessions, who, request, call)
+    _ -> nil
+  end
+
+  return alone(registry, options, sessions, who, request, message) if not sessions.held
   return opened(registry, options, sessions, who, message) if initialize?(message) and header(request, SESSION).empty?
 
   id = header(request, SESSION)
@@ -210,7 +222,7 @@ def post(
   return empty(400, []) if not asked.empty? and asked != version
 
   session = Dispatch.Session(version: version, level: sessions.levels.get(id).unwrap_or("info"), identity: who)
-  return answered(registry, options, sessions, id, session, message) if request?(message)
+  return answered(registry, options, sessions, id, session, message, &as_is) if request?(message)
 
   quiet = Dispatch.Link(send: ->(_note: Message) { nil }, running: sessions.running, prefix: "#{id}|")
   _ = handled_in(registry, sessions, id, session, quiet, message)
@@ -227,6 +239,7 @@ def answered(
   id: String,
   session: Dispatch.Session,
   message: Message,
+  shape: Fn[Message, Message],
 ) -> HTTP.Answer
   out: Channel[Message] = Channel.new(16)
   link = Dispatch.Link(
@@ -239,7 +252,7 @@ def answered(
   Task.spawn do
     reply = handled_in(registry, sessions, id, session, link, message).reply
     if reply.some?
-      _ = out.send(reply.unwrap!, 60_000)
+      _ = out.send(shape.call(reply.unwrap!), 60_000)
     end
 
     out.close
@@ -345,11 +358,44 @@ def alone(
   return empty(400, []) if not Lifecycle.supported?(version)
 
   session = Dispatch.Session(version: version, identity: who)
-  return answered(registry, options, sessions, key, session, message) if request?(message)
+  return answered(registry, options, sessions, key, session, message, &as_is) if request?(message)
 
   _ = handled_in(registry, sessions, key, session, quiet, message)
   empty(202, [])
 end
+
+# A request of MCP 2026-07-28 (`Modern`): checked against its headers, then served with no session, under a key of its
+# own, at the log level of its `_meta`. A method not served is 404, as the spec asks.
+def modern(
+  registry: Offer.Registry,
+  options: HttpOptions,
+  sessions: Sessions,
+  who: String,
+  request: HTTP.Request,
+  call: Call,
+) -> HTTP.Answer
+  mirrored = Modern.Mirrored(
+    version: header(request, VERSION),
+    method: header(request, "mcp-method"),
+    name: header(request, "mcp-name"),
+  )
+
+  refused = Modern.refusal(call, mirrored)
+  return json(400, [], refused.unwrap!) if refused.some?
+
+  if not Modern.METHODS.include?(call.method)
+    return json(404, [], JsonRpc.refuse(call.id, JsonRpc.METHOD_NOT_FOUND, "method not found: #{call.method}"))
+  end
+
+  current = Offer.current(registry)
+  return replied(options, [], Modern.discovered(current, call)) if call.method == Modern.DISCOVER
+
+  session = Dispatch.Session(version: Modern.version_of(call), level: Modern.level_of(call), identity: who)
+  shape = ->(answer: Message) { Modern.shaped(current, call.method, answer) }
+  answered(registry, options, sessions, "~#{OpenSSL.Random.hex(8)}", session, Message.Request(call), shape)
+end
+
+def as_is(message: Message) -> Message = message
 
 # A new session for `initialize`, kept only when the server agreed on a version.
 def opened(
@@ -460,8 +506,8 @@ def live(options: HttpOptions, sessions: Sessions, id: String, who: String) -> O
   some(version.unwrap!)
 end
 
-def allowed(registry: Offer.Registry, options: HttpOptions) -> String
-  return "POST" if not options.sessions
+def allowed(registry: Offer.Registry, sessions: Sessions) -> String
+  return "POST" if not sessions.held
   return "GET, POST, DELETE" if registry.live.some?
 
   "POST, DELETE"

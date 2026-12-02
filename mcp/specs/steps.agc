@@ -11,6 +11,7 @@ private
 STDIO_PEER = "specs/fixtures/stdio_peer.py"
 STDIO_CLIENT = "specs/fixtures/stdio_client.py"
 HTTP_CLIENT = "specs/fixtures/http_client.py"
+MODERN_CLIENT = "specs/fixtures/modern_client.py"
 SERVER_URL = "server_url"
 LAST_HTTP = "last_http"
 SPEC_SERVER = "specs/fixtures/server.agc"
@@ -90,6 +91,55 @@ def main() -> Void
     BDD.step("the spec server on HTTP with:") do |ctx, _args| spec_on_http(ctx, BDD.table(ctx)) end,
     BDD.step("the Python HTTP client") do |ctx, _args| python_http_client(ctx, [["setting", "value"]]) end,
     BDD.step("the Python HTTP client with:") do |ctx, _args| python_http_client(ctx, BDD.table(ctx)) end,
+    BDD.step("the modern HTTP client") do |ctx, _args|
+      modern_client(ctx, JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!, {})
+    end,
+    BDD.step("the modern HTTP client of the HTTP server") do |ctx, _args|
+      modern_client(ctx, JSON.string(BDD.get(ctx, URL).unwrap!).unwrap!, {"PEER_TOKEN": TOKEN})
+    end,
+    BDD.step("the modern HTTP client asks {string}") do |ctx, args|
+      http_step(ctx, JSON.object({"call": JSON.from(args[0])}))
+    end,
+    BDD.step("the modern HTTP client asks {string} with:") do |ctx, args|
+      http_step(ctx, JSON.object({"call": JSON.from(args[0]), "params": JSON.parse(BDD.doc_string(ctx)).unwrap!}))
+    end,
+    BDD.step("the modern HTTP client asks {string} with the header {string} set to {string}, with:") do |ctx, args|
+      modern_changed(ctx, args, "headers")
+    end,
+    BDD.step("the modern HTTP client asks {string} with the _meta {string} set to {string}, with:") do |ctx, args|
+      modern_changed(ctx, args, "meta")
+    end,
+    BDD.step("the modern HTTP client sends:") do |ctx, _args|
+      http_step(ctx, JSON.parse(BDD.doc_string(ctx)).unwrap!)
+    end,
+    BDD.step("the dual-era HTTP client asks {string} at the version {string} with:") do |ctx, args|
+      step = {
+        "dual": JSON.from(args[0]),
+        "version": JSON.from(args[1]),
+        "params": JSON.parse(BDD.doc_string(ctx)).unwrap!,
+      }
+
+      http_step(ctx, JSON.object(step))
+    end,
+    BDD.step("the era is {string}") do |ctx, args|
+      era = JSON.string(field(ctx, LAST_HTTP, "era")).unwrap_or("")
+      BDD.assert(ctx, era == args[0], "the era is #{era.inspect}")
+    end,
+    BDD.step("the answer is a result") do |ctx, _args|
+      BDD.assert(
+        ctx,
+        JSON.get(field(ctx, ANSWER, "result"), "resultType").ok?,
+        "the answer is #{BDD.get(ctx, ANSWER).unwrap!}",
+      )
+    end,
+    BDD.step("the error data is:") do |ctx, _args|
+      same_json(ctx, JSON.get(field(ctx, ANSWER, "error"), "data").unwrap_or(JSON.null()), BDD.doc_string(ctx))
+    end,
+    BDD.step("the answer came with {int} notifications") do |ctx, args|
+      nothing: List[JSON.Value] = []
+      notes = JSON.list(field(ctx, ANSWER, "notes")).unwrap_or(nothing)
+      BDD.assert(ctx, notes.size == args[0].to_i!, "the notifications are #{JSON.encode(JSON.array(notes))}")
+    end,
     BDD.step("a client of the spec server on HTTP with the token {string}") do |ctx, args|
       url = JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!
       start(ctx, Mcp.Server(name: "spec", url: url, headers: {"Authorization": "Bearer #{args[0]}"}), Mcp.Options())
@@ -676,6 +726,40 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
   port = Process.read_line(server, PEER_MS).unwrap!.strip
   kept = BDD.keep(ready, "spec server") do |_request| ok(JSON.from(Process.pid(server).unwrap_or(0))) end
   BDD.set(kept, SERVER_URL, JSON.from("http://127.0.0.1:#{port}/mcp"))
+end
+
+# The modern Python client (fixtures/modern_client.py) of `url`, as the "http client" of the steps of the answer.
+def modern_client(ctx: BDD.Context, url: String, env: Map[String, String]) -> BDD.Context
+  peer = Process.spawn_captured(
+    "python3",
+    [Path.resolve(MODERN_CLIENT).unwrap!, url],
+    Process.Options(env: env),
+  ).unwrap!
+
+  BDD.keep(ctx, "http client") do |request|
+    try Process.send(peer, "#{JSON.encode(request)}\n", PEER_MS)
+    ok(JSON.from(try Process.read_line(peer, PEER_MS)))
+  end
+end
+
+# A modern request `args[0]` whose header or `_meta` key `args[1]` (`where`: "headers" or "meta") is `args[2]`: a
+# header's text, or a `_meta` value as JSON (or as a string when it is not JSON); `-` leaves it out.
+def modern_changed(ctx: BDD.Context, args: List[String], where: String) -> BDD.Context
+  value = JSON.null()
+  if args[2] != "-"
+    value = JSON.from(args[2])
+    if where == "meta"
+      value = JSON.parse(args[2]).unwrap_or(value)
+    end
+  end
+
+  fields = {
+    "call": JSON.from(args[0]),
+    "params": JSON.parse(BDD.doc_string(ctx)).unwrap!,
+    where: JSON.object({args[1]: value}),
+  }
+
+  http_step(ctx, JSON.object(fields))
 end
 
 # The Python HTTP client of the spec server, from a table of settings (`token`, `origin`).

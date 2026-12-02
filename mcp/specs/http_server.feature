@@ -388,6 +388,22 @@ Feature: A server on Streamable HTTP
       | 1      | 1        |
       | 0      | 0        |
       | 1      | 0        |
+      | 0      | auto     |
+
+  Scenario Outline: By default only a live registry has sessions, as only it has something to tell between requests
+    Given the spec server on HTTP with:
+      | setting  | value  |
+      | sessions | auto   |
+      | live     | <live> |
+    And the Python HTTP client
+    When the HTTP client initializes
+    And the HTTP client sends a ping as "DELETE" to "/mcp" with the header "X-None" set to ""
+    Then the HTTP status is <status>
+
+    Examples:
+      | live | status |
+      | 0    | 405    |
+      | 1    | 200    |
 
   Scenario: Without sessions, initialize gives no session id, and no cap of sessions applies
     Given the spec server on HTTP with:

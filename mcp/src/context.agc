@@ -62,10 +62,11 @@ def progress(context: Context, done: Float, total: Float = 0.0, message: String 
 end
 
 ## Sends a log message at `level` (one of `LEVELS`) when the client asked for that level or a lower one; `data` is
-## any JSON, and `logger` names its source. A level that is not in `LEVELS` is not sent.
+## any JSON, and `logger` names its source. A level that is not in `LEVELS` is not sent, and a client that asked
+## for no level (`""`, a request of MCP 2026-07-28 without one) gets none.
 def log(context: Context, level: String, data: JSON.Value, logger: String = "") -> Void
   rank = LEVELS.index(level).unwrap_or(-1)
-  return if rank < LEVELS.index(context.level).unwrap_or(0)
+  return if rank < LEVELS.index(context.level).unwrap_or(LEVELS.size)
 
   fields = {"level": JSON.from(level), "data": data}
   if not logger.empty?

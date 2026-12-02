@@ -158,7 +158,8 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      src/context.agc what a tool handler can do (progress, log,
                      cancelled?), src/dispatch.agc the server's answer to each message (pure but
                      for the handlers), src/client.agc the actor of one server (stdio process or HTTP session),
-                     src/notices.agc the notices a server tells and the cancels a client sends,
+                     src/notices.agc the notices a server tells and the cancels a client sends, src/modern.agc the
+                     checks and results of a request of MCP 2026-07-28 (pure),
                      src/http.agc Streamable HTTP, src/sse.agc the reading of server-sent events, src/jsonrpc.agc the
                      JSON-RPC 2.0 messages, src/lifecycle.agc `initialize` and the protocol version, src/tools.agc the
                      tool records (the last four pure); test/ has the unit tests (messages, versions, events, registry
@@ -166,7 +167,9 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      (one client driven by JSON lines, specs/protocol.agc), and whose servers are fixtures/stdio_peer.py
                      and fixtures/http_peer.py; server.feature runs fixtures/server.agc under fixtures/stdio_client.py
                      and under the client of the package, and http_server.feature runs it on HTTP under
-                     fixtures/http_client.py and the client of the package (the peers are Python, standard library only)
+                     fixtures/http_client.py and the client of the package, and modern.feature runs it under
+                     fixtures/modern_client.py, a 2026-07-28 and dual-era client (the peers are Python, standard
+                     library only)
 password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's
