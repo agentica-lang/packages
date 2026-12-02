@@ -49,15 +49,7 @@ def cleanup(ctx: BDD.Context) -> Result[Void]
     ok(v) ->
       dir = v.string.unwrap!
       if dir != ""
-        case Dir.list(dir)
-          ok(entries) ->
-            for name in entries
-              _ = Path.remove("#{dir}/#{name}")
-            end
-
-            _ = Path.remove(dir)
-          error(_e) -> _ = ok()
-        end
+        _ = Path.remove(dir)
       end
 
       ok()
@@ -244,9 +236,6 @@ def when_authenticate_wrong_key(ctx: BDD.Context, _args: List[String]) -> BDD.Co
   passkey = BDD.get(ctx, KEY_PASSKEY).unwrap!.string.unwrap!
   start = Webauthn.start_authentication(rp, [passkey]).unwrap!
   res = Authenticator.authenticate(cred, start.options_json, 1, work_dir, none, some(other_cred.key_pem_path))
-  _ = Path.remove("#{other_dir}/key.pem")
-  _ = Path.remove("#{other_dir}/pub.der")
-  _ = Path.remove(other_dir)
   case res
     error(e) -> BDD.set(ctx, KEY_ERROR, JSON.from(e.message))
     ok(resp) -> finish_auth_result(ctx, rp, resp, start.state_json)
