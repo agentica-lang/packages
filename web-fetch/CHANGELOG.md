@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-02
 
 - Add `Page.final_url`, the URL that answered: the request URL, or the last hop of the redirects followed, in the form of `canonical_url`.
 
