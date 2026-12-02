@@ -14,14 +14,14 @@ Every function is stateless: the library returns ceremony state as JSON that the
 The released version needs Agentica 0.40.0. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add webauthn agentica-lang/packages --tag webauthn-0.2.0 --subdir webauthn
+agentica add webauthn agentica-lang/packages --tag webauthn-0.3.0 --subdir webauthn
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-webauthn = { git = "https://github.com/agentica-lang/packages", tag = "webauthn-0.2.0", subdir = "webauthn" }
+webauthn = { git = "https://github.com/agentica-lang/packages", tag = "webauthn-0.3.0", subdir = "webauthn" }
 ```
 
 ## Example
