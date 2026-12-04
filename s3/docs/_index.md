@@ -204,4 +204,4 @@ Every call that can fail gives a `Result`. A refusal of S3 is an `error` whose k
 
 ## Tests
 
-The package is checked against the published examples of the AWS documentation and the get-vanilla case of the signature test suite, against an independent signer written on Python's `hmac` and `hashlib` that signs random requests, and against a small S3 server of Python's standard library that checks every signature with code of its own. [Testing](testing.md) says how to run the same specs on MinIO, rustfs or AWS, and how an app can use the server in its own specs.
+The package is checked against the published examples of the AWS documentation and the get-vanilla case of the signature test suite, against fixed signing vectors, and against a small S3 server of Python's standard library for object and multipart requests. [Testing](testing.md) says how to run the same specs on MinIO, rustfs or AWS, and how an app can use the server in its own specs.

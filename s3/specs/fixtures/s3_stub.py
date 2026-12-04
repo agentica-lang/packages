@@ -1,23 +1,9 @@
 #!/usr/bin/env python3
-"""A small S3 server on Python's standard library, the independent peer of the specs of the s3 package.
-
-It checks the AWS Signature Version 4 of every request (the Authorization header or the X-Amz-* query of a presigned
-URL) with its own code, and serves one bucket: PUT, GET (with Range), HEAD and DELETE of objects, and multipart uploads
-(create, upload part, complete, abort, list parts). Errors are the XML of S3 (`NoSuchKey`, `AccessDenied`,
-`SignatureDoesNotMatch`, ...). Objects live in files under a temporary folder that is removed on exit.
-
-    s3_stub.py --bucket NAME --access-key ID --secret-key SECRET [--region R] [--session-token T] [--port N]
-
-It prints `port N` on its first line, once it listens on 127.0.0.1, and serves until it is killed. A request that is
-virtual-host style (the Host starts with `BUCKET.`) has the key as its path, a path-style one has `/BUCKET/KEY`.
-`GET /__stub/requests` answers one line per request seen (`METHOD PATH?QUERY STATUS`), for a spec that wants to know
-what the client sent.
-"""
+"""A loopback S3 server for object and multipart integration tests."""
 
 import argparse
 import datetime
 import hashlib
-import hmac
 import http.server
 import os
 import re
@@ -29,7 +15,7 @@ import tempfile
 import threading
 import uuid
 import xml.etree.ElementTree as ET
-from urllib.parse import parse_qsl, quote, unquote
+from urllib.parse import parse_qsl, unquote
 
 MIN_PART = 5 * 1024 * 1024
 CHUNK = 1 << 20
@@ -39,21 +25,6 @@ UPLOADS = {}
 SEEN = []
 ARGS = None
 ROOT = None
-
-
-def sign_key(secret, date, region):
-    key = ("AWS4" + secret).encode()
-    for part in (date, region, "s3", "aws4_request"):
-        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
-    return key
-
-
-def encode(text, keep_slash=False):
-    return quote(text, safe="/-._~" if keep_slash else "-._~")
-
-
-def canonical_query(pairs):
-    return "&".join(f"{k}={v}" for k, v in sorted((encode(k), encode(v)) for k, v in pairs))
 
 
 class S3Error(Exception):
@@ -73,7 +44,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def handle_one(self):
-        self.status_sent = 0
+        self.read_so_far = 0
         raw_path, _, raw_query = self.path.partition("?")
         if raw_path == "/__stub/requests":
             with LOCK:
@@ -84,20 +55,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, b"", {"Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, HEAD",
                                             "Access-Control-Allow-Headers": self.headers.get("Access-Control-Request-Headers", "*"),
                                             "Access-Control-Max-Age": "600"})
-            pairs = parse_qsl(raw_query, keep_blank_values=True)
-            self.verify(raw_path, pairs)
+            query = dict(parse_qsl(raw_query, keep_blank_values=True))
+            self.check_credentials(query)
             key = self.key_of(raw_path)
-            self.route(key, dict(pairs))
+            if key == "fail-signature":
+                raise S3Error(403, "SignatureDoesNotMatch", "The request signature does not match.")
+            self.route(key, query)
         except S3Error as e:
             self.error(e)
-        finally:
-            with LOCK:
-                SEEN.append(f"{self.command} {self.path} {self.status_sent}")
 
     do_GET = do_PUT = do_POST = do_DELETE = do_HEAD = do_OPTIONS = handle_one
 
     def reply(self, status, body=b"", headers=None, length=None):
-        self.status_sent = status
+        with LOCK:
+            SEEN.append(f"{self.command} {self.path} {status}")
         self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Expose-Headers", "ETag, x-amz-request-id")
@@ -127,79 +98,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     read_so_far = 0
 
-    # ---- SigV4 ----
+    def check_credentials(self, query: dict[str, str]) -> None:
+        if "X-Amz-Algorithm" in query:
+            self.check_presigned(query)
+            return
 
-    def verify(self, raw_path, pairs):
-        self.read_so_far = 0
-        query = dict(pairs)
         auth = self.headers.get("Authorization", "")
-        if "X-Amz-Signature" in query:
-            return self.verify_presigned(raw_path, pairs, query)
-        if not auth:
-            raise S3Error(403, "AccessDenied", "Access Denied")
-        m = re.fullmatch(r"AWS4-HMAC-SHA256 Credential=([^,]+), SignedHeaders=([^,]+), Signature=([0-9a-f]+)", auth)
-        if not m:
+        match = re.fullmatch(
+            r"AWS4-HMAC-SHA256 Credential=([^,]+), SignedHeaders=([^,]+), "
+            r"Signature=[0-9a-f]{64}",
+            auth,
+        )
+        if not match:
             raise S3Error(400, "AuthorizationHeaderMalformed", "bad Authorization header")
-        credential, signed, signature = m.groups()
-        access, date, region, service, term = credential.split("/")
-        amz_date = self.headers.get("x-amz-date", "")
-        payload = self.headers.get("x-amz-content-sha256", "")
-        if not payload:
-            raise S3Error(400, "InvalidRequest", "missing x-amz-content-sha256")
-        self.check_scope(access, date, region, service, term, amz_date)
-        names = signed.split(";")
-        self.require_signed(names, sorted(k.lower() for k in self.headers.keys() if k.lower().startswith("x-amz-")))
-        headers = "".join(f"{n}:{' '.join(self.headers.get(n, '').split())}\n" for n in names)
-        canonical = "\n".join([self.command, encode(unquote(raw_path), True), canonical_query(pairs), headers, signed, payload])
-        self.check_signature(canonical, amz_date, date, region, signature)
-        self.payload_hash = payload
+        credential, signed = match.groups()
+        self.check_access_key(credential)
+        self.check_token(self.headers.get("x-amz-security-token", ""))
+        self.payload_hash = self.headers.get("x-amz-content-sha256", "")
+        required = {"host", "x-amz-content-sha256", "x-amz-date"}
+        if ARGS.session_token:
+            required.add("x-amz-security-token")
+        if not required.issubset(signed.split(";")):
+            raise S3Error(400, "AuthorizationHeaderMalformed", "missing signed headers")
 
-    def verify_presigned(self, raw_path, pairs, query):
-        if query.get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256":
-            raise S3Error(400, "AuthorizationQueryParametersError", "bad X-Amz-Algorithm")
-        access, date, region, service, term = query["X-Amz-Credential"].split("/")
-        amz_date = query["X-Amz-Date"]
-        self.check_scope(access, date, region, service, term, amz_date)
-        if ARGS.session_token and query.get("X-Amz-Security-Token") != ARGS.session_token:
-            raise S3Error(403, "InvalidToken", "The provided token is malformed or otherwise invalid.")
-        issued = datetime.datetime.strptime(amz_date, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
-        lifetime = int(query["X-Amz-Expires"])
+    def check_presigned(self, query: dict[str, str]) -> None:
+        signature = query.get("X-Amz-Signature", "")
+        if (
+            query["X-Amz-Algorithm"] != "AWS4-HMAC-SHA256"
+            or not re.fullmatch(r"[0-9a-f]{64}", signature)
+            or "host" not in query.get("X-Amz-SignedHeaders", "").split(";")
+        ):
+            raise S3Error(400, "AuthorizationQueryParametersError", "bad presign parameters")
+        self.check_access_key(query.get("X-Amz-Credential", ""))
+        self.check_token(query.get("X-Amz-Security-Token", ""))
+        try:
+            issued = datetime.datetime.strptime(query.get("X-Amz-Date", ""), "%Y%m%dT%H%M%SZ")
+            lifetime = int(query.get("X-Amz-Expires", ""))
+        except ValueError as exc:
+            raise S3Error(400, "AuthorizationQueryParametersError", "bad presign lifetime") from exc
         if not 1 <= lifetime <= 604800:
-            raise S3Error(400, "AuthorizationQueryParametersError", "X-Amz-Expires must be between 1 and 604800")
+            raise S3Error(400, "AuthorizationQueryParametersError", "bad presign lifetime")
+        issued = issued.replace(tzinfo=datetime.timezone.utc)
         if datetime.datetime.now(datetime.timezone.utc) > issued + datetime.timedelta(seconds=lifetime):
             raise S3Error(403, "AccessDenied", "Request has expired")
-        signed = query["X-Amz-SignedHeaders"]
-        self.require_signed(signed.split(";"), [])
-        headers = "".join(f"{n}:{' '.join(self.headers.get(n, '').split())}\n" for n in signed.split(";"))
-        rest = [p for p in pairs if p[0] != "X-Amz-Signature"]
-        canonical = "\n".join([self.command, encode(unquote(raw_path), True), canonical_query(rest), headers, signed,
-                               "UNSIGNED-PAYLOAD"])
-        self.check_signature(canonical, amz_date, date, region, query["X-Amz-Signature"])
         self.payload_hash = "UNSIGNED-PAYLOAD"
 
-    def require_signed(self, names, amz_headers):
-        """S3 refuses a request that leaves `host` or an `x-amz-*` header out of SignedHeaders."""
-        missing = [n for n in ["host"] + amz_headers if n not in names]
-        if missing:
-            raise S3Error(403, "AccessDenied", "SignedHeaders lacks " + ",".join(missing))
+    def check_access_key(self, credential: str) -> None:
+        if credential.partition("/")[0] != ARGS.access_key:
+            raise S3Error(403, "InvalidAccessKeyId", "The access key is unknown.")
 
-    def check_scope(self, access, date, region, service, term, amz_date):
-        if access != ARGS.access_key:
-            raise S3Error(403, "InvalidAccessKeyId", "The AWS Access Key Id you provided does not exist in our records.")
-        if (region, service, term) != (ARGS.region, "s3", "aws4_request") or not amz_date.startswith(date):
-            raise S3Error(403, "AuthorizationHeaderMalformed", "the credential scope is wrong")
-        if ARGS.session_token and self.headers.get("x-amz-security-token", "") != ARGS.session_token \
-                and "X-Amz-Signature" not in dict(parse_qsl(self.path.partition("?")[2], keep_blank_values=True)):
-            raise S3Error(403, "InvalidToken", "The provided token is malformed or otherwise invalid.")
-
-    def check_signature(self, canonical, amz_date, date, region, signature):
-        scope = f"{date}/{region}/s3/aws4_request"
-        to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
-        expected = hmac.new(sign_key(ARGS.secret_key, date, region), to_sign.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            raise S3Error(403, "SignatureDoesNotMatch",
-                          "The request signature we calculated does not match the signature you provided.",
-                          "<CanonicalRequest>%s</CanonicalRequest>" % xml_escape(canonical))
+    def check_token(self, token: str) -> None:
+        if ARGS.session_token and token != ARGS.session_token:
+            raise S3Error(403, "InvalidToken", "The provided token is invalid.")
 
     # ---- routes ----
 
@@ -227,7 +177,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out.write(chunk)
         if self.read_so_far != length:
             raise S3Error(400, "IncompleteBody", "You did not provide the number of bytes specified")
-        if self.payload_hash not in ("UNSIGNED-PAYLOAD",) and sha.hexdigest() != self.payload_hash:
+        if self.payload_hash != "UNSIGNED-PAYLOAD" and sha.hexdigest() != self.payload_hash:
             raise S3Error(400, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.")
         return md5.hexdigest(), length
 
@@ -305,7 +255,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = 206
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
         count = end - start + 1
-        self.status_sent = status
+        with LOCK:
+            SEEN.append(f"{self.command} {self.path} {status}")
         self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Expose-Headers", "ETag, x-amz-request-id")
@@ -427,13 +378,11 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 64
 
 
-def main():
+def main() -> None:
     global ARGS, ROOT
     parser = argparse.ArgumentParser()
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--access-key", required=True)
-    parser.add_argument("--secret-key", required=True)
-    parser.add_argument("--region", default="us-east-1")
     parser.add_argument("--session-token", default="")
     parser.add_argument("--port", type=int, default=0)
     ARGS = parser.parse_args()

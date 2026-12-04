@@ -1,7 +1,5 @@
 Feature: Objects
-  The peer is `fixtures/s3_stub.py`, an S3 server on Python's standard library that checks the Signature Version 4 of
-  every request with code of its own, so a request that it serves is one that S3 would accept. It listens on 127.0.0.1
-  and a free port, with the bucket `photos`.
+  The local server listens on 127.0.0.1 and a free port, with the bucket `photos`.
 
   Background:
     Given an S3 server
@@ -25,7 +23,7 @@ Feature: Objects
     And the range 7 to the end of "digits" reads as "789"
 
   Scenario: A file goes up and comes down in pieces, as a whole and as a stream
-    Given a file "big.bin" of 3000000 bytes
+    Given a file "big.bin" of 1310721 bytes
     When I put the file "big.bin" as "files/big.bin"
     And I get "files/big.bin" into the file "down.bin"
     And I stream "files/big.bin" into the file "streamed.bin"

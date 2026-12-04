@@ -2,7 +2,6 @@
 ## and the way a failure is told.
 
 import BDD from "std/bdd"
-import HTTP from "std/http"
 import S3 from "../src/s3"
 import Request from "../src/request"
 import Xml from "../src/xml"
@@ -17,7 +16,7 @@ REGION = "us-east-1"
 def start_stub(ctx: BDD.Context, session_token: String) -> BDD.Context
   return use_external(ctx) if external?()
 
-  args = ["-I", STUB, "--bucket", BUCKET, "--access-key", ACCESS_KEY, "--secret-key", SECRET_KEY]
+  args = ["-I", STUB, "--bucket", BUCKET, "--access-key", ACCESS_KEY]
   if session_token != ""
     args = args + ["--session-token", session_token]
   end
@@ -25,7 +24,7 @@ def start_stub(ctx: BDD.Context, session_token: String) -> BDD.Context
   stub = Process.spawn_captured("python3", args, Process.Options(timeout_ms: 600_000)).unwrap!
   port = Process.read_line(stub, 10_000).unwrap!.split(" ")[1]
   armed = BDD.after(ctx, ->(_final) { stop(stub) })
-  set_text(set_text(armed, "port", port), "token", session_token)
+  set_text(set_text(armed, "port", port), "session_token", session_token)
 end
 
 ## With `S3_TEST_ENDPOINT` set, the specs run against that server instead (MinIO, rustfs, AWS) with `S3_TEST_REGION`,
@@ -91,13 +90,11 @@ end
 
 def file_path(ctx: BDD.Context, name: String) -> String = Path.join([text(ctx, "dir", ""), name]).unwrap!
 
-## Writes `count` bytes to the file: one random block of 1 MiB (or less), repeated.
 def write_random(path: String, count: Int) -> Void
-  block = OpenSSL.Random.random_bytes(smaller(count, 1_048_576))
   written: Result[Void] = File.open(path, "write", 30_000) do |file|
     left = count
     while left > 0
-      piece = block.take(left)
+      piece = OpenSSL.Random.random_bytes(smaller(left, 1_048_576))
       try File.write_bytes(file, piece, 30_000)
       left = left - piece.size
     end
@@ -153,18 +150,6 @@ end
 
 def fails_with[T](ctx: BDD.Context, result: Result[T], kind: String, status: Int) -> BDD.Context
   BDD.assert(ctx, failure_of(result) == "#{kind} #{status}", "failed as #{failure_of(result)}")
-end
-
-## Asks a URL with no credentials: the status and the body of the answer.
-def fetch(method: String, url: String, body: Bytes) -> HTTP.Response
-  Request.whole(
-    HTTP.ClientOptions(timeout_ms: 20_000, max_body_bytes: 16_777_216),
-    16_777_216,
-    method,
-    url,
-    body,
-    [],
-  ).unwrap!
 end
 
 ## Aborts the multipart upload of the scenario when it ends, so that one that the scenario did not complete or abort
