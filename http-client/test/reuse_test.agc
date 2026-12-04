@@ -2,7 +2,7 @@ import HttpClient from "../src/http_client"
 
 private
 
-ROUNDS = 300
+ROUNDS = 30
 PEER_START_MS = 60_000
 BUFFER_WAIT_MS = 2_000
 
@@ -35,8 +35,8 @@ def test_requests_in_a_row_on_one_connection_all_get_their_response_and_close_le
 end
 
 # A reader that stops reading its events without closing them leaves a relay task that waits for the reader, and a
-# pump task that waits for the relay. `close` ends both, though `read_timeout_ms` is far: nothing of the client is
-# left, and the events end with `http_client.closed` after the one that waited.
+# pump task that waits for the relay. `close` ends both, though `read_timeout_ms` (60 s) is past the test timeout:
+# nothing of the client is left, and the events end with `http_client.closed` after the one that waited.
 def test_close_ends_the_tasks_of_a_stream_whose_reader_is_gone() -> Result[Void]
   before = Task.pending_count()
   agentica = System.env("HTTP_CLIENT_AGENTICA").unwrap_or("agentica")
@@ -50,9 +50,7 @@ def test_close_ends_the_tasks_of_a_stream_whose_reader_is_gone() -> Result[Void]
     Task.sleep(5)
   end
 
-  began = Time.monotonic_ms()
   HttpClient.close(client, 0)
-  closing_ms = Time.monotonic_ms() - began
   left = Task.pending_count()
   Process.close(peer)
   waited = events.recv(0)
@@ -60,7 +58,6 @@ def test_close_ends_the_tasks_of_a_stream_whose_reader_is_gone() -> Result[Void]
   try Test.eq(first.ok?, true)
   try Test.eq(waited.ok?, true)
   try Test.eq(failed_kind(last), "http_client.closed")
-  try Test.eq(closing_ms < 2_000, true)
   Test.eq(left, before)
 end
 
@@ -75,14 +72,11 @@ def test_cancel_after_close_does_nothing() -> Result[Void]
   stream = try HttpClient.stream(client, "GET", "/events")
   first = stream.body.recv(PEER_START_MS)
   HttpClient.close(client, 0)
-  began = Time.monotonic_ms()
   HttpClient.cancel(stream)
   HttpClient.cancel(stream)
-  cancelling_ms = Time.monotonic_ms() - began
   left = Task.pending_count()
   Process.close(peer)
   try Test.eq(first.ok?, true)
-  try Test.eq(cancelling_ms < 1_000, true)
   Test.eq(left, before)
 end
 

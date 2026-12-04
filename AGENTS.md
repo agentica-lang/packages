@@ -49,12 +49,14 @@ http-client/         an HTTP/1.1 client: src/http_client.agc is the API (new, re
                      gzip and deflate decoding of a body, src/sse.agc the reading of server-sent events (pure); test/specs/
                      has the features (client, retries, redirects, dns, options, streams), whose program under test
                      is test/specs/driver.agc (a client, its requests and the peers, driven by JSON lines from
-                     test/steps.agc); the peers are programs the
-                     driver starts: fixtures/server.agc (the server of std/http, for the normal flows, or over HTTPS
-                     with fixtures/tls/, a certificate for api.test and its CA) and fixtures/raw_peer.agc (a TCP server
-                     that reads requests by hand and writes the answers of a script: slow heads, stalls, closes, and
-                     which connection served each); test/ the unit tests (URL, addresses, retry policy, redirects, link,
-                     a client's checks) and a reuse test (many requests on one connection, no task left after close)
+                     test/steps.agc); the peers are programs the driver starts: fixtures/server.agc (the server of
+                     std/http, for the normal flows, or over HTTPS with fixtures/tls/, a certificate for api.test and
+                     its CA) and fixtures/raw_peer.agc (a TCP server that reads requests by hand and writes the
+                     answers of a script: slow heads, stalls, closes, and which connection served each); http2.feature
+                     runs in the step program (specs/h2_steps.agc) against fixtures/h2_peer.agc, which writes the
+                     HTTP/2 frames by hand; test/ the unit tests (URL, addresses, retry policy, redirects, link, a
+                     client's checks, the pool manager, the HTTP/2 flow credit and scheduler) and a reuse test (many
+                     requests on one connection, no task left after close)
 image/               images on libvips (a native module made with native-gen): src/image.agc is the API (it re-exports
                      src/libvips.agc, which has the extern block and its types, and defines `resize`, whose `kernel`
                      has a default that a native function cannot have); the block has load, from_bytes, from_pixels,

@@ -1,84 +1,45 @@
+## The scheduler of an HTTP/2 origin seen from inside: the writer queue of a session, and the stream slots that a
+## stream keeps while its last write or reset waits on a blocked writer. http2.feature has the behaviour seen from a
+## client.
+
 import Actor from "std/actor"
-import Dial from "../../src/dial"
-import Connection from "../../src/http2/connection"
-import Frame from "../../src/http2/frame"
-import Messages from "../../src/http2/messages"
-import Origin from "../../src/http2/origin"
-import Session from "../../src/http2/session"
-import Url from "../../src/url"
-import Peer from "fixtures/h2_peer"
-import BDD from "std/bdd"
+import Dial from "../src/dial"
+import Connection from "../src/http2/connection"
+import Frame from "../src/http2/frame"
+import Messages from "../src/http2/messages"
+import Origin from "../src/http2/origin"
+import Session from "../src/http2/session"
+import Url from "../src/url"
+import Peer from "specs/fixtures/h2_peer"
 import HTTP from "std/http"
 import Hpack from "pkg/hpack/hpack"
 
-def expired(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise()
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
+def test_a_blocked_writer_skips_expired_stream_writes_and_refunds_their_credit() -> Result[Void] = exercise()
+
+def test_a_skipped_final_upload_releases_the_peer_stream_slot() -> Result[Void] = exercise_end(false, false)
+
+def test_a_peer_reset_suppresses_the_expired_upload_and_the_local_reset() -> Result[Void] = exercise_end(true, false)
+
+def test_a_complete_buffered_response_drains_at_eof_while_the_writer_is_blocked() -> Result[Void]
+  exercise_end(false, true)
 end
 
-def skipped_end(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_end(false, false)
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
+def test_a_retiring_stream_slot_counts_against_the_pool_wait_deadline() -> Result[Void]
+  exercise_end(false, false, 100)
 end
 
-def reset_by_peer(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_end(true, false)
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
+def test_a_malformed_response_keeps_its_slot_while_its_reset_is_queued() -> Result[Void] = exercise_malformed()
+
+def test_a_retiring_completion_reuses_its_session_for_a_queued_call() -> Result[Void] = exercise_reuse()
+
+def test_a_peer_reset_releases_a_malformed_stream_and_suppresses_its_reset() -> Result[Void]
+  exercise_malformed_reset()
 end
 
-def eof(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_end(false, true)
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
-end
+def test_an_atomic_completion_reuses_its_session_instead_of_dialling_another() -> Result[Void] = atomic_order_reuses()
 
-def pool_timeout(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_end(false, false, 100)
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
-end
-
-def malformed_timeout(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_malformed()
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
-end
-
-def reuse(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_reuse()
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
-end
-
-def malformed_reset(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_malformed_reset()
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
-end
-
-def atomic_scheduler(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_atomic_scheduler()
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
-end
-
-def eof_drained(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  case exercise_eof_drained()
-    ok(_) -> BDD.assert(ctx, true, "")
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
+def test_a_closed_reader_drains_its_queued_final_bytes_into_the_buffered_response() -> Result[Void]
+  exercise_eof_drained()
 end
 
 private
@@ -481,63 +442,9 @@ def reuse_requests(origin: Origin.Origin, base: String, gate: Gate, deadline: In
   ok()
 end
 
-# An atomic completion carries its capacity change together with the freed
-# slot, so a queued call reuses its session. Sending the capacity first and
-# the completion after (the old split notification order) dials an extra
-# session even though the queued call ends up reusing the first one, which is
-# the unnecessary socket this covers. A fake session drives the origin actor
-# boundary directly, so the ordering is deterministic with channel gates and
-# no wire or sleep guesses.
-def exercise_atomic_scheduler() -> Result[Void]
-  try split_order_dials_extra()
-  atomic_order_reuses()
-end
-
-def split_order_dials_extra() -> Result[Void]
-  spawned: Channel[Bool] = Channel.new(8)
-  opened: Channel[Int] = Channel.new(8)
-  origin = start_fake_origin(2, spawned, opened)
-  first_ids: Channel[Int] = Channel.new(1)
-  first = Task.spawn do
-    _ = first_ids.send(Task.current.id, 5_000)
-    send_fake_request(origin, "/one")
-  end
-
-  first_id = try first_ids.recv(5_000)
-  _ = try spawned.recv(5_000)
-  try notify_capacity(origin, 1, 2, 0, false)
-  opened_first = try opened.recv(5_000)
-  return error("split first was not assigned") if opened_first != first_id
-  try notify_capacity(origin, 1, 1, 1, false)
-  second_ids: Channel[Int] = Channel.new(1)
-  second = Task.spawn do
-    _ = second_ids.send(Task.current.id, 5_000)
-    send_fake_request(origin, "/two")
-  end
-
-  second_id = try second_ids.recv(5_000)
-  case spawned.recv(5_000)
-    ok(_) -> nil
-    error(e) -> return error("split order did not dial extra: #{e.message}")
-  end
-
-  try notify_complete(origin, 1, first_id, 1, 1, false)
-  opened_second = try opened.recv(5_000)
-  return error("split second did not reuse its session") if opened_second != second_id
-  try notify_complete(origin, 1, second_id, 1, 1, false)
-  first_result = try await_call(first, "split first")
-  second_result = try await_call(second, "split second")
-  return error("split first failed") if first_result.status != 200
-  return error("split second failed") if second_result.status != 200
-  case spawned.recv(100)
-    ok(_) -> return error("split order dialled a third session")
-    error(_) -> nil
-  end
-
-  _ = Origin.close(origin, 0)
-  ok()
-end
-
+# An atomic completion carries its capacity change together with the freed slot, so a queued call reuses its
+# session instead of dialling another. A fake session drives the origin actor directly, so the order is set by
+# channel gates, with no wire or sleep guesses.
 def atomic_order_reuses() -> Result[Void]
   spawned: Channel[Bool] = Channel.new(8)
   opened: Channel[Int] = Channel.new(8)
