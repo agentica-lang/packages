@@ -46,7 +46,8 @@ end
 ## to the `class` attribute of that element. `tables` reads GFM pipe tables. `rel` is the `rel` attribute of every
 ## link, none when empty. `images` writes images; without it an image is its description, as text. `max_depth` bounds
 ## the nesting of block quotes, list items and tables, and on its own the nesting of emphasis and links, from 1 to
-## 1000: a marker past it is text, and `render` leaves out a block quote, list or table nested past it.
+## 1000: a marker past it is text, and `render` leaves out a block quote, list or table nested past it. `autolinks`
+## reads GFM bare autolinks.
 struct Options
   classes: Map[String, String] = {}
   rel: String = "nofollow"
