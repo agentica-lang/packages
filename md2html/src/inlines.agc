@@ -892,7 +892,19 @@ def flush(b: Builder, f: Frame) -> Frame
   done = f.with(texts: [], quiet: [])
   return done.with(items: f.items.push(Ast.Inline.Text(f.texts.join("")))) if !b.autolinks or b.links > 0
 
-  done.with(items: Autolinks.inlines(f.texts, f.quiet).reduce(f.items) do |items, item| items.push(item) end)
+  found = Autolinks.inlines(f.texts, f.quiet, lead?(f))
+  done.with(items: found.reduce(f.items) do |items, item| items.push(item) end)
+end
+
+# Whether the texts of `f` start a line or follow a space or a `*` or `_` of emphasis, as a bare URL needs; after a
+# code span, a link or an image they do not.
+def lead?(f: Frame) -> Bool
+  return true if f.items.empty?
+
+  case f.items.last
+    Ast.Inline.SoftBreak, Ast.Inline.HardBreak, Ast.Inline.Emphasis(_), Ast.Inline.Strong(_) -> true
+    _ -> false
+  end
 end
 
 def add_text(b: Builder, text: String, quiet: Bool = false) -> Builder

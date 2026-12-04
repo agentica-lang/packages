@@ -8,14 +8,17 @@ import Ast from "ast"
 def candidates?(text: String) -> Bool = text.include?("@") or text.include?("www.") or text.include?("://")
 
 ## The texts of a span as inlines, with the bare autolinks of each loud run of texts as links. A quiet text (raw HTML,
-## shown as text) is never scanned and ends the run before it, so the text after it starts a run of its own.
-def inlines(texts: List[String], quiet: List[Bool]) -> List[Ast.Inline]
+## shown as text) is never scanned and ends the run before it. `lead` tells whether what comes before the texts lets
+## a URL start at the first of them: the start of a line, a space or one of `*_~(`.
+def inlines(texts: List[String], quiet: List[Bool], lead: Bool) -> List[Ast.Inline]
   out: List[Ast.Inline] = []
   pending: List[String] = []
+  starts = lead
   i = 0
   while i < texts.size
     if quiet[i]
       pending = pending.push(texts[i])
+      starts = boundary?(texts[i].at(texts[i].length - 1))
       i += 1
       next
     end
@@ -28,7 +31,7 @@ def inlines(texts: List[String], quiet: List[Bool]) -> List[Ast.Inline]
 
     text = run.join("")
     chars = text.split("")
-    scan = scanner(text)
+    scan = scanner(text, starts)
     pos = 0
     while scan.enabled and pos < chars.size
       found = find(scan, chars, pos)
@@ -45,6 +48,7 @@ def inlines(texts: List[String], quiet: List[Bool]) -> List[Ast.Inline]
     end
 
     pending = pending.push(slice(chars, pos, chars.size))
+    starts = boundary?(chars[chars.size - 1])
   end
 
   text_item(out, pending)
@@ -61,6 +65,7 @@ struct Scanner
   enabled: Bool
   email: Bool
   email_until: Int = 0
+  lead: Bool
   domain: Domain
 end
 
@@ -99,17 +104,18 @@ end
 
 def slice(chars: List[String], from: Int, to: Int) -> String = (from...to).map { |i| chars[i] }.join("")
 
-def scanner(text: String) -> Scanner
+def scanner(text: String, lead: Bool) -> Scanner
   email = text.include?("@")
-  Scanner(enabled: email or text.include?("www.") or text.include?("://"), email: email, domain: empty_domain())
+  web = text.include?("www.") or text.include?("://")
+  Scanner(enabled: email or web, email: email, lead: lead, domain: empty_domain())
 end
 
-# The first link that starts at `from` or after. A URL starts at the start of the text, after a space or after one
-# of `*_~(`; an email starts where its local part starts, after any character that cannot be in it.
+# The first link that starts at `from` or after. A URL starts at the start of the text when `lead` says so, after a
+# space or after one of `*_~(`; an email starts where its local part starts, after any character that cannot be in it.
 def find(state: Scanner, chars: List[String], from: Int) -> Found
   scan = state
   for i in from...chars.size
-    at_boundary = i == 0 or boundary?(chars[i - 1])
+    at_boundary = (i == 0 and scan.lead) or (i > 0 and boundary?(chars[i - 1]))
     if at_boundary
       url = find_url(scan, chars, i)
       scan = url.scanner

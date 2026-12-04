@@ -105,7 +105,7 @@ Feature: GFM bare autolinks
       | <span title=\\"see https://example.com here\\"> | <p>&lt;span title=&quot;see https://example.com here&quot;&gt;</p> |
       | <a href='x dev@example.com' data-x=www.example.com/> | <p>&lt;a href='x dev@example.com' data-x=www.example.com/&gt;</p> |
       | <span title=\\"*see* https://example.com\\"> www.example.com | <p>&lt;span title=&quot;<em>see</em> https://example.com&quot;&gt; <a href=\\"http://www.example.com\\">www.example.com</a></p> |
-      | <b>https://example.com</b> | <p>&lt;b&gt;<a href=\\"https://example.com\\">https://example.com</a>&lt;/b&gt;</p> |
+      | <b>https://example.com</b> <b> www.example.com | <p>&lt;b&gt;https://example.com&lt;/b&gt; &lt;b&gt; <a href=\\"http://www.example.com\\">www.example.com</a></p> |
       | </a dev@example.com> </a   > | <p>&lt;/a <a href=\\"mailto:dev@example.com\\">dev@example.com</a>&gt; &lt;/a   &gt;</p> |
       | <!-- www.example.com --> <!--> www.example.com | <p>&lt;!-- www.example.com --&gt; &lt;!--&gt; <a href=\\"http://www.example.com\\">www.example.com</a></p> |
       | <? www.example.com ?> <!X www.example.com> <![CDATA[ www.example.com ]]> | <p>&lt;? www.example.com ?&gt; &lt;!X www.example.com&gt; &lt;![CDATA[ www.example.com ]]&gt;</p> |
@@ -158,3 +158,5 @@ Feature: GFM bare autolinks
       | https://example.com<https://example.org> | <p><a href=\\"https://example.com\\">https://example.com</a><a href=\\"https://example.org\\">https://example.org</a></p> |
       | https://example.com![www.example.org](https://example.net/i.png) | <p><a href=\\"https://example.com\\">https://example.com</a>www.example.org</p> |
       | **https://example.com**x | <p><strong><a href=\\"https://example.com\\">https://example.com</a></strong>x</p> |
+      | `c`www.example.com [l](https://example.org)https://example.com <https://example.org>www.example.com | <p><code>c</code>www.example.com <a href=\\"https://example.org\\">l</a>https://example.com <a href=\\"https://example.org\\">https://example.org</a>www.example.com</p> |
+      | *a*www.example.com **b**https://example.com \\\\*https://example.com | <p><em>a</em><a href=\\"http://www.example.com\\">www.example.com</a> <strong>b</strong><a href=\\"https://example.com\\">https://example.com</a> *<a href=\\"https://example.com\\">https://example.com</a></p> |
