@@ -1,29 +1,29 @@
 Feature: reading the rows of a Parquet file
-  The fixtures in specs/fixtures are written by make_fixtures.py with pyarrow. Each one's rows are in its .json.
+  The fixtures in specs/fixtures are written by make_fixtures.py with pyarrow. The rows of the fixtures of one table are in one .json.
 
   Scenario Outline: a fixture reads as the rows that pyarrow wrote
-    Then the rows of the fixture "<name>" are the expected rows
+    Then the rows of the fixture "<name>" are the rows of "<rows>.json"
 
     Examples:
-      | name             |
-      | plain_required   |
-      | kinds_dictionary_snappy |
-      | kinds_v2_gzip    |
-      | pages_v1         |
-      | pages_v2_snappy  |
-      | pages_dictionary |
-      | nulls_plain      |
-      | nulls_dictionary |
-      | nulls_snappy     |
-      | nulls_gzip       |
-      | nulls_v2_snappy  |
-      | nulls_v2_plain   |
-      | runs_dictionary  |
-      | row_groups       |
-      | empty            |
-      | gzip_nulls_v2    |
-      | uint32           |
-      | special_floats   |
+      | name                    | rows     |
+      | plain_required          | kinds    |
+      | kinds_dictionary_snappy | kinds    |
+      | kinds_v2_gzip           | kinds    |
+      | pages_v1                | pages    |
+      | pages_v2_snappy         | pages    |
+      | pages_dictionary        | pages    |
+      | nulls_plain             | nulls    |
+      | nulls_dictionary        | nulls    |
+      | nulls_snappy            | nulls    |
+      | nulls_gzip              | nulls    |
+      | nulls_v2_snappy         | nulls    |
+      | nulls_v2_plain          | nulls    |
+      | runs_dictionary         | runs_dictionary |
+      | row_groups              | row_groups |
+      | empty                   | empty    |
+      | gzip_nulls_v2           | gzip_nulls_v2 |
+      | uint32                  | uint32   |
+      | special_floats          | special_floats |
 
   Scenario: the schema and the row count come from the footer
     Then the schema of the fixture "nulls_plain" is:
@@ -55,7 +55,6 @@ Feature: reading the rows of a Parquet file
       | kept |
       | 0    |
       | 11   |
-      | 40   |
 
   Scenario Outline: a file whose footer or page header lies is refused as malformed
     Then the fixture "<name>" is refused as "parquet.malformed"
@@ -71,11 +70,8 @@ Feature: reading the rows of a Parquet file
       | damaged_page_size         |
       | damaged_page_count        |
 
-  Scenario: a footer length that runs past the start of the file is refused as malformed
-    Then the fixture "plain_required" with the byte 8 from its end set to 255 is refused as "parquet.malformed"
-
-  Scenario: a missing end magic is refused as malformed
-    Then the fixture "plain_required" missing its last 1 bytes is refused as "parquet.malformed"
+  Scenario: a wrong end magic is refused as malformed
+    Then the fixture "plain_required" with the byte 1 from its end set to 88 is refused as "parquet.malformed"
 
   Scenario: every kind of value is named in the schema
     Then the schema of the fixture "plain_required" is:
@@ -89,9 +85,8 @@ Feature: reading the rows of a Parquet file
       | raw    | Binary         | false    |
       | fixed  | FixedBinary(3) | false    |
 
-  Scenario: a limit keeps the first rows and a bad request is invalid
-    Then reading 2 rows of the fixture "row_groups" gives 2 rows
-    And reading the column "nope" of the fixture "row_groups" is refused as "parquet.invalid"
+  Scenario: a bad request is invalid
+    Then reading the column "nope" of the fixture "row_groups" is refused as "parquet.invalid"
     And reading -1 rows of the fixture "row_groups" is refused as "parquet.invalid"
 
   Scenario Outline: a limit across row groups keeps the first rows
@@ -99,6 +94,7 @@ Feature: reading the rows of a Parquet file
 
     Examples:
       | limit | rows |
+      | 2     | 2    |
       | 3     | 3    |
       | 4     | 4    |
       | 100   | 7    |

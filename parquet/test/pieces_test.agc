@@ -63,6 +63,21 @@ def test_a_run_and_a_packed_group_read_back() -> Result[Void]
   must(run == [5, 5, 5, 5] and packed == [0, 1, 2, 3, 4, 5, 6, 7], "run #{run} packed #{packed}")
 end
 
+def test_runs_and_packed_groups_read_at_every_width() -> Result[Void]
+  wide = try Rle.decode(bytes_of([3, 1, 0, 254, 255, 3, 0, 20, 0, 0, 106, 24, 0, 64, 244, 203, 1, 0]), 17, 8)
+  try must(wide == [1, 131071, 65536, 2, 100000, 0, 77777, 3], "17 bits read #{wide}")
+  byte_wide = try Rle.decode(bytes_of([3, 255, 0, 1, 128, 7, 200, 9, 64]), 8, 8)
+  try must(byte_wide == [255, 0, 1, 128, 7, 200, 9, 64], "8 bits read #{byte_wide}")
+  word = try Rle.decode(bytes_of([4, 255, 255, 255, 255]), 32, 2)
+  try must(word == [4294967295, 4294967295], "32 bits read #{word}")
+  run17 = try Rle.decode(bytes_of([6, 205, 171, 1]), 17, 3)
+  try must(run17 == [109517, 109517, 109517], "a 17 bit run read #{run17}")
+  zeros = try Rle.decode(bytes_of([8, 3]), 0, 12)
+  try must(zeros == List.repeat(0, 12), "width 0 read #{zeros}")
+  mixed = try Rle.decode(bytes_of([4, 5, 3, 136, 198, 250]), 3, 10)
+  must(mixed == [5, 5, 0, 1, 2, 3, 4, 5, 6, 7], "a run then a group read #{mixed}")
+end
+
 def test_a_run_longer_than_the_wanted_count_is_cut() -> Result[Void]
   run = try Rle.decode(bytes_of([0xFE, 0xFF, 0xFF, 0x7F, 1]), 1, 3)
   must(run == [1, 1, 1], "run #{run}")

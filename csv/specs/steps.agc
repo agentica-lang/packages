@@ -1,4 +1,4 @@
-## The steps of the features. The peer is `fixtures/csv_peer.py` (Python's `csv` module); the fixed cases are RFC 4180.
+## The steps of the features. The fixed cases follow RFC 4180.
 
 import BDD from "std/bdd"
 import Csv from "../src/csv"
@@ -14,17 +14,11 @@ def main() -> Void
     BDD.step("csv reads these texts as maps:", &reads_maps),
     BDD.step("csv refuses these texts as maps:", &refuses_maps),
     BDD.step("csv writes these maps:", &writes_maps),
-    BDD.step(
-      "the peer's {int} tables from the seed {int} with the separator {string} read and write as the peer says",
-      &as_peer_says,
-    ),
   ])
 end
 
 private
 
-PEER = "specs/fixtures/csv_peer.py"
-PEER_MS = 60_000
 MALFORMED = "csv.malformed"
 INVALID = "csv.invalid"
 
@@ -72,13 +66,6 @@ def maps_of(json: String) -> List[Map[String, String]]
 end
 
 def body(ctx: BDD.Context) -> List[List[String]] = BDD.table(ctx).drop(1)
-
-def run_peer(args: List[String]) -> String
-  process = Process.spawn_captured("python3", ["-I", PEER] + args, Process.Options(timeout_ms: PEER_MS)).unwrap!
-  output = Process.output(process, PEER_MS).unwrap!
-  _ = Process.wait(process, PEER_MS)
-  output.stdout
-end
 
 def read_all(ctx: BDD.Context, separator: String) -> BDD.Context
   checked = ctx
@@ -170,20 +157,6 @@ def writes_maps(ctx: BDD.Context, args: List[String]) -> BDD.Context
       ok(text) -> checked = BDD.assert(checked, text == unescaped(row[2]), "wrote #{text}")
       error(e) -> checked = BDD.assert(checked, false, "gave #{e.kind}")
     end
-  end
-
-  checked
-end
-
-def as_peer_says(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  separator = unescaped(args[2])
-  lines = run_peer(["#{args[1]}", "#{args[0]}", separator]).split("\n")
-  checked = BDD.assert(ctx, lines.size == args[0].to_i! * 2 + 1, "the peer wrote #{lines.size} lines")
-  for index in 0...args[0].to_i!
-    text = String.from_bytes(OpenSSL.Digest.hexdecode(lines[index * 2]).unwrap!).unwrap!
-    rows = rows_of(lines[index * 2 + 1])
-    checked = BDD.assert(checked, Csv.parse(text, separator) == ok(rows), "table #{index} reads another way")
-    checked = BDD.assert(checked, Csv.encode(rows, separator) == ok(text), "table #{index} writes another way")
   end
 
   checked

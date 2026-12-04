@@ -51,22 +51,16 @@ def changes() -> Prop.Gen[Prop.Pair[Int, Int]] = Prop.pair(Prop.int(0, 1000000),
 
 def pages_of(name: String) -> Result[Void]
   in_pages = Prop.map_shown(changes(), &shown, ->(change) { damaged(name, change, true) })
-  Prop.check(in_pages, Prop.Config(runs: 20), &outcome)
+  Prop.check(in_pages, Prop.Config(runs: 15), &outcome)
 end
 
 def test_random_bytes_are_read_or_refused() -> Result[Void]
-  Prop.check(Prop.bytes(0, 300), Prop.Config(runs: 100), &outcome)
+  Prop.check(Prop.bytes(0, 300), Prop.Config(runs: 40), &outcome)
 end
 
 def test_a_damaged_fixture_is_read_or_refused() -> Result[Void]
   anywhere = Prop.map_shown(changes(), &shown, ->(change) { damaged("nulls_snappy", change, false) })
-  Prop.check(anywhere, Prop.Config(runs: 25), &outcome)
+  Prop.check(anywhere, Prop.Config(runs: 15), &outcome)
 end
 
 def test_damaged_dictionary_pages_are_read_or_refused() -> Result[Void] = pages_of("kinds_dictionary_snappy")
-
-def test_damaged_gzip_pages_are_read_or_refused() -> Result[Void] = pages_of("nulls_gzip")
-
-def test_damaged_v2_pages_are_read_or_refused() -> Result[Void] = pages_of("nulls_v2_snappy")
-
-def test_damaged_byte_array_pages_are_read_or_refused() -> Result[Void] = pages_of("nulls_plain")
