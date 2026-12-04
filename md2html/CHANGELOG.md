@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-04
 
 - Read GFM bare autolinks for `www.` addresses, HTTP and HTTPS URLs, and email addresses, with GFM punctuation and domain rules. The same scheme allow-list, escaping and `Options.rel` apply.
 - **Breaking:** `Options` has a new field, `autolinks: Bool = true`, so a record built with every field needs it, and bare addresses now link by default. Set `autolinks: false` to keep them as text.

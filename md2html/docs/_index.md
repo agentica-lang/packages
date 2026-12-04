@@ -14,14 +14,14 @@ The output is safe by default: every text is escaped, raw HTML is shown as text 
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add md2html agentica-lang/packages --tag md2html-0.3.0 --subdir md2html
+agentica add md2html agentica-lang/packages --tag md2html-0.4.0 --subdir md2html
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-md2html = { git = "https://github.com/agentica-lang/packages", tag = "md2html-0.3.0", subdir = "md2html" }
+md2html = { git = "https://github.com/agentica-lang/packages", tag = "md2html-0.4.0", subdir = "md2html" }
 ```
 
 It needs Agentica 0.40.0 or later. It depends on [grammy](https://github.com/agentica-lang/agc-grammy) 0.2.0, which `agentica add` fetches with it.
