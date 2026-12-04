@@ -1,4 +1,4 @@
-## Markdown to safe HTML. `Md2html.to_html` reads a CommonMark subset, with GFM tables, and writes HTML in which every
+## Markdown to safe HTML. `Md2html.to_html` reads a CommonMark subset, with GFM extensions, and writes HTML in which every
 ## text is escaped and raw HTML is shown as text, so the output can go in a page as it is. `Md2html.parse` gives the
 ## tree, which an app may walk or change, and `Md2html.render` writes it.
 
@@ -16,7 +16,7 @@ def to_html(text: String, options: Ast.Options = Ast.Options()) -> String = rend
 
 ## The blocks of the Markdown `text`.
 def parse(text: String, options: Ast.Options = Ast.Options()) -> List[Ast.Block]
-  Blocks.parse(text, Ast.depth_limit(options), options.tables)
+  Blocks.parse(text, Ast.depth_limit(options), options.tables, options.autolinks)
 end
 
 ## The HTML of `blocks`.

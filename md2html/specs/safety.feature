@@ -141,7 +141,7 @@ Feature: Safe output
     When I render it
     Then the HTML is "<p>x</p>"
 
-  Scenario Outline: A percent escape and backslashes stay inside an http link, and a mailto autolink stops at a tag
+  Scenario Outline: A percent escape and backslashes stay inside an http link, and a mailto address stops at a tag
     Given the Markdown is "<markdown>"
     When I render it
     Then the HTML is "<html>"
@@ -151,7 +151,7 @@ Feature: Safe output
       | [x](http://a/b%0Ac)          | <p><a href=\\"http://a/b%0Ac\\" rel=\\"nofollow\\">x</a></p> |
       | [x](http:\\\\evil)           | <p><a href=\\"http:%5Cevil\\" rel=\\"nofollow\\">x</a></p> |
       | [x](http:\\\\\\\\\\\\\\\\evil) | <p><a href=\\"http:%5C%5Cevil\\" rel=\\"nofollow\\">x</a></p> |
-      | <mailto:a@b.c?x=<script>>    | <p>&lt;mailto:a@b.c?x=&lt;script&gt;&gt;</p> |
+      | <mailto:a@b.c?x=<script>>    | <p>&lt;<a href=\\"mailto:a@b.c\\" rel=\\"nofollow\\">mailto:a@b.c</a>?x=&lt;script&gt;&gt;</p> |
 
   Scenario Outline: The rel of the options goes on every link
     Given the Markdown is "[a](https://x.y) <https://x.y>"
@@ -288,6 +288,7 @@ Feature: Safe output
       | x       | 1       |
       | <close> | <count> |
     And the depth limit is <limit>
+    And bare autolinks are off
     When the program renders it and counts "<tag>"
     Then it counted <tags>
 

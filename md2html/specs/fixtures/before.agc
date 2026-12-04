@@ -1,5 +1,5 @@
-## Writes md2html-0.2.0.json, the HTML of each spec example in md2html 0.2.0. It is run once, from a checkout of the tag
-## md2html-0.2.0 with this file copied into its specs/fixtures/: `agentica specs/fixtures/before.agc` in md2html/,
+## Writes md2html-0.3.0.json, the HTML of each spec example in md2html 0.3.0. It is run once, from a checkout of the tag
+## md2html-0.3.0 with this file copied into its specs/fixtures/: `agentica specs/fixtures/before.agc` in md2html/,
 ## then the JSON lines it prints become the "examples" of the golden.
 
 import Md2html from "../../src/md2html"

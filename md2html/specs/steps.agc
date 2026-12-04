@@ -15,6 +15,7 @@ def main() -> Void
     BDD.step("the depth limit is {int}", &depth_limit),
     BDD.step("the rel is {string}", &rel_is),
     BDD.step("images are on", &images_on),
+    BDD.step("bare autolinks are off", &autolinks_off),
     BDD.step("I render a tree of {int} emphases, each in the one before, around a text", &render_deep_inlines),
     BDD.step("I render the spec examples skipped for a link to another destination", &render_link_examples),
     BDD.step("I render it", &render),
@@ -22,7 +23,8 @@ def main() -> Void
     BDD.step("I render a heading of level {int} with the text {string}", &render_heading),
     BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
     BDD.step("I render the spec examples of {string}", &render_examples),
-    BDD.step("I render the spec examples {int} to {int} as md2html 0.2.0 did", &render_as_before),
+    BDD.step("I render the spec examples {int} to {int} with bare autolinks off", &render_as_before),
+    BDD.step("I render the spec examples {int} to {int} with bare autolinks on", &render_as_before_with_links),
     BDD.step("tables are off", &tables_off),
     BDD.step("I render a table built by hand with a short row and a long row", &render_table_tree),
     BDD.step("I render that table nested in {int} block quotes", &render_nested_table),
@@ -44,7 +46,7 @@ end
 private
 
 SPEC = "specs/fixtures/commonmark.json"
-BEFORE = "specs/fixtures/md2html-0.2.0.json"
+BEFORE = "specs/fixtures/md2html-0.3.0.json"
 MEASURE = "fixtures/measure.agc"
 REPLY_MS = 25_000
 TEXT = "text"
@@ -58,7 +60,13 @@ CHECKED = "checked"
 SPACE_MARK = "·"
 LINK_OPEN = "<a href=\""
 # The spec's HTML has no rel and writes images.
-SPEC_OPTIONS = Md2html.Options(rel: "", images: true)
+SPEC_OPTIONS = Md2html.Options(rel: "", images: true, autolinks: false)
+BARE_EXAMPLES = {
+  608: "<p>&lt; <a href=\"https://foo.bar\" rel=\"nofollow\">https://foo.bar</a> &gt;</p>\n",
+  611: "<p><a href=\"https://example.com\" rel=\"nofollow\">https://example.com</a></p>\n",
+  606: "<p>&lt;<a href=\"mailto:foo+@bar.example.com\" rel=\"nofollow\">foo+@bar.example.com</a>&gt;</p>\n",
+  612: "<p><a href=\"mailto:foo@bar.example.com\" rel=\"nofollow\">foo@bar.example.com</a></p>\n",
+}
 LINE_MARK = "¶"
 
 struct Example
@@ -85,9 +93,10 @@ struct Settings
   images: Bool = false
   tables: Bool = true
   max_depth: Int = 32
+  autolinks: Bool = true
 end
 
-# The HTML of each spec example in md2html 0.2.0, with the default options and with the spec's.
+# The HTML of each spec example in md2html 0.3.0, with the default options and with the spec's.
 struct Before
   example: Int
   html: String
@@ -109,6 +118,7 @@ struct Request
   max_depth: Int
   tag: String
   scale: Int
+  autolinks: Bool
 end
 
 struct Reply
@@ -167,9 +177,20 @@ def tables_off(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, OPTIONS, JSON.from(settings(ctx).with(tables: false)))
 end
 
+def autolinks_off(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  BDD.set(ctx, OPTIONS, JSON.from(settings(ctx).with(autolinks: false)))
+end
+
 def options(ctx: BDD.Context) -> Md2html.Options
   s = settings(ctx)
-  Md2html.Options(classes: s.classes, rel: s.rel, images: s.images, tables: s.tables, max_depth: s.max_depth)
+  Md2html.Options(
+    classes: s.classes,
+    rel: s.rel,
+    images: s.images,
+    tables: s.tables,
+    max_depth: s.max_depth,
+    autolinks: s.autolinks,
+  )
 end
 
 def text(ctx: BDD.Context) -> String = JSON.string(BDD.get(ctx, TEXT).unwrap!).unwrap!
@@ -291,8 +312,25 @@ def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
 end
 
-# md2html 0.2.0 read no tables, and no spec example has one, so each must give the HTML it gave then.
-def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
+# md2html 0.3.0 read no bare autolinks, so with them off each example gives the HTML it gave then, with the default
+# options and with the spec's.
+def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context = compare_before(ctx, args, &same_off)
+
+# With bare autolinks on, only the examples of BARE_EXAMPLES change.
+def render_as_before_with_links(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  compare_before(ctx, args, &same_on)
+end
+
+def same_off(e: Example, want: Before) -> Bool
+  off = Md2html.to_html(e.markdown, Md2html.Options(autolinks: false))
+  off == want.html and Md2html.to_html(e.markdown, SPEC_OPTIONS) == want.spec_html
+end
+
+def same_on(e: Example, want: Before) -> Bool = Md2html.to_html(e.markdown) == BARE_EXAMPLES.get(e.example, want.html)
+
+# The examples numbered `args[0]` to `args[1]`, each with what md2html 0.3.0 wrote for it, kept as a failure when
+# `same` does not hold.
+def compare_before(ctx: BDD.Context, args: List[String], same: Fn[Example, Before, Bool]) -> BDD.Context
   spec = JSON.decode(File.read_text(SPEC).unwrap!, Spec).unwrap!
   before = JSON.decode(File.read_text(BEFORE).unwrap!, BeforeFile).unwrap!
   first = args[0].to_i!
@@ -305,10 +343,8 @@ def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
 
     want = before.examples[i]
     checked += 1
-    got = Md2html.to_html(e.markdown)
-    got_spec = Md2html.to_html(e.markdown, SPEC_OPTIONS)
-    if want.example != e.example or got != want.html or got_spec != want.spec_html
-      failures = failures.push("example #{e.example}: #{e.markdown.inspect} gave #{got.inspect}")
+    if want.example != e.example or !same.call(e, want)
+      failures = failures.push("example #{e.example}: #{e.markdown.inspect}")
     end
   end
 
@@ -321,7 +357,8 @@ def program_renders_scaled(ctx: BDD.Context, _args: List[String]) -> BDD.Context
 
 def ask_program(ctx: BDD.Context, tag: String, scale: Int) -> BDD.Context
   parts = JSON.decode(BDD.get(ctx, PARTS).unwrap!, List[Part]).unwrap!
-  request = Request(parts: parts, max_depth: settings(ctx).max_depth, tag: tag, scale: scale)
+  s = settings(ctx)
+  request = Request(parts: parts, max_depth: s.max_depth, tag: tag, scale: scale, autolinks: s.autolinks)
   running = BDD.given_program(ctx, MEASURE)
   asked = BDD.when_line(running, JSON.encode(request))
   case BDD.read_line(asked, REPLY_MS)

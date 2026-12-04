@@ -16,6 +16,7 @@ struct Request
   tag: String
   # When above 1, the text is also built with every count that many times larger and rendered again.
   scale: Int
+  autolinks: Bool
 end
 
 struct Reply
@@ -34,7 +35,7 @@ end
 def main() -> Void
   request = JSON.decode(IO.gets!, Request).unwrap!
   text = build(request.parts, 1)
-  options = Md2html.Options(max_depth: request.max_depth)
+  options = Md2html.Options(max_depth: request.max_depth, autolinks: request.autolinks)
   first = measure(text, options)
   scaled_steps = 0
   if request.scale > 1
