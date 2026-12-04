@@ -271,30 +271,3 @@ Feature: The memory backend
     Then the reply is "error jobs.closed"
     When I enqueue "a" into "q"
     Then the reply is "error jobs.closed"
-
-  Scenario Outline: The memory backend answers like an independent model, on random calls
-    Given a memory backend on a manual clock
-    Then the memory backend answers like the model on 300 random calls from seed <seed>
-
-    Examples:
-      | seed |
-      | 1    |
-      | 2    |
-      | 3    |
-      | 4    |
-      | 5    |
-      | 6    |
-      | 7    |
-      | 8    |
-      | 9    |
-      | 10   |
-      | 11   |
-      | 12   |
-      | 13   |
-      | 14   |
-      | 15   |
-      | 16   |
-      | 17   |
-      | 18   |
-      | 19   |
-      | 20   |

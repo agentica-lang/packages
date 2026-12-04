@@ -78,11 +78,10 @@ jobs/                jobs to produce and consume, with the backend swappable: sr
                      matches the events with what its consumers did; memory, drain, stress: many
                      consumers and producers), whose program under test is specs/driver.agc (a memory backend and a
                      manual clock that a step program drives by JSON lines, specs/protocol.agc, specs/steps.agc),
-                     specs/stress.agc the consumers and producers, and specs/model.agc an independent model of the
-                     contract (plain lists, written from docs/contract.md, nothing of src/) that the memory feature
-                     compares the backend with on random calls; test/jobs_test.agc, test/store_test.agc (the guarantees
-                     of the store: leases, expiry, unique keys, batches, the last error), test/model_test.agc and
-                     test/events_test.agc (the steps of the events with no handler) have the unit tests
+                     specs/stress.agc the consumers and producers; test/jobs_test.agc, test/store_test.agc (what the
+                     suite cannot see: the cost of passing over a full group, the next job time, the count of changes,
+                     a fetch nobody got, the error of a dead job) and test/events_test.agc (the steps of the events
+                     with no handler) have the unit tests
 jwt/                 JSON Web Tokens with HMAC: src/jwt.agc is the API (hs256, hs512, encode, decode, Key, Rules, Algorithm, the
                      error kinds), src/segments.agc the parts of a token (strict base64url, JSON objects with no repeated
                      member; pure); test/ has the unit test of the parts; specs/ has jwt.feature (the RFC 7515 A.1 token,
