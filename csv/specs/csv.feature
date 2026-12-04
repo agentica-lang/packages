@@ -59,6 +59,7 @@ Feature: Reading and writing CSV
       | [["",""]]                     | ,{CRLF}                     |
       | [["a b"," ","é"]]             | a b, ,é{CRLF}               |
       | [["a{CR}b"]]                   | {Q}a{CR}b{Q}{CRLF}               |
+      | [["a{TAB}b","c;d"]]            | a{TAB}b,c;d{CRLF}                |
       | []                            |                           |
 
   Scenario: Rows as maps use the header

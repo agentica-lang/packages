@@ -70,6 +70,9 @@ Feature: reading the rows of a Parquet file
       | damaged_page_size         |
       | damaged_page_count        |
 
+  Scenario: a footer length that is wrong but inside the file is refused as malformed
+    Then the fixture "plain_required" with the byte 8 from its end set to 255 is refused as "parquet.malformed"
+
   Scenario: a wrong end magic is refused as malformed
     Then the fixture "plain_required" with the byte 1 from its end set to 88 is refused as "parquet.malformed"
 

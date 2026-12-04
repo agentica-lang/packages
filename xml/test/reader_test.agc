@@ -43,6 +43,17 @@ def test_references_cdata_and_line_ends_become_text() -> Result[Void]
   Test.eq(root(text), ok(Xml.Element(name: "a", children: [Xml.text("<&>\"'A😀<b>&amp;]]>\n\n")])))
 end
 
+def test_a_quote_or_a_greater_than_sign_in_an_attribute_value_is_data() -> Result[Void]
+  wanted = Xml.Element(name: "a", attributes: [Xml.attr("k", "it's"), Xml.attr("j", "a\"b"), Xml.attr("h", ">")])
+
+  Test.eq(root("<a k=\"it's\" j='a\"b' h=\">\"/>"), ok(wanted))
+end
+
+def test_markup_characters_inside_a_comment_a_pi_or_cdata_stay_inside_them() -> Result[Void]
+  text = "<a><!-- <b> > --><?p <c>?>x<![CDATA[<<]]]]></a>"
+  Test.eq(root(text), ok(Xml.Element(name: "a", children: [Xml.text("x<<]]")])))
+end
+
 def test_attribute_values_are_normalized() -> Result[Void]
   text = "<a k=\"x\ty\r\nz&#10;&#9;&lt;\"/>"
   Test.eq(root(text), ok(Xml.Element(name: "a", attributes: [Xml.attr("k", "x y z\n\t<")])))
@@ -234,6 +245,8 @@ def test_a_prefix_is_declared_and_kept_in_the_name() -> Result[Void]
   try refused("<a xmlns:xml=\"urn:x\"/>", "xml.namespace")
   try refused("<a xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>", "xml.namespace")
   try refused("<a xmlns=\"http://www.w3.org/2000/xmlns/\"/>", "xml.namespace")
+  try refused("<a xmlns=\"http://www.w3.org/XML/1998/namespace\"/>", "xml.namespace")
+  try refused("<a xmlns:p=\"http://www.w3.org/2000/xmlns/\"/>", "xml.namespace")
   try must(Xml.parse("<a xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>").ok?, "xml bound to its own name")
   prefixes = (1..5).map { |n| " xmlns:p#{n}=\"urn:#{n}\"" }.join("")
   try must(Xml.parse("<a#{prefixes}/>", Xml.ParseOptions(max_prefixes: 6)).ok?, "5 prefixes and xml")

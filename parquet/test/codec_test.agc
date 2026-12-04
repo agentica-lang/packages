@@ -82,3 +82,31 @@ def test_a_gzip_page_must_expand_to_the_size_its_header_says_and_be_whole() -> R
   try refused(Compression.expand(GZIP, stream.slice(0, stream.size - 6), 3), MALFORMED)
   refused(Compression.expand(GZIP, "not gzip".bytes, 3), MALFORMED)
 end
+
+def test_a_v1_page_with_bad_level_framing_is_malformed() -> Result[Void]
+  header = Header.Header(
+    kind: 0,
+    size: 3,
+    compressed: 3,
+    count: 1,
+    encoding: 0,
+    level_encoding: 3,
+    definition_bytes: 0,
+    repetition_bytes: 0,
+    is_compressed: false,
+    start: 0,
+  )
+
+  layout = Pages.Layout(
+    kind: Plain.Kind(physical: Plain.INT32, text: false, width: 0, unsigned: false),
+    max_level: 1,
+    codec: UNCOMPRESSED,
+  )
+
+  try refused(Pages.page_values(header, "abc".bytes, layout, none), MALFORMED)
+  longer = header.with(size: 8, compressed: 8)
+  refused(
+    Pages.page_values(longer, Bytes.from_list([255, 255, 255, 127, 1, 0, 0, 0]).unwrap!, layout, none),
+    MALFORMED,
+  )
+end
