@@ -18,7 +18,7 @@ export Fetch.failure
 export Fetch.code_of
 export Fetch.method_of
 
-## The most headers that a `Page` keeps.
+## The most headers that a `Page` keeps, besides a `retry-after` that comes after them.
 MAX_HEADERS = Fetch.MAX_HEADERS
 
 ## The error codes of a `Failure`.
