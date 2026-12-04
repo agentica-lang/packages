@@ -21,6 +21,7 @@ def parse(text: String, max_depth: Int, tables: Bool) -> List[Ast.Block]
     leaf: Leaf.Nothing,
     max_depth: max_depth,
     tables: tables,
+    fill: FILL_PER_CHAR * text.length,
     quotes: [],
     quote_count: 0,
     blank_from: -1,
@@ -44,6 +45,7 @@ NUL = String.from_code(0)
 REPLACEMENT = String.from_code(0xFFFD)
 DIGITS = "0123456789"
 DELIMITER_CHARS = "|:-"
+FILL_PER_CHAR = 16
 NO_BLANKS = -1
 
 enum Kind
@@ -76,14 +78,11 @@ enum Leaf
   Table(Table)
 end
 
-# The cells are kept as text until the table closes. The empty cells added to short rows stay within the characters
-# of the table's lines, so a wide header over many short rows cannot make the tree grow faster than the text.
+# The cells are kept as text until the table closes.
 struct Table
   aligns: List[Ast.Align]
   header: List[String]
   rows: List[List[String]]
-  chars: Int
-  padded: Int
 end
 
 # The open frames are `frames[0...count]`; a closed frame stays in the list until a new one takes its place, so
@@ -96,6 +95,9 @@ struct State
   leaf: Leaf
   max_depth: Int
   tables: Bool
+  # The empty cells that short table rows may still get. A wide header over many short rows would otherwise make the
+  # tree grow with the product of the two, not with the text.
+  fill: Int
   quotes: List[Int]
   quote_count: Int
   blank_from: Int
@@ -315,7 +317,7 @@ def open_blocks(m: Matched) -> State
     Leaf.Table(table) ->
       line = Cursor.rest(c)
       cells = row_cells(line)
-      return st.with(leaf: Leaf.Table(add_row(table, cells, line.length))) if !cells.empty?
+      return add_row(st, table, cells) if !cells.empty?
     Leaf.Nothing, Leaf.Paragraph(_), Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> nil
   end
 
@@ -655,7 +657,7 @@ def table_start(leaf: Leaf, line: String) -> Optional[Table]
   header = row_cells(header_line)
   return none if aligns.empty? or header.size != aligns.size
 
-  some(Table(aligns: aligns, header: header, rows: [], chars: header_line.length + line.length, padded: 0))
+  some(Table(aligns: aligns, header: header, rows: []))
 end
 
 # The lines of the paragraph before the header row stay a paragraph.
@@ -696,19 +698,18 @@ def align_of(cell: String) -> Optional[Ast.Align]
 end
 
 # The row with as many cells as the table has columns: the extra cells are dropped, and a short row gets empty ones
-# while the table's characters cover them.
-def add_row(table: Table, cells: List[String], chars: Int) -> Table
+# while the text's fill lasts.
+def add_row(st: State, table: Table, cells: List[String]) -> State
   width = table.aligns.size
   row = cells.take(width)
-  total = table.chars + chars
   missing = width - row.size
-  padded = table.padded
-  if missing > 0 and padded + missing <= total
+  fill = st.fill
+  if missing > 0 and missing <= fill
     row = row + (0...missing).map { |_| "" }
-    padded += missing
+    fill -= missing
   end
 
-  table.with(rows: table.rows.push(row), chars: total, padded: padded)
+  st.with(leaf: Leaf.Table(table.with(rows: table.rows.push(row))), fill: fill)
 end
 
 # The cells of a table row: the text between the `|` that no backslash comes before, with a leading and a trailing

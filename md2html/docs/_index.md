@@ -50,7 +50,7 @@ The blocks of CommonMark: paragraphs, ATX headings (`# Title`) and setext headin
 
 Inside a paragraph or a heading: emphasis and strong emphasis (`*` and `_`, with the CommonMark rules for runs inside and between words), code spans, inline links (`[text](url "title")`, with the destination in `<...>` or not), images (`![description](url)`), autolinks (`<https://...>` and `<name@example.com>`), backslash escapes, entities (named, decimal and hexadecimal), and hard line breaks (two spaces or a backslash at the end of a line).
 
-Tables, as in GitHub Flavored Markdown: a header row, a delimiter row of `-` cells, and body rows, with the cells between `|`. A colon at the left, the right or both ends of a delimiter cell aligns its column. The leading and trailing `|` of a row are optional, a cell holds inlines, and `\|` is a `|` inside a cell, also inside a code span. A short row gets empty cells and a long row loses its extra cells. A table ends at a blank line or at the start of another block, and the lines of a paragraph above the header row stay a paragraph. The header row needs a `|`, and as many cells as the delimiter row. Tables are on by default; `tables: false` reads them as paragraphs.
+Tables, as in GitHub Flavored Markdown: a header row, a delimiter row of `-` cells, and body rows, with the cells between `|`. A colon at the left, the right or both ends of a delimiter cell aligns its column. The leading and trailing `|` of a row are optional, a cell holds inlines, and `\|` is a `|` inside a cell, also inside a code span. A short row gets empty cells and a long row loses its extra cells. A table ends at a blank line, at the start of another block, or at a line that continues a block quote or list item only lazily, and the lines of a paragraph above the header row stay a paragraph. The header row needs a `|`, and as many cells as the delimiter row. Tables are on by default; `tables: false` reads them as paragraphs.
 
 ```agentica
 import Md2html from "pkg/md2html/md2html"
@@ -98,7 +98,7 @@ Images are off by default: an image is written as its description. With `images:
 
 A block quote, list item or table past `max_depth` (32 by default) is text, and so is an emphasis, strong emphasis or link past it, so a deep text cannot build a deep tree or deep HTML. `render` holds to the same limit for the blocks of a tree built by hand: a block quote, a list or a table nested past it is left out. It writes the inlines of a tree with a stack, not with calls, so a hand-built tree of any depth is written.
 
-Each line is read once, and the work of a line is bound by its characters, however deep the text nests and whatever it holds: an unclosed `*`, `[`, backtick or `<` never makes md2html read the text again. The tests check it with 100,000 nested markers, long lines, many lines and 100,000 unclosed inline markers, and check that three times the text takes less than 3.5 times the work. A table's short rows get empty cells only while the table's characters cover them, so a wide header over many short rows does not make the output grow with the product of the two; past that, a short row keeps the cells it has. The inlines are split into tokens by a [grammy](https://github.com/agentica-lang/agc-grammy) grammar with no backtracking, and the rest is written by hand; text costs some 350 steps of the VM for each character.
+Each line is read once, and the work of a line is bound by its characters, however deep the text nests and whatever it holds: an unclosed `*`, `[`, backtick or `<` never makes md2html read the text again. The tests check it with 100,000 nested markers, long lines, many lines and 100,000 unclosed inline markers, and check that three times the text takes less than 3.5 times the work. The short rows of the tables of a text get 16 empty cells at most for each character of the text, so a wide header over many short rows does not make the output grow with the product of the two; past that, a short row keeps the cells it has. A table that a person writes never comes near it. The inlines are split into tokens by a [grammy](https://github.com/agentica-lang/agc-grammy) grammar with no backtracking, and the rest is written by hand; text costs some 350 steps of the VM for each character.
 
 ## API
 
@@ -190,7 +190,7 @@ A block of the document:
 - `Quote(List[Block])`
 - `BulletList(Bool, List[List[Block]])`: tight or not, and the blocks of each item. In a tight list the paragraphs of the items have no `<p>`.
 - `OrderedList(Int, Bool, List[List[Block]])`: the start number, tight or not, and the blocks of each item.
-- `Table(List[Align], List[List[Inline]], List[List[List[Inline]]])`: the alignment of each column, the cells of the header row, and the cells of each body row. From `parse`, every row has a cell for each column.
+- `Table(List[Align], List[List[Inline]], List[List[List[Inline]]])`: the alignment of each column, the cells of the header row, and the cells of each body row. From `parse`, a row has a cell for each column, except a short row past the limit on empty cells (see [Untrusted text](#untrusted-text)), so read a row by its size.
 
 ### `Md2html.Align`
 

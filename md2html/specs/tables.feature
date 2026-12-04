@@ -241,6 +241,81 @@ Feature: GFM tables
 
       """
 
+  Scenario: A line that only continues a block quote lazily ends the table and the quote
+    Given the Markdown:
+      """
+      > | a | b |
+      > | - | - |
+      | c | d |
+      """
+    When I render it
+    Then the HTML is:
+      """
+      <blockquote>
+      <table>
+      <thead>
+      <tr>
+      <th>a</th>
+      <th>b</th>
+      </tr>
+      </thead>
+      </table>
+      </blockquote>
+      <p>| c | d |</p>
+
+      """
+
+  Scenario: A line of `-` under a paragraph is a setext underline, not a delimiter row
+    Given the Markdown:
+      """
+      |a|
+      ---
+      """
+    When I render it
+    Then the HTML is:
+      """
+      <h2>|a|</h2>
+
+      """
+
+  Scenario: A delimiter row that starts like a list item is a list item
+    Given the Markdown:
+      """
+      a | b
+      - | -
+      """
+    When I render it
+    Then the HTML is:
+      """
+      <p>a | b</p>
+      <ul>
+      <li>| -</li>
+      </ul>
+
+      """
+
+  Scenario: A row with no cell ends the table
+    Given the Markdown:
+      """
+      a|b
+      -|-
+      |
+      """
+    When I render it
+    Then the HTML is:
+      """
+      <table>
+      <thead>
+      <tr>
+      <th>a</th>
+      <th>b</th>
+      </tr>
+      </thead>
+      </table>
+      <p>|</p>
+
+      """
+
   Scenario: With tables off, a table is a paragraph
     Given the Markdown:
       """
@@ -357,7 +432,7 @@ Feature: GFM tables
       | 161   | 180  |
       | 181   | 200  |
 
-  Scenario: A table is parsed into the tree, with every row padded to the columns
+  Scenario: A table is parsed into the tree, with a short row padded to the columns
     Given the Markdown:
       """
       | a | *b* |
