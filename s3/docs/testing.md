@@ -18,7 +18,7 @@ weight: 3
 python3 -I specs/fixtures/s3_stub.py --bucket photos --access-key fake-access-key
 ```
 
-Run the command from the package directory. The server prints `port N`, serves on `127.0.0.1`, and removes its temporary files on SIGTERM. `GET /__stub/requests` lists the requests it saw. Set `--session-token` to require temporary credentials. Non-final parts must be 5 MiB or more.
+An app can start it from a step (`Process.spawn_captured`), read the `port N` line and point its `S3.Config` at `http://127.0.0.1:PORT`; it does not check signatures. Run the command from the package directory. The server prints `port N`, serves on `127.0.0.1`, and removes its temporary files on SIGTERM. `GET /__stub/requests` lists the requests it saw. Set `--session-token` to require temporary credentials. Non-final parts must be 5 MiB or more.
 
 ## A real server
 

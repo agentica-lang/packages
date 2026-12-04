@@ -23,7 +23,7 @@ Feature: Objects
     And the range 7 to the end of "digits" reads as "789"
 
   Scenario: A file goes up and comes down in pieces, as a whole and as a stream
-    Given a file "big.bin" of 262145 bytes
+    Given a file "big.bin" of 1310721 bytes
     When I put the file "big.bin" as "files/big.bin"
     And I get "files/big.bin" into the file "down.bin"
     And I stream "files/big.bin" into the file "streamed.bin"
