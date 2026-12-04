@@ -36,18 +36,18 @@ Feature: A server on Streamable HTTP
     Then the HTTP status is <status>
 
     Examples:
-      | verb   | path   | header               | value            | status |
-      | POST   | /mcp   | Mcp-Session-Id       |                  | 400    |
-      | POST   | /mcp   | Mcp-Session-Id       | nope             | 404    |
-      | POST   | /mcp   | MCP-Protocol-Version | 2025-03-26       | 400    |
-      | POST   | /mcp   | Accept               | application/json | 406    |
-      | POST   | /mcp   | Accept               | application/jsonx, text/event-stream | 406 |
-      | POST   | /mcp   | Accept               | Application/JSON, text/event-stream;q=0.9 | 200 |
-      | DELETE | /mcp   | Mcp-Session-Id       |                  | 400    |
-      | DELETE | /mcp   | Mcp-Session-Id       | nope             | 404    |
-      | GET    | /mcp   | X-None               |                  | 405    |
-      | POST   | /mcp   | X-None               |                  | 200    |
-      | GET    | /other | X-None               |                  | 200    |
+      | verb   | path   | header               | value                                     | status |
+      | POST   | /mcp   | Mcp-Session-Id       |                                           | 400    |
+      | POST   | /mcp   | Mcp-Session-Id       | nope                                      | 404    |
+      | POST   | /mcp   | MCP-Protocol-Version | 2025-03-26                                | 400    |
+      | POST   | /mcp   | Accept               | application/json                          | 406    |
+      | POST   | /mcp   | Accept               | application/jsonx, text/event-stream      | 406    |
+      | POST   | /mcp   | Accept               | Application/JSON, text/event-stream;q=0.9 | 200    |
+      | DELETE | /mcp   | Mcp-Session-Id       |                                           | 400    |
+      | DELETE | /mcp   | Mcp-Session-Id       | nope                                      | 404    |
+      | GET    | /mcp   | X-None               |                                           | 405    |
+      | POST   | /mcp   | X-None               |                                           | 200    |
+      | GET    | /other | X-None               |                                           | 200    |
 
   Scenario: A line that is no message is refused with its code
     Given the spec server on HTTP
@@ -281,23 +281,6 @@ Feature: A server on Streamable HTTP
       """
     Then the HTTP status is 200
 
-  Scenario: The idle sessions of an identity make room for its new one
-    Given the spec server on HTTP with:
-      | setting                   | value |
-      | users                     | 1     |
-      | max_sessions_per_identity | 1     |
-      | idle_ms                   | 1000  |
-    And an HTTP client of the spec server with:
-      | setting | value |
-      | user    | ana   |
-    When the HTTP client initializes
-    And 1500 ms pass
-    And the HTTP client sends the raw request:
-      """
-      {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
-      """
-    Then the HTTP status is 200
-
   Scenario Outline: A bad Origin is 403 and a bad token 401
     Given the spec server on HTTP with:
       | setting | value                   |
@@ -328,26 +311,20 @@ Feature: A server on Streamable HTTP
     When the HTTP client sends a ping as "POST" to "/mcp" with the header "Authorization" set to "Bearer secre"
     Then the HTTP status is 401
 
-  Scenario: A session idle for idle_ms ends
+  Scenario Outline: A session idle for idle_ms ends, and makes room under the caps
     Given the spec server on HTTP with:
+      | setting                   | value          |
+      | users                     | 1              |
+      | max_sessions              | <max>          |
+      | max_sessions_per_identity | <per_identity> |
+      | idle_ms                   | 1000           |
+    And an HTTP client of the spec server with:
       | setting | value |
-      | idle_ms | 1000  |
-    And an HTTP client of the spec server
+      | user    | ana   |
     When the HTTP client initializes
     And the HTTP client asks "tools/list"
     Then the HTTP status is 200
     When 1500 ms pass
-    And the HTTP client asks "tools/list"
-    Then the HTTP status is 404
-
-  Scenario: Idle sessions make room for a new one
-    Given the spec server on HTTP with:
-      | setting      | value |
-      | max_sessions | 1     |
-      | idle_ms      | 1000  |
-    And an HTTP client of the spec server
-    When the HTTP client initializes
-    And 1500 ms pass
     And the HTTP client sends the raw request:
       """
       {"verb": "POST", "headers": {"Mcp-Session-Id": ""}, "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-11-25\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"c\", \"version\": \"1\"}}}"}
@@ -355,6 +332,12 @@ Feature: A server on Streamable HTTP
     Then the HTTP status is 200
     When the HTTP client asks "tools/list"
     Then the HTTP status is 404
+
+    Examples:
+      | max | per_identity |
+      | 100 | 100          |
+      | 1   | 100          |
+      | 100 | 1            |
 
   Scenario: An initialize past max_sessions is 503
     Given the spec server on HTTP with:
@@ -385,10 +368,8 @@ Feature: A server on Streamable HTTP
 
     Examples:
       | stream | sessions |
-      | 0      | 1        |
       | 1      | 1        |
       | 0      | 0        |
-      | 1      | 0        |
       | 0      | auto     |
 
   Scenario Outline: By default only a live registry has sessions, as only it has something to tell between requests

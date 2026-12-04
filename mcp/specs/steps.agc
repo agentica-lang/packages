@@ -730,7 +730,12 @@ end
 
 # The HTTP client (fixtures/http_client.agc) of `url`, as the "http client" of the steps of the answer.
 def http_client_of(ctx: BDD.Context, url: String, env: Map[String, String]) -> BDD.Context
-  peer = Process.spawn_captured("agentica", [Path.resolve(HTTP_CLIENT).unwrap!, url], Process.Options(env: env)).unwrap!
+  peer = Process.spawn_captured(
+    "agentica",
+    [Path.resolve(HTTP_CLIENT).unwrap!, url],
+    Process.Options(env: env),
+  ).unwrap!
+
   BDD.keep(ctx, "http client") do |request|
     try Process.send(peer, "#{JSON.encode(request)}\n", PEER_MS)
     ok(JSON.from(try Process.read_line(peer, PEER_MS)))

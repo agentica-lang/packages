@@ -117,14 +117,13 @@ def merge(base: Map[String, JSON.Value], over: Map[String, JSON.Value]) -> Map[S
   merged
 end
 
-def present(fields: Map[String, JSON.Value]) -> Map[String, JSON.Value] = fields.select { |_name, value| not JSON.null?(value) }
+def present(fields: Map[String, JSON.Value]) -> Map[String, JSON.Value]
+  fields.select { |_name, value| not JSON.null?(value) }
+end
 
 # The headers of every request, with `extra` over them; an extra header with the value null is left out.
 def headers_of(client: Client, extra: Map[String, JSON.Value]) -> List[HTTP.Header]
-  every = {
-    "Accept": JSON.from("application/json, text/event-stream"),
-    "Content-Type": JSON.from("application/json"),
-  }
+  every = {"Accept": JSON.from("application/json, text/event-stream"), "Content-Type": JSON.from("application/json")}
 
   env = {"PEER_TOKEN": "Authorization", "PEER_USER": "X-User", "PEER_ORIGIN": "Origin"}
   for variable in env.keys

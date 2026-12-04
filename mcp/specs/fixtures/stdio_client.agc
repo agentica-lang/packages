@@ -29,6 +29,7 @@ def main() -> Void
       "capabilities": JSON.object({}),
       "clientInfo": JSON.object({"name": JSON.from("stdio-client"), "version": JSON.from("1")}),
     })
+
     asked = request(client, "initialize", some(hello), false)
     client = asked.client
     say(asked.answer)
