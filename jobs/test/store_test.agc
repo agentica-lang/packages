@@ -56,6 +56,13 @@ end
 
 def main() -> Void
   Test.run([
+    Test.test("extend counts the new end from the time of the call, not of the fetch") do
+      taken = try leased(new_job(5))
+      extended = try Store.extend(taken.store, NOW + 500, taken.leases[0], 5_000)
+      try Test.eq(extended.lease.expires_at_ms, NOW + 5_500)
+      try Test.eq(counts(Store.tick(extended.store, NOW + 5_499), NOW + 5_499), counted(0, 0, 1, 0))
+      return Test.eq(counts(Store.tick(extended.store, NOW + 5_500), NOW + 5_500), counted(1, 0, 0, 0))
+    end,
     Test.test(
       "a fetch passes over a full group in as many steps for 10 jobs as for 1000, and over each full group once",
     ) do
