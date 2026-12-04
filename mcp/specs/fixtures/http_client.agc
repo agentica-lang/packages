@@ -289,10 +289,16 @@ def request(client: Client, step: JSON.Value) -> Ran
     broken("no answer in the stream: #{reply.text.inspect}")
   end
 
-  if kind_of(reply) == "application/json" and reply.status == 200 and not reply.text.empty?
-    whole = JSON.parse(reply.text).unwrap!
-    if get(whole, "jsonrpc") != JSON.from("2.0") or get(whole, "id") != JSON.from(id)
-      broken("not the answer to #{id}: #{reply.text}")
+  if kind_of(reply) == "application/json"
+    if reply.text.empty? and reply.status == 200 and not stopped
+      broken("an empty answer to #{id}")
+    elsif not reply.text.empty?
+      whole = JSON.parse(reply.text).unwrap!
+      if reply.status == 200 and (get(whole, "jsonrpc") != JSON.from("2.0") or get(whole, "id") != JSON.from(id))
+        broken("not the answer to #{id}: #{reply.text}")
+      end
+
+      answer = with_field(whole, "notes", JSON.array([]))
     end
   end
 
