@@ -63,10 +63,12 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
         "text/html; charset=utf-8",
         "<html><head><style>p{}</style></head><body class=\"x\"><p>hello   world</p><a href=\"/next\">Next</a></body></html>",
       )
+    # The shape of a real redirect stub: a script for browsers, then the refresh in `noscript` for clients that run
+    # no scripts, as `fetch` is.
     "/stub" ->
       text_reply(
         "text/html",
-        "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"><title>Redirecting to: /blog/next</title></head></html>",
+        "<html><head><title>Redirecting to: /blog/next</title><script data-agy-redirect>if (1 < 2) { location.replace('/blog/next' + location.search); }</script><noscript><meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"></noscript></head></html>",
       )
     "/bare-stub" -> text_reply("text/html", "<meta http-equiv=\"refresh\" content=\"0; URL='/bare'\">")
     "/meta-text" -> text_reply("text/plain", "<meta http-equiv=\"refresh\" content=\"0;url=/blog/next\">")
