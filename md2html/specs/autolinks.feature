@@ -52,7 +52,7 @@ Feature: GFM bare autolinks
     When I render it
     Then the HTML is:
       """
-      <p><a href="https://example.com/a%22b?c=1&amp;d=%C3%A9" rel="nofollow ugc">https://example.com/a&quot;b?c=1&amp;d=é</a>&amp;v2;,!? <a href="https://example.com/" rel="nofollow ugc">https://example.com/</a>&amp; <a href="https://example.com/a;b" rel="nofollow ugc">https://example.com/a;b</a></p>
+      <p><a href="https://example.com/a%22b?c=1&amp;d=%C3%A9" rel="nofollow ugc">https://example.com/a&quot;b?c=1&amp;d=é</a>&amp;v2;,!? <a href="https://example.com/&amp;" rel="nofollow ugc">https://example.com/&amp;</a> <a href="https://example.com/a;b" rel="nofollow ugc">https://example.com/a;b</a></p>
 
       """
 
@@ -93,3 +93,54 @@ Feature: GFM bare autolinks
       <p>www.example.com https://example.com dev@example.com <a href="https://example.org" rel="nofollow">https://example.org</a></p>
 
       """
+
+  Scenario Outline: No bare link is read inside raw HTML, which stays text
+    Given the Markdown is "<markdown>"
+    And the rel is ""
+    When I render it
+    Then the HTML is "<html>"
+
+    Examples:
+      | markdown | html |
+      | <span title=\\"see https://example.com here\\"> | <p>&lt;span title=&quot;see https://example.com here&quot;&gt;</p> |
+      | <a href='x dev@example.com' data-x=www.example.com/> | <p>&lt;a href='x dev@example.com' data-x=www.example.com/&gt;</p> |
+      | <span title=\\"*see* https://example.com\\"> www.example.com | <p>&lt;span title=&quot;<em>see</em> https://example.com&quot;&gt; <a href=\\"http://www.example.com\\">www.example.com</a></p> |
+      | <b>https://example.com</b> | <p>&lt;b&gt;<a href=\\"https://example.com\\">https://example.com</a>&lt;/b&gt;</p> |
+      | </a dev@example.com> </a   > | <p>&lt;/a <a href=\\"mailto:dev@example.com\\">dev@example.com</a>&gt; &lt;/a   &gt;</p> |
+      | <!-- www.example.com --> <!--> www.example.com | <p>&lt;!-- www.example.com --&gt; &lt;!--&gt; <a href=\\"http://www.example.com\\">www.example.com</a></p> |
+      | <? www.example.com ?> <!X www.example.com> <![CDATA[ www.example.com ]]> | <p>&lt;? www.example.com ?&gt; &lt;!X www.example.com&gt; &lt;![CDATA[ www.example.com ]]&gt;</p> |
+      | < www.example.com <a b=\\" www.example.com | <p>&lt; <a href=\\"http://www.example.com\\">www.example.com</a> &lt;a b=&quot; <a href=\\"http://www.example.com\\">www.example.com</a></p> |
+      | <a b=c=d www.example.com x> | <p>&lt;a b=c=d <a href=\\"http://www.example.com\\">www.example.com</a> x&gt;</p> |
+
+  Scenario: Raw HTML may span lines
+    Given the Markdown:
+      """
+      <a
+      title="www.example.com">
+      www.example.org
+      """
+    And the rel is ""
+    When I render it
+    Then the HTML is:
+      """
+      <p>&lt;a
+      title=&quot;www.example.com&quot;&gt;
+      <a href="http://www.example.org">www.example.org</a></p>
+
+      """
+
+  Scenario Outline: A bare link ends where other Markdown starts
+    Given the Markdown is "<markdown>"
+    And the rel is ""
+    When I render it
+    Then the HTML is "<html>"
+
+    Examples:
+      | markdown | html |
+      | https://example.com`code` | <p><a href=\\"https://example.com\\">https://example.com</a><code>code</code></p> |
+      | https://example.com[docs](https://docs.example) | <p><a href=\\"https://example.com\\">https://example.com</a><a href=\\"https://docs.example\\">docs</a></p> |
+      | www.example.com*em* dev@example.com**strong** | <p><a href=\\"http://www.example.com\\">www.example.com</a><em>em</em> <a href=\\"mailto:dev@example.com\\">dev@example.com</a><strong>strong</strong></p> |
+      | https://example.com/a*b*c | <p><a href=\\"https://example.com/a\\">https://example.com/a</a><em>b</em>c</p> |
+      | https://example.com<https://example.org> | <p><a href=\\"https://example.com\\">https://example.com</a><a href=\\"https://example.org\\">https://example.org</a></p> |
+      | https://example.com![www.example.org](https://example.net/i.png) | <p><a href=\\"https://example.com\\">https://example.com</a>www.example.org</p> |
+      | **https://example.com**x | <p><strong><a href=\\"https://example.com\\">https://example.com</a></strong>x</p> |

@@ -12,6 +12,7 @@ import Ast from "ast"
 import Autolinks from "autolinks"
 import Entities from "entities"
 import Grammy from "pkg/grammy/grammy"
+import RawHtml from "raw_html"
 
 ## The compiled grammar and the nesting limit.
 struct Parser
@@ -91,6 +92,8 @@ enum Piece
   Open(Int)
   Close(Int)
   Auto(String, String)
+  # Text inside raw HTML, which no bare autolink is read in.
+  Quiet(String)
 end
 
 # A run of `*` or `_` on the delimiter stack, linked to its neighbours by index. `opens` and `closes` are the lengths
@@ -161,6 +164,7 @@ struct Frame
   span: Span
   items: List[Ast.Inline] = []
   texts: List[String] = []
+  quiet: List[Bool] = []
 end
 
 struct Builder
@@ -169,6 +173,9 @@ struct Builder
   # The spans opened past the depth limit, as the text that closes each.
   flats: List[String]
   flat_count: Int
+  # Bare autolinks are read in a text outside links when `autolinks` is on; `links` counts the open links and images.
+  autolinks: Bool
+  links: Int = 0
 end
 
 def read(text: String, nodes: List[Grammy.Node], parser: Parser) -> List[Ast.Inline]
@@ -188,7 +195,9 @@ def read(text: String, nodes: List[Grammy.Node], parser: Parser) -> List[Ast.Inl
     tick_seen: {},
   )
 
-  bare = Autolinks.scanner(text, parser.autolinks)
+  bare = parser.autolinks and Autolinks.candidates?(text)
+  html = RawHtml.Html()
+  quiet_until = 0
   i = 0
   pos = 0
   while pos < st.size
@@ -196,33 +205,44 @@ def read(text: String, nodes: List[Grammy.Node], parser: Parser) -> List[Ast.Inl
       i += 1
     end
 
-    tok = toks[i]
     # A construct may end inside a token: what is left of it is read as a token of its own.
-    if bare.enabled and st.open_count == 0 and (tok.rule == "text" or (bare.email and chars[pos] == "_"))
-      stop = tok.stop
-      if tok.rule != "text"
-        stop = pos + 1
-      end
-
-      found = Autolinks.find(bare, chars, pos, stop)
-      bare = found.scanner
-      case found.link
-        some(link) ->
-          st = lit(st, slice(chars, pos, link.start))
-          st = add(st, Piece.Auto(link.dest, link.label))
-          pos = link.stop
-          next
-        none -> nil
-      end
+    tok = toks[i].with(start: pos)
+    if bare and pos >= quiet_until and chars[pos] == "<"
+      ended = RawHtml.ending(html, chars, pos)
+      html = ended.html
+      quiet_until = ended.stop
     end
 
-    stepped = step(st, tok.with(start: pos))
+    quiet = pos < quiet_until
+    if quiet and tok.rule == "text" and tok.stop > quiet_until
+      tok = tok.with(stop: quiet_until)
+    end
+
+    first = st.pieces.size
+    stepped = step(st, tok)
     st = stepped.st
+    if quiet
+      st = hush(st, first)
+    end
+
     pos = stepped.pos
   end
 
   st = process_emphasis(st, NO_DELIM)
-  tree(st, parser.max_depth)
+  tree(st, parser.max_depth, bare)
+end
+
+# The text pieces from `from` on, read inside raw HTML.
+def hush(st: State, from: Int) -> State
+  pieces = st.pieces
+  for k in from...pieces.size
+    case pieces[k]
+      Piece.Lit(text) -> pieces = pieces.set(k, Piece.Quiet(text))
+      _ -> nil
+    end
+  end
+
+  st.with(pieces: pieces)
 end
 
 def step(st: State, tok: Tok) -> Stepped
@@ -291,17 +311,21 @@ def slice(chars: List[String], from: Int, to: Int) -> String = (from...to).map {
 def line_break(st: State) -> State
   if st.pieces.size > 0
     case st.pieces.last
-      Piece.Lit(text) ->
-        kept = strip_end(text)
-        pieces = st.pieces.set(st.pieces.size - 1, Piece.Lit(kept))
-        return add(st.with(pieces: pieces), Piece.Hard) if text.length - kept.length >= 2
-
-        return add(st.with(pieces: pieces), Piece.Soft)
+      Piece.Lit(text) -> return end_line(st, text, Piece.Lit(strip_end(text)))
+      Piece.Quiet(text) -> return end_line(st, text, Piece.Quiet(strip_end(text)))
       Piece.Code(_), Piece.Soft, Piece.Hard, Piece.Delim(_), Piece.Open(_), Piece.Close(_), Piece.Auto(_, _) -> nil
     end
   end
 
   add(st, Piece.Soft)
+end
+
+# The last piece, `text`, as `kept` without its spaces at the end, then the break they make.
+def end_line(st: State, text: String, kept: Piece) -> State
+  pieces = st.pieces.set(st.pieces.size - 1, kept)
+  return add(st.with(pieces: pieces), Piece.Hard) if text.length - strip_end(text).length >= 2
+
+  add(st.with(pieces: pieces), Piece.Soft)
 end
 
 def hard_break(st: State) -> State = add(st, Piece.Hard)
@@ -816,11 +840,12 @@ def unlink(st: State, index: Int) -> State
   st.with(delims: delims, top: top)
 end
 
-def tree(st: State, max_depth: Int) -> List[Ast.Inline]
-  b = Builder(frames: [Frame(span: Span.Root)], count: 1, flats: [], flat_count: 0)
+def tree(st: State, max_depth: Int, autolinks: Bool) -> List[Ast.Inline]
+  b = Builder(frames: [Frame(span: Span.Root)], count: 1, flats: [], flat_count: 0, autolinks: autolinks)
   for piece in st.pieces
     case piece
       Piece.Lit(text) -> b = add_text(b, text)
+      Piece.Quiet(text) -> b = add_text(b, text, true)
       Piece.Code(text) -> b = add_item(b, Ast.Inline.Code(text))
       Piece.Soft -> b = add_item(b, Ast.Inline.SoftBreak)
       Piece.Hard -> b = add_item(b, Ast.Inline.HardBreak)
@@ -858,26 +883,29 @@ def tree(st: State, max_depth: Int) -> List[Ast.Inline]
     end
   end
 
-  flush(b.frames[0]).items
+  flush(b, b.frames[0]).items
 end
 
-def flush(f: Frame) -> Frame
+def flush(b: Builder, f: Frame) -> Frame
   return f if f.texts.empty?
 
-  f.with(items: f.items.push(Ast.Inline.Text(f.texts.join(""))), texts: [])
+  done = f.with(texts: [], quiet: [])
+  return done.with(items: f.items.push(Ast.Inline.Text(f.texts.join("")))) if !b.autolinks or b.links > 0
+
+  done.with(items: Autolinks.inlines(f.texts, f.quiet).reduce(f.items) do |items, item| items.push(item) end)
 end
 
-def add_text(b: Builder, text: String) -> Builder
+def add_text(b: Builder, text: String, quiet: Bool = false) -> Builder
   return b if text.empty?
 
   k = b.count - 1
   f = b.frames[k]
-  b.with(frames: b.frames.set(k, f.with(texts: f.texts.push(text))))
+  b.with(frames: b.frames.set(k, f.with(texts: f.texts.push(text), quiet: f.quiet.push(quiet))))
 end
 
 def add_item(b: Builder, item: Ast.Inline) -> Builder
   k = b.count - 1
-  f = flush(b.frames[k])
+  f = flush(b, b.frames[k])
   b.with(frames: b.frames.set(k, f.with(items: f.items.push(item))))
 end
 
@@ -894,9 +922,16 @@ def open_span(b: Builder, span: Span, text: String, max_depth: Int) -> Builder
   end
 
   frame = Frame(span: span)
-  return b.with(frames: b.frames.set(b.count, frame), count: b.count + 1) if b.count < b.frames.size
+  links = b.links
+  case span
+    Span.Link(_) -> links += 1
+    _ -> nil
+  end
 
-  b.with(frames: b.frames.push(frame), count: b.count + 1)
+  opened = b.with(links: links, count: b.count + 1)
+  return opened.with(frames: b.frames.set(b.count, frame)) if b.count < b.frames.size
+
+  opened.with(frames: b.frames.push(frame))
 end
 
 def close_span(b: Builder, st: State) -> Builder
@@ -905,7 +940,7 @@ def close_span(b: Builder, st: State) -> Builder
     return add_text(b.with(flat_count: b.flat_count - 1), text)
   end
 
-  f = flush(b.frames[b.count - 1])
+  f = flush(b, b.frames[b.count - 1])
   closed = b.with(count: b.count - 1)
   case f.span
     Span.Em -> add_item(closed, Ast.Inline.Emphasis(f.items))
@@ -913,6 +948,7 @@ def close_span(b: Builder, st: State) -> Builder
     Span.Link(index) ->
       bracket = st.brackets[index]
       target = bracket.link.unwrap_or(Target(dest: "", title: "", stop: 0))
+      closed = closed.with(links: closed.links - 1)
       if bracket.image
         add_item(closed, Ast.Inline.Image(target.dest, target.title, f.items))
       else

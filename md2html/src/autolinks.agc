@@ -1,3 +1,61 @@
+## GFM bare autolinks (`www.` addresses, `http://` and `https://` URLs, email addresses), found in the text that the
+## other inline constructs leave, as GFM reads them after the inline parsing. Each text is scanned once: the scan
+## keeps the domain it read last and how far it read the local part of an email.
+
+import Ast from "ast"
+
+## Whether `text` may hold a bare autolink at all.
+def candidates?(text: String) -> Bool = text.include?("@") or text.include?("www.") or text.include?("://")
+
+## The texts of a span as inlines, with the bare autolinks of each loud run of texts as links. A quiet text (raw HTML,
+## shown as text) is never scanned and ends the run before it, so the text after it starts a run of its own.
+def inlines(texts: List[String], quiet: List[Bool]) -> List[Ast.Inline]
+  out: List[Ast.Inline] = []
+  pending: List[String] = []
+  i = 0
+  while i < texts.size
+    if quiet[i]
+      pending = pending.push(texts[i])
+      i += 1
+      next
+    end
+
+    run: List[String] = []
+    while i < texts.size and !quiet[i]
+      run = run.push(texts[i])
+      i += 1
+    end
+
+    text = run.join("")
+    chars = text.split("")
+    scan = scanner(text)
+    pos = 0
+    while scan.enabled and pos < chars.size
+      found = find(scan, chars, pos)
+      scan = found.scanner
+      case found.link
+        some(link) ->
+          pending = pending.push(slice(chars, pos, link.start))
+          out = text_item(out, pending)
+          out = out.push(Ast.Inline.Link(link.dest, "", [Ast.Inline.Text(link.label)]))
+          pending = []
+          pos = link.stop
+        none -> break
+      end
+    end
+
+    pending = pending.push(slice(chars, pos, chars.size))
+  end
+
+  text_item(out, pending)
+end
+
+private
+
+TRAILING = "?!.,:*_~"
+LOCAL = ".-_+"
+MAILTO = ["m", "a", "i", "l", "t", "o", ":"]
+
 struct Scanner
   enabled: Bool
   email: Bool
@@ -17,15 +75,38 @@ struct Found
   link: Optional[Link] = none
 end
 
-def scanner(text: String, enabled: Bool) -> Scanner
-  email = enabled and text.include?("@")
-  web = enabled and (text.include?("www.") or text.include?("://"))
-  Scanner(enabled: email or web, email: email, domain: empty_domain())
+struct Host
+  stop: Int
+  dot: Int
+  gap: Int
+  underscore: Int
 end
 
-def find(state: Scanner, chars: List[String], from: Int, to: Int) -> Found
+struct Domain
+  start: Int
+  end_run: Int
+  full: Host
+  trimmed: Host
+end
+
+def text_item(out: List[Ast.Inline], pending: List[String]) -> List[Ast.Inline]
+  text = pending.join("")
+  return out if text.empty?
+
+  out.push(Ast.Inline.Text(text))
+end
+
+def slice(chars: List[String], from: Int, to: Int) -> String = (from...to).map { |i| chars[i] }.join("")
+
+def scanner(text: String) -> Scanner
+  email = text.include?("@")
+  Scanner(enabled: email or text.include?("www.") or text.include?("://"), email: email, domain: empty_domain())
+end
+
+# The first link that starts at `from` or after: at the start of the text, after a space or after one of `*_~(`.
+def find(state: Scanner, chars: List[String], from: Int) -> Found
   scan = state
-  for i in from...to
+  for i in from...chars.size
     at_boundary = i == 0 or boundary?(chars[i - 1])
     if at_boundary
       url = find_url(scan, chars, i)
@@ -41,25 +122,6 @@ def find(state: Scanner, chars: List[String], from: Int, to: Int) -> Found
   end
 
   Found(scanner: scan)
-end
-
-private
-
-TRAILING = "?!.,:*_~"
-LOCAL = ".-_+"
-
-struct Host
-  stop: Int
-  dot: Int
-  gap: Int
-  underscore: Int
-end
-
-struct Domain
-  start: Int
-  end_run: Int
-  full: Host
-  trimmed: Host
 end
 
 def empty_domain() -> Domain
@@ -91,8 +153,8 @@ end
 def find_email(scan: Scanner, chars: List[String], from: Int, at_boundary: Bool) -> Found
   local = from
   prefix = "mailto:"
-  if at_boundary and chars[from] == "m" and starts?(chars, from, ["m", "a", "i", "l", "t", "o", ":"])
-    local += prefix.length
+  if at_boundary and starts?(chars, from, MAILTO)
+    local += MAILTO.size
     prefix = ""
   end
 
@@ -113,7 +175,7 @@ def find_email(scan: Scanner, chars: List[String], from: Int, at_boundary: Bool)
 end
 
 def found(scan: Scanner, chars: List[String], start: Int, stop: Int, prefix: String) -> Found
-  label = (start...stop).map { |i| chars[i] }.join("")
+  label = slice(chars, start, stop)
   Found(scanner: scan, link: some(Link(start: start, stop: stop, dest: prefix + label, label: label)))
 end
 

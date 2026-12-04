@@ -185,3 +185,9 @@ Feature: The work grows in step with the text
       |      | 0    | [a](b·"[a](b·'     | 2000  | 0    |       | 0      |
       |      | 0    | https://example.com/x(y)))·www.bad_label.example·a.b_c@local·dev@example.com· | 1200 | 0 | | 0 |
       | www. | 1    | a_www.             | 5000  | 0    | bad_.example·x@local | 1 |
+      | www.a.co· | 1 | <a·b="<a·c='· | 2000 | 0 | | 0 |
+      | <a·b="· | 1 | <a·c='www.a.co· | 2000 | 0 | | 0 |
+      | www.a.co· | 1 | <a·b=c·d·e=f· | 2000 | 0 | | 0 |
+      | www.a.co· | 1 | <a·title="www.a.co">www.a.co· | 2000 | 0 | | 0 |
+      | www.a.co· | 1 | <!--·<?·<![CDATA[·<!X·</a· | 2000 | 0 | | 0 |
+      |      | 0    | https://a.co`b`·www.a.co[b](c)·www.a.co*b*· | 1000 | 0 | | 0 |
