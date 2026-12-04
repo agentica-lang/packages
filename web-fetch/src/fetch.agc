@@ -12,9 +12,12 @@
 ##
 ## A body is read up to `max(max_bytes, max_parse_bytes)` bytes and cut at `max_bytes` (a page of HTML is read up to
 ## `max_parse_bytes`); there is no file for the rest. HTML is given as compact text (`HtmlCompact`), plain text with its
-## whitespace normalized, JSON as it is. The compaction runs in a task of its own with a time limit and
-## a cap on its input; a page that is cut by the cap, takes too long, fails or gives nothing is given as plain text
-## (`processor_used` is `plain`), so one hostile page cannot hold the turn. The text is the page's, whatever it says.
+## whitespace normalized, JSON as it is. The request asks for no compression (`accept-encoding: identity`, unless the
+## call names its own); a body that is compressed all the same is decoded when it is `gzip`, `x-gzip` or `deflate` (the
+## zlib format), and the limits count its decoded bytes; any other coding is a failure, never its bytes as text. The
+## compaction runs in a task of its own with a time limit and a cap on its input; a page that is cut by the cap, takes
+## too long, fails or gives nothing is given as plain text (`processor_used` is `plain`), so one hostile page cannot
+## hold the turn. The text is the page's, whatever it says.
 
 import HttpClient from "pkg/http-client/http_client"
 import HTTP from "std/http"
@@ -31,6 +34,8 @@ INVALID_REQUEST = "web_fetch_invalid_request"
 PRIVATE_ADDRESS = "web_fetch_private_address"
 TIMEOUT = "web_fetch_timeout"
 FAILED = "web_fetch_failed"
+NO_CODING = ""
+IDENTITY = HTTP.Header(name: "accept-encoding", value: "identity")
 
 ## The limits are minibot's defaults. Redirects are returned as they are unless `follow_redirects`.
 struct Settings
@@ -147,6 +152,10 @@ def fetch_url(settings: Settings, url: String, args: FetchArgs) -> Result[Page]
   end
 
   headers = given.keys.map { |name| HTTP.Header(name: name, value: given[name]) }
+  if not given.keys.any? { |name| name.downcase == IDENTITY.name }
+    headers = headers.push(IDENTITY)
+  end
+
   body = try request_body(args)
   client = try HttpClient.new(
     connect_timeout_ms: settings.timeout_ms,
@@ -220,9 +229,83 @@ def exchange(
   deadline = Time.monotonic_ms() + settings.timeout_ms * TOTAL_TIMEOUT_FACTOR
   stream = try HttpClient.stream(client, method, url, body: body.bytes, json: body.json, headers: headers)
   limit = read_limit(settings, content_type(stream.headers))
-  content = read(stream, limit, deadline)
+  coding = coding_of(stream.headers)
+  content = body_of(stream, coding, limit, deadline)
   HttpClient.cancel(stream)
-  ok(shaped(settings, stream, try content))
+  got = try content
+  headers = stream.headers
+  if not got.empty? and coding != ok(NO_CODING)
+    headers = headers.select { |header| not ["content-encoding", "content-length"].include?(header.name.downcase) }
+  end
+
+  ok(shaped(settings, stream.with(headers: headers), got))
+end
+
+## The body as it was sent, or decoded when the server compressed it although it was asked not to. A body that is
+## empty has nothing to decode, whatever its `content-encoding` says (the answer to a `HEAD`).
+def body_of(stream: HttpClient.Stream, coding: Result[String], limit: Int, deadline: Int) -> Result[Bytes]
+  first = try next_piece(stream.body, deadline)
+  case first
+    some(piece) ->
+      name = try coding
+      return read(stream.body, piece, limit, deadline) if name == NO_CODING
+
+      out: Channel[Result[Bytes]] = Channel.new(1)
+      worker = Task.spawn do decode(stream.body, piece, name, deadline, out) end
+      content = read(out, "".bytes, limit, deadline)
+      Task.cancel(worker)
+      content
+    none -> ok("".bytes)
+  end
+end
+
+## The coding of a body: `NO_CODING`, `gzip` or `deflate`. Another one, or more than one, is a failure.
+def coding_of(headers: List[HTTP.Header]) -> Result[String]
+  codings = HTTP.header_values(headers, "content-encoding")
+    .flat_map { |value| value.split(",") }
+    .map { |coding| coding.strip.downcase }
+    .select { |coding| not coding.empty? and coding != "identity" }
+
+  return ok(NO_CODING) if codings.empty?
+  return ok("gzip") if codings == ["gzip"] or codings == ["x-gzip"]
+  return ok("deflate") if codings == ["deflate"]
+
+  error(
+    "the body is in the content-encoding #{codings.join(", ")}, which cannot be decoded",
+    kind: "web_fetch.encoding",
+  )
+end
+
+## Runs in a task of its own and sends the decoded pieces of `body`, whose first piece is `first`, into `out`, then
+## the error if any, and closes it. The channel is not owned: a crash leaves it open and its reader times out, where a
+## close would read as the end of the body.
+def decode(
+  body: Channel[Result[Bytes]],
+  first: Bytes,
+  coding: String,
+  deadline: Int,
+  out: Channel[Result[Bytes]],
+) -> Result[Void]
+  seed: Result[Optional[Bytes]] = ok(some(first))
+  received = Lazy.produce(seed) do |_| next_piece(body, deadline) end
+  pieces = received.map { |got| try got }.take_while { |piece| piece.some? }.map { |piece| piece.unwrap_or("".bytes) }
+
+  decoded = pieces.gunzip
+  if coding == "deflate"
+    decoded = pieces.inflate
+  end
+
+  done = decoded.each { |chunk| out.send(ok(chunk), left(deadline)) }
+  sent = case done
+    error(e) if e.is_a?("zlib") ->
+      failed: Result[Bytes] = error("the #{coding} body does not decode: #{e.message}", kind: "web_fetch.encoding")
+      out.send(failed, left(deadline))
+    error(e) -> out.send(error(e), left(deadline))
+    ok(_) -> ok()
+  end
+
+  out.close
+  sent
 end
 
 ## HTML is read up to `max_parse_bytes`, which the compaction needs to see a whole page; any other type up to `max_bytes`
@@ -237,24 +320,44 @@ end
 
 def html?(type: String) -> Bool = type == "text/html" or type == "application/xhtml+xml"
 
-def read(stream: HttpClient.Stream, limit: Int, deadline: Int) -> Result[Bytes]
-  pieces: List[Bytes] = []
-  size = 0
+## `body` after its piece `first`, up to `limit` bytes.
+def read(body: Channel[Result[Bytes]], first: Bytes, limit: Int, deadline: Int) -> Result[Bytes]
+  pieces = [first]
+  size = first.size
   while size < limit
-    left = deadline - Time.monotonic_ms()
-    return error("timeout: the body did not arrive in time", kind: "net.timeout") if left < 1
-
-    case stream.body.recv(left)
-      ok(ok(piece)) ->
+    case try next_piece(body, deadline)
+      some(piece) ->
         pieces = pieces.push(piece)
         size += piece.size
-      ok(error(e)) -> return error(e)
-      error(e) if e.is_a?("channel.closed") -> break
-      error(e) -> return error(e)
+      none -> break
     end
   end
 
   ok(Bytes.concat(pieces).take(limit))
+end
+
+## The next piece of `body` that is not empty, or none at its end.
+def next_piece(body: Channel[Result[Bytes]], deadline: Int) -> Result[Optional[Bytes]]
+  wait = left(deadline)
+  while wait > 0
+    case body.recv(wait)
+      ok(ok(piece)) -> return ok(some(piece)) if not piece.empty?
+      ok(error(e)) -> return error(e)
+      error(e) if e.is_a?("channel.closed") -> return ok(none)
+      error(e) -> return error(e)
+    end
+
+    wait = left(deadline)
+  end
+
+  error("timeout: the body did not arrive in time", kind: "net.timeout")
+end
+
+def left(deadline: Int) -> Int
+  wait = deadline - Time.monotonic_ms()
+  return 0 if wait < 0
+
+  wait
 end
 
 def shaped(settings: Settings, stream: HttpClient.Stream, content: Bytes) -> Page

@@ -49,7 +49,7 @@ The text of a page is the page's, whatever it says. Give it to a model as data, 
 
 ### `WebFetch.fetch(settings, args) -> Result[WebFetch.Page]`
 
-Makes the request of `args` (its URL stripped) within the limits of `settings`, and gives the page shaped for a model: HTML as compact text, plain text with its whitespace normalized, JSON as it is. A body over `max_bytes` is cut and the page says so. An error has a kind that `code_of` maps to an error code; `failure` makes the text of it.
+Makes the request of `args` (its URL stripped) within the limits of `settings`, and gives the page shaped for a model: HTML as compact text, plain text with its whitespace normalized, JSON as it is. A body over `max_bytes` is cut and the page says so. The request asks for no compression (`accept-encoding: identity`, unless `args.headers` names its own); a body that comes compressed all the same is decoded when its `content-encoding` is `gzip`, `x-gzip` or `deflate` (the zlib format), and the limits count its decoded bytes. Another coding, or a body that does not decode, fails with `web_fetch_failed`. An error has a kind that `code_of` maps to an error code; `failure` makes the text of it.
 
 ### `WebFetch.get(url, settings = WebFetch.Settings()) -> Result[WebFetch.Page]`
 
@@ -154,7 +154,7 @@ A request: `url`, and optional `method`, `headers`, `body` (text) and `json` (al
 
 ### `WebFetch.Page`
 
-What a good call gives: `status`, `final_url` (the URL that answered: the request URL, or the last hop when redirects are followed, in the form of `canonical_url`, with no default port and no fragment; a URL that `canonical_url` refuses keeps http-client's form, with the port), `headers` (the first `MAX_HEADERS`, 10), `body` (the text), `content_type`, `truncated` (the body was over `max_bytes`), `truncated_chars` (the text was over `max_chars`) and `processor_used` (`html_compact`, `plain` or `none`).
+What a good call gives: `status`, `final_url` (the URL that answered: the request URL, or the last hop when redirects are followed, in the form of `canonical_url`, with no default port and no fragment; a URL that `canonical_url` refuses keeps http-client's form, with the port), `headers` (the first `MAX_HEADERS`, 10, without `content-encoding` and `content-length` when the body was decoded), `body` (the text), `content_type`, `truncated` (the body was over `max_bytes`), `truncated_chars` (the text was over `max_chars`) and `processor_used` (`html_compact`, `plain` or `none`).
 
 ### `WebFetch.Failure`
 
