@@ -291,11 +291,10 @@ yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_al
 - BDD first: a behavior is a Gherkin scenario in `specs/` or `test/specs/`, with steps in `specs/steps.agc` or `test/steps.agc` respectively. A pure helper may have a
   unit test in `test/` (`*_test.agc`). Tests are hermetic: 127.0.0.1, port 0, no external services, and a step that makes
   something on disk removes it with `BDD.after`.
-- Tests, models and peers are written in Agentica. A peer in another language (Python or Node, standard library
-  only) is for a protocol or format that must agree with an independent implementation, such as a wire codec
-  (dns's `dns_peer.py`); a model of a package's own logic is Agentica.
-  A golden generator may use one pinned library (installed by hash, its version asserted) when CI reads the committed
-  output and never runs it (image's `pillow.py`).
+- Tests, models and peers are written in Agentica. No test compares a package with another implementation (a Python,
+  Node or command-line peer, or a random reference model): a case is a known input with its expected output, written
+  by hand, taken from a spec (RFC vectors, the CommonMark examples) or recorded once into a fixture file. A local
+  server that a protocol needs may be Python (standard library only), such as s3's `s3_stub.py` and mcp's servers.
 - Each package keeps its docs in its own `PACKAGE/docs/`, as Markdown with a front matter (`title`, `description`,
   `weight` to order a page; `_index.md` also has `category` and, optionally, `keywords: [a, b]` on one line):
   `_index.md` is the package page (what it is, the `agentica add` command with `--subdir` and the prefixed tag and

@@ -20,6 +20,10 @@ TEXT_FRAME_CHECKED = (
   "7a7920646f672e20736c656570730300bd0809e0c40ce3986521d894b3"
 )
 
+FIXTURES = "test/fixtures"
+MAX_FILE = 1_048_576
+DECODE_MS = 120_000
+
 def frame_bytes(hex: String) -> Bytes = OpenSSL.Digest.hexdecode(hex).unwrap!
 
 def text(times: Int) -> String = (0...times).map { |_| TEXT_UNIT }.join("")
@@ -37,6 +41,30 @@ def refuses(frame: String, max_bytes: Int, kind: String) -> Result[Void]
   end
 
   Test.eq(refused, kind)
+end
+
+# The frames of test/fixtures, written once by the `zstd` command line (levels 1 to 22, --fast, --long, a small
+# window, with and without a checksum or a content size, a 1 MB column, frames after each other with skippable frames)
+# or by hand (tables of one repeated symbol, the three forms of the sequence count, repeated offsets). frames.tsv has
+# the name, the SHA-256 of the data and its size. test/fixtures/decode.agc decodes them in a process of its own, out of
+# the step budget of a test.
+def known_frames() -> List[List[String]]
+  text = File.read_text("#{FIXTURES}/frames.tsv").unwrap!
+  text.split("\n").select { |line| line != "" }.map { |line| line.split("\t") }
+end
+
+def fixture(name: String) -> Bytes
+  File.open("#{FIXTURES}/#{name}.zst", ->(f) { File.read_bytes(f, MAX_FILE) }).unwrap!
+end
+
+def digest_of(data: Bytes) -> String = OpenSSL.Digest.hexencode(OpenSSL.Digest.sha256(data))
+
+def decode(args: List[String]) -> List[String]
+  options = Process.Options(timeout_ms: DECODE_MS)
+  process = Process.spawn_captured("agentica", ["#{FIXTURES}/decode.agc"] + args, options).unwrap!
+  output = Process.output(process, DECODE_MS).unwrap!
+  _ = Process.wait(process, DECODE_MS)
+  output.stdout.split("\n").select { |line| line != "" }
 end
 
 # The bytes (i * 7 + 3) % 256 for i below size.
@@ -214,3 +242,38 @@ def test_refuses_a_negative_max_bytes() -> Result[Void] = refuses(TEXT_FRAME, -1
 def test_refuses_an_rle_block_over_max_bytes() -> Result[Void] = refuses("28b52ffd20052b000061", 4, "zstd.too_large")
 
 def test_refuses_two_frames_over_max_bytes_together() -> Result[Void] = refuses(A_FRAME + A_FRAME, 1, "zstd.too_large")
+
+def test_reads_the_frames_of_the_fixtures() -> Result[Void]
+  expected = known_frames().map { |row| "#{row[0]}\t#{row[1]}" }
+  try Test.eq(expected.size, 21)
+  Test.eq(decode(["frames"]), expected)
+end
+
+# A single-segment frame with its content size and no checksum, as Arrow writes a page.
+def test_reads_a_frame_at_exactly_its_size_and_refuses_it_one_byte_short() -> Result[Void]
+  row = known_frames().find { |row| row[0] == "arrow_page" }.unwrap!
+  size = row[2].to_i!
+  data = try Zstd.decompress(fixture("arrow_page"), size)
+  try Test.eq(digest_of(data), row[1])
+  refused = case Zstd.decompress(fixture("arrow_page"), size - 1)
+    ok(_) -> "read"
+    error(e) -> e.kind
+  end
+
+  Test.eq(refused, "zstd.too_large")
+end
+
+def test_refuses_a_frame_cut_at_every_length() -> Result[Void]
+  Test.eq(decode(["cuts", "checked_words"]), ["zstd.malformed"])
+end
+
+# Each flipped bit of a frame with a checksum gives its data back or an error, never other data; most are refused.
+def test_a_frame_with_any_bit_flipped_gives_its_data_or_an_error() -> Result[Void]
+  bits = fixture("checked_words").size * 8
+  answer = decode(["flips", "checked_words"])
+  try Test.eq(answer.size, 1)
+  counts = answer[0].split(" ").map { |field| field.split("=")[1].to_i! }
+  try Test.eq(counts[1], 0)
+  try Test.eq(counts[0] + counts[2], bits)
+  Test.eq(counts[2] > bits / 2, true)
+end
