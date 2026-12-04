@@ -37,6 +37,13 @@ bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, 
                      not depend on it; fixtures/turbo_vectors.json is what Rails signed), bench/fanout.py measures
                      memory per socket and the hub's fan-out by hand, bench/hub_fanout.agc the hub alone (steps and
                      time per frame)
+hpack/               an HPACK codec (RFC 7541): src/hpack.agc is the API (decoder, set_decoder_limit, decode, encode,
+                     Header, DecoderState, DecodedBlock), src/table.agc the dynamic table, src/static.agc the static
+                     table, src/huffman.agc the Huffman trie decoder, src/wire.agc the integer and string codecs,
+                     src/types.agc Header; specs/codec.feature has readable BDD scenarios (request sequence with raw
+                     and Huffman, dynamic table eviction and atomic failure, representative errors, encoder round trip);
+                     test/rfc_vectors_test.agc has the RFC 7541 Appendix C.2-C.6 byte-for-byte vectors, and
+                     test/codec_test.agc has the boundary, error-variant and encoder wire-byte unit tests
 http-client/         an HTTP/1.1 client: src/http_client.agc is the API (new, request, get, post, ..., close);
                      src/url.agc the URL against base_url (pure), src/pools.agc the manager task that starts one
                      `pool` per origin
