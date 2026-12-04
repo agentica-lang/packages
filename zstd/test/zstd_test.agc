@@ -44,7 +44,8 @@ def refuses(frame: String, max_bytes: Int, kind: String) -> Result[Void]
 end
 
 # The frames of test/fixtures, written once by the `zstd` command line (levels 1 to 22, --fast, --long, a small
-# window, with and without a checksum or a content size, a 1 MB column, frames after each other with skippable frames)
+# window, with and without a checksum or a content size, 1 MB columns at levels 1 and 9, frames after each other with
+# skippable frames)
 # or by hand (tables of one repeated symbol, the three forms of the sequence count, repeated offsets). frames.tsv has
 # the name, the SHA-256 of the data and its size. test/fixtures/decode.agc decodes them in a process of its own, out of
 # the step budget of a test.
@@ -245,7 +246,7 @@ def test_refuses_two_frames_over_max_bytes_together() -> Result[Void] = refuses(
 
 def test_reads_the_frames_of_the_fixtures() -> Result[Void]
   expected = known_frames().map { |row| "#{row[0]}\t#{row[1]}" }
-  try Test.eq(expected.size, 21)
+  try Test.eq(expected.size, 22)
   Test.eq(decode(["frames"]), expected)
 end
 
@@ -267,12 +268,15 @@ def test_refuses_a_frame_cut_at_every_length() -> Result[Void]
   Test.eq(decode(["cuts", "checked_words"]), ["zstd.malformed"])
 end
 
-# Each flipped bit of a frame with a checksum gives its data back or an error, never other data; most are refused.
+# Each flipped bit of a frame with a checksum gives its data back or an error of the three kinds (too_large from a
+# window or content size made larger), never other data; most are refused.
 def test_a_frame_with_any_bit_flipped_gives_its_data_or_an_error() -> Result[Void]
   bits = fixture("checked_words").size * 8
   answer = decode(["flips", "checked_words"])
   try Test.eq(answer.size, 1)
-  counts = answer[0].split(" ").map { |field| field.split("=")[1].to_i! }
+  fields = answer[0].split(" ")
+  try Test.eq(fields[3], "zstd.malformed,zstd.too_large,zstd.unsupported")
+  counts = fields.take(3).map { |field| field.split("=")[1].to_i! }
   try Test.eq(counts[1], 0)
   try Test.eq(counts[0] + counts[2], bits)
   Test.eq(counts[2] > bits / 2, true)

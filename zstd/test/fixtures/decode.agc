@@ -2,8 +2,8 @@
 ##
 ##   frames      ->  one line per row of frames.tsv: `NAME SHA256_OF_DATA` or `NAME error KIND`
 ##   cuts NAME   ->  the error kinds of the frame cut at every length below its own, sorted, or `read` for a cut it reads
-##   flips NAME  ->  the frame with each of its bits flipped in turn: `same=N other=N refused=N`, where same gave the
-##                   data of frames.tsv, other gave other data and refused an error
+##   flips NAME  ->  the frame with each of its bits flipped in turn: `same=N other=N refused=N KINDS`, where same gave
+##                   the data of frames.tsv, other gave other data, refused an error, and KINDS are the sorted kinds
 
 import Zstd from "../../src/zstd"
 
@@ -58,6 +58,7 @@ def flips(frame: Bytes, digest: String) -> Void
   same = 0
   other = 0
   refused = 0
+  kinds: Set[String] = Set.new([])
   for i in 0...frame.size
     for bit in 0...8
       flipped = frame.take(i) + Bytes.from_list([frame[i].bit_xor(1.shift_left(bit))]).unwrap! + frame.drop(i + 1)
@@ -69,10 +70,12 @@ def flips(frame: Bytes, digest: String) -> Void
             other += 1
           end
 
-        error(_) -> refused += 1
+        error(e) ->
+          refused += 1
+          kinds = kinds.add(e.kind)
       end
     end
   end
 
-  puts("same=#{same} other=#{other} refused=#{refused}")
+  puts("same=#{same} other=#{other} refused=#{refused} #{kinds.to_a.sort.join(",")}")
 end
