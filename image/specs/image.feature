@@ -58,6 +58,7 @@ Feature: Images on libvips
       | from_pixels  | 0                             | 12       | 3          | U8      | the width, the height and the bands must be positive                                  |
       | from_pixels  | 10000000                      | 1        | 1          | U8      | the size of the pixels does not match width * height * bands * the size of the format |
       | from_pixels  | 10000001                      | 1        | 1          | U8      | the width and the height must be at most 10000000                                     |
+      | from_pixels  | 2147483648                    | 1        | 1          | U8      | the width and the height must be at most 10000000                                     |
       | from_pixels  | 1                             | 1        | 65536      | U8      | the bands must be at most 65535                                                       |
       | from_pixels  | 10000000                      | 10000000 | 65535      | U8      | the size of the pixels does not match width * height * bands * the size of the format |
       | from_pixels  | 16                            | 12       | 3          | Complex | complex pixels are not supported                                                      |
@@ -70,6 +71,7 @@ Feature: Images on libvips
       | rotate       | 45                            |          |            |         | the angle must be a multiple of 90 degrees                                            |
       | resize       | 0                             | 5        |            |         | the width and the height must be positive                                             |
       | resize       | 10000001                      | 1        |            |         | the width and the height must be at most 10000000                                     |
+      | resize       | 2147483648                    | 1        |            |         | the width and the height must be at most 10000000                                     |
       | resize       | 16385                         | 16384    |            |         | the size is more than 268435456 pixels                                                |
       | cast         | Complex                       |          |            |         | complex pixels are not supported                                                      |
       | colourspace  | Srgb                          |          |            |         | colourspace needs a U8 or U16 image                                                   |

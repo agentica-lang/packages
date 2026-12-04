@@ -456,4 +456,4 @@ Format.U16, 12 bytes
 
 ## Tests
 
-The PNGs of `specs/fixtures/` were written by an independent PNG encoder that uses every scanline filter, each next to the raw pixels it holds, and a scenario checks that libvips decodes each one to those pixels. The transforms are checked on small images written out in `specs/transforms.feature`, with the pixels each gives worked out by hand: crop, flip and rotate, grey and sRGB, cast, and resize with `Linear`, `Cubic`, `Lanczos3` and `Nearest` (an enlarge of a step edge, a shrink by 2 and by 8).
+The PNGs of `specs/fixtures/` were written by an independent PNG encoder that uses every scanline filter, each next to the raw pixels it holds, and a scenario checks that libvips decodes each one to those pixels. The transforms are checked on small images written out in `specs/transforms.feature`, with the pixels each gives worked out by hand: crop, flip and rotate, grey and sRGB, cast, and resize with each kernel (an enlarge of a step edge on each axis, a shrink by 2 and by 8).

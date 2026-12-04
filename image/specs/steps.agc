@@ -101,8 +101,14 @@ def transformed(ctx: BDD.Context, args: List[String]) -> BDD.Context
   img = Image.from_pixels(encode(args[4], format), args[0].to_i!, args[1].to_i!, args[2].to_i!, format).unwrap!
   result = apply_transform(img, args[5].split(" ")).unwrap!
   Native.close(img)
-  seen = "#{Image.width(result)} by #{Image.height(result)}"
-  return BDD.assert(ctx, false, "#{args[5]} gave #{seen}") if seen != "#{args[6]} by #{args[7]}"
+  words = args[5].split(" ")
+  target = format
+  if words[0] == "cast"
+    target = format_of(words[1].upcase)
+  end
+
+  seen = "#{Image.width(result)} by #{Image.height(result)} of #{Image.pixel_format(result)}"
+  return BDD.assert(ctx, false, "#{args[5]} gave #{seen}") if seen != "#{args[6]} by #{args[7]} of #{target}"
 
   actual = decode(Image.to_pixels(result).unwrap!, Image.pixel_format(result))
   expected = args[8].split(" ").map { |value| value.to_f! }
