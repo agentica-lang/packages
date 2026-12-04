@@ -48,11 +48,9 @@ Feature: Hashing and checking passwords
       | 128   | é    | is empty               |
       | 129   | é    | mentions "at most 256" |
 
-  Scenario: A password of more than 256 bytes is not hashed, and verifies nothing
-    Given a digest with cost 131072 and parallelism 16
+  Scenario: A password of more than 256 bytes is not hashed, and checking nobody does the KDF work
+    When I measure verify, verify_nobody, and a 257-byte verify
     Then hashing 257 copies of "x" is an error
-    And verifying 257 copies of "x" against the digest is false
-
-  Scenario: Checking against nobody completes cleanly
-    When I check against nobody
-    Then the check against nobody completes
+    And verifying 257 copies of "x" against a matching digest is false
+    And verify_nobody takes at least 25 percent of a verify
+    And the 257-byte verify is false in under 10 percent of a verify

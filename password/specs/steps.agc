@@ -2,6 +2,7 @@
 ## known-answer vectors from an independent scrypt implementation.
 
 import BDD from "std/bdd"
+import Digest from "../src/digest"
 import Password from "../src/password"
 
 def main() -> Void
@@ -10,7 +11,7 @@ def main() -> Void
     BDD.step("the golden digest {string}", &golden),
     BDD.step("a digest with cost {int} and parallelism {int}", &digest_with_cost),
     BDD.step("I ask what is wrong with {int} copies of {string}", &ask_problem),
-    BDD.step("I check against nobody", &check_nobody),
+    BDD.step("I measure verify, verify_nobody, and a 257-byte verify", &measure_work),
     BDD.step("the digest starts with {string}", &digest_starts),
     BDD.step("the digest does not contain {string}", &digest_lacks),
     BDD.step("the two digests differ", &digests_differ),
@@ -23,8 +24,9 @@ def main() -> Void
     BDD.step("the answer mentions {string}", &answer_mentions),
     BDD.step("the answer is empty", &answer_empty),
     BDD.step("hashing {int} copies of {string} is an error", &hashing_is_error),
-    BDD.step("verifying {int} copies of {string} against the digest is false", &long_verify_is_false),
-    BDD.step("the check against nobody completes", &nobody_completed),
+    BDD.step("verifying {int} copies of {string} against a matching digest is false", &matching_long_is_false),
+    BDD.step("verify_nobody takes at least {int} percent of a verify", &nobody_ratio),
+    BDD.step("the 257-byte verify is false in under {int} percent of a verify", &long_verify_ratio),
   ])
 end
 
@@ -35,7 +37,10 @@ DIGEST = "digest"
 DIGEST_TWO = "digest_two"
 GOLDEN_PASSWORD = "golden_password"
 ANSWER = "answer"
-NOBODY_DONE = "nobody_done"
+VERIFY_MS = "verify_ms"
+NOBODY_MS = "nobody_ms"
+LONG_MS = "long_ms"
+LONG_REJECTED = "long_rejected"
 TEST_SALT = "AAAAAAAAAAAAAAAAAAAAAA=="
 TEST_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
@@ -51,9 +56,7 @@ def hash_twice(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def golden(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  text = File.read_text(GOLDEN).unwrap!
-  vectors = JSON.decode(text, List[Vector]).unwrap!
-  found = vectors.find do |vector| vector.name == args[0] end
+  found = golden_vector(args[0])
   return BDD.assert(ctx, false, "no golden digest named #{args[0].inspect}") if not found.ok?
 
   BDD.set(BDD.set(ctx, DIGEST, JSON.from(found.unwrap!.digest)), GOLDEN_PASSWORD, JSON.from(found.unwrap!.password))
@@ -69,9 +72,27 @@ def ask_problem(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(ctx, ANSWER, JSON.from(Password.problem(text)))
 end
 
-def check_nobody(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+# `Password` exposes no KDF call counter without altering its public API, so the two work properties (`verify_nobody`
+# runs scrypt, and `verify` skips scrypt above `MAX_BYTES`) are proved with generous ratios against one default-cost
+# `verify` run, avoiding host-speed wall-clock thresholds.
+def measure_work(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  ref = golden_vector("default cost").unwrap!
+  long_pw = List.repeat("x", 257).join("")
+  heavy = "scrypt$131072$8$16$#{TEST_SALT}$#{TEST_KEY}"
+  t0 = Time.now_ms()
+  ref_ok = Password.verify(ref.password, ref.digest) == ok(true)
+  verify_ms = Time.now_ms() - t0
+  t1 = Time.now_ms()
   Password.verify_nobody()
-  BDD.set(ctx, NOBODY_DONE, JSON.from(true))
+  nobody_ms = Time.now_ms() - t1
+  t2 = Time.now_ms()
+  long_rejected = Password.verify(long_pw, heavy) == ok(false)
+  long_ms = Time.now_ms() - t2
+  checked = BDD.assert(ctx, ref_ok, "reference verify failed")
+  c1 = BDD.set(checked, VERIFY_MS, JSON.from(verify_ms))
+  c2 = BDD.set(c1, NOBODY_MS, JSON.from(nobody_ms))
+  c3 = BDD.set(c2, LONG_MS, JSON.from(long_ms))
+  BDD.set(c3, LONG_REJECTED, JSON.from(long_rejected))
 end
 
 def digest_starts(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -131,14 +152,44 @@ def hashing_is_error(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, not hashed.ok?, "hash gave a digest")
 end
 
-def long_verify_is_false(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  verdict = Password.verify(List.repeat(args[1], args[0].to_i!).join(""), text_of(ctx, DIGEST))
+def matching_long_is_false(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  long_pw = List.repeat(args[1], args[0].to_i!).join("")
+  salt = Base64.strict_decode64(TEST_SALT).unwrap!
+  key = OpenSSL.KDF.scrypt(long_pw.bytes, salt, 1024, 8, 2, 32).unwrap!
+  digest = Digest.write(Digest.Parts(cost: 1024, block_size: 8, parallelism: 2, salt: salt, key: key))
+  verdict = Password.verify(long_pw, digest)
   BDD.assert(ctx, verdict == ok(false), "verify gave #{verdict}")
 end
 
-def nobody_completed(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  done = JSON.bool(BDD.get(ctx, NOBODY_DONE).unwrap!).unwrap!
-  BDD.assert(ctx, done, "verify_nobody did not run")
+def nobody_ratio(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  verify_ms = int_of(ctx, VERIFY_MS)
+  nobody_ms = int_of(ctx, NOBODY_MS)
+  pct = args[0].to_i!
+  BDD.assert(
+    ctx,
+    verify_ms > 0 and nobody_ms * 100 >= verify_ms * pct,
+    "verify_nobody took #{nobody_ms} ms vs #{verify_ms} ms for verify",
+  )
 end
+
+def long_verify_ratio(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  verify_ms = int_of(ctx, VERIFY_MS)
+  long_ms = int_of(ctx, LONG_MS)
+  rejected = JSON.bool(BDD.get(ctx, LONG_REJECTED).unwrap!).unwrap!
+  pct = args[0].to_i!
+  BDD.assert(
+    ctx,
+    rejected and long_ms * 100 <= verify_ms * pct,
+    "257-byte verify took #{long_ms} ms vs #{verify_ms} ms (rejected=#{rejected})",
+  )
+end
+
+def golden_vector(name: String) -> Result[Vector]
+  text = File.read_text(GOLDEN).unwrap!
+  vectors = JSON.decode(text, List[Vector]).unwrap!
+  vectors.find do |vector| vector.name == name end
+end
+
+def int_of(ctx: BDD.Context, name: String) -> Int = JSON.int(BDD.get(ctx, name).unwrap!).unwrap!
 
 def text_of(ctx: BDD.Context, name: String) -> String = JSON.string(BDD.get(ctx, name).unwrap!).unwrap!
