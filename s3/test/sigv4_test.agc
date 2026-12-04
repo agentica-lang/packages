@@ -1,4 +1,5 @@
 import Encoding from "../src/encoding"
+import S3 from "../src/s3"
 import Sigv4 from "../src/sigv4"
 import Types from "../src/types"
 
@@ -62,10 +63,20 @@ def test_a_query_with_an_empty_value_and_one_with_two_parameters() -> Result[Voi
 end
 
 def test_a_presigned_url_for_a_day() -> Result[Void]
-  query = Sigv4.presign(docs_scope(), "GET", "examplebucket.s3.amazonaws.com", "/test.txt", [], [], 86_400, AT)
+  scope = docs_scope()
+  config = S3.Config(
+    endpoint: "https://s3.amazonaws.com",
+    bucket: "examplebucket",
+    region: scope.region,
+    access_key: scope.access_key,
+    secret_key: scope.secret_key,
+    addressing: S3.Addressing.Virtual,
+  )
+
+  url = S3.presign_get(config, "test.txt", S3.Presign(expires_s: 86_400, at: some(1_369_353_600))).unwrap!
   Test.eq(
-    query,
-    "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404",
+    url,
+    "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404",
   )
 end
 
@@ -95,8 +106,44 @@ def test_header_values_are_trimmed_and_the_same_name_is_joined() -> Result[Void]
   )
 end
 
-def test_a_session_token_is_part_of_a_presigned_query() -> Result[Void]
-  scope = Sigv4.Scope(access_key: "AK", secret_key: "SK", region: "eu-west-1", session_token: "tok/en")
-  query = Sigv4.presign(scope, "PUT", "h", "/k", [], [], 60, AT)
-  Test.assert(query.include?("X-Amz-Security-Token=tok%2Fen"), "the token is in the query: #{query}")
+def test_presigned_put_and_part_sign_the_key_headers_and_session_token() -> Result[Void]
+  config = S3.Config(
+    endpoint: "http://h:80",
+    bucket: "photos",
+    access_key: "AK",
+    secret_key: "SK",
+    region: "eu-west-1",
+    session_token: "tok/en",
+  )
+
+  options = S3.Presign(
+    query: [param("note", "ñ+"), param("note", ""), param("a b", "/")],
+    headers: [param("content-type", "text/plain")],
+    expires_s: 60,
+    at: some(1_369_353_600),
+  )
+
+  query = (
+    "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20130524%2Feu-west-1%2Fs3%2Faws4_request" +
+    "&X-Amz-Date=20130524T000000Z&X-Amz-Expires=60&X-Amz-Security-Token=tok%2Fen" +
+    "&X-Amz-SignedHeaders=content-type%3Bhost&a%20b=%2F&note=&note=%C3%B1%2B"
+  )
+
+  url = S3.presign_put(config, "k", options).unwrap!
+  try Test.eq(
+    url,
+    "http://h:80/photos/k?#{query}&X-Amz-Signature=e842ad2bce1fd77464cb82a50a516e281df2bb01446392dcced6196a4c0bde9f",
+  )
+
+  changed = S3.presign_put(config, "other", options).unwrap!
+  try Test.eq(
+    changed,
+    "http://h:80/photos/other?#{query}&X-Amz-Signature=f14338224f9d68d09a55715b8edff0bcce687ec5af721140b73b3ac0a364e264",
+  )
+
+  part = S3.presign_part(config, "k", "u+/", 2, options).unwrap!
+  Test.eq(
+    part,
+    "http://h:80/photos/k?#{query}&partNumber=2&uploadId=u%2B%2F&X-Amz-Signature=8b1023028fb6654bf40662ff9758200d7cce13cdc2ab88545b5c26d56a1446ed",
+  )
 end

@@ -199,9 +199,8 @@ s3/                  an S3 client (AWS S3, MinIO, rustfs): src/s3.agc is the API
                      path of a key and the checks of a Config (pure), src/xml.agc and src/failure.agc the answers' XML and the
                      errors (pure), src/request.agc the signed requests, src/objects.agc, src/multipart.agc, src/presigned.agc and
                      src/service.agc the calls; test/ has the unit tests (test/sigv4_test.agc has the AWS vectors); specs/ has
-                     the features, whose peers are fixtures/s3_stub.py (an S3 server on Python's standard library that checks
-                     every signature; with S3_TEST_ENDPOINT the specs run on a real server instead) and fixtures/sigv4_peer.py
-                     (an independent signer that writes random requests: the differential check of specs/signing.feature)
+                     the features, which use fixtures/s3_stub.py (a loopback S3 server on Python's standard library
+                     with a configurable multipart minimum and scripted errors)
 smtp/                an SMTP client: src/smtp.agc is the API (send, connect, send_message, quit, close, error_code,
                      error_summary, loopback?; it exports the Message, Field and Envelope of the message module), src/message.agc the message (headers, addresses, encoded words, bodies, all pure); test/ has
                      the unit test of the message; specs/ has the features, whose peer is fixtures/smtp_peer.agc (an SMTP
