@@ -319,7 +319,7 @@ end
 2x1
 ```
 
-Pick the kernel of the model that your pixels are compared with: `Image.Kernel.Linear` and `Image.Kernel.Cubic` are the kernels of the bilinear and bicubic filters of Pillow. An enlarge puts the centre of each output pixel at `(x + 0.5) / scale - 0.5` of the input, as Pillow, OpenCV and Hugging Face do, on each axis with its own factor, so a step edge enlarges to the same pixels as Pillow's, and other images to pixels close to them. `Lanczos2` and `Lanczos3` enlarge as `Cubic`, which is libvips' choice and not Pillow's `LANCZOS`. libvips shrinks by whole factors before it reduces, and repeats the edge pixel where Pillow drops the taps outside the image, so a shrink and the border of an enlarge are close to Pillow's, not equal.
+Pick the kernel of the model that your pixels are compared with: `Image.Kernel.Linear` and `Image.Kernel.Cubic` are the kernels of the bilinear and bicubic filters of Pillow. An enlarge puts the centre of each output pixel at `(x + 0.5) / scale - 0.5` of the input, as Pillow, OpenCV and Hugging Face do, on each axis with its own factor. `Lanczos2` and `Lanczos3` enlarge as `Cubic`, which is libvips' choice and not Pillow's `LANCZOS`. libvips shrinks by whole factors before it reduces, and repeats the edge pixel where Pillow drops the taps outside the image, so a shrink and the border of an enlarge are close to Pillow's, not equal.
 
 ```agentica
 import Image from "pkg/image/image"
