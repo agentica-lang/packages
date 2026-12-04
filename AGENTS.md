@@ -144,10 +144,9 @@ dns/                 a DNS client: src/dns.agc is the API (resolver, query, addr
                      encode_query, decode);
                      src/client.agc the servers in order, the checks of the answer and the CNAMEs, src/transport.agc one
                      query over TCP, TLS or HTTPS, src/resolv.agc the nameservers of a resolv.conf, src/wire.agc the messages, src/name.agc the names and their compression (the
-                     last two pure), src/types.agc the records; test/ has the unit tests; specs/codec.feature checks the
-                     codec against specs/fixtures/dns_peer.py (an independent encoder and decoder in Python's standard
-                     library, which also writes random and damaged messages); specs/transport.feature runs the resolver
-                     against fixtures/dns_tcp_peer.agc (answers the hex bytes of a script, over TCP or, with TLS_CERT and
+                     last two pure), src/types.agc the records; test/ has the unit tests (the codec on hand-written
+                     bytes); specs/transport.feature runs the resolver against fixtures/dns_tcp_peer.agc (answers the
+                     bytes of a script, named answers of specs/steps.agc, over TCP or, with TLS_CERT and
                      TLS_KEY, over TLS), specs/doh.feature against fixtures/doh_peer.agc (an HTTPS server with a script
                      by path; ca.pem signed server.pem for dns.test, key server.key, made for the specs only)
 mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is the client API (start, tools, call, canceller, cancel, stop),
