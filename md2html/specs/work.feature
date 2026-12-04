@@ -27,6 +27,25 @@ Feature: The work grows in step with the text
       | >·a¶     | lazy·line¶                  | 2000  | 32    |
       |           | ¶                           | 2000  | 32    |
       | >·>·>·>·x¶ | >·>·>·>·x¶                | 2000  | 1000  |
+      | \|·a·\|·b·\|¶\|·-·\|·:-:·\|¶ | \|·*c*·\|·`d`·\|¶ | 2000 | 32 |
+
+  # A short row of a table gets empty cells only while the table's characters cover them, so a wide header over many
+  # rows of one cell cannot make the output grow with the product of the two.
+  # Here the header and the delimiter row have 601 characters each, and each row 1: the table's 3,202 characters
+  # cover ten rows of 299 empty cells, and the other rows keep their one cell (600,000 cells with no bound). A cell
+  # of one character costs about as much as a paragraph of one character, some 2,000 steps for each character.
+  Scenario: The empty cells of a table's short rows stay within the table's characters
+    Given the Markdown is built from:
+      | text | count |
+      | \|a  | 300   |
+      | \|¶  | 1     |
+      | \|-  | 300   |
+      | \|¶  | 1     |
+      | x¶   | 2000  |
+    And the depth limit is 32
+    When the program renders it and counts "<td>"
+    Then it counted 4990
+    And it took fewer than 3000 steps for each character
 
   # These bounds are the inline tokenizer's: the text of a paragraph goes through grammy, which takes some 350 steps
   # for each character of plain text and up to some 1400 for a character that is a token of its own. The blocks alone

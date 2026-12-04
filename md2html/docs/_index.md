@@ -1,11 +1,11 @@
 ---
 title: md2html
-description: Markdown to safe HTML. A CommonMark subset read into a public tree, written as HTML with every text escaped and no raw HTML passed through.
+description: Markdown to safe HTML. A CommonMark subset and GFM tables read into a public tree, written as HTML with every text escaped and no raw HTML.
 category: Data formats
-keywords: [markdown, commonmark, html, sanitize, render]
+keywords: [markdown, commonmark, gfm, tables, html, sanitize, render]
 ---
 
-`md2html` turns Markdown into HTML that can go in a page as it is, such as the posts and comments of a forum. It reads a subset of [CommonMark](https://spec.commonmark.org/0.31.2/) into a tree that an app may walk or change, and writes the tree as HTML. It is written in Agentica, with no C.
+`md2html` turns Markdown into HTML that can go in a page as it is, such as the posts and comments of a forum. It reads a subset of [CommonMark](https://spec.commonmark.org/0.31.2/), and the tables of [GFM](https://github.github.com/gfm/#tables-extension-), into a tree that an app may walk or change, and writes the tree as HTML. It is written in Agentica, with no C.
 
 The output is safe by default: every text is escaped, raw HTML is shown as text and never passed through, a link is written only to `http`, `https` and `mailto` and always with a `rel`, images are off, the nesting stops at a depth limit, and the work grows in step with the text, whatever it holds.
 
@@ -50,7 +50,36 @@ The blocks of CommonMark: paragraphs, ATX headings (`# Title`) and setext headin
 
 Inside a paragraph or a heading: emphasis and strong emphasis (`*` and `_`, with the CommonMark rules for runs inside and between words), code spans, inline links (`[text](url "title")`, with the destination in `<...>` or not), images (`![description](url)`), autolinks (`<https://...>` and `<name@example.com>`), backslash escapes, entities (named, decimal and hexadecimal), and hard line breaks (two spaces or a backslash at the end of a line).
 
-The examples of the CommonMark spec for these sections pass, byte for byte, except those that need what is left out below. The tests list each skipped example with its reason.
+Tables, as in GitHub Flavored Markdown: a header row, a delimiter row of `-` cells, and body rows, with the cells between `|`. A colon at the left, the right or both ends of a delimiter cell aligns its column. The leading and trailing `|` of a row are optional, a cell holds inlines, and `\|` is a `|` inside a cell, also inside a code span. A short row gets empty cells and a long row loses its extra cells. A table ends at a blank line or at the start of another block, and the lines of a paragraph above the header row stay a paragraph. The header row needs a `|`, and as many cells as the delimiter row. Tables are on by default; `tables: false` reads them as paragraphs.
+
+```agentica
+import Md2html from "pkg/md2html/md2html"
+
+def main() -> Void
+  puts(Md2html.to_html("| Name | Price |\n| :--- | ----: |\n| *tea* | 2 |\n").strip)
+end
+```
+
+```output
+<table>
+<thead>
+<tr>
+<th align="left">Name</th>
+<th align="right">Price</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="left"><em>tea</em></td>
+<td align="right">2</td>
+</tr>
+</tbody>
+</table>
+```
+
+An alignment is the `align` attribute, as the GFM spec writes it, not a `style` attribute: a page with a strict Content Security Policy blocks inline styles, but not `align`. A stylesheet can match it, as in `th[align="right"]`.
+
+The examples of the CommonMark spec for these sections pass, byte for byte, except those that need what is left out below. The tests list each skipped example with its reason. The table examples of the GFM spec pass too, and so do 200 random documents with tables against [markdown-it-py](https://github.com/executablebooks/markdown-it-py).
 
 ## What is left out
 
@@ -67,9 +96,9 @@ A link is written only when its destination starts with `http:`, `https:` or `ma
 
 Images are off by default: an image is written as its description. With `images: true`, an image is written only from `http:` or `https:`.
 
-A block quote or list item past `max_depth` (32 by default) is text, and so is an emphasis, strong emphasis or link past it, so a deep text cannot build a deep tree or deep HTML. `render` holds to the same limit for the blocks of a tree built by hand: a block quote or a list nested past it is left out. It writes the inlines of a tree with a stack, not with calls, so a hand-built tree of any depth is written.
+A block quote, list item or table past `max_depth` (32 by default) is text, and so is an emphasis, strong emphasis or link past it, so a deep text cannot build a deep tree or deep HTML. `render` holds to the same limit for the blocks of a tree built by hand: a block quote, a list or a table nested past it is left out. It writes the inlines of a tree with a stack, not with calls, so a hand-built tree of any depth is written.
 
-Each line is read once, and the work of a line is bound by its characters, however deep the text nests and whatever it holds: an unclosed `*`, `[`, backtick or `<` never makes md2html read the text again. The tests check it with 100,000 nested markers, long lines, many lines and 100,000 unclosed inline markers, and check that three times the text takes less than 3.5 times the work. The inlines are split into tokens by a [grammy](https://github.com/agentica-lang/agc-grammy) grammar with no backtracking, and the rest is written by hand; text costs some 350 steps of the VM for each character.
+Each line is read once, and the work of a line is bound by its characters, however deep the text nests and whatever it holds: an unclosed `*`, `[`, backtick or `<` never makes md2html read the text again. The tests check it with 100,000 nested markers, long lines, many lines and 100,000 unclosed inline markers, and check that three times the text takes less than 3.5 times the work. A table's short rows get empty cells only while the table's characters cover them, so a wide header over many short rows does not make the output grow with the product of the two; past that, a short row keeps the cells it has. The inlines are split into tokens by a [grammy](https://github.com/agentica-lang/agc-grammy) grammar with no backtracking, and the rest is written by hand; text costs some 350 steps of the VM for each character.
 
 ## API
 
@@ -109,7 +138,7 @@ end
 
 ### `Md2html.render(blocks, options = Options()) -> String`
 
-The HTML of `blocks`, which may come from `parse` or be built by hand. Each block ends with a newline. A block quote or a list nested past `max_depth` is left out, and a heading level below 1 or above 6 is written as 1 or 6.
+The HTML of `blocks`, which may come from `parse` or be built by hand. Each block ends with a newline. A block quote, a list or a table nested past `max_depth` is left out, a table row is written with a cell for each column at most, and a heading level below 1 or above 6 is written as 1 or 6.
 
 ```agentica
 import Md2html from "pkg/md2html/md2html"
@@ -129,10 +158,11 @@ end
 
 How a text is read and written:
 
-- `classes: Map[String, String] = {}` maps a tag name (`p`, `h1` to `h6`, `hr`, `pre`, `code`, `blockquote`, `ul`, `ol`, `li`, `em`, `strong`, `a`, `img`, `br`) to the `class` attribute of that element, so an app can style the output. A code block with an info string puts its `language-WORD` class first. A paragraph of a tight list has no `<p>`, so it takes no class.
+- `classes: Map[String, String] = {}` maps a tag name (`p`, `h1` to `h6`, `hr`, `pre`, `code`, `blockquote`, `ul`, `ol`, `li`, `table`, `thead`, `tbody`, `tr`, `th`, `td`, `em`, `strong`, `a`, `img`, `br`) to the `class` attribute of that element, so an app can style the output. A code block with an info string puts its `language-WORD` class first. A paragraph of a tight list has no `<p>`, so it takes no class.
 - `rel: String = "nofollow"` is the `rel` of every link; a forum may want `"nofollow ugc"`. An empty `rel` writes none.
 - `images: Bool = false` writes images from `http:` and `https:`; when false, an image is its description.
-- `max_depth: Int = 32` bounds the nesting of block quotes and list items, counted together, and apart from them the nesting of emphasis, strong emphasis and links. A marker past it is text, and `render` leaves out a block quote or list nested past it. A value below 1 counts as 1, and one above 1000 as 1000.
+- `tables: Bool = true` reads GFM tables; when false, a table is a paragraph.
+- `max_depth: Int = 32` bounds the nesting of block quotes, list items and tables, counted together, and apart from them the nesting of emphasis, strong emphasis and links. A marker past it is text, and `render` leaves out a block quote, list or table nested past it. A value below 1 counts as 1, and one above 1000 as 1000.
 
 ```agentica
 import Md2html from "pkg/md2html/md2html"
@@ -160,6 +190,23 @@ A block of the document:
 - `Quote(List[Block])`
 - `BulletList(Bool, List[List[Block]])`: tight or not, and the blocks of each item. In a tight list the paragraphs of the items have no `<p>`.
 - `OrderedList(Int, Bool, List[List[Block]])`: the start number, tight or not, and the blocks of each item.
+- `Table(List[Align], List[List[Inline]], List[List[List[Inline]]])`: the alignment of each column, the cells of the header row, and the cells of each body row. From `parse`, every row has a cell for each column.
+
+### `Md2html.Align`
+
+The alignment of a table column, from the colons of its delimiter cell: `Default` (no colon, no `align` attribute), `Left` (`:--`), `Center` (`:-:`) or `Right` (`--:`).
+
+```agentica
+import Md2html from "pkg/md2html/md2html"
+
+def main() -> Void
+  puts(Md2html.parse("| a | b |\n| :-: | - |\n"))
+end
+```
+
+```output
+[Block.Table([Align.Center, Align.Default], [[Inline.Text("a")], [Inline.Text("b")]], [])]
+```
 
 ### `Md2html.Inline`
 

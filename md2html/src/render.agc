@@ -1,6 +1,6 @@
-## The HTML of the blocks, in the layout of the CommonMark reference renderer. Every text is escaped. Block quotes and
-## list items count toward the depth limit as in the parser, and one nested past it is left out, so a tree built by
-## hand cannot nest the calls here past the stack.
+## The HTML of the blocks, in the layout of the CommonMark reference renderer (and of cmark-gfm for tables). Every
+## text is escaped. Block quotes, list items and tables count toward the depth limit as in the parser, and one nested
+## past it is left out, so a tree built by hand cannot nest the calls here past the stack.
 
 import Ast from "ast"
 import Url from "url"
@@ -99,6 +99,40 @@ def write_block(start: Out, block: Ast.Block, tight: Bool, depth: Int, ctx: Ctx)
       out = put(cr(out), "<ol#{start_attr}#{class_attr("ol", ctx)}>\n")
       out = write_items(out, items, is_tight, depth + 1, ctx)
       put(cr(out), "</ol>\n")
+    Ast.Block.Table(aligns, header, rows) ->
+      return out if depth >= ctx.limit
+
+      out = put(cr(out), open_tag("table", ctx) + "\n" + open_tag("thead", ctx) + "\n")
+      out = put(write_row(out, "th", aligns, header, ctx), "</thead>\n")
+      if !rows.empty?
+        out = put(out, open_tag("tbody", ctx) + "\n")
+        out = put(rows.reduce(out) do |acc, row| write_row(acc, "td", aligns, row, ctx) end, "</tbody>\n")
+      end
+
+      put(out, "</table>\n")
+  end
+end
+
+# A row holds a cell for each column at most; a shorter one, from a tree built by hand, is written as it is.
+def write_row(start: Out, tag: String, aligns: List[Ast.Align], cells: List[List[Ast.Inline]], ctx: Ctx) -> Out
+  out = put(start, open_tag("tr", ctx) + "\n")
+  i = 0
+  for cell in cells.take(aligns.size)
+    out = put(out, "<#{tag}#{align_attr(aligns[i])}#{class_attr(tag, ctx)}>")
+    out = put(write_inlines(out, cell, ctx), "</#{tag}>\n")
+    i += 1
+  end
+
+  put(out, "</tr>\n")
+end
+
+# The `align` attribute, as cmark-gfm writes it: a `style` attribute would need a CSP that allows inline styles.
+def align_attr(align: Ast.Align) -> String
+  case align
+    Ast.Align.Default -> ""
+    Ast.Align.Left -> " align=\"left\""
+    Ast.Align.Center -> " align=\"center\""
+    Ast.Align.Right -> " align=\"right\""
   end
 end
 

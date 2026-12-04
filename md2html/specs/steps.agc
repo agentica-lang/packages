@@ -22,6 +22,11 @@ def main() -> Void
     BDD.step("I render a heading of level {int} with the text {string}", &render_heading),
     BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
     BDD.step("I render the spec examples of {string}", &render_examples),
+    BDD.step("I render the spec examples {int} to {int} as md2html 0.2.0 did", &render_as_before),
+    BDD.step("I render the documents {int} to {int} of the table peer", &render_peer_documents),
+    BDD.step("tables are off", &tables_off),
+    BDD.step("I render a table built by hand with a short row and a long row", &render_table_tree),
+    BDD.step("I render that table nested in {int} block quotes", &render_nested_table),
     BDD.step("the program renders it and counts {string}", &program_renders),
     BDD.step("the program renders it, and again with each count three times larger", &program_renders_scaled),
     BDD.step("the HTML is:", &html_is),
@@ -29,6 +34,7 @@ def main() -> Void
     BDD.step("the HTML has {int} of {string}", &html_has),
     BDD.step("the tree is:", &tree_is),
     BDD.step("every example that is not skipped gives the HTML of the spec", &examples_pass),
+    BDD.step("every text gives the same HTML", &examples_pass),
     BDD.step("{int} examples were checked", &examples_checked),
     BDD.step("it counted {int}", &counted),
     BDD.step("it took fewer than {int} steps for each character", &steps_per_char),
@@ -39,6 +45,8 @@ end
 private
 
 SPEC = "specs/fixtures/commonmark.json"
+BEFORE = "specs/fixtures/md2html-0.2.0.json"
+PEER = "specs/fixtures/tables_peer.json"
 MEASURE = "fixtures/measure.agc"
 REPLY_MS = 25_000
 TEXT = "text"
@@ -77,7 +85,28 @@ struct Settings
   classes: Map[String, String] = {}
   rel: String = "nofollow"
   images: Bool = false
+  tables: Bool = true
   max_depth: Int = 32
+end
+
+# The HTML of each spec example in md2html 0.2.0, with the default options and with the spec's.
+struct Before
+  example: Int
+  html: String
+  spec_html: String
+end
+
+struct BeforeFile
+  examples: List[Before]
+end
+
+struct PeerDocument
+  markdown: String
+  html: String
+end
+
+struct PeerFile
+  documents: List[PeerDocument]
 end
 
 # The request and the reply of fixtures/measure.agc.
@@ -145,9 +174,13 @@ def images_on(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, OPTIONS, JSON.from(settings(ctx).with(images: true)))
 end
 
+def tables_off(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  BDD.set(ctx, OPTIONS, JSON.from(settings(ctx).with(tables: false)))
+end
+
 def options(ctx: BDD.Context) -> Md2html.Options
   s = settings(ctx)
-  Md2html.Options(classes: s.classes, rel: s.rel, images: s.images, max_depth: s.max_depth)
+  Md2html.Options(classes: s.classes, rel: s.rel, images: s.images, tables: s.tables, max_depth: s.max_depth)
 end
 
 def text(ctx: BDD.Context) -> String = JSON.string(BDD.get(ctx, TEXT).unwrap!).unwrap!
@@ -167,6 +200,27 @@ end
 
 def render_deep_tree(ctx: BDD.Context, args: List[String]) -> BDD.Context
   tree = Md2html.Block.Paragraph([Md2html.Inline.Text("deep")])
+  for _ in 0...args[0].to_i!
+    tree = Md2html.Block.Quote([tree])
+  end
+
+  BDD.set(ctx, HTML, JSON.from(Md2html.render([tree], options(ctx))))
+end
+
+def cell(text: String) -> List[Md2html.Inline] = [Md2html.Inline.Text(text)]
+
+# Two columns; the first row has one cell and the second three.
+def table_tree() -> Md2html.Block
+  aligns = [Md2html.Align.Left, Md2html.Align.Default]
+  Md2html.Block.Table(aligns, [cell("a"), cell("b")], [[cell("c")], [cell("d"), cell("e"), cell("f")]])
+end
+
+def render_table_tree(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  BDD.set(ctx, HTML, JSON.from(Md2html.render([table_tree()], options(ctx))))
+end
+
+def render_nested_table(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  tree = table_tree()
   for _ in 0...args[0].to_i!
     tree = Md2html.Block.Quote([tree])
   end
@@ -246,6 +300,45 @@ def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 
   BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
+end
+
+# md2html 0.2.0 read no tables, and no spec example has one, so each must give the HTML it gave then.
+def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  spec = JSON.decode(File.read_text(SPEC).unwrap!, Spec).unwrap!
+  before = JSON.decode(File.read_text(BEFORE).unwrap!, BeforeFile).unwrap!
+  first = args[0].to_i!
+  last = args[1].to_i!
+  failures: List[String] = []
+  checked = 0
+  for i in 0...spec.examples.size
+    e = spec.examples[i]
+    next if e.example < first or e.example > last
+
+    want = before.examples[i]
+    checked += 1
+    got = Md2html.to_html(e.markdown)
+    got_spec = Md2html.to_html(e.markdown, SPEC_OPTIONS)
+    if want.example != e.example or got != want.html or got_spec != want.spec_html
+      failures = failures.push("example #{e.example}: #{e.markdown.inspect} gave #{got.inspect}")
+    end
+  end
+
+  BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
+end
+
+# The documents are counted from 1.
+def render_peer_documents(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  peer = JSON.decode(File.read_text(PEER).unwrap!, PeerFile).unwrap!
+  chosen = peer.documents.drop(args[0].to_i! - 1).take(args[1].to_i! - args[0].to_i! + 1)
+  failures: List[String] = []
+  for d in chosen
+    got = Md2html.to_html(d.markdown, SPEC_OPTIONS)
+    if got != d.html
+      failures = failures.push("#{d.markdown.inspect} gave #{got.inspect}, not #{d.html.inspect}")
+    end
+  end
+
+  BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(chosen.size))
 end
 
 def program_renders(ctx: BDD.Context, args: List[String]) -> BDD.Context = ask_program(ctx, args[0], 1)
