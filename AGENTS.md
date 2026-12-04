@@ -41,7 +41,7 @@ hpack/               an HPACK codec (RFC 7541): src/hpack.agc is the API (decode
                      Header, DecoderState, DecodedBlock), src/table.agc the dynamic table, src/static.agc the static
                      table, src/huffman.agc the Huffman trie decoder, src/wire.agc the integer and string codecs,
                      src/types.agc Header; specs/codec.feature has readable BDD scenarios (request sequence with raw
-                     and Huffman, dynamic table eviction and atomic failure, representative errors, encoder round trip);
+                     and Huffman, dynamic table eviction and atomic failure, representative errors);
                      test/rfc_vectors_test.agc has the RFC 7541 Appendix C.2-C.6 byte-for-byte vectors, and
                      test/codec_test.agc has the boundary, error-variant and encoder wire-byte unit tests
 http-client/         an HTTP/1.1 client: src/http_client.agc is the API (new, request, get, post, ..., close);

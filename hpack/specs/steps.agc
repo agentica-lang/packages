@@ -7,8 +7,6 @@ def main() -> Void
     BDD.step("the decoder processes these operations:", &decode_blocks),
     BDD.step("decoding {string} with header list limit {int} fails with {string}", &decode_error),
     BDD.step("setting a decoder table limit of {int} fails with {string}", &limit_error),
-    BDD.step("the encoder writes:", &encode_fields),
-    BDD.step("the encoded block round-trips to the same headers", &check_round_trip),
   ])
 end
 
@@ -51,39 +49,6 @@ def limit_error(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 end
 
-def encode_fields(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  rows = BDD.table(ctx).drop(1)
-  encoded = JSON.array(
-    rows.map do |row|
-      JSON.object({
-        "name": JSON.from(row[0]),
-        "value": JSON.from(row[1]),
-        "never_indexed": JSON.from(row[2] == "true"),
-      })
-    end,
-  )
-
-  fields = rows.map do |row| Hpack.Header(name: row[0].bytes, value: row[1].bytes, never_indexed: row[2] == "true") end
-  block = Hpack.encode(fields).unwrap!
-  next_ctx = BDD.set(ctx, "encoded_headers", encoded)
-  BDD.set(next_ctx, "encoded_block", JSON.from(OpenSSL.Digest.hexencode(block)))
-end
-
-def check_round_trip(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  block = hex(JSON.string(BDD.get(ctx, "encoded_block").unwrap!).unwrap!)
-  items = JSON.list(BDD.get(ctx, "encoded_headers").unwrap!).unwrap!
-  expected = items.map do |item|
-    Hpack.Header(
-      name: JSON.string(JSON.get(item, "name").unwrap!).unwrap!.bytes,
-      value: JSON.string(JSON.get(item, "value").unwrap!).unwrap!.bytes,
-      never_indexed: JSON.bool(JSON.get(item, "never_indexed").unwrap!).unwrap!,
-    )
-  end
-
-  decoded = Hpack.decode(Hpack.decoder(), block).unwrap!
-  BDD.assert(ctx, decoded.headers == expected, "round-trip headers did not match")
-end
-
 def initial_decoder(ctx: BDD.Context) -> Hpack.DecoderState
   state = Hpack.decoder()
   case BDD.get(ctx, "table_limit")
@@ -93,9 +58,13 @@ def initial_decoder(ctx: BDD.Context) -> Hpack.DecoderState
 end
 
 def parse_headers(spec: String) -> List[Hpack.Header]
+  return [] if spec.strip.empty?
   spec.split(",").map do |entry|
-    pair = entry.strip.split("=")
-    Hpack.Header(name: pair[0].bytes, value: pair[1].bytes)
+    trimmed = entry.strip
+    case trimmed.index_of("=")
+      some(idx) -> Hpack.Header(name: trimmed.slice(0, idx).bytes, value: trimmed.slice(idx + 1, trimmed.length - idx - 1).bytes)
+      none -> Hpack.Header(name: trimmed.bytes, value: "".bytes)
+    end
   end
 end
 

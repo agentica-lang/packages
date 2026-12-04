@@ -33,13 +33,3 @@ Feature: HPACK header blocks
 
   Scenario: Invalid decoder table limit is rejected
     Then setting a decoder table limit of -1 fails with "hpack.limit"
-
-  Scenario: Encoder preserves order, duplicates, and never-indexed fields
-    When the encoder writes:
-      | name     | value  | never_indexed |
-      | :method  | GET    | false         |
-      | :path    | /a     | false         |
-      | x        | 1      | false         |
-      | x        | 1      | false         |
-      | password | secret | true          |
-    Then the encoded block round-trips to the same headers

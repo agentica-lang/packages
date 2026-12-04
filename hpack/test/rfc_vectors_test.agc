@@ -1,3 +1,4 @@
+import {hdr, hex} from "helpers"
 import Hpack from "../src/hpack"
 
 def test_rfc_7541_c2_individual_fields() -> Result[Void]
@@ -127,9 +128,3 @@ def response_expected() -> List[List[Hpack.Header]]
     ],
   ]
 end
-
-def hdr(name: String, value: String, never_indexed: Bool = false) -> Hpack.Header
-  Hpack.Header(name: name.bytes, value: value.bytes, never_indexed: never_indexed)
-end
-
-def hex(text: String) -> Bytes = OpenSSL.Digest.hexdecode(text).unwrap!
