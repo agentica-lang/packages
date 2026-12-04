@@ -126,7 +126,8 @@ end
 # The blocks this encoder writes, which the format allows (another encoder may choose others): a literal with its
 # length in the tag, in one byte and in two, and copies with one byte of offset, at 4 and at 300 (the high bits of the
 # offset in the tag: 1 | 1 << 5, then 0x2C). The noise has no 4-byte word twice in its first 300 bytes; if a literal
-# case fails, look at the noise first.
+# case fails, look at the noise first; the copy at 300 also depends on where the skips of MISS_SHIFT land. A literal
+# of 65537 bytes has its length in three bytes (tag 62 << 2).
 def test_writes_each_literal_form_and_a_short_copy() -> Result[Void]
   noise = period_bytes(300)
   try Test.eq(compressed("abcdabcd".bytes), bytes_of([8, 0x0C, 0x61, 0x62, 0x63, 0x64, 0x01, 0x04]))
@@ -134,7 +135,8 @@ def test_writes_each_literal_form_and_a_short_copy() -> Result[Void]
   try Test.eq(compressed(noise.take(61)), bytes_of([61, 0xF0, 60]) + noise.take(61))
   try Test.eq(compressed(noise.take(257)), bytes_of([0x81, 0x02, 0xF4, 0x00, 0x01]) + noise.take(257))
   at_300 = bytes_of([0xB0, 0x02, 0xF4, 0x2B, 0x01]) + noise + bytes_of([0x21, 0x2C])
-  Test.eq(compressed(noise + noise.take(4)), at_300)
+  try Test.eq(compressed(noise + noise.take(4)), at_300)
+  Test.eq(compressed(period_bytes(65_537)).take(7), bytes_of([0x81, 0x80, 0x04, 0xF8, 0x00, 0x00, 0x01]))
 end
 
 # A copy with one byte of offset reaches back up to 2047: the top 3 bits of the offset are in the tag.
