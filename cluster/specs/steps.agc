@@ -19,16 +19,18 @@ def main() -> Void
       BDD.step("a node reads the greeting {string}", &reads_greeting),
       BDD.step("a node reads the greeting that a node writes", &reads_own_greeting),
       BDD.step("a frame says it has {int} bytes and the limit is {int}", &frame_says),
+      BDD.step("the reader returns the length {int}", &returns_length),
       BDD.step("a node writes a mail of {int} bytes for the mailbox {string} with a limit of {int}", &writes_big_mail),
       BDD.step("a node writes a mail for a mailbox of {int} bytes", &writes_mailbox),
       BDD.step("the frame loses its last {int} bytes", &loses_bytes),
       BDD.step("the frame gets {int} more bytes", &gets_bytes),
       BDD.step("the frame is cut to its first {int} bytes", &is_cut),
-      BDD.step("a node reads a frame of the kind {int}", &reads_kind),
+      BDD.step("a node decodes the payload {string}", &reads_kind),
+      BDD.step("a node reads a frame with the payload {string}", &reads_framed_kind),
       BDD.step("another node refuses it as {string}", &frame_refused_as),
       BDD.step("it is refused as {string}", &refused_as),
       BDD.step("it is accepted", &accepted),
-      BDD.step("it is ignored", &ignored),
+      BDD.step("it is ignored as {int}", &ignored),
     ],
   )
 end
@@ -37,7 +39,6 @@ private
 
 FRAME = "frame"
 OUTCOME = "outcome"
-EMPTY_MAP = 0xa0
 
 # What a step read: whether it was accepted, the text of the message or the kind of the error.
 struct Outcome
@@ -53,6 +54,7 @@ def message_of(spelled: String) -> Types.Message
     "pong" -> Types.Message.Pong
     "welcome" -> Types.Message.Welcome
     "bye" -> Types.Message.Bye(words.drop(1).join(" "))
+    "mail-hex" -> Types.Message.Mail(words[1], OpenSSL.Digest.hexdecode(words[2]).unwrap!)
     _ -> Types.Message.Mail(words[1], words.drop(2).join(" ").bytes)
   end
 end
@@ -66,7 +68,7 @@ def spelled(message: Types.Message) -> String
     Types.Message.Challenge(node, _, _) -> "challenge #{node}"
     Types.Message.Proof(_) -> "proof"
     Types.Message.Bye(reason) -> "bye #{reason}".strip
-    Types.Message.Mail(mailbox, body) -> "mail #{mailbox} #{String.from_bytes(body).unwrap!}".strip
+    Types.Message.Mail(mailbox, body) -> "mail-hex #{mailbox} #{OpenSSL.Digest.hexencode(body)}"
     Types.Message.Groups(version, memberships) -> "groups #{version} #{memberships.size}"
     Types.Message.Address(address) -> "address #{address}"
     Types.Message.AskMembers -> "ask members"
@@ -106,8 +108,8 @@ def writes_message(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def reads_message(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  outcome = read_outcome(Wire.read(frame_of(ctx), Types.MAX_FRAME_BYTES))
-  BDD.assert(ctx, outcome.text == args[0], "read #{outcome.text} (#{outcome.kind}) and not #{args[0]}")
+  actual = Wire.read(frame_of(ctx), Types.MAX_FRAME_BYTES)
+  BDD.assert(ctx, actual == ok(message_of(args[0])), "read #{actual} and not #{args[0]}")
 end
 
 def reads_greeting(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -120,7 +122,17 @@ end
 
 def frame_says(ctx: BDD.Context, args: List[String]) -> BDD.Context
   header = Binary.write_u32_be(args[0].to_i!.to_uint32!)
-  keep_outcome(ctx, check_outcome(Wire.frame_length(header, args[1].to_i!)))
+  outcome = case Wire.frame_length(header, args[1].to_i!)
+    ok(length) -> Outcome(accepted: true, text: length.to_s, kind: "")
+    error(e) -> Outcome(accepted: false, text: "", kind: e.kind)
+  end
+
+  keep_outcome(ctx, outcome)
+end
+
+def returns_length(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  outcome = outcome_of(ctx)
+  BDD.assert(ctx, outcome.accepted and outcome.text == args[0], "got length #{outcome.text} (#{outcome.kind})")
 end
 
 def writes_big_mail(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -146,7 +158,12 @@ end
 def is_cut(ctx: BDD.Context, args: List[String]) -> BDD.Context = keep_frame(ctx, frame_of(ctx).take(args[0].to_i!))
 
 def reads_kind(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  payload = Bytes.from_list([args[0].to_i!, EMPTY_MAP]).unwrap!
+  payload = OpenSSL.Digest.hexdecode(args[0]).unwrap!
+  keep_outcome(ctx, read_outcome(Wire.decode(payload)))
+end
+
+def reads_framed_kind(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  payload = OpenSSL.Digest.hexdecode(args[0]).unwrap!
   frame = Binary.frame(payload).unwrap!
   keep_outcome(ctx, read_outcome(Wire.read(frame, Types.MAX_FRAME_BYTES)))
 end
@@ -166,7 +183,7 @@ def accepted(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.assert(ctx, outcome.accepted and not outcome.text.start_with?("ignored"), "refused as #{outcome.kind}")
 end
 
-def ignored(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+def ignored(ctx: BDD.Context, args: List[String]) -> BDD.Context
   outcome = outcome_of(ctx)
-  BDD.assert(ctx, outcome.accepted and outcome.text.start_with?("ignored"), "read #{outcome.text} (#{outcome.kind})")
+  BDD.assert(ctx, outcome.accepted and outcome.text == "ignored #{args[0]}", "read #{outcome.text} (#{outcome.kind})")
 end

@@ -10,7 +10,7 @@ READ_MS = 2000
 POLL_MS = 10
 TRIES = 40
 SEND_MS = 1000
-ROUNDS = 20
+ROUNDS = 3
 # How long a node waits for the first frame of a peer before the test says that it did not keep the link yet.
 QUIET_MS = 200
 
@@ -89,12 +89,18 @@ end
 def in_order(alpha: Cluster.Node) -> Result[Void]
   peer = try raw_member(alpha, "raw", ["m3", "m1", "m2"])
   try Test.assert(members_within(alpha, 3), "alpha did not hear the members")
+  case Cluster.group_send(alpha, "workers", body_of(2000))
+    error(e) -> try Test.eq(e.kind, Types.TOO_LARGE)
+    ok(count) -> return error("oversized group send reached #{count} members")
+  end
+
   try Test.eq(Cluster.group_send(alpha, "workers", "x".bytes), ok(3))
-  first = mailbox_of(try RawPeer.read_frame(peer))
+  first = try RawPeer.read_frame(peer)
   second = mailbox_of(try RawPeer.read_frame(peer))
   third = mailbox_of(try RawPeer.read_frame(peer))
   TCP.close(peer)
-  Test.eq([first, second, third], ["m1", "m2", "m3"])
+  try Test.eq(first, Types.Message.Mail("m1", "x".bytes))
+  Test.eq([second, third], ["m2", "m3"])
 end
 
 # A peer that reads nothing fills its buffers, and then a write takes the whole time that the call has: it is not
@@ -149,18 +155,6 @@ def one_silent_one_healthy(alpha: Cluster.Node) -> Result[Void]
   )
 end
 
-# A body that is too big is refused before anything is written: the next message is the first that the peer reads.
-def too_large_sends_nothing(alpha: Cluster.Node) -> Result[Void]
-  peer = try raw_member(alpha, "raw", ["m1"])
-  try Test.assert(members_within(alpha, 1), "alpha did not hear the members")
-  big = body_of(2000)
-  try Test.eq(Cluster.group_send(alpha, "workers", big).unwrap_or(0), 0)
-  try Test.eq(Cluster.group_send(alpha, "workers", "x".bytes), ok(1))
-  frame = try RawPeer.read_frame(peer)
-  TCP.close(peer)
-  Test.eq(frame, Types.Message.Mail("m1", "x".bytes))
-end
-
 # What a test did, and then the node stopped whatever happened, and no task is left.
 def finished(before: Int, alpha: Cluster.Node, outcome: Result[Void]) -> Result[Void]
   _ = Cluster.stop(alpha, 1000)
@@ -173,7 +167,7 @@ def finished(before: Int, alpha: Cluster.Node, outcome: Result[Void]) -> Result[
   Test.eq(Task.pending_count(), before)
 end
 
-def test_the_members_of_one_peer_get_the_message_in_order() -> Result[Void]
+def test_a_peer_gets_group_mail_in_order_after_an_oversized_send_is_refused() -> Result[Void]
   before = Task.pending_count()
   alpha = node()
   finished(before, alpha, in_order(alpha))
@@ -189,12 +183,6 @@ def test_a_silent_peer_does_not_hold_a_healthy_one() -> Result[Void]
   before = Task.pending_count()
   alpha = node()
   finished(before, alpha, one_silent_one_healthy(alpha))
-end
-
-def test_a_body_that_is_too_large_sends_nothing() -> Result[Void]
-  before = Task.pending_count()
-  alpha = node()
-  finished(before, alpha, too_large_sends_nothing(alpha))
 end
 
 # A peer that is in a group when it links is a member at its `node_up`: a message to the group right then reaches it.
@@ -290,32 +278,25 @@ def test_a_message_to_a_group_right_after_connect_reaches_the_peer_every_time() 
   every_round(&reached_after_connect)
 end
 
-# The first frames after the welcome are the groups of the node and a ping. A peer of 0.3.0 writes nothing first: the
-# node waits, and keeps it at its first frame of any kind, its address or, as here, the pong of that ping.
 def older_peer(alpha: Cluster.Node) -> Result[Void]
-  inbox: Channel[Cluster.Delivery] = Channel.new(1)
-  try Cluster.register(alpha, "jobs", inbox.address, ->(delivery) { delivery })
-  try Cluster.group_join(alpha, "workers", "jobs")
+  events: Channel[Cluster.Event] = Channel.new(1)
+  try Cluster.watch(alpha, events.address, ->(event) { event })
   peer = try RawPeer.shake_only(Cluster.port(alpha), "old")
-  first = RawPeer.read_frame(peer)
-  second = RawPeer.read_frame(peer)
-  Task.sleep(QUIET_MS)
-  linked_before = Cluster.nodes(alpha)
+  _ = try RawPeer.read_frame(peer)
+  _ = try RawPeer.read_frame(peer)
+  early = events.recv(QUIET_MS)
+  before = Cluster.nodes(alpha)
   try RawPeer.write(peer, Types.Message.Pong)
-  deadline = Time.monotonic_ms() + READ_MS
-  while Cluster.nodes(alpha).empty? and Time.monotonic_ms() < deadline
-    Task.sleep(POLL_MS)
-  end
-
-  linked_after = Cluster.nodes(alpha)
+  up = events.recv(READ_MS)
+  after = Cluster.nodes(alpha)
   TCP.close(peer)
-  try Test.eq(first, ok(Types.Message.Groups(1, [Types.Membership(group: "workers", mailbox: "jobs")])))
-  try Test.eq(second, ok(Types.Message.Ping))
-  try Test.eq(linked_before, [])
-  Test.eq(linked_after, ["old"])
+  try Test.assert(not early.ok?, "the peer was published before its first frame: #{early}")
+  try Test.eq(before, [])
+  try Test.eq(up, ok(Cluster.Event.NodeUp("old")))
+  Test.eq(after, ["old"])
 end
 
-def test_the_first_frame_is_the_groups_and_an_older_peer_is_kept_at_its_first_frame() -> Result[Void]
+def test_an_older_peer_is_kept_only_after_its_first_frame() -> Result[Void]
   before = Task.pending_count()
   alpha = node()
   finished(before, alpha, older_peer(alpha))

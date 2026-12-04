@@ -5,24 +5,13 @@ import Types from "../src/types"
 private
 
 HEARTBEAT_MS = 10_000
-# Longer than a handshake on this machine: a node that were live would link to the peer in that time.
-WINDOW_MS = 300
+PREAMBLE_WAIT_MS = 100
 WAIT_MS = 3000
-# Much longer than the window, so that a peer that waits for the node does not give up.
 CONNECT_MS = 5000
 POLL_MS = 10
 
 def options(name: String, peers: List[String] = []) -> Cluster.Options
   Cluster.Options(name: name, cookie: RawPeer.COOKIE, peers: peers, heartbeat_ms: HEARTBEAT_MS, connect_ms: CONNECT_MS)
-end
-
-def has_peer(node: Cluster.Node, peer: String) -> Bool
-  deadline = Time.monotonic_ms() + WAIT_MS
-  while not Cluster.nodes(node).include?(peer) and Time.monotonic_ms() < deadline
-    Task.sleep(POLL_MS)
-  end
-
-  Cluster.nodes(node).include?(peer)
 end
 
 # A peer dials the node before the program watches and registers: it waits, and once the node listens the watcher
@@ -38,7 +27,12 @@ def linked_in_the_window(alpha: Cluster.Node, beta: Cluster.Node) -> Result[Void
   beta_events: Channel[Cluster.Event] = Channel.new(8)
   try Cluster.watch(beta, beta_events.address, ->(event) { event })
   try Cluster.listen(beta)
-  Task.sleep(WINDOW_MS)
+  deadline = Time.monotonic_ms() + WAIT_MS
+  while beta.counts.get(Types.DIALS).unwrap_or(0) == 0 and Time.monotonic_ms() < deadline
+    Task.sleep(POLL_MS)
+  end
+
+  try Test.eq(beta.counts.get(Types.DIALS), ok(1))
   events: Channel[Cluster.Event] = Channel.new(8)
   inbox: Channel[Cluster.Delivery] = Channel.new(8)
   try Cluster.watch(alpha, events.address, ->(event) { event })
@@ -47,36 +41,32 @@ def linked_in_the_window(alpha: Cluster.Node, beta: Cluster.Node) -> Result[Void
   try Cluster.listen(alpha)
   try Test.eq(events.recv(WAIT_MS), ok(Cluster.Event.NodeUp("beta")))
   try Test.eq(beta_events.recv(WAIT_MS), ok(Cluster.Event.NodeUp("alpha")))
+  try Test.eq(beta.counts.get(Types.DIALS), ok(1))
   try Cluster.send(beta, "alpha", "inbox", "hi".bytes)
   got = try inbox.recv(WAIT_MS)
   try Test.eq(got.body, "hi".bytes)
   Test.eq(Cluster.dropped(alpha), 0)
 end
 
-# A raw peer that connects before `listen` hears nothing: not even the preamble. The test task connects, so that it
-# owns the socket (a socket closes with the task that opened it); another task makes the node live after the window.
 def silent_until_listen(alpha: Cluster.Node) -> Result[Void]
-  opening = Task.spawn do went_live(alpha) end
+  peer = try TCP.connect("127.0.0.1", Cluster.port(alpha), WAIT_MS)
+  nonce = try RawPeer.greet(peer, "raw")
+  first_byte: Channel[Result[Bytes]] = Channel.new(1)
+  _ = Task.spawn do _ = first_byte.send(TCP.recv_bytes(peer, 1, WAIT_MS), 0) end
 
-  connected = RawPeer.connect(Cluster.port(alpha), "raw")
-  linked = connected.ok? and has_peer(alpha, "raw")
-  case connected
-    ok(peer) -> TCP.close(peer)
-    error(_) -> nil
-  end
-
-  # What went wrong in the window says more than the connect that it held up.
-  try Task.await(opening)
-  _ = try connected
-  Test.assert(linked, "the raw peer is not linked after listen")
-end
-
-# Nobody is linked during the window, and a second `listen` does nothing.
-def went_live(alpha: Cluster.Node) -> Result[Void]
-  Task.sleep(WINDOW_MS)
-  try Test.eq(Cluster.nodes(alpha), [])
+  early = first_byte.recv(PREAMBLE_WAIT_MS)
+  try Test.assert(not early.ok?, "the connection answered before listen: #{early}")
+  events: Channel[Cluster.Event] = Channel.new(1)
+  try Cluster.watch(alpha, events.address, ->(event) { event })
   try Cluster.listen(alpha)
-  Cluster.listen(alpha)
+  try Cluster.listen(alpha)
+  prefix = try try first_byte.recv(WAIT_MS)
+  try Test.eq(prefix, "A".bytes)
+  _ = try RawPeer.finish_handshake(peer, "raw", nonce, prefix)
+  try RawPeer.write(peer, Types.Message.Pong)
+  up = events.recv(WAIT_MS)
+  TCP.close(peer)
+  Test.eq(up, ok(Cluster.Event.NodeUp("raw")))
 end
 
 # What a test did, and then the node stopped whatever happened, and no task is left.
@@ -91,7 +81,7 @@ def finished(before: Int, alpha: Cluster.Node, outcome: Result[Void]) -> Result[
   Test.eq(Task.pending_count(), before)
 end
 
-def test_a_peer_that_links_before_the_watch_is_told_and_its_mail_arrives() -> Result[Void]
+def test_a_peer_that_dials_before_listen_is_announced_and_its_mail_arrives() -> Result[Void]
   before = Task.pending_count()
   alpha = Cluster.new(options("alpha")).unwrap!
   finished(before, alpha, peer_in_the_window(alpha))

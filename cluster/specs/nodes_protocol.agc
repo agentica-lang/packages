@@ -23,7 +23,7 @@ struct Spec
   discover: String = ""
   discover_port_of: String = ""
   discover_ms: Int = 10_000
-  left_ms: Int = 60_000
+  left_ms: Optional[Int] = none
   advertise: String = ""
   insecure: Bool = false
   again: Bool = false
@@ -61,6 +61,7 @@ struct Refusals
   node: String
   count: Int
   within_ms: Int
+  at_least: Bool = false
 end
 
 ## What a stranger writes to a node on a plain socket, and the node must close the connection within `within_ms`:

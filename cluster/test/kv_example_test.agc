@@ -25,16 +25,8 @@ def test_writes_reach_every_node_and_a_node_that_comes_back_gets_the_writes_it_m
   Task.await(Task.spawn(&replicate))
 end
 
-def test_a_node_that_was_cut_off_links_again_and_a_delete_made_meanwhile_wins() -> Result[Void]
-  Task.await(Task.spawn(&split))
-end
-
 def test_the_http_api_reads_and_writes_the_same_store_as_the_commands() -> Result[Void]
   Task.await(Task.spawn(&over_http))
-end
-
-def test_a_node_started_before_its_seed_joins_once_the_seed_is_up() -> Result[Void]
-  Task.await(Task.spawn(&seed_comes_later))
 end
 
 def three() -> Result[List[Node]]
@@ -45,18 +37,21 @@ def three() -> Result[List[Node]]
 end
 
 def replicate() -> Result[Void]
-  nodes = try three()
-  first = nodes[0]
-  third = nodes[2]
+  seeds = try seed_comes_later()
+  first = seeds[0]
+  second = seeds[1]
+  third = try start("node3", "127.0.0.1:#{first.port}")
   try Test.eq(ask(first, "set color blue"), ok("ok"))
+  try Test.eq(wait_value(second, "color", "blue"), ok())
   try Test.eq(wait_value(third, "color", "blue"), ok())
   try Test.eq(ask(third, "members"), ok("node1 node2 node3"))
 
-  Process.close(nodes[1].process)
+  Process.close(second.process)
   try saw(first, "* node2 is down")
   try Test.eq(ask(first, "set color green"), ok("ok"))
   again = try start("node2", "127.0.0.1:#{first.port}")
   try Test.eq(wait_value(again, "color", "green"), ok())
+  try split(first, third)
 
   try say(first, "set race one")
   try say(third, "set race three")
@@ -81,10 +76,7 @@ end
 
 # node3 is stopped (SIGSTOP) until the others find it down; a delete on node1 then is newer than the value that node3
 # keeps, and wins on both sides once node3 joins again.
-def split() -> Result[Void]
-  nodes = try three()
-  first = nodes[0]
-  third = nodes[2]
+def split(first: Node, third: Node) -> Result[Void]
   try Test.eq(ask(first, "set fruit apple"), ok("ok"))
   try Test.eq(wait_value(third, "fruit", "apple"), ok())
   pid = try Process.pid(third.process)
@@ -98,7 +90,7 @@ def split() -> Result[Void]
   Test.eq(wait_answer(third, "members", "node1 node2 node3"), ok())
 end
 
-def seed_comes_later() -> Result[Void]
+def seed_comes_later() -> Result[List[Node]]
   free = try TCP.listen("127.0.0.1", 0)
   port = TCP.local_port(free)
   # The port is free again until node1 takes it; another program could take it first, a rare failure that we accept.
@@ -108,8 +100,7 @@ def seed_comes_later() -> Result[Void]
   Task.sleep(500)
   first = try spawn("node1", "", port)
   try saw(second, "* joined, linked to node1")
-  try Test.eq(ask(first, "set color blue"), ok("ok"))
-  Test.eq(wait_value(second, "color", "blue"), ok())
+  ok([first, second])
 end
 
 def signal(name: String, pid: Int) -> Result[Void]
