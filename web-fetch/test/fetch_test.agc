@@ -92,6 +92,7 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
     "/brotli" -> coded_reply("text/html", "br", "not brotli either".bytes)
     "/twice" -> coded_reply("text/html", "gzip, gzip", unhex(GZIP_PAGE))
     "/accept" -> text_reply("text/plain", HTTP.header_values(request.headers, "accept-encoding").join(","))
+    # 7 s is past the deadline of `local()`, so http-client does not wait to go again and the 429 comes back at once.
     "/busy" ->
       many = (1..12).to_a.map { |n| HTTP.Header(name: "x-h#{n}", value: "v#{n}") }
       HTTP.Response(status: 429, headers: many.push(HTTP.Header(name: "Retry-After", value: "7")), body: "".bytes)
