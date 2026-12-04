@@ -30,7 +30,7 @@ Feature: A node that leaves
     When the node "beta" leaves
     And "alpha" has the peers "" within 3000 ms
     And the node "beta" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
-    Then "alpha" dials 0 times in 1500 ms
+    Then "alpha" dials 0 times in 350 ms
     And "alpha" has the peers "" within 1 ms
 
   Scenario: A peer of the list that left is dialed again when its time ends

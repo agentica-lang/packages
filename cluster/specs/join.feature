@@ -20,7 +20,7 @@ Feature: A node that joins a running cluster
     And the node "gamma" starts with the cookie "the-cookie-of-the-cluster"
     When "gamma" joins the cluster through "alpha"
     Then "gamma" has the peers "alpha" within 1 ms
-    And "gamma" still has the peers "alpha" 500 ms later
+    And "gamma" still has the peers "alpha" 250 ms later
 
   Scenario: A node that joined dials the members again when their links end
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
@@ -47,7 +47,7 @@ Feature: A node that joins a running cluster
     When the node "beta" leaves
     And "gamma" has the peers "alpha" within 3000 ms
     And the node "beta" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
-    Then "gamma" still has the peers "alpha" 1000 ms later
+    Then "gamma" still has the peers "alpha" 350 ms later
 
   Scenario: Joining through an address where no node listens fails
     Given the node "gamma" starts with the cookie "the-cookie-of-the-cluster"

@@ -16,6 +16,7 @@ Feature: The frames that nodes write and read
       | mail jobs hello     |
       | mail jobs           |
       | mail a-b_c.d 1 2 3  |
+      | mail-hex m 00ff0a   |
 
   Scenario Outline: A greeting that is not from a node is refused
     When a node reads the greeting "<greeting>"
@@ -46,9 +47,14 @@ Feature: The frames that nodes write and read
     When a frame says it has 1000 bytes and the limit is 1000
     Then it is accepted
 
-  Scenario: A message that would not fit the limit is not written
-    When a node writes a mail of 2000 bytes for the mailbox "jobs" with a limit of 1000
-    Then it is refused as "cluster.too_large"
+  Scenario Outline: A message is written only if it fits the frame limit
+    When a node writes a mail of 2 bytes for the mailbox "jobs" with a limit of <limit>
+    Then it is <outcome>
+
+    Examples:
+      | limit | outcome                        |
+      | 23    | accepted                       |
+      | 22    | refused as "cluster.too_large" |
 
   Scenario Outline: A mailbox has a name of one to 255 bytes
     When a node writes a mail for a mailbox of <size> bytes
@@ -77,13 +83,15 @@ Feature: The frames that nodes write and read
     Then another node refuses it as "cluster.protocol"
 
   Scenario Outline: A frame of a kind that is not known
-    When a node reads a frame of the kind <kind>
+    When a node decodes the payload "<payload>"
     Then it is <outcome>
 
     Examples:
-      | kind | outcome                       |
-      | 68   | ignored                       |
-      | 127  | ignored                       |
-      | 63   | refused as "cluster.protocol" |
-      | 128  | refused as "cluster.protocol" |
-      | 255  | refused as "cluster.protocol" |
+      | payload | outcome                       |
+      | 44a0    | ignored as 68                 |
+      | 7f      | ignored as 127                |
+      | 00a0    | refused as "cluster.protocol" |
+      | 3fa0    | refused as "cluster.protocol" |
+      | 80a0    | refused as "cluster.protocol" |
+      | ffa0    | refused as "cluster.protocol" |
+      |         | refused as "cluster.protocol" |

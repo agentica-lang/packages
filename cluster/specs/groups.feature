@@ -99,3 +99,6 @@ Feature: Groups of mailboxes
     And the members of the group "workers" on "alpha" are "beta/jobs" within 5000 ms
     Then "alpha" sends the group "workers" a message of 2000000 bytes and it fails with "cluster.too_large"
     And "alpha" has the peers "beta" within 500 ms
+    When "alpha" sends the group "workers" the job 7 named "compile" and it reaches 1 members
+    Then the mailbox "jobs" of "beta" has received within 3000 ms:
+      | job 7 compile from alpha |

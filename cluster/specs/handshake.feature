@@ -48,6 +48,7 @@ Feature: Two nodes that share a cookie shake hands
 
     Examples:
       | cookie                            | outcome  |
+      |                                   | refused  |
       | short                             | refused  |
       | 123456789012345                   | refused  |
       | 1234567890123456                  | accepted |

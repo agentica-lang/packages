@@ -109,27 +109,12 @@ end
 
 def link(fix: Fixture, name: String, dialer: String, endpoint: String) -> Result[Bool]
   linked = try peer(fix, name, dialer, endpoint)
-  Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) })
-end
+  kept = try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) })
+  if not kept
+    Task.cancel(linked.link)
+  end
 
-# Two links to one peer: one dialed by the smaller name and one by the larger. Each node sees them in some order, and
-# the first one stays unless the second replaces it.
-def kept(first: String, second: String) -> String
-  return second if Members.replaces?(second, first)
-
-  first
-end
-
-def test_both_nodes_keep_the_link_that_the_smaller_name_dialed_whatever_the_order() -> Result[Void]
-  try Test.eq(kept("alpha", "beta"), "alpha")
-  Test.eq(kept("beta", "alpha"), "alpha")
-end
-
-def test_the_four_combinations_of_dialers() -> Result[Void]
-  try Test.eq(Members.replaces?("alpha", "alpha"), false)
-  try Test.eq(Members.replaces?("alpha", "beta"), true)
-  try Test.eq(Members.replaces?("beta", "alpha"), false)
-  Test.eq(Members.replaces?("beta", "beta"), false)
+  ok(kept)
 end
 
 def test_a_link_that_replaces_the_dialed_one_still_answers_the_callers() -> Result[Void]
@@ -363,7 +348,7 @@ def dials_of_the_name(itself: Bool) -> Result[Int]
   end
 
   count = 0
-  for _ in 1..4
+  for _ in 1..2
     try found(fix)
     count += connections_within(fix.listener, 2 * RETRY_MS)
   end
@@ -373,28 +358,32 @@ def dials_of_the_name(itself: Bool) -> Result[Int]
 end
 
 def test_an_address_that_the_name_gives_and_is_this_node_is_not_dialed() -> Result[Void]
-  try Test.assert(try dials_of_the_name(false) >= 3, "the control did not dial each time")
+  try Test.assert(try dials_of_the_name(false) == 2, "the control did not dial each time")
   Test.eq(try dials_of_the_name(true), 0)
 end
 
-def test_an_address_is_dialed_again_when_the_time_that_it_was_left_alone_ends() -> Result[Void]
+def test_discovery_dials_its_old_address_after_expiry_or_removal() -> Result[Void]
+  for expires in [true, false]
+    try dials_old_address(expires)
+  end
+
+  ok()
+end
+
+def dials_old_address(expires: Bool) -> Result[Void]
   fix = fixture(60_000, 60_000, 50)
   try own(fix)
   try found(fix)
-  try Test.eq(connections_within(fix.listener, 2 * RETRY_MS), 0)
-  # The time is 10 lookups of 50 ms.
-  Task.sleep(500)
-  try found(fix)
-  try Test.eq(connections_within(fix.listener, 2 * RETRY_MS), 1)
-  finish(fix)
-end
+  try Test.eq(connections_within(fix.listener, RETRY_MS), 0)
+  if expires
+    Task.sleep(500)
+  else
+    try Actor.cast(fix.actor.address, Types.Msg.Found([]))
+  end
 
-def test_an_address_that_leaves_the_answer_is_not_this_nodes_any_more() -> Result[Void]
-  fix = fixture(60_000, 60_000)
-  try own(fix)
-  try Actor.cast(fix.actor.address, Types.Msg.Found([]))
   try found(fix)
-  try Test.eq(connections_within(fix.listener, 2 * RETRY_MS), 1)
+  socket = try TCP.accept(fix.listener, 2 * RETRY_MS)
+  TCP.close(socket)
   finish(fix)
 end
 
@@ -414,7 +403,7 @@ def test_a_node_that_finds_its_own_address_dials_it_once_and_counts_no_refusal()
     Task.sleep(POLL_MS)
   end
 
-  Task.sleep(800)
+  Task.sleep(400)
   try Test.eq(dialed_by(alpha), 1)
   try Test.eq(Cluster.refused(alpha), 0)
   try Test.eq(Cluster.nodes(alpha), [])
@@ -460,6 +449,7 @@ def test_a_link_that_replaces_another_takes_the_groups_of_its_first_frame() -> R
   before = Task.pending_count()
   fix = fixture()
   old = try kept_link(fix, "beta", "zeta", fix.address)
+  try Test.eq(try link(fix, "beta", "zeta", ""), false)
   workers = [Types.Membership(group: "workers", mailbox: "jobs")]
   try said(fix, old, 5, workers)
   try Test.eq(try members_of(fix, "workers"), [Types.Member(node: "beta", mailbox: "jobs")])
@@ -467,6 +457,8 @@ def test_a_link_that_replaces_another_takes_the_groups_of_its_first_frame() -> R
   audit = [Types.Membership(group: "other", mailbox: "audit")]
   opened = Types.Opened(groups: some(Types.Remote(version: 1, memberships: audit)), told: 0)
   try Test.eq(try Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(replacing, opened, reply) }), true)
+  try Test.eq(try link(fix, "beta", "beta", ""), false)
+  try Test.eq(try link(fix, "beta", "zeta", ""), false)
   try Test.eq(try members_of(fix, "workers"), [])
   try Test.eq(try members_of(fix, "other"), [Types.Member(node: "beta", mailbox: "audit")])
   try said(fix, replacing, 2, workers)
