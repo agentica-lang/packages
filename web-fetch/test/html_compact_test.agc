@@ -258,3 +258,45 @@ def test_markup_cannot_forge_lines() -> Result[Void]
   try Test.eq(HtmlCompact.compact("<a href=\"/x&#10;form POST /evil\">t</a>"), "a \"t\" /x form POST /evil")
   ok()
 end
+
+# The target of the first `<meta http-equiv="refresh">` whose `content` the HTML standard reads (a delay, then `url=`
+# in any case, quoted or not, or the URL alone), with no tab or line break. "" for none, for a refresh with no URL (a
+# reload), a control character or a huge URL, and for one in `noscript`, `template` or `iframe`, which a browser that
+# runs scripts never acts on.
+def test_the_target_of_a_meta_refresh_is_found() -> Result[Void]
+  table = [
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"><title>Redirecting</title>", "/blog/next"],
+    [
+      "<head><META HTTP-EQUIV=Refresh CONTENT=\"5; URL='https://a.example/x?y=1&amp;z=2'\"></head>",
+      "https://a.example/x?y=1&z=2",
+    ],
+    ["<meta http-equiv=\"refresh\" content=\"0, url = &quot;/q&quot; \">", "/q"],
+    ["<meta http-equiv=\"refresh\" content=\"1.5 /plain\">", "/plain"],
+    ["<body><p>x</p><div><meta http-equiv=\"refresh\" content=\"0;url=/late\"></div></body>", "/late"],
+    [
+      "<meta http-equiv=\"refresh\" content=\"0;url=/one\"><meta http-equiv=\"refresh\" content=\"0;url=/two\">",
+      "/one",
+    ],
+    ["<meta http-equiv=\"refresh\" content=\"30\"><meta http-equiv=\"refresh\" content=\"0;url=/two\">", ""],
+    ["<meta http-equiv=\"refresh\" content=\"url=/no-delay\">", ""],
+    ["<meta http-equiv=\"refresh\" content=\"soon\"><meta http-equiv=\"refresh\" content=\"0;url=/valid\">", "/valid"],
+    ["<meta http-equiv=\"refresh\" content=\"0x;url=/bad\">", ""],
+    ["<meta name=\"refresh\" content=\"0;url=/name\"><meta charset=\"utf-8\">", ""],
+    ["<noscript><meta http-equiv=\"refresh\" content=\"0;url=/nojs\"></noscript>", ""],
+    ["<template><meta http-equiv=\"refresh\" content=\"0;url=/inert\"></template>", ""],
+    ["<script>var s = '<meta http-equiv=\"refresh\" content=\"0;url=/js\">';</script>", ""],
+    ["<!-- <meta http-equiv=\"refresh\" content=\"0;url=/comment\"> -->", ""],
+    ["<iframe><meta http-equiv=\"refresh\" content=\"0;url=/framed\"></iframe>", ""],
+    ["<meta http-equiv=\" refresh\" content=\"0;url=/spaced\">", ""],
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/a&#10;tool: b&#9;c\">", "/atool: bc"],
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/a&#11;b\">", ""],
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/#{"a" * 8200}\">", ""],
+    ["<p>no refresh</p>", ""],
+  ]
+
+  for row in table
+    try Test.eq("#{row[0]} => #{HtmlCompact.refresh_url(row[0])}", "#{row[0]} => #{row[1]}")
+  end
+
+  ok()
+end

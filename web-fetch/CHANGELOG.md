@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Fix a compressed body that the server sent unasked being given as scrubbed text: the request sends `accept-encoding: identity` unless its headers name one, a `gzip`, `x-gzip` or `deflate` body is decoded (the limits count decoded bytes), and any other coding, a part (206) of a coded body, or a body that does not decode fails with `web_fetch_failed`.
 - `Page.headers` keeps `retry-after` even when it comes after the first `MAX_HEADERS` (10) headers, so a caller can wait as a 429 or 503 asks.
+- Add `Page.refresh_url`: the URL of the first `<meta http-equiv="refresh">` of an HTML page, as the page wrote it, or "" when none. `fetch` does not follow it.
 
 ## [0.3.0] - 2026-12-02
 

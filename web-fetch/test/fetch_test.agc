@@ -63,6 +63,13 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
         "text/html; charset=utf-8",
         "<html><head><style>p{}</style></head><body class=\"x\"><p>hello   world</p><a href=\"/next\">Next</a></body></html>",
       )
+    "/stub" ->
+      text_reply(
+        "text/html",
+        "<html><head><meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"><title>Redirecting to: /blog/next</title></head></html>",
+      )
+    "/bare-stub" -> text_reply("text/html", "<meta http-equiv=\"refresh\" content=\"0; URL='/bare'\">")
+    "/meta-text" -> text_reply("text/plain", "<meta http-equiv=\"refresh\" content=\"0;url=/blog/next\">")
     "/text" -> text_reply("text/plain", "  one   two\n\n three  ")
     "/json" -> text_reply("application/json", "{\"a\":   1}")
     "/big" -> text_reply("text/plain", "x" * 40000)
@@ -124,6 +131,19 @@ def stop_peer(peer: Peer) -> Result[Void]
   peer.gate.close
   HTTP.close_server(peer.server)
   HTTP.wait(peer.server)
+end
+
+## The paths the peer was asked for so far.
+def seen(peer: Peer) -> List[String]
+  paths: List[String] = []
+  while true
+    case peer.seen.recv(0)
+      ok(path) -> paths = paths.push(path)
+      error(_) -> break
+    end
+  end
+
+  paths
 end
 
 def untouched(peer: Peer) -> Result[Void]
@@ -387,6 +407,26 @@ def test_a_compressed_body_is_decoded_or_refused() -> Result[Void]
 
   head = try WebFetch.fetch(settings, args("#{base}/brotli").with(method: some("HEAD")))
   try Test.eq([head.status, head.body.length], [200, 0])
+  stop_peer(peer)
+end
+
+# The target of a meta refresh is given, as the page wrote it, and not followed, even when redirects are; a page with
+# no other text has it too, and a page that is not HTML has none.
+def test_a_meta_refresh_is_given_not_followed() -> Result[Void]
+  peer = try start_peer()
+  base = "http://127.0.0.1:#{peer.port}"
+  stub = try get(local().with(follow_redirects: true), "#{base}/stub")
+  try Test.eq(stub.status, 200)
+  try Test.eq([stub.final_url, stub.refresh_url], ["#{base}/stub", "/blog/next"])
+  try Test.eq(stub.body, "title \"Redirecting to: /blog/next\"")
+  bare = try get(local(), "#{base}/bare-stub")
+  try Test.eq([bare.processor_used, bare.refresh_url], ["plain", "/bare"])
+  for path in ["/html", "/meta-text"]
+    page = try get(local(), "#{base}#{path}")
+    try Test.eq("#{path} #{page.refresh_url}", "#{path} ")
+  end
+
+  try Test.eq(seen(peer), ["/stub", "/bare-stub", "/html", "/meta-text"])
   stop_peer(peer)
 end
 
