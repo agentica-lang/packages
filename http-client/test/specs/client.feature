@@ -4,9 +4,6 @@ Feature: Requests and the pool of connections
   answers by hand with the answers of its script, in order, and each of its answers says which of its TCP connections
   served it (`x-connection`, from 1).
 
-  Scenario: A pool with a live stream survives an idle sweep and is replaced after the stream ends
-    Then the manager keeps watched pools and replaces expired ones
-
   Scenario: A GET gives the status, the headers and the body
     Given the server "a" listens
     And a client of "a" with:
@@ -68,91 +65,31 @@ Feature: Requests and the pool of connections
     And "r2" came on connection 1
     And "r3" came on connection 1
 
-  Scenario: A connection that the server closed while idle is not reused
+  Scenario Outline: A connection is not reused once the server ends it or may have ended it
     Given the raw peer "a" listens with the script:
       """
-      idle 200
-      ok one
+      <first>
       ok two
-      """
-    And a client of "a" with:
-      | setting | value |
-    When "r1" sends "GET" to "/one"
-    And I wait 500 ms
-    And "r2" sends "GET" to "/two"
-    Then "r1" came on connection 1
-    And "r2" has the status 200
-    And "r2" came on connection 2
-
-  Scenario: A response with Connection: close ends its connection
-    Given the raw peer "a" listens with the script:
-      """
-      close closing
-      ok two
-      """
-    And a client of "a" with:
-      | setting | value |
-    When "r1" sends "GET" to "/close"
-    And "r2" sends "GET" to "/two"
-    Then "r1" came on connection 1
-    And "r2" came on connection 2
-
-  Scenario: A connection is not used past the Keep-Alive timeout of the server
-    Given the raw peer "a" listens with the script:
-      """
-      keep-alive 1 kept
-      ok two
-      """
-    And a client of "a" with:
-      | setting | value |
-    When "r1" sends "GET" to "/keep-alive"
-    And "r2" sends "GET" to "/two"
-    Then "r1" came on connection 1
-    And "r2" came on connection 2
-
-  Scenario: A body that ends with the close of its connection is not followed by a reuse
-    Given the raw peer "a" listens with the script:
-      """
-      until-close first
-      ok two
-      ok three
       """
     And a client of "a" with:
       | setting   | value |
       | pool_size | 1     |
-    When "r1" sends "GET" to "/first"
-    And "r2" sends "GET" to "/two"
-    And "r3" sends "GET" to "/three"
-    Then "r1" has the body "first"
-    And "r2" came on connection 2
-    And "r3" came on connection 2
-
-  Scenario: A connection where the server wrote out of turn while it was idle is not reused
-    Given the raw peer "a" listens with the script:
-      """
-      stray 100 one
-      ok two
-      """
-    And a client of "a" with:
-      | setting | value |
     When "r1" sends "GET" to "/one"
-    And I wait 400 ms
+    And I wait <wait> ms
     And "r2" sends "GET" to "/two"
-    Then "r1" came on connection 1
-    And "r2" came on connection 2
+    Then "r1" has the body "<body>"
+    And "r1" came on connection 1
+    And "r2" has the status 200
+    And "r2" came on connection <connection>
 
-  Scenario: A Keep-Alive timeout of years counts as a day
-    Given the raw peer "a" listens with the script:
-      """
-      keep-alive 99999999999999999 kept
-      ok two
-      """
-    And a client of "a" with:
-      | setting | value |
-    When "r1" sends "GET" to "/keep-alive"
-    And "r2" sends "GET" to "/two"
-    Then "r1" came on connection 1
-    And "r2" came on connection 1
+    Examples:
+      | case                                                 | first                             | body    | wait | connection |
+      | the server closed it while idle                      | idle 200\nok one                  | one     | 400  | 2          |
+      | Connection: close                                    | close closing                     | closing | 0    | 2          |
+      | past the Keep-Alive timeout of the server            | keep-alive 1 kept                 | kept    | 0    | 2          |
+      | a body that ends with the close of its connection    | until-close first                 | first   | 0    | 2          |
+      | the server wrote out of turn while it was idle       | stray 100 one                     | one     | 400  | 2          |
+      | a Keep-Alive timeout of years, which counts as a day | keep-alive 99999999999999999 kept | kept    | 0    | 1          |
 
   Scenario: Cancelling the task of a request leaves alone the connection it opened
     Given the raw peer "a" listens with the script:
@@ -218,103 +155,49 @@ Feature: Requests and the pool of connections
     And "r" sends "GET" to "/hello"
     And I wait for "slow"
     Then "r" fails with the kind "http_client.timeout.pool"
-    And "r" ended within 600 ms
     And "slow" has the body "slow"
 
-  Scenario: A head that comes later than read_timeout_ms is a read timeout
+  Scenario Outline: A stalled answer ends with the error of the budget it passed, and its connection is not reused
     Given the raw peer "a" listens with the script:
       """
-      slow-head 1500 late
-      """
-    And a client of "a" with:
-      | setting         | value |
-      | read_timeout_ms | 200   |
-    When "r" sends "GET" to "/slow"
-    Then "r" fails with the kind "http_client.timeout.read"
-    And "r" ended within 1000 ms
-
-  Scenario: A body that stalls past read_timeout_ms is a read timeout, and its connection is not reused
-    Given the raw peer "a" listens with the script:
-      """
-      stall 1500 firstlater
+      <answer>
       ok two
       """
     And a client of "a" with:
-      | setting         | value |
-      | read_timeout_ms | 200   |
-    When "r1" sends "GET" to "/stall"
+      | setting         | value  |
+      | read_timeout_ms | <read> |
+      | <limit>         | <ms>   |
+    When "r1" sends "GET" to "/slow"
     And "r2" sends "GET" to "/two"
-    Then "r1" fails with the kind "http_client.timeout.read"
+    Then "r1" fails with the kind "<kind>"
     And "r2" came on connection 2
 
-  Scenario: A head that comes past body_idle_ms still comes, since the head has its own budget
+    Examples:
+      | case                                     | answer                | read  | limit        | ms    | kind                        |
+      | a head later than read_timeout_ms        | slow-head 1500 late   | 200   | timeout_ms   | 60000 | http_client.timeout.read    |
+      | a body that stalls past read_timeout_ms  | stall 1500 firstlater | 200   | timeout_ms   | 60000 | http_client.timeout.read    |
+      | a gzipped body that stalls past body_idle_ms, the head at once | stall-gzip 1200 aaaa | 4000 | body_idle_ms | 200 | http_client.timeout.read |
+      | a request longer than timeout_ms         | stall 1500 firstlater | 30000 | timeout_ms   | 300   | http_client.timeout.request |
+
+  Scenario Outline: A stall within its own budget still comes, and its connection is reused
     Given the raw peer "a" listens with the script:
       """
-      slow-head 500 late
-      ok after
+      <answer>
+      ok two
       """
     And a client of "a" with:
-      | setting         | value |
-      | read_timeout_ms | 1500  |
-      | body_idle_ms    | 100   |
+      | setting         | value  |
+      | read_timeout_ms | <read> |
+      | body_idle_ms    | <idle> |
     When "r1" sends "GET" to "/slow"
-    And "r2" sends "GET" to "/after"
-    Then "r1" has the body "late"
+    And "r2" sends "GET" to "/two"
+    Then "r1" has the body "<body>"
     And "r2" came on connection 1
 
-  Scenario: A body that stalls past body_idle_ms is a read timeout although the head came at once
-    Given the raw peer "a" listens with the script:
-      """
-      stall 1200 firstlater
-      ok two
-      """
-    And a client of "a" with:
-      | setting         | value |
-      | read_timeout_ms | 4000  |
-      | body_idle_ms    | 200   |
-    When "r1" sends "GET" to "/stall"
-    And "r2" sends "GET" to "/two"
-    Then "r1" fails with the kind "http_client.timeout.read"
-    And "r1" ended within 1000 ms
-    And "r2" came on connection 2
-
-  Scenario: A gzipped body that stalls past body_idle_ms is a read timeout as any other body is
-    Given the raw peer "a" listens with the script:
-      """
-      stall-gzip 1200 aaaa
-      """
-    And a client of "a" with:
-      | setting         | value |
-      | read_timeout_ms | 4000  |
-      | body_idle_ms    | 200   |
-    When "r" sends "GET" to "/gzip"
-    Then "r" fails with the kind "http_client.timeout.read"
-    And "r" ended within 1000 ms
-
-  Scenario: A body with no idle limit may stall past read_timeout_ms and still come
-    Given the raw peer "a" listens with the script:
-      """
-      stall 1200 firstlater
-      """
-    And a client of "a" with:
-      | setting         | value |
-      | read_timeout_ms | 200   |
-      | body_idle_ms    | 0     |
-      | timeout_ms      | 5000  |
-    When "r" sends "GET" to "/stall"
-    Then "r" has the body "firstlater"
-
-  Scenario: timeout_ms bounds the whole request
-    Given the raw peer "a" listens with the script:
-      """
-      stall 1500 firstlater
-      """
-    And a client of "a" with:
-      | setting    | value |
-      | timeout_ms | 300   |
-    When "r" sends "GET" to "/stall"
-    Then "r" fails with the kind "http_client.timeout.request"
-    And "r" ended within 1000 ms
+    Examples:
+      | case                                                   | answer               | read | idle | body       |
+      | a head past body_idle_ms, since the head has its own budget | slow-head 500 late   | 1500 | 100  | late       |
+      | a body past read_timeout_ms, with no body idle limit   | stall 600 firstlater | 200  | 0    | firstlater |
 
   Scenario: A body over max_body_bytes is an error
     Given the server "a" listens

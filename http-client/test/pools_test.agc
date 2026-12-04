@@ -1,9 +1,8 @@
-import BDD from "std/bdd"
-import Dial from "../../src/dial"
+import Dial from "../src/dial"
 import HTTP from "std/http"
-import Pools from "../../src/pools"
+import Pools from "../src/pools"
 
-def idle(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+def test_the_manager_keeps_a_pool_with_a_live_stream_and_replaces_it_once_it_expires() -> Result[Void]
   before = Task.pending_count()
   time: ATS[String, Int] = ATS.new()
   time.put("now", 0)
@@ -22,10 +21,9 @@ def idle(ctx: BDD.Context, _args: List[String]) -> BDD.Context
 
   result = eviction(pools, time)
   Pools.close(pools, 0)
-  case result
-    error(e) -> BDD.assert(ctx, false, e.message)
-    ok(_) -> BDD.assert(ctx, Task.pending_count() == before, "pool close left tasks behind")
-  end
+  try result
+  return error("pool close left tasks behind") if Task.pending_count() != before
+  ok()
 end
 
 private

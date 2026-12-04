@@ -56,9 +56,7 @@ def streaming_cancel(listener: TCP.Listener) -> Result[Void]
   try expect_request(headers, "GET", "/cancel")
   try send(socket, 1, 4, 1, hex("88"))
   try send(socket, 0, 0, 1, "first".bytes)
-  try await_reset(socket, 1, "cancelled stream")
-
-  next_headers = try read_headers(socket, 3)
+  next_headers = try reset_and_next(socket, 1, 3)
   try expect_request(next_headers, "GET", "/after")
   try send(socket, 1, 4, 3, hex("88"))
   try send(socket, 0, 1, 3, "after".bytes)
@@ -112,7 +110,7 @@ def await_reset(socket: TCP.Socket, id: Int, what: String) -> Result[Void]
     case outcome
       ok(frame) if frame.kind == 3 and frame.stream == id -> return ok()
       ok(frame) if frame.kind == 8 -> nil
-      ok(_) -> return error("expected reset for #{what}")
+      ok(frame) -> return error("expected reset for #{what}, got a frame of kind #{frame.kind}")
       error(e) if e.message == "the client closed early" -> return ok()
       error(e) if e.is_a?("net.closed") -> return ok()
       error(e) -> return error(e.message)
@@ -120,6 +118,26 @@ def await_reset(socket: TCP.Socket, id: Int, what: String) -> Result[Void]
   end
 
   ok()
+end
+
+# Reads the reset of `cancelled` and the HEADERS of `next` in either order, since the client may open the next stream
+# before its writer sends the reset; window updates are skipped.
+def reset_and_next(socket: TCP.Socket, cancelled: Int, next: Int) -> Result[List[Hpack.Header]]
+  reset = false
+  headers: Optional[List[Hpack.Header]] = none
+  while not reset or headers.none?
+    frame = try read(socket)
+    if frame.kind == 3 and frame.stream == cancelled
+      reset = true
+    elsif frame.kind == 1 and frame.stream == next and frame.flags.bit_and(4) != 0
+      decoded = try Hpack.decode(Hpack.decoder(), frame.payload)
+      headers = some(decoded.headers)
+    elsif frame.kind != 8
+      return error("expected the reset of the cancelled stream, got a frame of kind #{frame.kind}")
+    end
+  end
+
+  ok(headers.unwrap!)
 end
 
 # Drains window updates until the client closes: the tail brings its own refill, so the count is not
@@ -263,7 +281,7 @@ def idle_until_close(listener: TCP.Listener, release: Channel[Bool]) -> Result[V
   ok()
 end
 
-def multiplex(listener: TCP.Listener, started: Channel[Bool], finished: Channel[Bool]) -> Result[Void]
+def multiplex(listener: TCP.Listener, started: Channel[Bool]) -> Result[Void]
   socket = try TCP.accept(listener, WAIT)
   try handshake(socket, hex("000400000000"))
   post = try read_headers(socket, 1)
@@ -273,7 +291,7 @@ def multiplex(listener: TCP.Listener, started: Channel[Bool], finished: Channel[
   try expect_request(get, "GET", "/fast")
   try send(socket, 1, 4, 3, hex("884006782d74657374036f6e65"))
   try send(socket, 0, 1, 3, "fast".bytes)
-  _ = try finished.recv(WAIT)
+  _ = try started.recv(WAIT)
   try send(socket, 8, 0, 1, Frame.word(8))
   body = try read(socket)
   if body.kind != 0 or body.stream != 1 or body.flags != 1 or body.payload != "upload".bytes
@@ -367,10 +385,11 @@ def surplus(listener: TCP.Listener, started: Channel[Bool]) -> Result[Void]
   expect_closed(busy)
 end
 
-def malformed(listener: TCP.Listener, started: Channel[Bool], mode: Int) -> Result[Void]
+def malformed(listener: TCP.Listener, started: Channel[Bool], mode: Int, path: String) -> Result[Void]
   socket = try TCP.accept(listener, WAIT)
   try handshake(socket, "".bytes)
-  _ = try read_headers(socket, 1)
+  first = try read_headers(socket, 1)
+  try expect_request(first, "GET", path)
   try started.send(true, WAIT)
   _ = try read_headers(socket, 3)
   case mode
