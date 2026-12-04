@@ -63,6 +63,7 @@ SPEC_OPTIONS = Md2html.Options(rel: "", images: true, autolinks: false)
 BARE_EXAMPLES = {
   608: "<p>&lt; <a href=\"https://foo.bar\" rel=\"nofollow\">https://foo.bar</a> &gt;</p>\n",
   611: "<p><a href=\"https://example.com\" rel=\"nofollow\">https://example.com</a></p>\n",
+  606: "<p>&lt;<a href=\"mailto:foo+@bar.example.com\" rel=\"nofollow\">foo+@bar.example.com</a>&gt;</p>\n",
   612: "<p><a href=\"mailto:foo@bar.example.com\" rel=\"nofollow\">foo@bar.example.com</a></p>\n",
 }
 LINE_MARK = "¶"

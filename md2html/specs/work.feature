@@ -190,4 +190,8 @@ Feature: The work grows in step with the text
       | www.a.co· | 1 | <a·b=c·d·e=f· | 2000 | 0 | | 0 |
       | www.a.co· | 1 | <a·title="www.a.co">www.a.co· | 2000 | 0 | | 0 |
       | www.a.co· | 1 | <!--·<?·<![CDATA[·<!X·</a· | 2000 | 0 | | 0 |
+      |      | 0    | Contact:dev@example.com· | 3000 | 0 | | 0 |
+      |      | 0    | a@                 | 10000 | 0    |       | 0      |
+      |      | 0    | a.                 | 20000 | 0    | @x    | 1      |
+      |      | 0    | xmpp:a@b.co/a@b.co/ | 2000 | 0    |       | 0      |
       |      | 0    | https://a.co`b`·www.a.co[b](c)·www.a.co*b*· | 1000 | 0 | | 0 |

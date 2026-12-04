@@ -55,6 +55,7 @@ private
 TRAILING = "?!.,:*_~"
 LOCAL = ".-_+"
 MAILTO = ["m", "a", "i", "l", "t", "o", ":"]
+XMPP = ["x", "m", "p", "p", ":"]
 
 struct Scanner
   enabled: Bool
@@ -103,7 +104,8 @@ def scanner(text: String) -> Scanner
   Scanner(enabled: email or text.include?("www.") or text.include?("://"), email: email, domain: empty_domain())
 end
 
-# The first link that starts at `from` or after: at the start of the text, after a space or after one of `*_~(`.
+# The first link that starts at `from` or after. A URL starts at the start of the text, after a space or after one
+# of `*_~(`; an email starts where its local part starts, after any character that cannot be in it.
 def find(state: Scanner, chars: List[String], from: Int) -> Found
   scan = state
   for i in from...chars.size
@@ -115,7 +117,7 @@ def find(state: Scanner, chars: List[String], from: Int) -> Found
     end
 
     if scan.email and i >= scan.email_until and local?(chars[i])
-      email = find_email(scan, chars, i, at_boundary)
+      email = find_email(scan, chars, i)
       scan = email.scanner
       return email if email.link.some?
     end
@@ -150,12 +152,18 @@ def find_url(scan: Scanner, chars: List[String], from: Int) -> Found
   Found(scanner: next_scan)
 end
 
-def find_email(scan: Scanner, chars: List[String], from: Int, at_boundary: Bool) -> Found
+# An XMPP address, which GFM links, is a scheme that links are never written to: it stays text, resource included,
+# and no email is read inside it.
+def find_email(scan: Scanner, chars: List[String], from: Int) -> Found
   local = from
   prefix = "mailto:"
-  if at_boundary and starts?(chars, from, MAILTO)
+  xmpp = false
+  if starts?(chars, from, MAILTO)
     local += MAILTO.size
     prefix = ""
+  elsif starts?(chars, from, XMPP)
+    local += XMPP.size
+    xmpp = true
   end
 
   at = local
@@ -164,14 +172,26 @@ def find_email(scan: Scanner, chars: List[String], from: Int, at_boundary: Bool)
   end
 
   next_scan = scan.with(email_until: at)
-  return Found(scanner: next_scan) if !at_boundary or at == local or at + 1 >= chars.size or chars[at] != "@"
+  return Found(scanner: next_scan) if at == local or at + 1 >= chars.size or chars[at] != "@"
 
   labels = domain(scan.domain, chars, at + 1)
   next_scan = next_scan.with(domain: labels)
   stop = email_end(labels, chars, at + 1)
+  return Found(scanner: next_scan.with(email_until: resource_end(chars, stop))) if xmpp and stop > at
   return found(next_scan, chars, from, stop, prefix) if stop > at
 
   Found(scanner: next_scan)
+end
+
+def resource_end(chars: List[String], from: Int) -> Int
+  return from if from >= chars.size or chars[from] != "/"
+
+  stop = from + 1
+  while stop < chars.size and (alnum?(chars[stop]) or chars[stop] == "@" or chars[stop] == ".")
+    stop += 1
+  end
+
+  stop
 end
 
 def found(scan: Scanner, chars: List[String], start: Int, stop: Int, prefix: String) -> Found

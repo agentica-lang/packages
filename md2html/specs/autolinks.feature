@@ -129,6 +129,20 @@ Feature: GFM bare autolinks
 
       """
 
+  Scenario Outline: An email address starts where its local part starts, after any other character
+    Given the Markdown is "<markdown>"
+    And the rel is ""
+    When I render it
+    Then the HTML is "<html>"
+
+    Examples:
+      | markdown | html |
+      | Contact:dev@example.com | <p>Contact:<a href=\\"mailto:dev@example.com\\">dev@example.com</a></p> |
+      | a!dev@example.com, x.dev@example.com | <p>a!<a href=\\"mailto:dev@example.com\\">dev@example.com</a>, <a href=\\"mailto:x.dev@example.com\\">x.dev@example.com</a></p> |
+      | foo\\\\+bar@example.com foo&amp;dev@example.com | <p><a href=\\"mailto:foo+bar@example.com\\">foo+bar@example.com</a> foo&amp;<a href=\\"mailto:dev@example.com\\">dev@example.com</a></p> |
+      | Contact:mailto:dev@example.com | <p>Contact:<a href=\\"mailto:dev@example.com\\">mailto:dev@example.com</a></p> |
+      | Chat:xmpp:dev@example.com/home@desk a@b.co | <p>Chat:xmpp:dev@example.com/home@desk <a href=\\"mailto:a@b.co\\">a@b.co</a></p> |
+
   Scenario Outline: A bare link ends where other Markdown starts
     Given the Markdown is "<markdown>"
     And the rel is ""
