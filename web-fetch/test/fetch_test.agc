@@ -8,6 +8,15 @@ import WebFetch from "../src/web_fetch"
 
 private
 
+## `gzip -9n` of a small page and Python's `zlib.compress` of `"one   two\n three"`, so the decoders are checked against
+## encoders that are not Agentica's.
+GZIP_PAGE = (
+  "1f8b0800000000000203b3c928c9cdb1b349ca4fa9b4b3c930b473afca2c5028484c4fb5d107f26c0aec4232521540b20ac989b9a90ac9f9b90545a9c5c5a9297a36fa057636fa108dfa60530077936e9c4c000000"
+)
+DEFLATE_TEXT = "78dacbcf4b5550502829cfe75228c9284a4d05002b16053f"
+## The same text as raw DEFLATE (`wbits=-15`), as some servers send `deflate`.
+RAW_DEFLATE_TEXT = "cbcf4b5550502829cfe75228c9284a4d0500"
+
 struct Peer
   server: HTTP.Server
   port: Int
@@ -19,6 +28,32 @@ end
 
 def text_reply(type: String, body: String) -> HTTP.Response
   HTTP.Response(status: 200, headers: [HTTP.Header(name: "content-type", value: type)], body: body.bytes)
+end
+
+## A body in `coding` that nobody asked for, as a server that always compresses sends it.
+def coded_reply(type: String, coding: String, body: Bytes) -> HTTP.Response
+  headers = [HTTP.Header(name: "content-type", value: type), HTTP.Header(name: "content-encoding", value: coding)]
+  HTTP.Response(status: 200, headers: headers, body: body)
+end
+
+## The count of tasks once it is back to `tasks`, or after a second: the peer and the client end their tasks of a
+## cancelled body soon after the call, not at once.
+def settled(tasks: Int) -> Int
+  waits = 0
+  while Task.pending_count() > tasks and waits < 20
+    Task.sleep(50)
+    waits += 1
+  end
+
+  Task.pending_count()
+end
+
+def unhex(text: String) -> Bytes = OpenSSL.Digest.hexdecode(text).unwrap!
+
+## 8 MiB of one letter in about 8 KiB of gzip: decoded whole at once, it would pass any sane cap.
+def bomb() -> Bytes
+  letters = (1..8).to_a.map { |_| ("a" * 1_048_576).bytes }
+  Bytes.concat(letters.lazy.gzip.to_a.unwrap!)
 end
 
 def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
@@ -43,6 +78,20 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
         headers: (1..12).to_a.map { |n| HTTP.Header(name: "x-h#{n}", value: "v#{n}") },
         body: "ok".bytes,
       )
+    "/gzip" -> coded_reply("text/html", "gzip", unhex(GZIP_PAGE))
+    "/deflate" -> coded_reply("text/plain", "deflate", unhex(DEFLATE_TEXT))
+    "/raw-deflate" -> coded_reply("text/plain", "deflate", unhex(RAW_DEFLATE_TEXT))
+    "/bomb" -> coded_reply("text/plain", "x-gzip", bomb())
+    "/part" ->
+      HTTP.Response(
+        status: 206,
+        headers: coded_reply("text/html", "gzip", "".bytes).headers,
+        body: unhex(GZIP_PAGE).take(30),
+      )
+    "/cut-gzip" -> coded_reply("text/html", "gzip", unhex(GZIP_PAGE).take(40))
+    "/brotli" -> coded_reply("text/html", "br", "not brotli either".bytes)
+    "/twice" -> coded_reply("text/html", "gzip, gzip", unhex(GZIP_PAGE))
+    "/accept" -> text_reply("text/plain", HTTP.header_values(request.headers, "accept-encoding").join(","))
     "/redirect" -> HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: "/text")], body: "".bytes)
     "/to" ->
       location = request.target.split("?").drop(1).join("?")
@@ -286,6 +335,46 @@ def test_the_request_is_sent_as_asked() -> Result[Void]
   head = try WebFetch.fetch(settings, args(url).with(method: some("HEAD")))
   try Test.eq(head.status, 200)
   try Test.eq(head.body, "")
+  stop_peer(peer)
+end
+
+# The client asks for no compression; a server that compresses all the same has its gzip or deflate (zlib or raw) body
+# decoded as it comes, and cut at `max_bytes` after decoding, with no task left behind. A coding that cannot
+# be decoded,
+# a part of a coded body, or a body that does not decode is a failure, never the coded bytes as text; with no body
+# there is nothing to decode.
+def test_a_compressed_body_is_decoded_or_refused() -> Result[Void]
+  peer = try start_peer()
+  settings = local()
+  base = "http://127.0.0.1:#{peer.port}"
+  asked = try get(settings, "#{base}/accept")
+  try Test.eq(asked.body, "identity")
+  own = try WebFetch.fetch(settings, args("#{base}/accept").with(headers: some({"Accept-Encoding": "gzip"})))
+  try Test.eq(own.body, "gzip")
+  page = try get(settings, "#{base}/gzip")
+  try Test.eq([page.body, page.processor_used], ["h1 \"Gzip page\"\np \"The body came compressed.\"", "html_compact"])
+  try Test.eq([page.headers.has_key?("content-encoding"), page.headers.has_key?("content-length")], [false, false])
+  for path in ["/deflate", "/raw-deflate"]
+    text = try get(settings, "#{base}#{path}")
+    try Test.eq("#{path} #{text.body}", "#{path} one two three")
+  end
+
+  tasks = Task.pending_count()
+  bomb = try get(settings, "#{base}/bomb")
+  try Test.eq([bomb.body.length, settled(tasks)], [16384, tasks])
+  try Test.assert(bomb.truncated, "not cut")
+  for path in ["/brotli", "/twice"]
+    failed = try failure(settings, args("#{base}#{path}"))
+    try Test.eq("#{path} #{failed.error_code}", "#{path} #{WebFetch.FAILED}")
+  end
+
+  cut = try failure(settings, args("#{base}/cut-gzip"))
+  try Test.assert(cut.error.include?("the gzip body does not decode"), cut.error)
+  part = try failure(settings, args("#{base}/part"))
+  try Test.assert(part.error.include?("a part (206)"), part.error)
+
+  head = try WebFetch.fetch(settings, args("#{base}/brotli").with(method: some("HEAD")))
+  try Test.eq([head.status, head.body.length], [200, 0])
   stop_peer(peer)
 end
 
