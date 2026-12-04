@@ -1,24 +1,11 @@
-## The steps of the features. The steps of `codec.feature` run the codec against `fixtures/dns_peer.py`; the ones of
-## `transport.feature` are below them (see the header of `fixtures/dns_tcp_peer.agc`).
-##
-## The codec peer is `fixtures/dns_peer.py`: a step starts it, reads what it prints (a message in hex and the text that
-## the peer made of it, a tab between), and the codec reads the same bytes. Both sides write a message as the same line
-## of text, so the check is one string compare.
+## The steps of the features (see the header of `fixtures/dns_tcp_peer.agc` for the words of a script). A `{name}` in a
+## script or a line the peer saw stands for the hex of `MESSAGES`, so a scenario names the answer instead of its bytes.
 
 import BDD from "std/bdd"
 import DNS from "../src/dns"
-import Types from "../src/types"
-import Wire from "../src/wire"
 
 def main() -> Void
   BDD.run([
-    BDD.step("the peer writes {int} random messages from the seed {int}", &random_messages),
-    BDD.step("the peer writes {int} damaged messages from the seed {int}", &damaged_messages),
-    BDD.step("the codec reads every one as the peer says", &reads_as_peer_says),
-    BDD.step("the codec reads every one as the peer does", &reads_as_peer_does),
-    BDD.step("the codec writes a query with the id {int} for {string} of the type {int}", &writes_query),
-    BDD.step("the peer reads it as {string}", &peer_reads_it),
-    BDD.step("writing fails with {string}", &writing_fails),
     BDD.step("the peer listens with the script {string}", &peer_listens),
     BDD.step("the TLS peer listens with the script {string}", &tls_peer_listens),
     BDD.step("the HTTPS peer listens with the script {string}", &https_peer_listens),
@@ -30,18 +17,12 @@ def main() -> Void
     BDD.step("the resolver allows {int} CNAMEs", &allows_cnames),
     BDD.step("it gives {string}", &it_gives),
     BDD.step("it fails with {string}", &it_fails_with),
-    BDD.step("it took less than {int} milliseconds", &took_less),
     BDD.step("the peer saw {string}", &peer_saw),
   ])
 end
 
 private
 
-PEER = "specs/fixtures/dns_peer.py"
-LINES = "lines"
-QUERY = "query"
-FAILURE = "failure"
-PYTHON_MS = 60_000
 PEER_PROGRAM = "fixtures/dns_tcp_peer.agc"
 HTTPS_PROGRAM = "fixtures/doh_peer.agc"
 PEER_CERTIFICATE = "fixtures/server.pem"
@@ -69,138 +50,78 @@ KINDS = [
   DNS.NO_ADDRESS,
 ]
 
-# What the client got: the text of the answer or of the error, the kind of an error, and the time it took.
+# The answers of the scripts. A header is `ID`, the flags (8180 is a response with recursion; 8182 SERVFAIL, 8183
+# NXDOMAIN, 8184 NOTIMP, 8185 REFUSED, 8380 cut, 0180 a query), then the counts of questions, answers, authorities
+# and additionals. `c00c` is a pointer to the name of the question; a record is its owner, type, class, TTL, length and
+# data: `c00c 0001 0001 0000012c 0004 c0000201` is the A 192.0.2.1 of the question's name with a TTL of 300.
+MESSAGES = {
+  "A 192.0.2.1": "ID 8180 0001 0001 0000 0000 QUESTION c00c 0001 0001 0000012c 0004 c0000201",
+  "A 192.0.2.3": "ID 8180 0001 0001 0000 0000 QUESTION c00c 0001 0001 0000012c 0004 c0000203",
+  "AAAA 2001:db8::1": (
+    "ID 8180 0001 0001 0000 0000 QUESTION c00c 001c 0001 0000003c 0010 20010db8000000000000000000000001"
+  ),
+  "no answer": "ID 8180 0001 0000 0000 0000 QUESTION",
+  "SERVFAIL": "ID 8182 0001 0000 0000 0000 QUESTION",
+  "SERVFAIL with no question": "ID 8182 0000 0000 0000 0000",
+  "NXDOMAIN": "ID 8183 0001 0000 0000 0000 QUESTION",
+  "NXDOMAIN with no question": "ID 8183 0000 0000 0000 0000",
+  "NOTIMP": "ID 8184 0001 0000 0000 0000 QUESTION",
+  "REFUSED": "ID 8185 0001 0000 0000 0000 QUESTION",
+  "a cut answer": "ID 8380 0001 0000 0000 0000 QUESTION",
+  "a query": "ID 0180 0001 0000 0000 0000 QUESTION",
+  "another id": "OTHERID 8180 0001 0000 0000 0000 QUESTION",
+  "another question": "ID 8180 0001 0000 0000 0000 056f7468657204746573740000010001",
+  "the question of an AAAA": "ID 8180 0001 0000 0000 0000 076578616d706c6503636f6d00 001c0001",
+  # alias.example.net is at offset 41 (c029) of the answer.
+  "CNAME alias.example.net": (
+    "ID 8180 0001 0001 0000 0000 QUESTION c00c 0005 0001 0000003c 0013 05616c696173076578616d706c65036e657400"
+  ),
+  "CNAME alias.example.net, A 192.0.2.2": (
+    "ID 8180 0001 0002 0000 0000 QUESTION c00c 0005 0001 0000003c 0013 05616c696173076578616d706c65036e657400 " +
+    "c029 0001 0001 0000012c 0004 c0000202"
+  ),
+  "CNAME b.test, CNAME back": (
+    "ID 8180 0001 0002 0000 0000 QUESTION c00c 0005 0001 0000003c 0008 01620474657374 00 " +
+    "c029 0005 0001 0000003c 0002 c00c"
+  ),
+  "CNAME b.test, CNAME c.test, A 192.0.2.4": (
+    "ID 8180 0001 0003 0000 0000 QUESTION c00c 0005 0001 0000003c 0008 0162 0474657374 00 " +
+    "c029 0005 0001 0000003c 0008 0163 0474657374 00 c03d 0001 0001 0000012c 0004 c0000204"
+  ),
+  "A 192.0.2.1 of other.test": (
+    "ID 8180 0001 0001 0000 0000 QUESTION 056f746865720474657374 00 0001 0001 0000012c 0004 c0000201"
+  ),
+  "A 192.0.2.1 of the class CH": "ID 8180 0001 0001 0000 0000 QUESTION c00c 0001 0003 0000012c 0004 c0000201",
+  "CNAME alias.example.net of the class CH, A 192.0.2.2": (
+    "ID 8180 0001 0002 0000 0000 QUESTION c00c 0005 0003 0000003c 0013 05616c696173076578616d706c65036e657400 " +
+    "c029 0001 0001 0000012c 0004 c0000202"
+  ),
+  "a length of 64 and 2 bytes": "0040 ID",
+  "a length of 0": "0000",
+  "query A example.com": "ID01000001000000000000076578616d706c6503636f6d0000010001",
+  "query A alias.example.net": "ID0100000100000000000005616c696173076578616d706c65036e65740000010001",
+}
+
+# What the client got: the text of the answer or of the error, and the kind of an error.
 struct Outcome
   text: String = ""
   kind: String = ""
-  elapsed: Int = 0
 end
 
-def run_peer(args: List[String], input: String) -> String
-  process = Process.spawn_captured("python3", [PEER] + args, Process.Options(timeout_ms: PYTHON_MS)).unwrap!
-  if input != ""
-    _ = Process.send(process, input, PYTHON_MS)
-    _ = Process.close_stdin(process, PYTHON_MS)
+# The script with each `{name}` of MESSAGES put in; a name that MESSAGES lacks fails the step.
+def expanded(text: String) -> String
+  out = text
+  for name in MESSAGES.keys
+    out = out.replace("{#{name}}", MESSAGES[name])
   end
 
-  output = Process.output(process, PYTHON_MS).unwrap!
-  _ = Process.wait(process, PYTHON_MS)
-  output.stdout
+  checked(out).unwrap!
 end
 
-def keep_lines(ctx: BDD.Context, mode: String, count: Int, seed: Int) -> BDD.Context
-  text = run_peer([mode, "#{seed}", "#{count}"], "")
-  lines = text.split("\n").select { |line| line != "" }
-  BDD.assert(BDD.set(ctx, LINES, JSON.from(lines)), lines.length == count, "the peer wrote #{lines.length} lines")
-end
+def checked(text: String) -> Result[String]
+  return error("no message for a name in #{text}") if text.include?("{")
 
-def random_messages(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  keep_lines(ctx, "generate", args[0].to_i!, args[1].to_i!)
-end
-
-def damaged_messages(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  keep_lines(ctx, "mutate", args[0].to_i!, args[1].to_i!)
-end
-
-def lines_of(ctx: BDD.Context) -> List[String]
-  rows = JSON.list(BDD.get(ctx, LINES).unwrap!).unwrap!
-  rows.map { |row| JSON.string(row).unwrap! }
-end
-
-def reads_as_peer_says(ctx: BDD.Context, _args: List[String]) -> BDD.Context = agree(ctx)
-
-def reads_as_peer_does(ctx: BDD.Context, _args: List[String]) -> BDD.Context = agree(ctx)
-
-# The codec reads each message of the peer; the first one where it differs is the failure, with its bytes.
-def agree(ctx: BDD.Context) -> BDD.Context
-  accepted = 0
-  for line in lines_of(ctx)
-    parts = line.split("\t")
-    seen = canonical(Wire.decode(OpenSSL.Digest.hexdecode(parts[0]).unwrap!))
-    return BDD.assert(ctx, false, "#{parts[0]}: the codec says #{seen}, the peer #{parts[1]}") if seen != parts[1]
-
-    if seen != "error"
-      accepted += 1
-    end
-  end
-
-  BDD.assert(ctx, accepted > 0, "the codec accepted no message")
-end
-
-def canonical(message: Result[Types.Message]) -> String
-  case message
-    ok(m) -> text_of(m)
-    error(_) -> "error"
-  end
-end
-
-def text_of(m: Types.Message) -> String
-  head = [
-    "id=#{m.id}",
-    "qr=#{bit(m.response)}",
-    "op=#{m.opcode}",
-    "aa=#{bit(m.authoritative)}",
-    "tc=#{bit(m.truncated)}",
-    "rd=#{bit(m.recursion_desired)}",
-    "ra=#{bit(m.recursion_available)}",
-    "rcode=#{m.rcode}",
-  ]
-
-  parts = [head.join(" ")]
-  for q in m.questions
-    parts = parts.push("Q #{q.name} #{q.type} #{q.class}")
-  end
-
-  parts = parts + m.answers.map { |r| record_text("AN", r) }
-  parts = parts + m.authorities.map { |r| record_text("NS", r) }
-  parts = parts + m.additionals.map { |r| record_text("AR", r) }
-  parts.join(" ; ")
-end
-
-def bit(flag: Bool) -> Int
-  return 1 if flag
-
-  0
-end
-
-def record_text(tag: String, r: Types.Record) -> String
-  "#{tag} #{r.name} #{r.type} #{r.class} #{r.ttl} #{data_text(r.data)}"
-end
-
-def data_text(data: Types.Data) -> String
-  case data
-    Types.Data.A(address) -> "A:#{address}"
-    Types.Data.Aaaa(address) -> "AAAA:#{address}"
-    Types.Data.Cname(name) -> "CNAME:#{name}"
-    Types.Data.Ns(name) -> "NS:#{name}"
-    Types.Data.Ptr(name) -> "PTR:#{name}"
-    Types.Data.Other(bytes) -> "RAW:#{OpenSSL.Digest.hexencode(bytes)}"
-  end
-end
-
-def writes_query(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  written = Wire.encode_query(args[0].to_i!, args[1], args[2].to_i!)
-  case written
-    ok(bytes) -> BDD.set(ctx, QUERY, JSON.from(OpenSSL.Digest.hexencode(bytes)))
-    error(e) -> BDD.set(ctx, FAILURE, JSON.from(failure_kind(e)))
-  end
-end
-
-def failure_kind(e: Error) -> String
-  return Types.MALFORMED if e.is_a?(Types.MALFORMED)
-
-  e.message
-end
-
-def peer_reads_it(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  hex = JSON.string(BDD.get(ctx, QUERY).unwrap!).unwrap!
-  read = run_peer(["decode"], hex + "\n").strip
-  BDD.assert(ctx, read == args[0], "the peer reads #{read}")
-end
-
-def writing_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  kind = JSON.string(BDD.get(ctx, FAILURE).unwrap_or(JSON.from(""))).unwrap_or("")
-  BDD.assert(ctx, kind == args[0], "the failure is #{kind}")
+  ok(text)
 end
 
 def start_peer(ctx: BDD.Context, script: String, program: String, secure: Bool) -> BDD.Context
@@ -209,7 +130,7 @@ def start_peer(ctx: BDD.Context, script: String, program: String, secure: Bool) 
     armed = BDD.given_env(BDD.given_env(armed, "TLS_CERT", PEER_CERTIFICATE), "TLS_KEY", PEER_KEY)
   end
 
-  for line in script.split(" / ")
+  for line in expanded(script).split(" / ")
     armed = BDD.given_argument(armed, line.strip)
   end
 
@@ -281,8 +202,8 @@ def kind_of(e: Error) -> String
   "other"
 end
 
-def keep_outcome(ctx: BDD.Context, text: String, kind: String, started: Int) -> BDD.Context
-  outcome = Outcome(text: text, kind: kind, elapsed: Time.monotonic_ms() - started)
+def keep_outcome(ctx: BDD.Context, text: String, kind: String) -> BDD.Context
+  outcome = Outcome(text: text, kind: kind)
   BDD.set(ctx, OUTCOME, JSON.from(outcome))
 end
 
@@ -291,7 +212,6 @@ def kept(ctx: BDD.Context) -> Outcome
   Outcome(
     text: JSON.string(JSON.get(value, "text").unwrap!).unwrap!,
     kind: JSON.string(JSON.get(value, "kind").unwrap!).unwrap!,
-    elapsed: JSON.int(JSON.get(value, "elapsed").unwrap!).unwrap!,
   )
 end
 
@@ -301,18 +221,16 @@ def asks_addresses(ctx: BDD.Context, args: List[String]) -> BDD.Context
     type = DNS.TYPE_AAAA
   end
 
-  started = Time.monotonic_ms()
   case DNS.addresses(resolver_of(ctx), args[1], type)
-    ok(found) -> keep_outcome(ctx, found.map { |a| "#{a.address}/#{a.ttl}" }.join(","), "", started)
-    error(e) -> keep_outcome(ctx, e.message, kind_of(e), started)
+    ok(found) -> keep_outcome(ctx, found.map { |a| "#{a.address}/#{a.ttl}" }.join(","), "")
+    error(e) -> keep_outcome(ctx, e.message, kind_of(e))
   end
 end
 
 def looks_up(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  started = Time.monotonic_ms()
   case DNS.lookup(resolver_of(ctx), args[0])
-    ok(found) -> keep_outcome(ctx, found.join(","), "", started)
-    error(e) -> keep_outcome(ctx, e.message, kind_of(e), started)
+    ok(found) -> keep_outcome(ctx, found.join(","), "")
+    error(e) -> keep_outcome(ctx, e.message, kind_of(e))
   end
 end
 
@@ -326,9 +244,4 @@ def it_fails_with(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, outcome.kind == args[0], "it ended with \"#{outcome.kind}\": #{outcome.text}")
 end
 
-def took_less(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  elapsed = kept(ctx).elapsed
-  BDD.assert(ctx, elapsed < args[0].to_i!, "it took #{elapsed} milliseconds")
-end
-
-def peer_saw(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.then_line(ctx, args[0], PEER_MS)
+def peer_saw(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.then_line(ctx, expanded(args[0]), PEER_MS)

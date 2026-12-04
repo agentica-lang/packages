@@ -286,3 +286,59 @@ def chain(count: Int) -> String
 
   text
 end
+
+def written(id: Int, name: String, type: Int) -> Result[String]
+  query = try Wire.encode_query(id, name, type)
+  ok(hex(query))
+end
+
+def refused_kind(id: Int, name: String, type: Int) -> String
+  case Wire.encode_query(id, name, type)
+    ok(_) -> "written"
+    error(e) ->
+      return "malformed" if e.is_a?(Types.MALFORMED)
+
+      e.message
+  end
+end
+
+# A label keeps its case, `\.` is a dot inside a label, `\032` a byte, `\\` a backslash, and the empty name is
+# the root.
+def test_a_query_writes_ids_names_and_types_as_given() -> Result[Void]
+  flags = "0100" + "0001" + "000000000000"
+  try Test.eq(written(7, "a\\.b.example", 1), ok("0007" + flags + "03612e62" + "076578616d706c6500" + "00010001"))
+  try Test.eq(written(7, "a\\032b\\\\.c", 16), ok("0007" + flags + "046120625c" + "016300" + "00100001"))
+  try Test.eq(written(9, "", 2), ok("0009" + flags + "00" + "00020001"))
+  mixed = "ffff" + flags + "054d69786564" + "0443415345" + "047465737400" + "00050001"
+  try Test.eq(written(65_535, "Mixed.CASE.test", 5), ok(mixed))
+  Test.eq(written(0, "example.com.", 28), ok("0000" + flags + "076578616d706c6503636f6d00" + "001c0001"))
+end
+
+def test_a_query_outside_the_limits_is_refused_before_it_is_written() -> Result[Void]
+  try Test.eq(refused_kind(1, "a..b", 1), "malformed")
+  try Test.eq(refused_kind(65_536, "example.com", 1), "malformed")
+  try Test.eq(refused_kind(-1, "example.com", 1), "malformed")
+  try Test.eq(refused_kind(1, "example.com", 0), "malformed")
+  Test.eq(refused_kind(1, "example.com", 65_536), "malformed")
+end
+
+# Every flag of the header and every section: QR, opcode 2, AA, TC, RD, RA and the code 3 (9783); a question; a TXT
+# of the class CH, kept as its bytes; an NS in the authority section; a PTR in the additional section.
+def test_the_flags_and_every_section_of_a_message_are_read() -> Result[Void]
+  head = "0102" + "9783" + "0001000100010001" + "076578616d706c6503636f6d00" + "00010001"
+  answer = "c00c" + "00100003" + "0000003c" + "0004" + "03616263"
+  authority = "c00c" + "00020001" + "00000e10" + "0006" + "036e7331c00c"
+  additional = "c00c" + "000c0001" + "00000e10" + "0002" + "c00c"
+  m = try Wire.decode(bytes_of(head + answer + authority + additional))
+  try Test.eq([m.id, m.opcode, m.rcode], [0x0102, 2, 3])
+  try Test.eq(
+    [m.response, m.authoritative, m.truncated, m.recursion_desired, m.recursion_available],
+    [true, true, true, true, true],
+  )
+
+  try Test.eq([m.questions[0].name, "#{m.questions[0].type} #{m.questions[0].class}"], ["example.com", "1 1"])
+  try Test.eq([m.answers[0].type, m.answers[0].class, m.answers[0].ttl], [16, 3, 60])
+  try Test.eq(m.answers[0].data, Types.Data.Other(bytes_of("03616263")))
+  try Test.eq(m.authorities[0].data, Types.Data.Ns("ns1.example.com"))
+  Test.eq(m.additionals[0].data, Types.Data.Ptr("example.com"))
+end
