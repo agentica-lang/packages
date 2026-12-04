@@ -61,10 +61,8 @@ image/               images on libvips (a native module made with native-gen): s
                      save, to_bytes, to_pixels, resize, crop, flip, rotate, colourspace, cast, width, height, bands,
                      pixel_format; native/image.c the C side, native/image_native.h the header native-gen makes from
                      the block (a spec checks it is current);
-                     specs/ has the features, whose fixtures are written by specs/fixtures/peer.py (an independent PNG
-                     codec and model of the transforms on Python's standard library, which also decodes what the
-                     module writes), and pillow.py there writes pillow_resize.json, what Pillow 11.3.0 resizes
-                     (installed with the hash of pillow-requirements.txt; CI reads the committed file)
+                     specs/ has the features: PNG fixtures with the raw pixels they hold, and small images written
+                     out in transforms.feature with the pixels of each transform worked out by hand
 jobs/                jobs to produce and consume, with the backend swappable: src/jobs.agc is the API (the
                      `Backend` record, enqueue, fetch, ack, nack, extend, counts, close, discard, json, decode, memory,
                      drain, manual_clock), src/conformance.agc the suite that every backend passes (run_all),
