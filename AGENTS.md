@@ -171,8 +171,8 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      dual-era requests written by hand) and the client of the package
 password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
-                     has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's
-                     scrypt, standard library only: it makes fixtures/golden.json, and says whether a digest of the package matches)
+                     has the round trip, canonical field parsing, and bounds of the digest; specs/ has password.feature
+                     with fixed known-answer digests in fixtures/golden.json
 pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
                      side (the ticket, the body in the caller or in a task of its own); src/owner.agc the owner task
                      (the line, the workers' states, the health tick, the close), src/keeper.agc the task of one

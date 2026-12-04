@@ -124,4 +124,4 @@ The limits of `problem`: 8 characters and 256 bytes. An app that takes a passwor
 
 ## Tests
 
-The package is checked against `specs/fixtures/scrypt_peer.py`, a scrypt on Python's standard library that shares nothing with it. `specs/fixtures/golden.json` holds digests that the peer made (the cost of the package and other costs, another block size and lane count, a longer key, a password that is not ASCII), and the package verifies each. The peer also reads the digests that the package writes, so the two agree both ways. The passwords of the specs are fakes.
+`specs/fixtures/golden.json` holds fixed known-answer digests from an independent scrypt implementation (default cost, other block size and lanes, a longer key, and a non-ASCII password), and `specs/password.feature` verifies each against its password. The specs also check fresh salts, malformed and over-budget digests, password length and byte limits, and `verify_nobody`. Unit tests in `test/digest_test.agc` cover digest formatting, canonical field parsing, and field bounds. The passwords of the specs are fakes.
