@@ -45,7 +45,7 @@ Feature: The frames that nodes write and read
 
   Scenario: A frame that says exactly the limit is accepted
     When a frame says it has 1000 bytes and the limit is 1000
-    Then it is accepted
+    Then the reader returns the length 1000
 
   Scenario Outline: A message is written only if it fits the frame limit
     When a node writes a mail of 2 bytes for the mailbox "jobs" with a limit of <limit>

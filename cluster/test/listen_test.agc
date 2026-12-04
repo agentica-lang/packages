@@ -50,6 +50,7 @@ end
 
 def silent_until_listen(alpha: Cluster.Node) -> Result[Void]
   peer = try TCP.connect("127.0.0.1", Cluster.port(alpha), WAIT_MS)
+  nonce = try RawPeer.greet(peer, "raw")
   first_byte: Channel[Result[Bytes]] = Channel.new(1)
   _ = Task.spawn do _ = first_byte.send(TCP.recv_bytes(peer, 1, WAIT_MS), 0) end
 
@@ -61,7 +62,7 @@ def silent_until_listen(alpha: Cluster.Node) -> Result[Void]
   try Cluster.listen(alpha)
   prefix = try try first_byte.recv(WAIT_MS)
   try Test.eq(prefix, "A".bytes)
-  _ = try RawPeer.handshake(peer, "raw", prefix)
+  _ = try RawPeer.finish_handshake(peer, "raw", nonce, prefix)
   try RawPeer.write(peer, Types.Message.Pong)
   up = events.recv(WAIT_MS)
   TCP.close(peer)

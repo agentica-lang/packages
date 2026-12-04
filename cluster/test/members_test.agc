@@ -497,6 +497,29 @@ end
 
 def depart(fix: Fixture) -> Result[Bool] = Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Depart(reply) })
 
+def test_the_first_redial_of_a_listed_peer_waits_for_the_leave_deadline() -> Result[Void]
+  left_ms = 600
+  fix = fixture(left_ms: left_ms)
+  linked = try kept_link(fix, "beta", "beta", "")
+  incoming = try TCP.accept(fix.listener, WAIT_MS)
+  TCP.close(incoming)
+  endpoint = Types.Endpoint(host: "127.0.0.1", port: fix.port, node: "beta")
+  try Actor.cast(fix.actor.address, Types.Msg.Keep([endpoint]))
+  started = Time.monotonic_ms()
+  try Actor.cast(fix.actor.address, Types.Msg.Left("beta", linked.link.id))
+  redial = TCP.accept(fix.listener, left_ms + WAIT_MS)
+  elapsed_ms = Time.monotonic_ms() - started
+  Task.cancel(linked.link)
+  case redial
+    ok(socket) -> TCP.close(socket)
+    error(_) -> nil
+  end
+
+  try finish(fix)
+  _ = try redial
+  Test.assert(elapsed_ms >= left_ms, "first redial took #{elapsed_ms} ms, expected at least #{left_ms} ms")
+end
+
 # A node that leaves answers the dial that waits, refuses a link that comes in, and dials nobody.
 def test_a_node_that_leaves_takes_no_link_and_dials_nobody() -> Result[Void]
   fix = fixture()

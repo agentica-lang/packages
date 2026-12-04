@@ -19,6 +19,7 @@ def main() -> Void
       BDD.step("a node reads the greeting {string}", &reads_greeting),
       BDD.step("a node reads the greeting that a node writes", &reads_own_greeting),
       BDD.step("a frame says it has {int} bytes and the limit is {int}", &frame_says),
+      BDD.step("the reader returns the length {int}", &returns_length),
       BDD.step("a node writes a mail of {int} bytes for the mailbox {string} with a limit of {int}", &writes_big_mail),
       BDD.step("a node writes a mail for a mailbox of {int} bytes", &writes_mailbox),
       BDD.step("the frame loses its last {int} bytes", &loses_bytes),
@@ -121,7 +122,17 @@ end
 
 def frame_says(ctx: BDD.Context, args: List[String]) -> BDD.Context
   header = Binary.write_u32_be(args[0].to_i!.to_uint32!)
-  keep_outcome(ctx, check_outcome(Wire.frame_length(header, args[1].to_i!)))
+  outcome = case Wire.frame_length(header, args[1].to_i!)
+    ok(length) -> Outcome(accepted: true, text: length.to_s, kind: "")
+    error(e) -> Outcome(accepted: false, text: "", kind: e.kind)
+  end
+
+  keep_outcome(ctx, outcome)
+end
+
+def returns_length(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  outcome = outcome_of(ctx)
+  BDD.assert(ctx, outcome.accepted and outcome.text == args[0], "got length #{outcome.text} (#{outcome.kind})")
 end
 
 def writes_big_mail(ctx: BDD.Context, args: List[String]) -> BDD.Context

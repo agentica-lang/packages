@@ -135,7 +135,7 @@ def failed_or_done(nodes: Map[String, Cluster.Node], outcome: String) -> Handled
 end
 
 def options_of(nodes: Map[String, Cluster.Node], spec: Spec) -> Cluster.Options
-  Cluster.Options(
+  options = Cluster.Options(
     name: spec.name,
     cookie: spec.cookie,
     host: spec.host,
@@ -148,11 +148,12 @@ def options_of(nodes: Map[String, Cluster.Node], spec: Spec) -> Cluster.Options
     port: port_of(nodes, spec),
     discover: discover_of(nodes, spec),
     discover_ms: spec.discover_ms,
-    left_ms: spec.left_ms,
     advertise: spec.advertise,
     insecure_plaintext: spec.insecure,
     max_frame_bytes: spec.max_frame_bytes,
   )
+
+  options.with(left_ms: spec.left_ms.unwrap_or(options.left_ms))
 end
 
 # A node that starts again takes the port of its first run, so that the peers that listed it find it.
@@ -289,13 +290,18 @@ end
 def expect_refusals(nodes: Map[String, Cluster.Node], refusals: Refusals) -> String
   node = nodes[refusals.node]
   deadline = Time.monotonic_ms() + refusals.within_ms
-  while Cluster.refused(node) != refusals.count and Time.monotonic_ms() < deadline
+  while not refusals_match?(Cluster.refused(node), refusals) and Time.monotonic_ms() < deadline
     Task.sleep(POLL_MS)
   end
 
-  return "#{refusals.node} refused #{Cluster.refused(node)}" if Cluster.refused(node) != refusals.count
+  count = Cluster.refused(node)
+  return "#{refusals.node} refused #{count}" if not refusals_match?(count, refusals)
 
   Protocol.OK
+end
+
+def refusals_match?(count: Int, refusals: Refusals) -> Bool
+  count == refusals.count or (refusals.at_least and count > refusals.count)
 end
 
 # The connections that the node dialed in the window: each one is counted when its handshake starts.

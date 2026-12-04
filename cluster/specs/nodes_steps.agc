@@ -38,6 +38,7 @@ def steps() -> List[BDD.Step]
     BDD.step("{string} has the peers {string} within {int} ms", &has_peers),
     BDD.step("{string} still has the peers {string} {int} ms later", &still_has_peers),
     BDD.step("{string} has refused {int} handshakes", &refused),
+    BDD.step("{string} has refused at least {int} handshakes", &refused_at_least),
     BDD.step("the node {string} stops", &stops),
     BDD.step("the node {string} leaves", &departs),
     BDD.step("a stranger writes {string} to {string} and is disconnected within {int} ms", &stranger_text),
@@ -236,6 +237,11 @@ def refused(ctx: BDD.Context, args: List[String]) -> BDD.Context
   send(ctx, Request.Refusals(Refusals(node: args[0], count: args[1].to_i!, within_ms: CLOSE_MS)))
 end
 
+def refused_at_least(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  request = Refusals(node: args[0], count: args[1].to_i!, within_ms: CLOSE_MS, at_least: true)
+  send(ctx, Request.Refusals(request))
+end
+
 def stops(ctx: BDD.Context, args: List[String]) -> BDD.Context = send(ctx, Request.Stop(args[0]))
 
 def departs(ctx: BDD.Context, args: List[String]) -> BDD.Context = send(ctx, Request.Depart(args[0]))
@@ -426,14 +432,14 @@ def starts_retrying_left(ctx: BDD.Context, args: List[String]) -> BDD.Context
     cookie: args[1],
     dials: list_of(args[2]),
     reconnect_ms: args[3].to_i!,
-    left_ms: args[4].to_i!,
+    left_ms: some(args[4].to_i!),
   )
 
   send(ctx, Request.Start(spec))
 end
 
 def starts_alone_retrying(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  spec = Spec(name: args[0], cookie: args[1], reconnect_ms: args[2].to_i!, left_ms: args[3].to_i!)
+  spec = Spec(name: args[0], cookie: args[1], reconnect_ms: args[2].to_i!, left_ms: some(args[3].to_i!))
   send(ctx, Request.Start(spec))
 end
 

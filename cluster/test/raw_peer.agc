@@ -33,12 +33,17 @@ end
 ## Connects to the node on `port` as `name` and shakes hands, and writes nothing more, as a node of 0.3.0 does.
 def shake_only(port: Int, name: String) -> Result[TCP.Socket]
   socket = try TCP.connect("127.0.0.1", port, READ_MS)
-  handshake(socket, name, "".bytes)
+  nonce = try greet(socket, name)
+  finish_handshake(socket, name, nonce, "".bytes)
 end
 
-def handshake(socket: TCP.Socket, name: String, preamble_prefix: Bytes) -> Result[TCP.Socket]
+def greet(socket: TCP.Socket, name: String) -> Result[Bytes]
   nonce = Handshake.fresh_nonce()
   try TCP.send_bytes(socket, Wire.preamble() + try Wire.encode(Types.Message.Hello(name, nonce)), READ_MS)
+  ok(nonce)
+end
+
+def finish_handshake(socket: TCP.Socket, name: String, nonce: Bytes, preamble_prefix: Bytes) -> Result[TCP.Socket]
   rest = try read_exact(socket, 6 - preamble_prefix.size)
   try Wire.check_preamble(preamble_prefix + rest)
   case try read_frame(socket)

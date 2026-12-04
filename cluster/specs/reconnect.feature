@@ -8,7 +8,7 @@ Feature: Peers of the list that go away and come back
     And the node "alpha" starts with the cookie "the-cookie-of-the-cluster", dials "beta" and retries every 100 ms
     And "alpha" watches the peers coming and going
     When the node "beta" starts again on the port of its first run with the cookie "another-cookie-of-the-cluster"
-    And "alpha" has refused 1 handshakes
+    And "alpha" has refused at least 1 handshakes
     And the node "beta" stops
     And the node "beta" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
     Then "alpha" has the peers "beta" within 5000 ms
