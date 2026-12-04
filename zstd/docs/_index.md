@@ -83,7 +83,7 @@ zstd.too_large
 
 ## What it checks
 
-Everything RFC 8878 asks a decoder to check, and the frame as a whole. It is stricter than the reference `zstd` in one place: a Huffman stream with bits left over at its end, or read past its start, is refused. The scalar decoder of libzstd refuses it too, and its fast 4-stream decoder skips that check, so `zstd` accepts such a frame and gives data that depends on how it reads past the stream. Every other damaged frame that `zstd` refuses, this refuses; and from every damaged frame that both accept, it reads the same data.
+Everything RFC 8878 asks a decoder to check, and the frame as a whole. It is stricter than the reference `zstd` in one place: a Huffman stream with bits left over at its end, or read past its start, is refused. The scalar decoder of libzstd refuses it too, and its fast 4-stream decoder skips that check, so `zstd` accepts such a frame and gives data that depends on how it reads past the stream. A cut frame is always refused, and a frame with a checksum and one bit flipped gives its own data or one of the three errors, never other data.
 
 ## Speed
 
