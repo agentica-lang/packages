@@ -9,6 +9,7 @@
 ## bottom", so the work grows with the text.
 
 import Ast from "ast"
+import Autolinks from "autolinks"
 import Entities from "entities"
 import Grammy from "pkg/grammy/grammy"
 
@@ -16,11 +17,12 @@ import Grammy from "pkg/grammy/grammy"
 struct Parser
   grammar: Optional[Grammy.Grammar]
   max_depth: Int
+  autolinks: Bool
 end
 
-def parser(max_depth: Int) -> Parser
+def parser(max_depth: Int, autolinks: Bool) -> Parser
   case COMPILED.get(0)
-    ok(g) -> return Parser(grammar: some(g), max_depth: max_depth)
+    ok(g) -> return Parser(grammar: some(g), max_depth: max_depth, autolinks: autolinks)
     error(_) -> nil
   end
 
@@ -32,7 +34,7 @@ def parser(max_depth: Int) -> Parser
     error(_) -> none
   end
 
-  Parser(grammar: grammar, max_depth: max_depth)
+  Parser(grammar: grammar, max_depth: max_depth, autolinks: autolinks)
 end
 
 def parse(p: Parser, text: String) -> List[Ast.Inline]
@@ -41,7 +43,7 @@ def parse(p: Parser, text: String) -> List[Ast.Inline]
   case p.grammar
     some(grammar) ->
       case Grammy.run(grammar, "inline", text)
-        ok(tree) -> read(text, tree.children, p.max_depth)
+        ok(tree) -> read(text, tree.children, p)
         error(_) -> [Ast.Inline.Text(text)]
       end
 
@@ -169,7 +171,7 @@ struct Builder
   flat_count: Int
 end
 
-def read(text: String, nodes: List[Grammy.Node], max_depth: Int) -> List[Ast.Inline]
+def read(text: String, nodes: List[Grammy.Node], parser: Parser) -> List[Ast.Inline]
   chars = text.split("")
   toks = nodes.map do |n| Tok(rule: n.rule, start: n.start, stop: n.stop) end
   st = State(
@@ -186,6 +188,7 @@ def read(text: String, nodes: List[Grammy.Node], max_depth: Int) -> List[Ast.Inl
     tick_seen: {},
   )
 
+  bare = Autolinks.scanner(text, parser.autolinks)
   i = 0
   pos = 0
   while pos < st.size
@@ -195,13 +198,31 @@ def read(text: String, nodes: List[Grammy.Node], max_depth: Int) -> List[Ast.Inl
 
     tok = toks[i]
     # A construct may end inside a token: what is left of it is read as a token of its own.
+    if bare.enabled and st.open_count == 0 and (tok.rule == "text" or (bare.email and chars[pos] == "_"))
+      stop = tok.stop
+      if tok.rule != "text"
+        stop = pos + 1
+      end
+
+      found = Autolinks.find(bare, chars, pos, stop)
+      bare = found.scanner
+      case found.link
+        some(link) ->
+          st = lit(st, slice(chars, pos, link.start))
+          st = add(st, Piece.Auto(link.dest, link.label))
+          pos = link.stop
+          next
+        none -> nil
+      end
+    end
+
     stepped = step(st, tok.with(start: pos))
     st = stepped.st
     pos = stepped.pos
   end
 
   st = process_emphasis(st, NO_DELIM)
-  tree(st, max_depth)
+  tree(st, parser.max_depth)
 end
 
 def step(st: State, tok: Tok) -> Stepped

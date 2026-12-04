@@ -1,11 +1,11 @@
 ---
 title: md2html
-description: Markdown to safe HTML. A CommonMark subset and GFM tables read into a public tree, written as HTML with every text escaped and no raw HTML.
+description: Markdown to safe HTML. A CommonMark subset with GFM tables and bare autolinks, written as HTML with every text escaped and no raw HTML.
 category: Data formats
-keywords: [markdown, commonmark, gfm, tables, html, sanitize, render]
+keywords: [markdown, commonmark, gfm, tables, autolinks, html, sanitize, render]
 ---
 
-`md2html` turns Markdown into HTML that can go in a page as it is, such as the posts and comments of a forum. It reads a subset of [CommonMark](https://spec.commonmark.org/0.31.2/), and the tables of [GFM](https://github.github.com/gfm/#tables-extension-), into a tree that an app may walk or change, and writes the tree as HTML. It is written in Agentica, with no C.
+`md2html` turns Markdown into HTML that can go in a page as it is, such as the posts and comments of a forum. It reads a subset of [CommonMark](https://spec.commonmark.org/0.31.2/), with GFM tables and bare autolinks, into a tree that an app may walk or change, and writes the tree as HTML. It is written in Agentica, with no C.
 
 The output is safe by default: every text is escaped, raw HTML is shown as text and never passed through, a link is written only to `http`, `https` and `mailto` and always with a `rel`, images are off, the nesting stops at a depth limit, and the work grows in step with the text, whatever it holds.
 
@@ -49,6 +49,8 @@ end
 The blocks of CommonMark: paragraphs, ATX headings (`# Title`) and setext headings (a line of `=` or `-` under the text), thematic breaks (`***`, `---`, `___`), indented code blocks and fenced code blocks (`` ``` `` or `~~~`, with an info string whose first word becomes the class `language-WORD`), block quotes, and bullet and ordered lists, nested, tight or loose. Tabs count to the next multiple of 4 columns, as the spec says.
 
 Inside a paragraph or a heading: emphasis and strong emphasis (`*` and `_`, with the CommonMark rules for runs inside and between words), code spans, inline links (`[text](url "title")`, with the destination in `<...>` or not), images (`![description](url)`), autolinks (`<https://...>` and `<name@example.com>`), backslash escapes, entities (named, decimal and hexadecimal), and hard line breaks (two spaces or a backslash at the end of a line).
+
+The [GFM autolink extension](https://github.github.com/gfm/#autolinks-extension-) turns bare `www.`, `http://` and `https://` addresses and email addresses into links. A `www.` address gets `http://`, and an email address gets `mailto:`. The same scheme allow-list, escaping and `rel` apply to these links. Use `autolinks: false` to keep bare addresses as text and still link addresses written in angle brackets.
 
 Tables, as in GitHub Flavored Markdown: a header row, a delimiter row of `-` cells, and body rows, with the cells between `|`. A colon at the left, the right or both ends of a delimiter cell aligns its column. The leading and trailing `|` of a row are optional, a cell holds inlines, and `\|` is a `|` inside a cell, also inside a code span. A short row gets empty cells and a long row loses its extra cells. A table ends at a blank line, at the start of another block, or at a line that continues a block quote or list item only lazily, and the lines of a paragraph above the header row stay a paragraph. The header row needs a `|`, and as many cells as the delimiter row. Tables are on by default; `tables: false` reads them as paragraphs.
 
@@ -122,7 +124,7 @@ end
 
 ### `Md2html.parse(text, options = Options()) -> List[Block]`
 
-The blocks of the Markdown `text`. Only `max_depth` of the options counts here: a link or an image to any URL is in the tree, and `render` decides what it writes.
+The blocks of the Markdown `text`. `max_depth`, `tables` and `autolinks` affect parsing. A link or an image to any URL may appear in the tree, and `render` applies the scheme allow-list.
 
 ```agentica
 import Md2html from "pkg/md2html/md2html"
@@ -161,7 +163,8 @@ How a text is read and written:
 - `classes: Map[String, String] = {}` maps a tag name (`p`, `h1` to `h6`, `hr`, `pre`, `code`, `blockquote`, `ul`, `ol`, `li`, `table`, `thead`, `tbody`, `tr`, `th`, `td`, `em`, `strong`, `a`, `img`, `br`) to the `class` attribute of that element, so an app can style the output. A code block with an info string puts its `language-WORD` class first. A paragraph of a tight list has no `<p>`, so it takes no class.
 - `rel: String = "nofollow"` is the `rel` of every link; a forum may want `"nofollow ugc"`. An empty `rel` writes none.
 - `images: Bool = false` writes images from `http:` and `https:`; when false, an image is its description.
-- `tables: Bool = true` reads GFM tables; when false, a table is a paragraph.
+- `tables: Bool = true` reads GFM tables. When false, a table is a paragraph.
+- `autolinks: Bool = true` reads GFM bare autolinks. When false, bare addresses are text.
 - `max_depth: Int = 32` bounds the nesting of block quotes, list items and tables, counted together, and apart from them the nesting of emphasis, strong emphasis and links. A marker past it is text, and `render` leaves out a block quote, list or table nested past it. A value below 1 counts as 1, and one above 1000 as 1000.
 
 ```agentica

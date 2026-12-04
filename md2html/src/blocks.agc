@@ -13,9 +13,9 @@ import Inlines from "inlines"
 
 ## The blocks of `text`, with block quotes, list items and tables nested `max_depth` deep at most, and GFM tables
 ## read when `tables` is on.
-def parse(text: String, max_depth: Int, tables: Bool) -> List[Ast.Block]
+def parse(text: String, max_depth: Int, tables: Bool, autolinks: Bool) -> List[Ast.Block]
   st = State(
-    inlines: Inlines.parser(max_depth),
+    inlines: Inlines.parser(max_depth, autolinks),
     frames: [Frame(kind: Kind.Document, depth: 0)],
     count: 1,
     leaf: Leaf.Nothing,

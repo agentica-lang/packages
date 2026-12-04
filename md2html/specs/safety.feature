@@ -288,6 +288,7 @@ Feature: Safe output
       | x       | 1       |
       | <close> | <count> |
     And the depth limit is <limit>
+    And bare autolinks are off
     When the program renders it and counts "<tag>"
     Then it counted <tags>
 

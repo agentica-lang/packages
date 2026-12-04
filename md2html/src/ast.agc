@@ -53,6 +53,7 @@ struct Options
   images: Bool = false
   tables: Bool = true
   max_depth: Int = 32
+  autolinks: Bool = true
 end
 
 ## `max_depth` held to 1 to 1000: each level takes a few nested calls of `render`, and calls nest 10,000 deep at most.

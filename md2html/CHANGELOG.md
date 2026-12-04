@@ -2,6 +2,11 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Read GFM bare autolinks for `www.` addresses, HTTP and HTTPS URLs, and email addresses, with GFM punctuation and domain rules. The same scheme allow-list, escaping and `Options.rel` apply.
+- **Breaking:** bare addresses now link by default. Set `Options.autolinks: false` to keep them as text.
+
 ## [0.3.0] - 2026-12-04
 
 - Read GFM pipe tables: a header row, a delimiter row whose colons align the columns, and body rows, with inlines and `\|` in the cells. An alignment is the `align` attribute, which a strict CSP allows. Tables count toward `max_depth`, and a text without a table gives the same HTML as before.

@@ -183,3 +183,5 @@ Feature: The work grows in step with the text
       |      | 0    | `                  | 1     | 200  |       | 0      |
       |      | 0    | [                  | 10000 | 0    | ](x)  | 1      |
       |      | 0    | [a](b·"[a](b·'     | 2000  | 0    |       | 0      |
+      |      | 0    | https://example.com/x(y)))·www.bad_label.example·a.b_c@local·dev@example.com· | 1200 | 0 | | 0 |
+      | www. | 1    | a_www.             | 5000  | 0    | bad_.example·x@local | 1 |

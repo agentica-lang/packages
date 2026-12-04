@@ -42,7 +42,7 @@ Feature: The CommonMark spec examples
   # md2html-0.2.0.json is what md2html 0.2.0 wrote for each example, with the default options and with the spec's
   # (fixtures/before.agc writes it, and its header says how). A step has too few steps for all of them, so they go by
   # ranges of example numbers.
-  Scenario Outline: The spec examples, none of which has a table, give the HTML of md2html 0.2.0
+  Scenario Outline: The spec examples keep the previous HTML except for bare links
     When I render the spec examples <first> to <last> as md2html 0.2.0 did
     Then every text gives the same HTML
     And <checked> examples were checked

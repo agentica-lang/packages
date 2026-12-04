@@ -15,6 +15,7 @@ def main() -> Void
     BDD.step("the depth limit is {int}", &depth_limit),
     BDD.step("the rel is {string}", &rel_is),
     BDD.step("images are on", &images_on),
+    BDD.step("bare autolinks are off", &autolinks_off),
     BDD.step("I render a tree of {int} emphases, each in the one before, around a text", &render_deep_inlines),
     BDD.step("I render the spec examples skipped for a link to another destination", &render_link_examples),
     BDD.step("I render it", &render),
@@ -58,7 +59,12 @@ CHECKED = "checked"
 SPACE_MARK = "·"
 LINK_OPEN = "<a href=\""
 # The spec's HTML has no rel and writes images.
-SPEC_OPTIONS = Md2html.Options(rel: "", images: true)
+SPEC_OPTIONS = Md2html.Options(rel: "", images: true, autolinks: false)
+BARE_EXAMPLES = {
+  608: "<p>&lt; <a href=\"https://foo.bar\" rel=\"nofollow\">https://foo.bar</a> &gt;</p>\n",
+  611: "<p><a href=\"https://example.com\" rel=\"nofollow\">https://example.com</a></p>\n",
+  612: "<p><a href=\"mailto:foo@bar.example.com\" rel=\"nofollow\">foo@bar.example.com</a></p>\n",
+}
 LINE_MARK = "¶"
 
 struct Example
@@ -85,6 +91,7 @@ struct Settings
   images: Bool = false
   tables: Bool = true
   max_depth: Int = 32
+  autolinks: Bool = true
 end
 
 # The HTML of each spec example in md2html 0.2.0, with the default options and with the spec's.
@@ -109,6 +116,7 @@ struct Request
   max_depth: Int
   tag: String
   scale: Int
+  autolinks: Bool
 end
 
 struct Reply
@@ -167,9 +175,20 @@ def tables_off(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, OPTIONS, JSON.from(settings(ctx).with(tables: false)))
 end
 
+def autolinks_off(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  BDD.set(ctx, OPTIONS, JSON.from(settings(ctx).with(autolinks: false)))
+end
+
 def options(ctx: BDD.Context) -> Md2html.Options
   s = settings(ctx)
-  Md2html.Options(classes: s.classes, rel: s.rel, images: s.images, tables: s.tables, max_depth: s.max_depth)
+  Md2html.Options(
+    classes: s.classes,
+    rel: s.rel,
+    images: s.images,
+    tables: s.tables,
+    max_depth: s.max_depth,
+    autolinks: s.autolinks,
+  )
 end
 
 def text(ctx: BDD.Context) -> String = JSON.string(BDD.get(ctx, TEXT).unwrap!).unwrap!
@@ -307,7 +326,13 @@ def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
     checked += 1
     got = Md2html.to_html(e.markdown)
     got_spec = Md2html.to_html(e.markdown, SPEC_OPTIONS)
-    if want.example != e.example or got != want.html or got_spec != want.spec_html
+    default_html = BARE_EXAMPLES.get(e.example, want.html)
+    without = case BARE_EXAMPLES.get(e.example)
+      some(_) -> Md2html.to_html(e.markdown, Md2html.Options(autolinks: false))
+      none -> got
+    end
+
+    if want.example != e.example or got != default_html or without != want.html or got_spec != want.spec_html
       failures = failures.push("example #{e.example}: #{e.markdown.inspect} gave #{got.inspect}")
     end
   end
@@ -321,7 +346,8 @@ def program_renders_scaled(ctx: BDD.Context, _args: List[String]) -> BDD.Context
 
 def ask_program(ctx: BDD.Context, tag: String, scale: Int) -> BDD.Context
   parts = JSON.decode(BDD.get(ctx, PARTS).unwrap!, List[Part]).unwrap!
-  request = Request(parts: parts, max_depth: settings(ctx).max_depth, tag: tag, scale: scale)
+  s = settings(ctx)
+  request = Request(parts: parts, max_depth: s.max_depth, tag: tag, scale: scale, autolinks: s.autolinks)
   running = BDD.given_program(ctx, MEASURE)
   asked = BDD.when_line(running, JSON.encode(request))
   case BDD.read_line(asked, REPLY_MS)
