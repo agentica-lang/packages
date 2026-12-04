@@ -39,11 +39,11 @@ Feature: The CommonMark spec examples
     Then every example that is not skipped gives the HTML of the spec
     And 42 examples were checked
 
-  # md2html-0.2.0.json is what md2html 0.2.0 wrote for each example, with the default options and with the spec's
+  # md2html-0.3.0.json is what md2html 0.3.0 wrote for each example, with the default options and with the spec's
   # (fixtures/before.agc writes it, and its header says how). A step has too few steps for all of them, so they go by
   # ranges of example numbers.
-  Scenario Outline: The spec examples keep the previous HTML except for bare links
-    When I render the spec examples <first> to <last> as md2html 0.2.0 did
+  Scenario Outline: With bare autolinks off, the spec examples give the HTML of md2html 0.3.0
+    When I render the spec examples <first> to <last> with bare autolinks off
     Then every text gives the same HTML
     And <checked> examples were checked
 
@@ -57,3 +57,15 @@ Feature: The CommonMark spec examples
       | 501   | 550  | 50      |
       | 551   | 600  | 50      |
       | 601   | 700  | 32      |
+
+  Scenario Outline: With bare autolinks on, only the spec examples with a bare address change
+    When I render the spec examples <first> to <last> with bare autolinks on
+    Then every text gives the same HTML
+    And <checked> examples were checked
+
+    Examples:
+      | first | last | checked |
+      | 1     | 200  | 147     |
+      | 201   | 400  | 182     |
+      | 401   | 550  | 150     |
+      | 551   | 700  | 82      |

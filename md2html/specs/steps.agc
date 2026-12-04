@@ -23,7 +23,8 @@ def main() -> Void
     BDD.step("I render a heading of level {int} with the text {string}", &render_heading),
     BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
     BDD.step("I render the spec examples of {string}", &render_examples),
-    BDD.step("I render the spec examples {int} to {int} as md2html 0.2.0 did", &render_as_before),
+    BDD.step("I render the spec examples {int} to {int} with bare autolinks off", &render_as_before),
+    BDD.step("I render the spec examples {int} to {int} with bare autolinks on", &render_as_before_with_links),
     BDD.step("tables are off", &tables_off),
     BDD.step("I render a table built by hand with a short row and a long row", &render_table_tree),
     BDD.step("I render that table nested in {int} block quotes", &render_nested_table),
@@ -45,7 +46,7 @@ end
 private
 
 SPEC = "specs/fixtures/commonmark.json"
-BEFORE = "specs/fixtures/md2html-0.2.0.json"
+BEFORE = "specs/fixtures/md2html-0.3.0.json"
 MEASURE = "fixtures/measure.agc"
 REPLY_MS = 25_000
 TEXT = "text"
@@ -95,7 +96,7 @@ struct Settings
   autolinks: Bool = true
 end
 
-# The HTML of each spec example in md2html 0.2.0, with the default options and with the spec's.
+# The HTML of each spec example in md2html 0.3.0, with the default options and with the spec's.
 struct Before
   example: Int
   html: String
@@ -311,8 +312,25 @@ def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
 end
 
-# md2html 0.2.0 read no tables, and no spec example has one, so each must give the HTML it gave then.
-def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
+# md2html 0.3.0 read no bare autolinks, so with them off each example gives the HTML it gave then, with the default
+# options and with the spec's.
+def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context = compare_before(ctx, args, &same_off)
+
+# With bare autolinks on, only the examples of BARE_EXAMPLES change.
+def render_as_before_with_links(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  compare_before(ctx, args, &same_on)
+end
+
+def same_off(e: Example, want: Before) -> Bool
+  off = Md2html.to_html(e.markdown, Md2html.Options(autolinks: false))
+  off == want.html and Md2html.to_html(e.markdown, SPEC_OPTIONS) == want.spec_html
+end
+
+def same_on(e: Example, want: Before) -> Bool = Md2html.to_html(e.markdown) == BARE_EXAMPLES.get(e.example, want.html)
+
+# The examples numbered `args[0]` to `args[1]`, each with what md2html 0.3.0 wrote for it, kept as a failure when
+# `same` does not hold.
+def compare_before(ctx: BDD.Context, args: List[String], same: Fn[Example, Before, Bool]) -> BDD.Context
   spec = JSON.decode(File.read_text(SPEC).unwrap!, Spec).unwrap!
   before = JSON.decode(File.read_text(BEFORE).unwrap!, BeforeFile).unwrap!
   first = args[0].to_i!
@@ -325,16 +343,8 @@ def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
 
     want = before.examples[i]
     checked += 1
-    got = Md2html.to_html(e.markdown)
-    got_spec = Md2html.to_html(e.markdown, SPEC_OPTIONS)
-    default_html = BARE_EXAMPLES.get(e.example, want.html)
-    without = case BARE_EXAMPLES.get(e.example)
-      some(_) -> Md2html.to_html(e.markdown, Md2html.Options(autolinks: false))
-      none -> got
-    end
-
-    if want.example != e.example or got != default_html or without != want.html or got_spec != want.spec_html
-      failures = failures.push("example #{e.example}: #{e.markdown.inspect} gave #{got.inspect}")
+    if want.example != e.example or !same.call(e, want)
+      failures = failures.push("example #{e.example}: #{e.markdown.inspect}")
     end
   end
 

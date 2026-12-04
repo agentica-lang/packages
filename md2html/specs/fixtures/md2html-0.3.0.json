@@ -1,5 +1,5 @@
 {
-  "made_by": "md2html 0.2.0: Md2html.to_html of each example of commonmark.json, with the default options (html) and with no rel and images on (spec_html)",
+  "made_by": "md2html 0.3.0: Md2html.to_html of each example of commonmark.json, with the default options (html) and with no rel and images on (spec_html)",
   "examples": [
     {"example": 1, "html": "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n", "spec_html": "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n"},
     {"example": 2, "html": "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n", "spec_html": "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n"},
