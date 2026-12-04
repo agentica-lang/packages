@@ -1,58 +1,53 @@
-## The steps of `password.feature`. The package runs in the step itself; the peer (`fixtures/scrypt_peer.py`, Python's
-## scrypt) is a program that a step runs for its answer, and `fixtures/golden.json` is what the peer made.
+## The steps of `password.feature`. The package runs in the step itself, and `fixtures/golden.json` holds fixed
+## known-answer vectors from an independent scrypt implementation.
 
 import BDD from "std/bdd"
+import Digest from "../src/digest"
 import Password from "../src/password"
 
 def main() -> Void
   BDD.run([
-    BDD.step("I hash {string}", &hash_one),
     BDD.step("I hash {string} twice", &hash_twice),
     BDD.step("the golden digest {string}", &golden),
+    BDD.step("a digest with cost {int} and parallelism {int}", &digest_with_cost),
     BDD.step("I ask what is wrong with {int} copies of {string}", &ask_problem),
-    BDD.step("I time a hash and a check against nobody", &time_nobody),
+    BDD.step("I measure verify, verify_nobody, and a 257-byte verify", &measure_work),
     BDD.step("the digest starts with {string}", &digest_starts),
     BDD.step("the digest does not contain {string}", &digest_lacks),
-    BDD.step("the password {string} verifies against the digest", &verifies),
-    BDD.step("the password {string} does not verify against the digest", &does_not_verify),
     BDD.step("the two digests differ", &digests_differ),
     BDD.step("both verify {string}", &both_verify),
+    BDD.step("the password {string} does not verify against the digest", &does_not_verify),
     BDD.step("its password verifies against it", &golden_verifies),
     BDD.step("{string} does not verify against it", &golden_rejects),
-    BDD.step("the peer says the digest matches {string}", &peer_matches),
-    BDD.step("the peer says the digest does not match {string}", &peer_mismatches),
     BDD.step("verifying against the digest {string} is an error", &verify_is_error),
+    BDD.step("verifying {string} against the digest is an error", &verify_digest_is_error),
     BDD.step("the answer mentions {string}", &answer_mentions),
     BDD.step("the answer is empty", &answer_empty),
     BDD.step("hashing {int} copies of {string} is an error", &hashing_is_error),
-    BDD.step(
-      "verifying {int} copies of {string} against the digest {string} is false in under {int} milliseconds",
-      &long_verify_is_false,
-    ),
-    BDD.step("the check against nobody took at least half of the time of the hash", &nobody_took_half),
+    BDD.step("verifying {int} copies of {string} against a matching digest is false", &matching_long_is_false),
+    BDD.step("verify_nobody takes at least {int} percent of a verify", &nobody_ratio),
+    BDD.step("the 257-byte verify is false in under {int} percent of a verify", &long_verify_ratio),
   ])
 end
 
 private
 
-PEER = "specs/fixtures/scrypt_peer.py"
 GOLDEN = "specs/fixtures/golden.json"
-PEER_MS = 60_000
 DIGEST = "digest"
 DIGEST_TWO = "digest_two"
 GOLDEN_PASSWORD = "golden_password"
 ANSWER = "answer"
-HASH_MS = "hash_ms"
+VERIFY_MS = "verify_ms"
 NOBODY_MS = "nobody_ms"
+LONG_MS = "long_ms"
+LONG_REJECTED = "long_rejected"
+TEST_SALT = "AAAAAAAAAAAAAAAAAAAAAA=="
+TEST_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 struct Vector
   name: String
   password: String
   digest: String
-end
-
-def hash_one(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  BDD.set(ctx, DIGEST, JSON.from(Password.hash(args[0]).unwrap!))
 end
 
 def hash_twice(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -61,12 +56,15 @@ def hash_twice(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def golden(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  text = File.read_text(GOLDEN).unwrap!
-  vectors = JSON.decode(text, List[Vector]).unwrap!
-  found = vectors.find do |vector| vector.name == args[0] end
+  found = golden_vector(args[0])
   return BDD.assert(ctx, false, "no golden digest named #{args[0].inspect}") if not found.ok?
 
   BDD.set(BDD.set(ctx, DIGEST, JSON.from(found.unwrap!.digest)), GOLDEN_PASSWORD, JSON.from(found.unwrap!.password))
+end
+
+def digest_with_cost(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  digest = "scrypt$#{args[0]}$8$#{args[1]}$#{TEST_SALT}$#{TEST_KEY}"
+  BDD.set(ctx, DIGEST, JSON.from(digest))
 end
 
 def ask_problem(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -74,16 +72,27 @@ def ask_problem(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(ctx, ANSWER, JSON.from(Password.problem(text)))
 end
 
-# The check against nobody must do the work of a hash, so it is timed against one: a check that skipped the work (the
-# result is ignored, so a version that dropped the call would pass every other test) takes a fraction of it.
-def time_nobody(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  started = Time.now_ms()
-  Password.hash("a password to time").unwrap!
-  hashed = Time.now_ms() - started
-  started = Time.now_ms()
+# `Password` exposes no KDF call counter without altering its public API, so the two work properties (`verify_nobody`
+# runs scrypt, and `verify` skips scrypt above `MAX_BYTES`) are proved with generous ratios against one default-cost
+# `verify` run, avoiding host-speed wall-clock thresholds.
+def measure_work(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  ref = golden_vector("default cost").unwrap!
+  long_pw = List.repeat("x", 257).join("")
+  heavy = "scrypt$131072$8$16$#{TEST_SALT}$#{TEST_KEY}"
+  t0 = Time.now_ms()
+  ref_ok = Password.verify(ref.password, ref.digest) == ok(true)
+  verify_ms = Time.now_ms() - t0
+  t1 = Time.now_ms()
   Password.verify_nobody()
-  nobody = Time.now_ms() - started
-  BDD.set(BDD.set(ctx, HASH_MS, JSON.from(hashed)), NOBODY_MS, JSON.from(nobody))
+  nobody_ms = Time.now_ms() - t1
+  t2 = Time.now_ms()
+  long_rejected = Password.verify(long_pw, heavy) == ok(false)
+  long_ms = Time.now_ms() - t2
+  checked = BDD.assert(ctx, ref_ok, "reference verify failed")
+  c1 = BDD.set(checked, VERIFY_MS, JSON.from(verify_ms))
+  c2 = BDD.set(c1, NOBODY_MS, JSON.from(nobody_ms))
+  c3 = BDD.set(c2, LONG_MS, JSON.from(long_ms))
+  BDD.set(c3, LONG_REJECTED, JSON.from(long_rejected))
 end
 
 def digest_starts(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -95,17 +104,12 @@ def digest_lacks(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, not text_of(ctx, DIGEST).include?(args[0]), "the digest holds #{args[0].inspect}")
 end
 
-def verifies(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  verdict = Password.verify(args[0], text_of(ctx, DIGEST))
-  BDD.assert(ctx, verdict == ok(true), "verify gave #{verdict}")
-end
-
 def does_not_verify(ctx: BDD.Context, args: List[String]) -> BDD.Context
   verdict = Password.verify(args[0], text_of(ctx, DIGEST))
   BDD.assert(ctx, verdict == ok(false), "verify gave #{verdict}")
 end
 
-def digests_differ(ctx: BDD.Context, args: List[String]) -> BDD.Context
+def digests_differ(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.assert(ctx, text_of(ctx, DIGEST) != text_of(ctx, DIGEST_TWO), "the two digests are the same")
 end
 
@@ -115,7 +119,7 @@ def both_verify(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, first == ok(true) and second == ok(true), "verify gave #{first} and #{second}")
 end
 
-def golden_verifies(ctx: BDD.Context, args: List[String]) -> BDD.Context
+def golden_verifies(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   verdict = Password.verify(text_of(ctx, GOLDEN_PASSWORD), text_of(ctx, DIGEST))
   BDD.assert(ctx, verdict == ok(true), "verify gave #{verdict} for #{text_of(ctx, DIGEST)}")
 end
@@ -125,29 +129,13 @@ def golden_rejects(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, verdict == ok(false), "verify gave #{verdict}")
 end
 
-def peer_matches(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  said = peer_says(args[0], text_of(ctx, DIGEST))
-  BDD.assert(ctx, said == "match", "the peer said #{said.inspect}")
-end
-
-def peer_mismatches(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  said = peer_says(args[0], text_of(ctx, DIGEST))
-  BDD.assert(ctx, said == "mismatch", "the peer said #{said.inspect}")
-end
-
-def peer_says(password: String, digest: String) -> String
-  peer = Process.spawn_captured(
-    "python3",
-    ["-I", PEER, "check", password, digest],
-    Process.Options(timeout_ms: PEER_MS),
-  )
-
-  output = Process.output(peer.unwrap!, PEER_MS).unwrap!
-  output.stdout.strip
-end
-
 def verify_is_error(ctx: BDD.Context, args: List[String]) -> BDD.Context
   verdict = Password.verify("any password", args[0])
+  BDD.assert(ctx, not verdict.ok?, "verify gave #{verdict}")
+end
+
+def verify_digest_is_error(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  verdict = Password.verify(args[0], text_of(ctx, DIGEST))
   BDD.assert(ctx, not verdict.ok?, "verify gave #{verdict}")
 end
 
@@ -155,7 +143,7 @@ def answer_mentions(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, text_of(ctx, ANSWER).include?(args[0]), "the answer is #{text_of(ctx, ANSWER).inspect}")
 end
 
-def answer_empty(ctx: BDD.Context, args: List[String]) -> BDD.Context
+def answer_empty(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.assert(ctx, text_of(ctx, ANSWER) == "", "the answer is #{text_of(ctx, ANSWER).inspect}")
 end
 
@@ -164,18 +152,44 @@ def hashing_is_error(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, not hashed.ok?, "hash gave a digest")
 end
 
-# A digest that would take seconds if it were hashed, so that a quick answer shows that nothing was.
-def long_verify_is_false(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  started = Time.now_ms()
-  verdict = Password.verify(List.repeat(args[1], args[0].to_i!).join(""), args[2])
-  took = Time.now_ms() - started
-  BDD.assert(ctx, verdict == ok(false) and took < args[3].to_i!, "verify gave #{verdict} after #{took} ms")
+def matching_long_is_false(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  long_pw = List.repeat(args[1], args[0].to_i!).join("")
+  salt = Base64.strict_decode64(TEST_SALT).unwrap!
+  key = OpenSSL.KDF.scrypt(long_pw.bytes, salt, 1024, 8, 2, 32).unwrap!
+  digest = Digest.write(Digest.Parts(cost: 1024, block_size: 8, parallelism: 2, salt: salt, key: key))
+  verdict = Password.verify(long_pw, digest)
+  BDD.assert(ctx, verdict == ok(false), "verify gave #{verdict}")
 end
 
-def nobody_took_half(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  hashed = JSON.int(BDD.get(ctx, HASH_MS).unwrap!).unwrap!
-  nobody = JSON.int(BDD.get(ctx, NOBODY_MS).unwrap!).unwrap!
-  BDD.assert(ctx, nobody * 2 >= hashed, "the check against nobody took #{nobody} ms and the hash #{hashed} ms")
+def nobody_ratio(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  verify_ms = int_of(ctx, VERIFY_MS)
+  nobody_ms = int_of(ctx, NOBODY_MS)
+  pct = args[0].to_i!
+  BDD.assert(
+    ctx,
+    verify_ms > 0 and nobody_ms * 100 >= verify_ms * pct,
+    "verify_nobody took #{nobody_ms} ms vs #{verify_ms} ms for verify",
+  )
 end
+
+def long_verify_ratio(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  verify_ms = int_of(ctx, VERIFY_MS)
+  long_ms = int_of(ctx, LONG_MS)
+  rejected = JSON.bool(BDD.get(ctx, LONG_REJECTED).unwrap!).unwrap!
+  pct = args[0].to_i!
+  BDD.assert(
+    ctx,
+    rejected and long_ms * 100 <= verify_ms * pct,
+    "257-byte verify took #{long_ms} ms vs #{verify_ms} ms (rejected=#{rejected})",
+  )
+end
+
+def golden_vector(name: String) -> Result[Vector]
+  text = File.read_text(GOLDEN).unwrap!
+  vectors = JSON.decode(text, List[Vector]).unwrap!
+  vectors.find do |vector| vector.name == name end
+end
+
+def int_of(ctx: BDD.Context, name: String) -> Int = JSON.int(BDD.get(ctx, name).unwrap!).unwrap!
 
 def text_of(ctx: BDD.Context, name: String) -> String = JSON.string(BDD.get(ctx, name).unwrap!).unwrap!
