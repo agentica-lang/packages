@@ -38,3 +38,22 @@ Feature: The CommonMark spec examples
     When I render the spec examples skipped for a link to another destination
     Then every example that is not skipped gives the HTML of the spec
     And 42 examples were checked
+
+  # md2html-0.2.0.json is what md2html 0.2.0 wrote for each example, with the default options and with the spec's
+  # (fixtures/before.agc writes it, and its header says how). A step has too few steps for all of them, so they go by
+  # ranges of example numbers.
+  Scenario Outline: The spec examples, none of which has a table, give the HTML of md2html 0.2.0
+    When I render the spec examples <first> to <last> as md2html 0.2.0 did
+    Then every text gives the same HTML
+    And <checked> examples were checked
+
+    Examples:
+      | first | last | checked |
+      | 1     | 100  | 100     |
+      | 101   | 200  | 47      |
+      | 201   | 300  | 82      |
+      | 301   | 400  | 100     |
+      | 401   | 500  | 100     |
+      | 501   | 550  | 50      |
+      | 551   | 600  | 50      |
+      | 601   | 700  | 32      |

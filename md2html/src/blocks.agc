@@ -1,6 +1,6 @@
 ## The blocks of a text, read line by line as the CommonMark algorithm does: each line first continues the open
 ## containers (block quotes, lists, list items), then may continue the open leaf (a code block), or open new
-## containers and a leaf (a paragraph, a heading, a code block).
+## containers and a leaf (a paragraph, a heading, a code block, a table).
 ##
 ## The open containers are a stack. A line does work for the containers it continues or opens, and each of those
 ## takes characters of the line (a `>`, a marker, the indentation of an item), except on a blank line, which
@@ -11,14 +11,17 @@ import Ast from "ast"
 import Cursor from "cursor"
 import Inlines from "inlines"
 
-## The blocks of `text`, with block quotes and list items nested `max_depth` deep at most.
-def parse(text: String, max_depth: Int) -> List[Ast.Block]
+## The blocks of `text`, with block quotes, list items and tables nested `max_depth` deep at most, and GFM tables
+## read when `tables` is on.
+def parse(text: String, max_depth: Int, tables: Bool) -> List[Ast.Block]
   st = State(
     inlines: Inlines.parser(max_depth),
     frames: [Frame(kind: Kind.Document, depth: 0)],
     count: 1,
     leaf: Leaf.Nothing,
     max_depth: max_depth,
+    tables: tables,
+    fill: FILL_PER_CHAR * text.length,
     quotes: [],
     quote_count: 0,
     blank_from: -1,
@@ -41,6 +44,8 @@ private
 NUL = String.from_code(0)
 REPLACEMENT = String.from_code(0xFFFD)
 DIGITS = "0123456789"
+DELIMITER_CHARS = "|:-"
+FILL_PER_CHAR = 16
 NO_BLANKS = -1
 
 enum Kind
@@ -70,6 +75,14 @@ enum Leaf
   # The fence character, its length, its indentation, the info string and the lines.
   Fence(String, Int, Int, String, List[String])
   Indented(List[String])
+  Table(Table)
+end
+
+# The cells are kept as text until the table closes.
+struct Table
+  aligns: List[Ast.Align]
+  header: List[String]
+  rows: List[List[String]]
 end
 
 # The open frames are `frames[0...count]`; a closed frame stays in the list until a new one takes its place, so
@@ -81,6 +94,10 @@ struct State
   count: Int
   leaf: Leaf
   max_depth: Int
+  tables: Bool
+  # The empty cells that short table rows may still get. A wide header over many short rows would otherwise make the
+  # tree grow with the product of the two, not with the text.
+  fill: Int
   quotes: List[Int]
   quote_count: Int
   blank_from: Int
@@ -184,8 +201,7 @@ def continue_leaf(m: Matched) -> Optional[State]
       return some(mark_blanks(code, st.count - 1)) if Cursor.blank?(c)
 
       none
-    Leaf.Nothing -> none
-    Leaf.Paragraph(_) -> none
+    Leaf.Nothing, Leaf.Paragraph(_), Leaf.Table(_) -> none
   end
 end
 
@@ -272,6 +288,13 @@ def open_blocks(m: Matched) -> State
       end
     end
 
+    if para_here and room and st.tables and first != "" and DELIMITER_CHARS.include?(first)
+      case table_start(st.leaf, Cursor.rest(at))
+        some(table) -> return open_table(st, table)
+        none -> nil
+      end
+    end
+
     break
   end
 
@@ -290,6 +313,14 @@ def open_blocks(m: Matched) -> State
 
   return append_paragraph(st, c) if paragraph?(st.leaf)
 
+  case st.leaf
+    Leaf.Table(table) ->
+      line = Cursor.rest(c)
+      cells = row_cells(line)
+      return add_row(st, table, cells) if !cells.empty?
+    Leaf.Nothing, Leaf.Paragraph(_), Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> nil
+  end
+
   st = begin_block(close_leaf(st))
   st.with(leaf: Leaf.Paragraph([Cursor.rest(Cursor.skip_ws(c))]))
 end
@@ -297,7 +328,7 @@ end
 def paragraph?(leaf: Leaf) -> Bool
   case leaf
     Leaf.Paragraph(_) -> true
-    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> false
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_), Leaf.Table(_) -> false
   end
 end
 
@@ -309,7 +340,7 @@ def has_content?(st: State, index: Int) -> Bool
 
   case st.leaf
     Leaf.Nothing -> false
-    Leaf.Paragraph(_), Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> true
+    Leaf.Paragraph(_), Leaf.Fence(_, _, _, _, _), Leaf.Indented(_), Leaf.Table(_) -> true
   end
 end
 
@@ -562,7 +593,7 @@ end
 def append_paragraph(st: State, c: Cursor.Cursor) -> State
   case st.leaf
     Leaf.Paragraph(body) -> st.with(leaf: Leaf.Paragraph(body.push(Cursor.rest(Cursor.skip_ws(c)))))
-    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> st
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_), Leaf.Table(_) -> st
   end
 end
 
@@ -573,7 +604,7 @@ def setext(st: State, level: Int) -> State
         st.with(leaf: Leaf.Nothing),
         Ast.Block.Heading(level, Inlines.parse(st.inlines, body.join("\n").strip)),
       )
-    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_) -> st
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_), Leaf.Table(_) -> st
   end
 end
 
@@ -591,7 +622,124 @@ def close_leaf(st: State) -> State
       end
 
       add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Code("", code_text(body.take(size))))
+    Leaf.Table(table) ->
+      header = table.header.map { |cell| cell_inlines(st, cell) }
+      rows = table.rows.map do |row| row.map { |cell| cell_inlines(st, cell) } end
+      add_block(st.with(leaf: Leaf.Nothing), Ast.Block.Table(table.aligns, header, rows))
   end
+end
+
+def cell_inlines(st: State, cell: String) -> List[Ast.Inline]
+  return [] if cell.empty?
+
+  Inlines.parse(st.inlines, cell)
+end
+
+# A GFM table starts at a delimiter row under a paragraph whose last line, the header row, has a `|` and as many
+# cells.
+def table_start(leaf: Leaf, line: String) -> Optional[Table]
+  header_line = case leaf
+    Leaf.Paragraph(body) -> body[body.size - 1]
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_), Leaf.Table(_) -> ""
+  end
+
+  return none if !header_line.include?("|")
+
+  delimiters = row_cells(line)
+  aligns: List[Ast.Align] = []
+  for cell in delimiters
+    case align_of(cell)
+      some(align) -> aligns = aligns.push(align)
+      none -> return none
+    end
+  end
+
+  header = row_cells(header_line)
+  return none if aligns.empty? or header.size != aligns.size
+
+  some(Table(aligns: aligns, header: header, rows: []))
+end
+
+# The lines of the paragraph before the header row stay a paragraph.
+def open_table(st: State, table: Table) -> State
+  case st.leaf
+    Leaf.Paragraph(body) ->
+      before = st.with(leaf: Leaf.Nothing)
+      if body.size > 1
+        before = close_leaf(st.with(leaf: Leaf.Paragraph(body.take(body.size - 1))))
+      end
+
+      before.with(leaf: Leaf.Table(table))
+    Leaf.Nothing, Leaf.Fence(_, _, _, _, _), Leaf.Indented(_), Leaf.Table(_) -> st
+  end
+end
+
+# A delimiter cell is one or more `-`, with a colon on the side it aligns to, or on both to center.
+def align_of(cell: String) -> Optional[Ast.Align]
+  left = cell.start_with?(":")
+  right = cell.length > 1 and cell.end_with?(":")
+  from = 0
+  if left
+    from = 1
+  end
+
+  to = cell.length
+  if right
+    to -= 1
+  end
+
+  dashes = cell.slice(from, to - from)
+  return none if dashes.empty? or !dashes.replace("-", "").empty?
+  return some(Ast.Align.Center) if left and right
+  return some(Ast.Align.Left) if left
+  return some(Ast.Align.Right) if right
+
+  some(Ast.Align.Default)
+end
+
+# The row with as many cells as the table has columns: the extra cells are dropped, and a short row gets empty ones
+# while the text's fill lasts.
+def add_row(st: State, table: Table, cells: List[String]) -> State
+  width = table.aligns.size
+  row = cells.take(width)
+  missing = width - row.size
+  fill = st.fill
+  if missing > 0 and missing <= fill
+    row = row + (0...missing).map { |_| "" }
+    fill -= missing
+  end
+
+  st.with(leaf: Leaf.Table(table.with(rows: table.rows.push(row))), fill: fill)
+end
+
+# The cells of a table row: the text between the `|` that no backslash comes before, with a leading and a trailing
+# `|` left out, and each cell stripped. A backslash before a `|` is dropped, so `\|` is a `|` in the cell, also
+# inside a code span.
+def row_cells(line: String) -> List[String]
+  cells: List[String] = []
+  pieces: List[String] = []
+  for part in line.strip.split("|")
+    if part.end_with?("\\")
+      pieces = pieces.push(part.slice(0, part.length - 1))
+    else
+      cells = cells.push(pieces.push(part).join("|"))
+      pieces = []
+    end
+  end
+
+  if !pieces.empty?
+    cells = cells.push(pieces.join("|") + "\\")
+  end
+
+  if !cells.empty? and cells[0].empty?
+    cells = cells.drop(1)
+  end
+
+  if !cells.empty? and cells[cells.size - 1].empty?
+    cells = cells.take(cells.size - 1)
+  end
+
+  cells.map { |cell| cell.strip }
 end
 
 def code_text(body: List[String]) -> String = body.map { |line| line + "\n" }.join("")

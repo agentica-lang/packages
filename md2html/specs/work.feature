@@ -27,6 +27,35 @@ Feature: The work grows in step with the text
       | >·a¶     | lazy·line¶                  | 2000  | 32    |
       |           | ¶                           | 2000  | 32    |
       | >·>·>·>·x¶ | >·>·>·>·x¶                | 2000  | 1000  |
+      | \|·a·\|·b·\|¶\|·-·\|·:-:·\|¶ | \|·*c*·\|·`d`·\|¶ | 2000 | 32 |
+
+  Scenario: The rows of a long table are its cells
+    Given the Markdown is built from:
+      | text                         | count |
+      | \|·a·\|·b·\|¶\|·-·\|·:-:·\|¶ | 1     |
+      | \|·*c*·\|·`d`·\|¶            | 2000  |
+    And the depth limit is 32
+    When the program renders it and counts "<td"
+    Then it counted 4000
+    And it took fewer than 3000 steps for each character
+
+  # A short row of a table gets empty cells while the text's fill lasts: 16 cells for each of its characters, so a wide
+  # header over many rows of one cell cannot make the output grow with the product of the two. Here the text has
+  # 5,204 characters, so a fill of 83,264 cells: 278 rows get their 299 empty cells, and the other rows keep their one
+  # cell (600,000 cells with no bound). An empty cell costs some 120 steps, and a cell of one character about as much
+  # as a paragraph of one character.
+  Scenario: The empty cells of short table rows stay within 16 for each character of the text
+    Given the Markdown is built from:
+      | text | count |
+      | \|a  | 300   |
+      | \|¶  | 1     |
+      | \|-  | 300   |
+      | \|¶  | 1     |
+      | x¶   | 2000  |
+    And the depth limit is 32
+    When the program renders it and counts "<td>"
+    Then it counted 85122
+    And it took fewer than 5000 steps for each character
 
   # These bounds are the inline tokenizer's: the text of a paragraph goes through grammy, which takes some 350 steps
   # for each character of plain text and up to some 1400 for a character that is a token of its own. The blocks alone
