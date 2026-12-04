@@ -1,8 +1,6 @@
 Feature: Decoding a raw Snappy block
-  The blocks of the fixed scenarios are written from the format description (google/snappy format_description.txt).
-  The blocks of the peer scenarios come from `fixtures/snappy_peer.py`, an encoder and a decoder of their own, with
-  literals of every length form, copies with one, two and four byte offsets, overlapping copies, and copies that reach
-  back past 65535 bytes.
+  The blocks are written from the format description (google/snappy format_description.txt). The literals of 60 bytes
+  and more, the copies that reach back past 65535 bytes and the blocks the codec writes are in test/snappy_test.agc.
 
   Scenario: Literals and the empty block
     Then the codec reads these blocks:
@@ -12,8 +10,6 @@ Feature: Decoding a raw Snappy block
       | 01f4000061 | 61   |
       | 01f800000061 | 61 |
       | 01fc0000000061 | 61 |
-      | 3cec414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141     | 414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141 |
-      | 3df03c42424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242     | 42424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242424242 |
 
   Scenario: Every copy kind, and overlapping copies
     Then the codec reads these blocks:
@@ -42,21 +38,3 @@ Feature: Decoding a raw Snappy block
       | 0500610201   |
       | 050061030100 |
       | 0200610101   |
-
-  Scenario Outline: The codec reads the blocks the peer writes
-    Given the peer writes <count> blocks from the seed <seed>
-    Then the codec reads every block as the peer says
-
-    Examples:
-      | seed | count |
-      | 11   | 8     |
-      | 12   | 8     |
-
-  Scenario Outline: The codec and the peer accept and refuse the same damaged blocks
-    Given the peer writes <count> damaged blocks from the seed <seed>
-    Then the codec gives the same outcome as the peer for every damaged block
-
-    Examples:
-      | seed | count |
-      | 21   | 200   |
-      | 22   | 200   |

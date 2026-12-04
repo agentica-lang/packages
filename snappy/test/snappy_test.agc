@@ -107,3 +107,42 @@ def test_a_repeated_period_of_5000_bytes_round_trips() -> Result[Void]
     error(e) -> error("decode failed: #{e.message}")
   end
 end
+
+# A literal of 60 bytes is the longest with its length in the tag (59 << 2); 61 takes one more byte for it (60 << 2).
+def test_reads_a_literal_of_60_bytes_and_one_of_61() -> Result[Void]
+  try Test.eq(decompressed(bytes_of([60, 0xEC] + List.repeat(0x41, 60))), ok(bytes_of(List.repeat(0x41, 60))))
+  Test.eq(decompressed(bytes_of([61, 0xF0, 60] + List.repeat(0x42, 61))), ok(bytes_of(List.repeat(0x42, 61))))
+end
+
+# 70000 bytes of noise, then a copy of 8 at offset 70000 (tag 7 << 2 | 3, the offset in four bytes), so the
+# copy reaches
+# back past 65535. The preamble is 70008 (f8 a2 04) and the literal has 69999 in three bytes after its tag (62 << 2).
+def test_reads_a_copy_that_reaches_back_past_65535_bytes() -> Result[Void]
+  noise = period_bytes(70_000)
+  block = bytes_of([0xF8, 0xA2, 0x04, 0xF8, 0x6F, 0x11, 0x01]) + noise + bytes_of([0x1F, 0x70, 0x11, 0x01, 0x00])
+  Test.eq(decompressed(block), ok(noise + noise.take(8)))
+end
+
+# What the codec writes, from the format: a literal with its length in the tag, in one byte and in two, and a copy of
+# one byte of offset. The noise has no 4-byte word twice, so it is one literal.
+def test_writes_each_literal_form_and_a_short_copy() -> Result[Void]
+  noise = period_bytes(257)
+  try Test.eq(compressed("abcdabcd".bytes), bytes_of([8, 0x0C, 0x61, 0x62, 0x63, 0x64, 0x01, 0x04]))
+  try Test.eq(compressed(noise.take(60)), bytes_of([60, 0xEC]) + noise.take(60))
+  try Test.eq(compressed(noise.take(61)), bytes_of([61, 0xF0, 60]) + noise.take(61))
+  Test.eq(compressed(noise), bytes_of([0x81, 0x02, 0xF4, 0x00, 0x01]) + noise)
+end
+
+# A repeat at an offset of 3000 needs a copy with two bytes of offset, at 70000 one with four. The decoder reads each
+# form as the format says (the tests above and decode.feature), so the data coming back proves the blocks valid, and a
+# block shorter than its data proves that copies were written.
+def test_a_repeat_far_back_is_written_as_a_copy_and_comes_back() -> Result[Void]
+  noise = period_bytes(70_000)
+  for data in [noise.take(3000) + noise.take(3000), noise + noise.take(3000)]
+    block = compressed(data)
+    try Test.eq(decompressed(block), ok(data))
+    try Test.eq(block.size < data.size - 2000, true)
+  end
+
+  ok()
+end
