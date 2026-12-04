@@ -385,10 +385,11 @@ def surplus(listener: TCP.Listener, started: Channel[Bool]) -> Result[Void]
   expect_closed(busy)
 end
 
-def malformed(listener: TCP.Listener, started: Channel[Bool], mode: Int) -> Result[Void]
+def malformed(listener: TCP.Listener, started: Channel[Bool], mode: Int, path: String) -> Result[Void]
   socket = try TCP.accept(listener, WAIT)
   try handshake(socket, "".bytes)
-  _ = try read_headers(socket, 1)
+  first = try read_headers(socket, 1)
+  try expect_request(first, "GET", path)
   try started.send(true, WAIT)
   _ = try read_headers(socket, 3)
   case mode

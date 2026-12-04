@@ -35,12 +35,13 @@ def test_requests_in_a_row_on_one_connection_all_get_their_response_and_close_le
 end
 
 # A reader that stops reading its events without closing them leaves a relay task that waits for the reader, and a
-# pump task that waits for the relay. `close` ends both, though `read_timeout_ms` (60 s) is past the test timeout:
+# pump task that waits for the relay. `close` ends both, though `read_timeout_ms` (60 s) and the end of the stream
+# (100 s) are past the test timeout:
 # nothing of the client is left, and the events end with `http_client.closed` after the one that waited.
 def test_close_ends_the_tasks_of_a_stream_whose_reader_is_gone() -> Result[Void]
   before = Task.pending_count()
   agentica = System.env("HTTP_CLIENT_AGENTICA").unwrap_or("agentica")
-  peer = try Process.spawn(agentica, ["test/specs/fixtures/raw_peer.agc", "repeat 20 500 data:_x\\n\\n"])
+  peer = try Process.spawn(agentica, ["test/specs/fixtures/raw_peer.agc", "repeat 20 5000 data:_x\\n\\n"])
   port = (try Process.read_line(peer, PEER_START_MS)).split(" ").last
   client = try HttpClient.new(base_url: "http://127.0.0.1:#{port}", read_timeout_ms: 60_000, max_retries: 0)
   events = try HttpClient.get_events(client, "/events")
@@ -62,11 +63,12 @@ def test_close_ends_the_tasks_of_a_stream_whose_reader_is_gone() -> Result[Void]
 end
 
 # A stream holds a pump task that may be waiting in a read of its socket. `close` ends it, and a `cancel` after that
-# finds nothing to interrupt: it returns at once, a second one does the same, and nothing of the client is left.
+# finds nothing to interrupt (the stream would end only after 100 s, past the test timeout): it returns at once, a
+# second one does the same, and nothing of the client is left.
 def test_cancel_after_close_does_nothing() -> Result[Void]
   before = Task.pending_count()
   agentica = System.env("HTTP_CLIENT_AGENTICA").unwrap_or("agentica")
-  peer = try Process.spawn(agentica, ["test/specs/fixtures/raw_peer.agc", "repeat 20 500 data:_x\\n\\n"])
+  peer = try Process.spawn(agentica, ["test/specs/fixtures/raw_peer.agc", "repeat 20 5000 data:_x\\n\\n"])
   port = (try Process.read_line(peer, PEER_START_MS)).split(" ").last
   client = try HttpClient.new(base_url: "http://127.0.0.1:#{port}", read_timeout_ms: 60_000, max_retries: 0)
   stream = try HttpClient.stream(client, "GET", "/events")

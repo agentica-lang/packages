@@ -30,12 +30,12 @@ def steps() -> List[BDD.Step]
           noted = BDD.set(ctx, "h2.call", JSON.from(BUDGETS))
           BDD.set(BDD.set(noted, "h2.phase", JSON.from(args[0].to_i!)), "h2.total", JSON.from(args[1].to_i!))
         end,
-        BDD.step("the stream ends with {string}") do |ctx, args| ended(ctx, args) end,
-        BDD.step("the request ends with {string}") do |ctx, args| ended(ctx, args) end,
-        BDD.step("the first ends with {string} and the second with {string}") do |ctx, args| ended(ctx, args) end,
-        BDD.step("the second ends with {string}, and the other two with {string}") do |ctx, args| ended(ctx, args) end,
-        BDD.step(SEQUENCE_THEN) do |ctx, args| ended(ctx, args) end,
-        BDD.step("no task of the client is left") do |ctx, args| ended(ctx, args) end,
+        then_step(STREAM_THEN),
+        then_step(REQUEST_THEN),
+        then_step(PAIR_THEN),
+        then_step(CLOSING_THEN),
+        then_step(SEQUENCE_THEN),
+        then_step(CLOSE_IDLE_THEN),
       ])
   )
 end
@@ -43,6 +43,11 @@ end
 private
 
 BUDGETS = "with budgets"
+STREAM_THEN = "the stream ends with {string}"
+REQUEST_THEN = "the request ends with {string}"
+PAIR_THEN = "the first ends with {string} and the second with {string}"
+CLOSING_THEN = "the second ends with {string}, and the other two with {string}"
+CLOSE_IDLE_THEN = "no task of the client is left"
 SEQUENCE_THEN = (
   "each answer is 200 with the headers the peer sent, \"/third\" comes on a new connection, and a header value " +
   "with a leading space or a path with a space fails with \"argument\" before it is sent"
@@ -52,6 +57,7 @@ struct Case
   peer: String
   call: String
   run: Fn[BDD.Context, Result[List[String]]]
+  then: String
 end
 
 def cases() -> List[Case]
@@ -60,26 +66,31 @@ def cases() -> List[Case]
       peer: "an HTTP/2 peer that sends \"first\", and \"second\" only once the client has \"first\"",
       call: "the client streams \"/stream\" and reads every piece",
       run: ->(_ctx) { streaming_case() },
+      then: STREAM_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that sends \"first\" and waits",
       call: "the client streams \"/cancel\" and cancels it after the first piece, then gets \"/after\" on its slot",
       run: ->(_ctx) { streaming_cancel_case() },
+      then: STREAM_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that sends \"first\" and stalls",
       call: "the client streams \"/idle\" and waits at most body_idle_ms 500 for a piece",
       run: ->(_ctx) { streaming_idle_case() },
+      then: STREAM_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that sends four 4 KiB pieces, and the tail only after a window refill",
       call: "the client streams \"/flow\" and reads nothing until the peer saw that no refill comes",
       run: ->(_ctx) { streaming_flow_case() },
+      then: STREAM_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that answers 500, and then 200 \"ok\" to the retry",
       call: "the client streams \"/retry\" and reads every piece, with max_retries 1",
       run: ->(_ctx) { streaming_retry_case() },
+      then: STREAM_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer with 8 byte windows that pings while idle and closes after the second answer",
@@ -88,21 +99,25 @@ def cases() -> List[Case]
         "\"X-Parity: café\""
       ),
       run: ->(_ctx) { sequence_case() },
+      then: SEQUENCE_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that gives the POST no upload credit until the GET has its answer",
       call: "the client sends \"POST /blocked\" and, while it waits, \"GET /fast\"",
       run: ->(_ctx) { peer_case(&H2Peer.multiplex, &multiplex_calls, 1, 30_000) },
+      then: PAIR_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that lets two uploads of 35 000 bytes share its window, then sends GOAWAY",
       call: "the client sends \"POST /one\" and, while it waits, \"POST /two\"",
       run: ->(_ctx) { peer_case(&H2Peer.shared_window, &shared_calls, 1, 30_000) },
+      then: PAIR_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that allows no new stream until the first, which it never answers, is reset",
       call: "the client sends \"GET /cancelled\" and, while it waits, \"GET /queued\"",
       run: ->(_ctx) { peer_case(&H2Peer.cancelled, &cancelled_calls, 1, 30_000) },
+      then: PAIR_THEN,
     ),
     malformed_case(0, "answers the first with a content-length that its body does not match", "/bad-length"),
     malformed_case(1, "answers the first with no status", "/no-status"),
@@ -112,36 +127,43 @@ def cases() -> List[Case]
       peer: "an HTTP/2 peer that completes the first and closes the connection before it answers the second",
       call: "the client sends \"GET /one\" and, while it waits, \"GET /two\"",
       run: ->(_ctx) { peer_case(&H2Peer.broken, &broken_calls, 1, 30_000) },
+      then: PAIR_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that holds the first, and answers the second on a spare connection that goes idle",
       call: "the client sends \"GET /busy\" and, while it waits, \"GET /spare\"",
       run: ->(_ctx) { peer_case(&H2Peer.surplus, &surplus_calls, 2, 100) },
+      then: PAIR_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that speaks TLS and offers h2 by ALPN",
       call: "the client sends \"POST /tls\"",
       run: ->(_ctx) { tls_case(true) },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that speaks TLS and offers only http/1.1 by ALPN",
       call: "the client sends \"POST /tls\"",
       run: ->(_ctx) { tls_case(false) },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that sends invalid settings",
       call: "the client sends \"GET /\"",
       run: ->(_ctx) { refused(hex("000200000001"), "".bytes) },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that sends GOAWAY right after its settings, on each connection",
       call: "the client sends \"GET /\"",
       run: ->(_ctx) { refused("".bytes, hex("0000080700000000007fffffff00000000")) },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that never sends its settings on the first address, and answers on the next",
       call: "the client sends \"GET /\"",
       run: ->(_ctx) { alternate_case() },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: (
@@ -150,16 +172,19 @@ def cases() -> List[Case]
       ),
       call: "the client sends \"POST /early\"",
       run: ->(_ctx) { early_case() },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that never sends its settings",
       call: BUDGETS,
       run: ->(ctx) { deadline_case(ctx, true) },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that sends its settings and never answers",
       call: BUDGETS,
       run: ->(ctx) { deadline_case(ctx, false) },
+      then: REQUEST_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that allows one stream and never answers it",
@@ -168,11 +193,13 @@ def cases() -> List[Case]
         "\"GET /queued\" waits when the client is closed"
       ),
       run: ->(_ctx) { closing_case() },
+      then: CLOSING_THEN,
     ),
     Case(
       peer: "an HTTP/2 peer that answers \"GET /\"",
       call: "the client sends \"GET /\" and is closed",
       run: ->(_ctx) { close_idle_case() },
+      then: CLOSE_IDLE_THEN,
     ),
   ]
 end
@@ -183,21 +210,24 @@ def malformed_case(mode: Int, what: String, path: String) -> Case
     call: "the client sends \"GET #{path}\" and, while it waits, \"GET /good\"",
     run: ->(_ctx) {
       peer_case(
-        ->(listener, started) { H2Peer.malformed(listener, started, mode) },
+        ->(listener, started) { H2Peer.malformed(listener, started, mode, path) },
         ->(client, started) { malformed_calls(client, started, path, mode != 2) },
         1,
         30_000,
       )
     },
+    then: PAIR_THEN,
   )
 end
 
 # Runs the case of the noted peer, when the noted call is the one it serves, and compares its outcomes with `args`.
-def ended(ctx: BDD.Context, args: List[String]) -> BDD.Context
+def then_step(pattern: String) -> BDD.Step = BDD.step(pattern) do |ctx, args| ended(ctx, pattern, args) end
+
+def ended(ctx: BDD.Context, pattern: String, args: List[String]) -> BDD.Context
   noted_peer = noted(ctx, "h2.peer")
   noted_call = noted(ctx, "h2.call")
-  found = cases().find do |item| item.peer == noted_peer and item.call == noted_call end
-  return BDD.assert(ctx, false, "no case pairs this peer with this call") if not found.ok?
+  found = cases().find do |item| item.peer == noted_peer and item.call == noted_call and item.then == pattern end
+  return BDD.assert(ctx, false, "no case pairs this peer, this call and this outcome") if not found.ok?
 
   case found.unwrap!.run.call(ctx)
     ok(outcomes) -> BDD.assert(ctx, outcomes == args, "the requests ended with #{outcomes.join(", ")}")

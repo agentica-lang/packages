@@ -77,18 +77,19 @@ Feature: Requests and the pool of connections
     When "r1" sends "GET" to "/one"
     And I wait <wait> ms
     And "r2" sends "GET" to "/two"
-    Then "r1" came on connection 1
+    Then "r1" has the body "<body>"
+    And "r1" came on connection 1
     And "r2" has the status 200
     And "r2" came on connection <connection>
 
     Examples:
-      | case                                                | first                          | wait | connection |
-      | the server closed it while idle                     | idle 200\nok one               | 400  | 2          |
-      | Connection: close                                   | close closing                  | 0    | 2          |
-      | past the Keep-Alive timeout of the server           | keep-alive 1 kept              | 0    | 2          |
-      | a body that ends with the close of its connection   | until-close first              | 0    | 2          |
-      | the server wrote out of turn while it was idle      | stray 100 one                  | 400  | 2          |
-      | a Keep-Alive timeout of years, which counts as a day | keep-alive 99999999999999999 kept | 0 | 1          |
+      | case                                                 | first                             | body    | wait | connection |
+      | the server closed it while idle                      | idle 200\nok one                  | one     | 400  | 2          |
+      | Connection: close                                    | close closing                     | closing | 0    | 2          |
+      | past the Keep-Alive timeout of the server            | keep-alive 1 kept                 | kept    | 0    | 2          |
+      | a body that ends with the close of its connection    | until-close first                 | first   | 0    | 2          |
+      | the server wrote out of turn while it was idle       | stray 100 one                     | one     | 400  | 2          |
+      | a Keep-Alive timeout of years, which counts as a day | keep-alive 99999999999999999 kept | kept    | 0    | 1          |
 
   Scenario: Cancelling the task of a request leaves alone the connection it opened
     Given the raw peer "a" listens with the script:
