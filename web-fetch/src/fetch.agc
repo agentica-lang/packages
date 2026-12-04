@@ -70,9 +70,10 @@ end
 
 ## What a good call gives. `final_url` is the URL that answered (the request URL, or the last hop of the redirects
 ## followed) in the form of `canonical_url`, so it compares with a URL put in that form; a URL that `canonical_url`
-## refuses keeps the client's form (the port always written). `refresh_url` is the target of the page's
-## `<meta http-equiv="refresh">` as it wrote it (`HtmlCompact.refresh_url`), "" when none; it is read with the
-## compaction, so a page over `compact_chars`, or whose compaction fails or takes too long, has none. Following it is the caller's choice.
+## refuses keeps the client's form (the port always written). `refresh_url` is the target of the page's `<meta
+## http-equiv="refresh">` as it wrote it (`HtmlCompact.refresh_url`), "" when none; it is read with the compaction, so a
+## page over `compact_chars`, or whose compaction fails or takes too long, has none. Following it is the caller's
+## choice.
 struct Page
   status: Int
   final_url: String

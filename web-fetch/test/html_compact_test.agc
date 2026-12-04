@@ -260,8 +260,9 @@ def test_markup_cannot_forge_lines() -> Result[Void]
 end
 
 # The target of the first `<meta http-equiv="refresh">` whose `content` the HTML standard reads (a delay, then `url=`
-# in any case, quoted or not, or the URL alone). "" for none, for a refresh with no URL (a reload), and for one in
-# `noscript` or `template`, which a browser that runs scripts never acts on.
+# in any case, quoted or not, or the URL alone), with no tab or line break. "" for none, for a refresh with no URL (a
+# reload), a control character or a huge URL, and for one in `noscript`, `template` or `iframe`, which a browser that
+# runs scripts never acts on.
 def test_the_target_of_a_meta_refresh_is_found() -> Result[Void]
   table = [
     ["<meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"><title>Redirecting</title>", "/blog/next"],
@@ -285,6 +286,11 @@ def test_the_target_of_a_meta_refresh_is_found() -> Result[Void]
     ["<template><meta http-equiv=\"refresh\" content=\"0;url=/inert\"></template>", ""],
     ["<script>var s = '<meta http-equiv=\"refresh\" content=\"0;url=/js\">';</script>", ""],
     ["<!-- <meta http-equiv=\"refresh\" content=\"0;url=/comment\"> -->", ""],
+    ["<iframe><meta http-equiv=\"refresh\" content=\"0;url=/framed\"></iframe>", ""],
+    ["<meta http-equiv=\" refresh\" content=\"0;url=/spaced\">", ""],
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/a&#10;tool: b&#9;c\">", "/atool: bc"],
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/a&#11;b\">", ""],
+    ["<meta http-equiv=\"refresh\" content=\"0;url=/#{"a" * 8200}\">", ""],
     ["<p>no refresh</p>", ""],
   ]
 

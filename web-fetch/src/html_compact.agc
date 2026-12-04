@@ -56,8 +56,9 @@ def compact(html: String) -> String = read(html).text
 
 ## The URL of the first `<meta http-equiv="refresh">` of `html` that the HTML standard can read, as the page wrote it
 ## (entities decoded, not resolved against the page's URL): `0;url=/next` gives `/next`. It is "" when there is none,
-## when that refresh has no URL (it reloads the page), and for one inside `noscript` or `template`, which a browser
-## that runs scripts never acts on.
+## when that refresh has no URL (it reloads the page) or one with a control character or over 8192 characters, and for
+## one inside `noscript`, `template` or another element that a browser that runs scripts does not act on. Tabs and
+## line breaks are removed, as a URL parser does. The URL is the page's: any scheme, any host, the page itself.
 def refresh_url(html: String) -> String = read(html).refresh_url
 
 ## `compact` and `refresh_url` of `html`, from one reading of it.
@@ -85,8 +86,14 @@ SPACES = /[\x{0}-\x{20}\x{7F}\x{85}\x{A0}\x{2028}\x{2029}]+/
 CONTROLS = /[\x{0}-\x{8}\x{B}-\x{1F}\x{7F}\x{85}\x{2028}\x{2029}]/
 # The `content` of a meta refresh: a delay (digits and dots, starting with either), then the rest.
 REFRESH_DELAY = /\A[\t\n\f\r ]*[0-9.]+(.*)\z/m
+REFRESH_TRIM = /\A[\x{0}-\x{20}]*(.*?)[\x{0}-\x{20}]*\z/m
+## The longest refresh URL given, the longest URL that `fetch` takes.
+MAX_REFRESH_URL = 8192
 REFRESH_SEPARATOR = /\A[\t\n\f\r ]*[;,]?[\t\n\f\r ]*(.*)\z/m
 REFRESH_URL = /\A(?i:url)[\t\n\f\r ]*=[\t\n\f\r ]*(.*)\z/m
+## Where a browser that runs scripts never acts on a meta refresh: `noscript` and `template`, and the elements whose
+## text it does not read as markup (this reader does).
+INERT = ["noscript", "template", "iframe", "noembed", "noframes", "xmp", "plaintext"]
 ## How much of a tag is read for its attributes, and how much of a tag is looked at in one piece.
 MAX_ATTRIBUTES = 16384
 WINDOW = 4096
@@ -366,11 +373,11 @@ end
 ## The first meta refresh under `node` that can be read, in the order of the page: some(its URL, or none when it has
 ## none), or none when there is no such refresh.
 def first_refresh(node: Node) -> Optional[Optional[String]]
-  if node.tag == "meta" and node.attrs.get("http-equiv").unwrap_or("").strip.downcase == "refresh"
+  if node.tag == "meta" and node.attrs.get("http-equiv").unwrap_or("").downcase == "refresh"
     return refresh_target(node.attrs.get("content").unwrap_or(""))
   end
 
-  return none if node.tag == "noscript" or node.tag == "template"
+  return none if INERT.include?(node.tag)
 
   for child in node.children
     found = first_refresh(child)
@@ -400,8 +407,14 @@ def refresh_target(content: String) -> Optional[Optional[String]]
     rest = rest.slice(1, rest.length - 1).split(quote).take(1).join("")
   end
 
-  url = rest.strip
-  return some(none) if url.empty?
+  # As a URL parser reads it: no tab or line break anywhere, no control or space at either end. A control left
+  # inside, or a URL past `MAX_REFRESH_URL`, is no target a model should see.
+  url = group_or(
+    rest.split("").select { |char| char != "\t" and char != "\n" and char != "\r" }.join(""),
+    REFRESH_TRIM,
+  )
+
+  return some(none) if url.empty? or url.length > MAX_REFRESH_URL or Regex.match?(url, CONTROLS)
 
   some(some(url))
 end
