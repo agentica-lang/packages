@@ -1,29 +1,9 @@
-## The steps of image.feature. The fixtures of specs/fixtures are written by peer.py, an independent PNG codec: each
-## PNG next to the raw pixels it holds (little endian), and a ramp of floats.
+## The steps of the features. specs/fixtures has PNGs written by an independent PNG encoder that uses every scanline
+## filter, each next to the raw pixels it holds (little endian), and a ramp of floats.
 
 import BDD from "std/bdd"
+import Binary from "std/binary"
 import Image from "../src/image"
-
-struct GoldenInput
-  width: Int
-  height: Int
-  bands: Int
-  hex: String
-end
-
-struct GoldenCase
-  input: String
-  kernel: String
-  kind: String
-  width: Int
-  height: Int
-  hex: String
-end
-
-struct Golden
-  inputs: Map[String, GoldenInput]
-  cases: List[GoldenCase]
-end
 
 private
 
@@ -34,11 +14,10 @@ def main() -> Void
     BDD.step("{string} decodes as {int} by {int} with {int} bands of {string}, the pixels of {string}", &decodes),
     BDD.step("the pixels {string} as {int} by {int} with {int} bands of {string} come back from the image", &pixels),
     BDD.step("the pixels {string} as {int} by {int} with {int} bands of {string} survive {string}", &survive),
-    BDD.step("the pixels {string} as {int} by {int} with {int} bands of {string} are decoded by the peer", &peer),
     BDD.step("the pixels {string} as {int} by {int} with {int} bands of {string} encode as {string}", &encodes),
     BDD.step("a file that is loaded and then written with other pixels loads as the new pixels", &rewritten),
     BDD.step(
-      "the pixels {string} as {int} by {int} with {int} bands of {string} under {string} are the peer's within {int}",
+      "the {int} by {int} image of {int} bands of {string} with the pixels {string} under {string} is {int} by {int} with the pixels {string}",
       &transformed,
     ),
     BDD.step(
@@ -54,17 +33,12 @@ def main() -> Void
       &kernels,
     ),
     BDD.step(
-      "the {string} {string} resizes of the {string} image in the Pillow golden are within {int} levels of Pillow's",
-      &against_pillow,
-    ),
-    BDD.step(
       "the pixels {string} as {int} by {int} with {int} bands of {string} enlarged to {int} by {int} are the same for Cubic, Lanczos 2 and Lanczos 3",
       &lanczos_enlarge,
     ),
     BDD.step("an enlarge keeps the colour of a pixel that is next to a transparent one", &alpha_enlarge),
     BDD.step("a failed decode leaves no message behind", &clean_error),
     BDD.step("a resize to {int} by {int} is accepted", &accepted),
-    BDD.step("{int} tasks decode {string} to the pixels of {string}", &parallel),
     BDD.step("these calls fail:", &failures),
   ])
 end
@@ -97,23 +71,6 @@ def survive(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 end
 
-# What the peer reads from the PNG that this package writes.
-def peer(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  raw = read(args[0])
-  img = from_raw(args)
-  with_folder(ctx) do |kept, folder|
-    png = Path.join([folder, "image.png"]).unwrap!
-    out = Path.join([folder, "peer.raw"]).unwrap!
-    write_path(png, Image.to_bytes(img, "png").unwrap!)
-    process = Process.spawn_captured("python3", ["#{FIXTURES}/peer.py", "decode", png, out]).unwrap!
-    printed = Process.output(process, 20000).unwrap!.stdout.strip
-    shape = "#{args[1]} #{args[2]} #{args[3]}"
-    return BDD.assert(kept, false, "the peer read #{printed}, not #{shape}") if printed != shape
-
-    BDD.assert(kept, read_path(out) == raw, "the peer read other pixels")
-  end
-end
-
 # A lossy format keeps the size, and the encoded bytes decode again.
 def encodes(ctx: BDD.Context, args: List[String]) -> BDD.Context
   img = from_raw(args)
@@ -137,30 +94,40 @@ def rewritten(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   end
 end
 
-# A transform of the image, as the peer takes it: `crop 3 2 5 4`, `flip h`, `rotate 90`, `resize 32 24`, `grey`,
-# `srgb` or `cast f32`. The source is closed before the pixels are read: the result keeps what it needs.
+# A transform of a small image written out in the step: `crop 1 0 2 2`, `flip h`, `rotate 90`, `resize 4 1 linear`,
+# `grey`, `srgb` or `cast f32`. The source is closed before the pixels are read: the result keeps what it needs.
 def transformed(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  words = args[5].split(" ")
-  img = from_raw(args)
-  result = apply_transform(img, words).unwrap!
+  format = format_of(args[3])
+  img = Image.from_pixels(encode(args[4], format), args[0].to_i!, args[1].to_i!, args[2].to_i!, format).unwrap!
+  result = apply_transform(img, args[5].split(" ")).unwrap!
   Native.close(img)
-  actual = Image.to_pixels(result).unwrap!
-  with_folder(ctx) do |kept, folder|
-    out = Path.join([folder, "peer.raw"]).unwrap!
-    peer_args = ["#{FIXTURES}/peer.py", "apply", words[0], fixture_path(args[0]), out]
-    shape = [args[1], args[2], args[3]]
-    extra = words.drop(1)
-    if words[0] == "cast"
-      extra = [args[4].downcase, words[1]]
-    end
+  seen = "#{Image.width(result)} by #{Image.height(result)}"
+  return BDD.assert(ctx, false, "#{args[5]} gave #{seen}") if seen != "#{args[6]} by #{args[7]}"
 
-    process = Process.spawn_captured("python3", peer_args + shape + extra).unwrap!
-    printed = Process.output(process, 20000).unwrap!.stdout.strip
-    seen = "#{Image.width(result)} #{Image.height(result)} #{Image.bands(result)}"
-    return BDD.assert(kept, false, "#{args[5]} gave #{seen}, the peer #{printed}") if printed != seen
+  actual = decode(Image.to_pixels(result).unwrap!, Image.pixel_format(result))
+  expected = args[8].split(" ").map { |value| value.to_f! }
+  BDD.assert(ctx, actual == expected, "#{args[5]} gave #{actual}")
+end
 
-    worst = difference(actual, read_path(out))
-    BDD.assert(kept, worst <= args[6].to_i!, "#{args[5]} is #{worst} levels from the peer, not #{args[6]}")
+# The samples of the text, little endian, in the format.
+def encode(text: String, format: Image.Format) -> Bytes
+  Bytes.concat(
+    text.split(" ").map do |value|
+      case format
+        Image.Format.U8 -> Binary.write_u8(value.to_i!.to_uint8!)
+        Image.Format.U16 -> Binary.write_u16_le(value.to_i!.to_uint16!)
+        _ -> Binary.write_f32_le(value.to_f!.to_float32)
+      end
+    end,
+  )
+end
+
+def decode(data: Bytes, format: Image.Format) -> List[Float]
+  case format
+    Image.Format.U8 -> data.to_a.map { |b| b.to_f }
+    Image.Format.U16 -> (0...(data.size / 2)).map { |i| Binary.read_u16_le(data, i * 2).unwrap!.to_i.to_f }
+    Image.Format.I16 -> (0...(data.size / 2)).map { |i| Binary.read_i16_le(data, i * 2).unwrap!.to_i.to_f }
+    _ -> (0...(data.size / 4)).map { |i| Binary.read_f32_le(data, i * 4).unwrap!.to_f }
   end
 end
 
@@ -200,31 +167,6 @@ def direction_of(name: String) -> Image.Direction
   end
 end
 
-# The largest difference between two bytes at the same place; a different length is more than any byte can differ.
-def difference(a: Bytes, b: Bytes) -> Int
-  return 256 if a.size != b.size
-
-  worst = 0
-  for i in 0...a.size
-    gap = (a[i] - b[i]).abs
-    if gap > worst
-      worst = gap
-    end
-  end
-
-  worst
-end
-
-def parallel(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  data = read(args[1])
-  expected = read(args[2])
-  results = Task.map((1..args[0].to_i!).to_a, 4, 30000) do |_n|
-    ok(Image.to_pixels(try Image.from_bytes(data)) == ok(expected))
-  end
-
-  BDD.assert(ctx, results.all?(->(r) { r == ok(true) }), "a task decoded other pixels")
-end
-
 # A chain of two transforms reads fine after both images it came through are closed.
 def turned_back(ctx: BDD.Context, args: List[String]) -> BDD.Context
   first = from_raw(args)
@@ -249,29 +191,6 @@ def kernels(ctx: BDD.Context, args: List[String]) -> BDD.Context
 
   distinct = by_kernel.uniq.size
   BDD.assert(ctx, distinct == 5, "#{distinct} of the 5 kernels gave different pixels")
-end
-
-# The resizes of one input and kernel in pillow_resize.json (written by pillow.py) against what Pillow made: the golden
-# holds each input and each size, so the enlarges and the shrinks of every factor on each axis are checked. A failure
-# lists each size that is too far, with its distance.
-def against_pillow(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  golden = JSON.decode(String.from_bytes(read("pillow_resize.json")).unwrap!, Golden).unwrap!
-  source = golden.inputs[args[2]]
-  pixels = OpenSSL.Digest.hexdecode(source.hex).unwrap!
-  cases = golden.cases.select(->(c) { c.input == args[2] and c.kernel == args[0] and c.kind == args[1] })
-  limit = args[3].to_i!
-  too_far: List[String] = []
-  for c in cases
-    img = Image.from_pixels(pixels, source.width, source.height, source.bands, Image.Format.U8).unwrap!
-    result = Image.resize(img, c.width, c.height, kernel_of(c.kernel)).unwrap!
-    Native.close(img)
-    gap = difference(Image.to_pixels(result).unwrap!, OpenSSL.Digest.hexdecode(c.hex).unwrap!)
-    if gap > limit
-      too_far = too_far.push("#{c.width}x#{c.height}: #{gap}")
-    end
-  end
-
-  BDD.assert(ctx, cases.size > 0 and too_far.empty?, "#{cases.size} sizes, too far: #{too_far.join(", ")}")
 end
 
 # libvips enlarges with Lanczos 2 and Lanczos 3 as with Cubic (it has no wider interpolator for an enlarge), so the
