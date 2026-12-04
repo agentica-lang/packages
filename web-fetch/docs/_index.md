@@ -12,14 +12,14 @@ keywords: [fetch, html, ssrf, llm, agent]
 Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.3.0 --subdir web-fetch
+agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.4.0 --subdir web-fetch
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-web-fetch = { git = "https://github.com/agentica-lang/packages", tag = "web-fetch-0.3.0", subdir = "web-fetch" }
+web-fetch = { git = "https://github.com/agentica-lang/packages", tag = "web-fetch-0.4.0", subdir = "web-fetch" }
 ```
 
 ## Example
