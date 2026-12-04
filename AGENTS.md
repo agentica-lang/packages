@@ -163,11 +163,10 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      tool records (the last four pure); test/ has the unit tests (messages, versions, events, registry
                      checks, notices); specs/ has stdio.feature and http.feature, whose program under test is specs/driver.agc
                      (one client driven by JSON lines, specs/protocol.agc), and whose servers are fixtures/stdio_peer.py
-                     and fixtures/http_peer.py; server.feature runs fixtures/server.agc under fixtures/stdio_client.py
-                     and under the client of the package, and http_server.feature runs it on HTTP under
-                     fixtures/http_client.py and the client of the package, and modern.feature runs it under
-                     fixtures/modern_client.py, a 2026-07-28 and dual-era client (the peers are Python, standard
-                     library only)
+                     and fixtures/http_peer.py (Python, standard library only); server.feature runs fixtures/server.agc
+                     under fixtures/stdio_client.agc and under the client of the package, and http_server.feature
+                     and modern.feature run it on HTTP under fixtures/http_client.agc (legacy, 2026-07-28 and
+                     dual-era requests written by hand) and the client of the package
 password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's

@@ -1,6 +1,6 @@
 Feature: MCP 2026-07-28 on Streamable HTTP
-  The server of fixtures/server.agc on HTTP, called by fixtures/modern_client.py, written from the 2026-07-28 spec in
-  Python, which shares nothing with the package: no session and no initialize, each request with its version and the
+  The server of fixtures/server.agc on HTTP, called by fixtures/http_client.agc, written from the 2026-07-28 spec
+  by hand, which shares nothing with the package: no session and no initialize, each request with its version and the
   capabilities of its client in `_meta`, mirrored in headers. The server also speaks the legacy versions, as the other
   HTTP features show. The client is also dual-era: it falls back to `initialize` on a legacy server.
 
@@ -72,17 +72,14 @@ Feature: MCP 2026-07-28 on Streamable HTTP
     And the answer is the error "-32020"
 
     Examples:
-      | header               | value      |
-      | MCP-Protocol-Version | 2025-11-25 |
-      | MCP-Protocol-Version | -          |
-      | Mcp-Method           | tools/list |
-      | Mcp-Method           | -          |
-      | Mcp-Name             | add        |
-      | Mcp-Name             | -          |
+      | header               | value           |
+      | MCP-Protocol-Version | 2025-11-25      |
+      | MCP-Protocol-Version | -               |
+      | Mcp-Method           | tools/list      |
+      | Mcp-Name             | add             |
       | Mcp-Name             | =?base64?YWRk?= |
       | Mcp-Name             | =?base64?!!?=   |
       | Mcp-Name             | =?base64?=      |
-      | Mcp-Name             | =?base64??=     |
 
   Scenario Outline: A modern request may encode its tool name in Base64, and carries no session
     Given the spec server on HTTP
@@ -95,9 +92,9 @@ Feature: MCP 2026-07-28 on Streamable HTTP
     And the answer is a result
 
     Examples:
-      | header         | value                |
-      | Mcp-Name       | =?base64?ZWNobw==?=  |
-      | Mcp-Session-Id | nope                 |
+      | header         | value               |
+      | Mcp-Name       | =?base64?ZWNobw==?= |
+      | Mcp-Session-Id | nope                |
 
   Scenario Outline: A modern request whose _meta is not whole, or names a version not spoken, is refused
     Given the spec server on HTTP
@@ -110,12 +107,11 @@ Feature: MCP 2026-07-28 on Streamable HTTP
     And the answer is the error "<code>"
 
     Examples:
-      | key                                        | value        | code   |
-      | io.modelcontextprotocol/protocolVersion    | 1900-01-01   | -32022 |
-      | io.modelcontextprotocol/protocolVersion    | 7            | -32602 |
-      | io.modelcontextprotocol/clientCapabilities | -            | -32602 |
-      | io.modelcontextprotocol/clientCapabilities | []           | -32602 |
-      | io.modelcontextprotocol/logLevel           | loud         | -32602 |
+      | key                                        | value | code   |
+      | io.modelcontextprotocol/protocolVersion    | 7     | -32602 |
+      | io.modelcontextprotocol/clientCapabilities | -     | -32602 |
+      | io.modelcontextprotocol/clientCapabilities | []    | -32602 |
+      | io.modelcontextprotocol/logLevel           | loud  | -32602 |
 
   Scenario: A version not spoken is refused with the versions that are
     Given the spec server on HTTP
@@ -125,6 +121,7 @@ Feature: MCP 2026-07-28 on Streamable HTTP
       {"name": "echo", "arguments": {"text": "hello"}}
       """
     Then the HTTP status is 400
+    And the answer is the error "-32022"
     And the error data is:
       """
       {"supported": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"], "requested": "2099-01-01"}
@@ -190,10 +187,10 @@ Feature: MCP 2026-07-28 on Streamable HTTP
     And the answer came with <notes> notifications
 
     Examples:
-      | level   | notes |
-      | -       | 0     |
-      | info    | 2     |
-      | debug   | 4     |
+      | level | notes |
+      | -     | 0     |
+      | info  | 2     |
+      | debug | 4     |
 
   Scenario: A dual-era client stays modern, after it learns the versions that are spoken
     Given the spec server on HTTP

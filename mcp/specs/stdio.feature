@@ -93,16 +93,16 @@ Feature: A client of a server on stdio
     When I call "broken"
     Then the call fails with "mcp.unavailable" in under 5000 ms
 
-  Scenario: A slow start does not eat the time of the call
+  Scenario Outline: A slow start does not eat the time of the request
     Given a stdio server that starts after 600 ms, with a timeout of 300 ms
-    When I call "echo" with "hello"
-    Then the call gives "hello"
+    When <request>
+    Then <result>
     And the server started 1 time
 
-  Scenario: A slow start does not eat the time of the list
-    Given a stdio server that starts after 600 ms, with a timeout of 300 ms
-    When I list the tools
-    Then there are 8 tools
+    Examples:
+      | request                    | result                 |
+      | I call "echo" with "hello" | the call gives "hello" |
+      | I list the tools           | there are 8 tools      |
 
   Scenario: A start past start_ms is unavailable and leaves no process
     Given a stdio server whose first start takes 1000 ms, with a start_ms of 300 ms
@@ -129,9 +129,9 @@ Feature: A client of a server on stdio
     Then the call <result>
 
     Examples:
-      | version    | result                         |
-      | 2025-11-25 | gives "hello"                  |
-      | 2025-06-18 | gives "hello"                  |
-      | 2025-03-26 | gives "hello"                  |
-      | 2024-11-05 | fails with "mcp.unavailable"   |
-      | 2099-01-01 | fails with "mcp.unavailable"   |
+      | version    | result                       |
+      | 2025-11-25 | gives "hello"                |
+      | 2025-06-18 | gives "hello"                |
+      | 2025-03-26 | gives "hello"                |
+      | 2024-11-05 | fails with "mcp.unavailable" |
+      | 2099-01-01 | fails with "mcp.unavailable" |
