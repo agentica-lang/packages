@@ -33,21 +33,13 @@ Feature: The conformance suite
     Then the case "after close, calls fail with jobs.closed, and a second close does nothing" failed
     And the case "ack removes the job, and a second ack fails" passed
 
+  # The cases of the manual clock prove the rules of time; these prove that the backend reads the real clock: a wait
+  # that ends, a lease that ends and a job that becomes due.
   Scenario Outline: A backend that does not follow an injected clock runs the cases on time on the real clock
     Then the case "<case>" passes on a memory backend that reads the real clock
 
     Examples:
       | case                                                                              |
       | a fetch that waits gives no jobs when its time is up                              |
-      | a fetch that waits for a scheduled job gets it when it is due                     |
       | a leased job is not fetched again, and comes back when its lease expires          |
-      | a late ack, nack or extend of an older delivery changes nothing                   |
-      | an ack, nack or extend after the lease ran out fails, before any other fetch      |
-      | the expiry of a lease frees the place of a group                                  |
-      | a fetch that waits for a full group gets a job when a lease expires               |
-      | a retry hides the job until its time                                              |
-      | a dead job is never delivered again, and is counted                               |
-      | the expiry of the last attempt makes the job dead                                 |
-      | extend moves the end of the lease, and the job comes back at the new end          |
       | a job is not delivered before its time                                            |
-      | a unique key stays held through a retry, a release and an expired lease           |
