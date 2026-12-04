@@ -65,6 +65,7 @@ Feature: Images on libvips
       | to_bytes     | nope                          |          |            |         |                                                                                       |
       | to_bytes_nul |                               |          |            |         | the suffix has a NUL byte                                                             |
       | crop         | 15                            | 0        | 2          | 1       | the area is outside the image                                                         |
+      | crop         | 0                             | 11       | 1          | 2       | the area is outside the image                                                         |
       | crop         | 0                             | 0        | 0          | 5       | the area is outside the image                                                         |
       | crop         | -1                            | 0        | 2          | 2       | the area is outside the image                                                         |
       | crop         | 0                             | 0        | 2147483648 | 1       | the area is outside the image                                                         |

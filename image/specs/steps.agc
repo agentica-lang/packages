@@ -98,7 +98,7 @@ end
 # `grey`, `srgb` or `cast f32`. The source is closed before the pixels are read: the result keeps what it needs.
 def transformed(ctx: BDD.Context, args: List[String]) -> BDD.Context
   format = format_of(args[3])
-  img = Image.from_pixels(encode(args[4], format), args[0].to_i!, args[1].to_i!, args[2].to_i!, format).unwrap!
+  img = Image.from_pixels(encode(args[4], format).unwrap!, args[0].to_i!, args[1].to_i!, args[2].to_i!, format).unwrap!
   result = apply_transform(img, args[5].split(" ")).unwrap!
   Native.close(img)
   words = args[5].split(" ")
@@ -116,16 +116,19 @@ def transformed(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 # The samples of the text, little endian, in the format.
-def encode(text: String, format: Image.Format) -> Bytes
-  Bytes.concat(
-    text.split(" ").map do |value|
-      case format
-        Image.Format.U8 -> Binary.write_u8(value.to_i!.to_uint8!)
-        Image.Format.U16 -> Binary.write_u16_le(value.to_i!.to_uint16!)
-        _ -> Binary.write_f32_le(value.to_f!.to_float32)
-      end
-    end,
-  )
+def encode(text: String, format: Image.Format) -> Result[Bytes]
+  written = [Image.Format.U8, Image.Format.U16, Image.Format.F32]
+  return error("the step writes U8, U16 or F32 pixels, not #{format}") if not written.include?(format)
+
+  samples = text.split(" ").map do |value|
+    case format
+      Image.Format.U8 -> Binary.write_u8(value.to_i!.to_uint8!)
+      Image.Format.U16 -> Binary.write_u16_le(value.to_i!.to_uint16!)
+      _ -> Binary.write_f32_le(value.to_f!.to_float32)
+    end
+  end
+
+  ok(Bytes.concat(samples))
 end
 
 def decode(data: Bytes, format: Image.Format) -> List[Float]

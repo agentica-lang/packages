@@ -52,28 +52,29 @@ Feature: Transforms of images
   # The same edge enlarges down a column, and down after a shrink across. Cubic (Catmull-Rom) weighs the four input
   # pixels nearest the second output pixel -0.0703, 0.8672, 0.2266 and -0.0234, so it is 255 * (0.2266 - 0.0234), 52;
   # the ends clamp to 0 and 255. A shrink by 2 with Linear weighs the four nearest pixels 1, 3, 3, 1 (the edge pixel
-  # repeats): (255 * 1) / 8 is 32 and (255 * 7) / 8 is 223. A shrink by 2 of a bar 2 pixels wide gives each kernel its
-  # own middle: 139 for Cubic, 140 for Lanczos 2, 148 for Lanczos 3 (their lobes below 0 clamp the ends to 0). A shrink
-  # by 8 is a box shrink by 4 (0 and 64), then that shrink by 2 with Linear: 64 / 2. Lanczos 3 keeps a flat image flat.
-  # Nearest takes the pixel at the centre of each output pixel.
+  # repeats): (255 * 1) / 8 is 32 and (255 * 7) / 8 is 223; a second band shrinks on its own. A shrink by 2 of a bar 2
+  # pixels wide gives each kernel its own middle: 139 for Cubic, 140 for Lanczos 2, 148 for Lanczos 3 (their lobes below
+  # 0 clamp the ends to 0). A shrink by 8 is a box shrink by 4 (0 and 64), then that shrink by 2 with Linear: 64 / 2.
+  # Lanczos 3 keeps a flat image flat. Nearest takes the pixel at the centre of each output pixel.
   Scenario Outline: Resize with a kernel
-    Then the <w> by <h> image of 1 bands of "U8" with the pixels "<pixels>" under "resize <w2> <h2> <kernel>" is <w2> by <h2> with the pixels "<expected>"
+    Then the <w> by <h> image of <bands> bands of "U8" with the pixels "<pixels>" under "resize <w2> <h2> <kernel>" is <w2> by <h2> with the pixels "<expected>"
 
     Examples:
-      | w | h | pixels              | kernel   | w2 | h2 | expected           |
-      | 2 | 1 | 0 255               | linear   | 4  | 1  | 0 64 191 255       |
-      | 2 | 1 | 0 255               | linear   | 6  | 1  | 0 0 85 170 255 255 |
-      | 2 | 1 | 0 255               | cubic    | 4  | 1  | 0 52 203 255       |
-      | 4 | 1 | 0 0 255 255         | linear   | 2  | 1  | 32 223             |
-      | 1 | 2 | 0 255               | linear   | 1  | 4  | 0 64 191 255       |
-      | 2 | 2 | 0 0 255 255         | linear   | 1  | 4  | 0 64 191 255       |
-      | 8 | 1 | 0 0 0 255 255 0 0 0 | cubic    | 4  | 1  | 0 139 139 0        |
-      | 8 | 1 | 0 0 0 255 255 0 0 0 | lanczos2 | 4  | 1  | 0 140 140 0        |
-      | 8 | 1 | 0 0 0 255 255 0 0 0 | lanczos3 | 4  | 1  | 0 148 148 0        |
-      | 8 | 1 | 0 0 0 0 0 0 0 255   | linear   | 1  | 1  | 32                 |
-      | 6 | 1 | 77 77 77 77 77 77   | lanczos3 | 2  | 1  | 77 77              |
-      | 2 | 1 | 1 2                 | nearest  | 4  | 1  | 1 1 2 2            |
-      | 4 | 2 | 1 2 3 4 5 6 7 8     | nearest  | 2  | 1  | 6 8                |
+      | w | h | bands | pixels                  | kernel   | w2 | h2 | expected           |
+      | 2 | 1 | 1     | 0 255                   | linear   | 4  | 1  | 0 64 191 255       |
+      | 2 | 1 | 1     | 0 255                   | linear   | 6  | 1  | 0 0 85 170 255 255 |
+      | 2 | 1 | 1     | 0 255                   | cubic    | 4  | 1  | 0 52 203 255       |
+      | 4 | 1 | 1     | 0 0 255 255             | linear   | 2  | 1  | 32 223             |
+      | 4 | 1 | 2     | 0 10 0 10 255 20 255 20 | linear   | 2  | 1  | 32 11 223 19       |
+      | 1 | 2 | 1     | 0 255                   | linear   | 1  | 4  | 0 64 191 255       |
+      | 2 | 2 | 1     | 0 0 255 255             | linear   | 1  | 4  | 0 64 191 255       |
+      | 8 | 1 | 1     | 0 0 0 255 255 0 0 0     | cubic    | 4  | 1  | 0 139 139 0        |
+      | 8 | 1 | 1     | 0 0 0 255 255 0 0 0     | lanczos2 | 4  | 1  | 0 140 140 0        |
+      | 8 | 1 | 1     | 0 0 0 255 255 0 0 0     | lanczos3 | 4  | 1  | 0 148 148 0        |
+      | 8 | 1 | 1     | 0 0 0 0 0 0 0 255       | linear   | 1  | 1  | 32                 |
+      | 6 | 1 | 1     | 77 77 77 77 77 77       | lanczos3 | 2  | 1  | 77 77              |
+      | 2 | 1 | 1     | 1 2                     | nearest  | 4  | 1  | 1 1 2 2            |
+      | 4 | 2 | 1     | 1 2 3 4 5 6 7 8         | nearest  | 2  | 1  | 6 8                |
 
   Scenario: Lanczos enlarges as Cubic
     Then the pixels "rgb.raw" as 16 by 12 with 3 bands of "U8" enlarged to 40 by 30 are the same for Cubic, Lanczos 2 and Lanczos 3
