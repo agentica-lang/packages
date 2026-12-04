@@ -93,6 +93,11 @@ def run(client: Client, step: JSON.Value) -> Ran
   Ran(client: client, out: obj(out))
 end
 
+def broken(why: String) -> Void
+  puts(JSON.encode(JSON.object({"broken": JSON.from(why)})))
+  System.exit(1)
+end
+
 def has(value: JSON.Value, name: String) -> Bool = JSON.get(value, name).ok?
 
 def get(value: JSON.Value, name: String) -> JSON.Value = JSON.get(value, name).unwrap_or(JSON.null())
@@ -279,6 +284,22 @@ def request(client: Client, step: JSON.Value) -> Ran
   reply = post(client, message, {})
   Task.await(later)
   answer = answered(reply, id)
+  stopped = has(step, "cancel_after_ms") or has(step, "delete_after_ms")
+  if kind_of(reply) == "text/event-stream" and JSON.null?(answer) and not stopped
+    broken("no answer in the stream: #{reply.text.inspect}")
+  end
+
+  if kind_of(reply) == "application/json" and reply.status == 200 and not reply.text.empty?
+    whole = JSON.parse(reply.text).unwrap!
+    if get(whole, "jsonrpc") != JSON.from("2.0") or get(whole, "id") != JSON.from(id)
+      broken("not the answer to #{id}: #{reply.text}")
+    end
+  end
+
+  if has(answer, "id") and get(answer, "jsonrpc") != JSON.from("2.0")
+    broken("not a JSON-RPC 2.0 answer: #{JSON.encode(answer)}")
+  end
+
   if kind_of(reply) == "text/event-stream" and JSON.null?(answer)
     notes = events(reply.text).map { |e| JSON.parse(e.data).unwrap! }
     answer = obj({"notes": JSON.array(notes)})
@@ -367,6 +388,14 @@ def stream(client: Client, step: JSON.Value) -> Ran
   Ran(client: next, out: obj({"status": JSON.from(200), "message": message}))
 end
 
+# A header value: the text as it is when it is plain ASCII, else Base64 between `=?base64?` and `?=`.
+def header_value(text: String) -> String
+  plain = text.bytes.to_a.all? { |b| b >= 0x20 and b <= 0x7E } and text == text.strip
+  return text if plain and not (text.start_with?("=?base64?") and text.end_with?("?="))
+
+  "=?base64?" + Base64.strict_encode64(text.bytes) + "?="
+end
+
 # A modern request: no session, the version in `_meta` and in the headers.
 def modern(client: Client, step: JSON.Value) -> Ran
   method = text(step, "call")
@@ -381,7 +410,7 @@ def modern(client: Client, step: JSON.Value) -> Ran
   params = params.put("_meta", obj(present(merge(meta, fields_of(get(step, "meta"))))))
   headers = {"MCP-Protocol-Version": JSON.from(version), "Mcp-Method": JSON.from(method)}
   if method == "tools/call"
-    headers = headers.put("Mcp-Name", get(obj(params), "name"))
+    headers = headers.put("Mcp-Name", JSON.from(header_value(JSON.string(get(obj(params), "name")).unwrap_or(""))))
   end
 
   id = client.next_id
