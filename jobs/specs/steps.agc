@@ -103,11 +103,6 @@ def main() -> Void
     BDD.step("{int} consumers work off {int} jobs of one queue while producers add them") do |ctx, args|
       ask(ctx, Request.Stress(Crowd(consumers: args[0].to_i!, jobs: args[1].to_i!)))
     end,
-    BDD.step(
-      "{int} consumers that wait {int} ms work off {int} jobs of one queue while producers add them",
-    ) do |ctx, args|
-      ask(ctx, Request.Stress(Crowd(consumers: args[0].to_i!, jobs: args[2].to_i!, wait_ms: args[1].to_i!)))
-    end,
     BDD.step("the reply is {string}") do |ctx, args| expect_reply(ctx, args[0]) end,
     BDD.step("the suite runs on the memory backend") do |ctx, _args| run_suite(ctx, &memory) end,
     BDD.step("the suite runs on a memory backend whose ack never fails") do |ctx, _args|
