@@ -111,6 +111,31 @@ def test_a_signed_request_carries_encoded_query_and_temporary_credentials() -> R
   Test.eq(rejected.headers[3].value, prefix + "a8793c3288a75311c0a6eb991f4c7a296975cef0cabceec6d335e2bde6ca98d9")
 end
 
+def test_a_range_is_signed_and_a_head_is_signed_as_a_head() -> Result[Void]
+  config = path_style("http://h:80").with(region: "eu-west-1")
+  empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  ranged = Request.prepare(
+    config,
+    "GET",
+    "dir/a b",
+    [],
+    [Types.Param(name: "Range", value: "bytes=2-5")],
+    empty,
+    1_369_353_600,
+  ).unwrap!
+
+  try Test.eq(
+    ranged.headers[ranged.headers.length - 1].value,
+    "AWS4-HMAC-SHA256 Credential=AK/20130524/eu-west-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=be0a4fac8c7cf550d2df9b17e6ceddca91cffe6724e2ad8b252fbb04e3dd442d",
+  )
+
+  head = Request.prepare(config, "HEAD", "dir/a b", [], [], empty, 1_369_353_600).unwrap!
+  Test.eq(
+    head.headers[head.headers.length - 1].value,
+    "AWS4-HMAC-SHA256 Credential=AK/20130524/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=e310e4dab3883c923f934d89b0b6e9080beb95bae001fe0ae8b7e3e9d816b827",
+  )
+end
+
 def test_an_error_kind_comes_from_the_s3_code_or_http_status() -> Result[Void]
   try Test.eq(Failure.kind_of("NoSuchKey"), "s3.no_such_key")
   try Test.eq(Failure.kind_of("SignatureDoesNotMatch"), "s3.signature_does_not_match")

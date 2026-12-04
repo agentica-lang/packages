@@ -6,8 +6,10 @@ import World from "world"
 def main() -> Void
   BDD.run([
     BDD.step("an S3 server", &server),
-    BDD.step("an S3 server with a minimum part size of {int} bytes", &server_with_part_minimum),
+    BDD.step("a stub S3 server", &stub_server),
+    BDD.step("a real S3 server", &real_server),
     BDD.step("an S3 server that needs the session token {string}", &server_with_token),
+    BDD.step("the client uses the secret key {string}", &uses_secret),
     BDD.step("the client uses the access key {string}", &uses_access),
     BDD.step("the client uses the bucket {string}", &uses_bucket),
     BDD.step("the client uses the session token {string}", &uses_token),
@@ -23,6 +25,7 @@ def main() -> Void
     BDD.step("the client keeps at most {int} bytes of an answer", &keeps_at_most),
     BDD.step("reading {string} fails with {string} and status {int}", &reading_fails),
     BDD.step("putting {string} fails with {string} and status {int}", &putting_fails),
+    BDD.step("putting {string} is refused as an unknown access key", &unknown_access_key),
     BDD.step("a file {string} of {int} bytes", &file_of),
     BDD.step("I put the file {string} as {string}", &put_file),
     BDD.step("I get {string} into the file {string}", &get_file),
@@ -35,6 +38,7 @@ def main() -> Void
       "a presigned URL for {string} made {int} seconds ago for {int} seconds answers {int} with {string}",
       &stale_url,
     ),
+    BDD.step("a presigned URL for {string} that is changed to {string} answers {int} with {string}", &changed_url),
     BDD.step("I start a multipart upload of {string}", &start_upload),
     BDD.step("I upload part {int} from the file {string}", &upload_part),
     BDD.step("I upload part {int} through a presigned URL from the file {string}", &upload_part_presigned),
@@ -62,22 +66,42 @@ private
 
 def server(ctx: BDD.Context, _args: List[String]) -> BDD.Context = World.folder(World.start_stub(ctx, ""))
 
-def server_with_part_minimum(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  World.folder(World.start_stub(ctx, "", args[0]))
+# The doors of the stub (a scripted error, a session token) and what only a server that checks signatures can say.
+def stub_server(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "the scripted errors are the stub's") if World.external?()
+
+  server(ctx, args)
+end
+
+def real_server(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return BDD.skip(ctx, "the stub does not check signatures") if not World.external?()
+
+  server(ctx, args)
 end
 
 def server_with_token(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "a session token is for the stub") if World.external?()
+
   World.folder(World.start_stub(ctx, args[0]))
 end
 
+def uses_secret(ctx: BDD.Context, args: List[String]) -> BDD.Context = World.set_text(ctx, "secret_key", args[0])
+
 def uses_access(ctx: BDD.Context, args: List[String]) -> BDD.Context = World.set_text(ctx, "access_key", args[0])
 
-def uses_bucket(ctx: BDD.Context, args: List[String]) -> BDD.Context = World.set_text(ctx, "bucket", args[0])
+# Another bucket of a real server is not for the specs to touch (its key may be limited to one bucket).
+def uses_bucket(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "the bucket of another server is not ours to ask for") if World.external?()
+
+  World.set_text(ctx, "bucket", args[0])
+end
 
 def uses_token(ctx: BDD.Context, args: List[String]) -> BDD.Context = World.set_text(ctx, "session_token", args[0])
 
 # Every request goes to the stub's port, while the URL names `photos.127.0.0.1`, as AWS's would name the bucket.
 def uses_virtual_host(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "a virtual host needs the stub's address") if World.external?()
+
   World.set_text(World.set_text(ctx, "addressing", "virtual"), "connect_to", "127.0.0.1")
 end
 
@@ -87,14 +111,14 @@ def put_text_typed(ctx: BDD.Context, args: List[String]) -> BDD.Context = put_ty
 
 def put_typed(ctx: BDD.Context, key: String, text: String, content_type: String) -> BDD.Context
   client = World.client_of(ctx)
-  stored = S3.put(client, key, text.bytes, S3.PutOptions(content_type: content_type))
+  stored = S3.put(client, World.key(ctx, key), text.bytes, S3.PutOptions(content_type: content_type))
   S3.close(client)
   BDD.assert(ctx, stored.ok?, "put failed as #{World.failure_of(stored)}")
 end
 
 def read_object(ctx: BDD.Context, key: String) -> Result[S3.Object]
   client = World.client_of(ctx)
-  object = S3.get(client, key)
+  object = S3.get(client, World.key(ctx, key))
   S3.close(client)
   object
 end
@@ -107,7 +131,7 @@ end
 
 def is_bytes_of(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  info = S3.head(client, args[0])
+  info = S3.head(client, World.key(ctx, args[0]))
   S3.close(client)
   BDD.assert(ctx, info.ok?, "head failed as #{World.failure_of(info)}")
   seen = "#{info.unwrap!.size} #{info.unwrap!.content_type}"
@@ -124,7 +148,7 @@ end
 
 def ranged(ctx: BDD.Context, key: String, first: Int, last: Int, expected: String) -> BDD.Context
   client = World.client_of(ctx)
-  object = S3.get_range(client, key, first, last)
+  object = S3.get_range(client, World.key(ctx, key), first, last)
   S3.close(client)
   BDD.assert(ctx, object.ok?, "get_range failed as #{World.failure_of(object)}")
   BDD.assert(ctx, String.from_bytes(object.unwrap!.body).unwrap_or("") == expected, "the range is not #{expected}")
@@ -132,7 +156,7 @@ end
 
 def delete(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  deleted = S3.delete(client, args[0])
+  deleted = S3.delete(client, World.key(ctx, args[0]))
   S3.close(client)
   BDD.assert(ctx, deleted.ok?, "delete failed as #{World.failure_of(deleted)}")
 end
@@ -140,8 +164,8 @@ end
 # Both ways of asking for a key that is not there: a `GET` with the error body, and a `HEAD` with none.
 def is_missing(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  got = World.failure_of(S3.get(client, args[0]))
-  described = World.failure_of(S3.head(client, args[0]))
+  got = World.failure_of(S3.get(client, World.key(ctx, args[0])))
+  described = World.failure_of(S3.head(client, World.key(ctx, args[0])))
   S3.close(client)
   BDD.assert(ctx, got == "#{S3.NO_SUCH_KEY} 404" and described == got, "get: #{got}, head: #{described}")
 end
@@ -154,7 +178,7 @@ end
 
 def putting_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  stored = S3.put(client, args[0], "x".bytes)
+  stored = S3.put(client, World.key(ctx, args[0]), "x".bytes)
   S3.close(client)
   World.fails_with(ctx, stored, args[1], args[2].to_i!)
 end
@@ -166,21 +190,21 @@ end
 
 def put_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  stored = S3.put_file(client, args[1], World.file_path(ctx, args[0]))
+  stored = S3.put_file(client, World.key(ctx, args[1]), World.file_path(ctx, args[0]))
   S3.close(client)
   BDD.assert(ctx, stored.ok?, "put_file failed as #{World.failure_of(stored)}")
 end
 
 def get_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  info = S3.get_file(client, args[0], World.file_path(ctx, args[1]))
+  info = S3.get_file(client, World.key(ctx, args[0]), World.file_path(ctx, args[1]))
   S3.close(client)
   BDD.assert(ctx, info.ok?, "get_file failed as #{World.failure_of(info)}")
 end
 
 def stream_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  stream = S3.open(client, args[0]).unwrap!
+  stream = S3.open(client, World.key(ctx, args[0])).unwrap!
   path = World.file_path(ctx, args[1])
   World.drain_to_file(stream.body, path)
   done = Task.await(stream.done)
@@ -200,7 +224,7 @@ def object_has_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def presigned_url(ctx: BDD.Context, key: String, options: S3.Presign) -> String
-  S3.presign_get(World.config_of(ctx), key, options).unwrap!
+  S3.presign_get(World.config_of(ctx), World.key(ctx, key), options).unwrap!
 end
 
 def presigned_get(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -213,10 +237,15 @@ def presigned_get(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def presigned_put(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  url = S3.presign_put(World.config_of(ctx), args[1]).unwrap!
+  url = S3.presign_put(World.config_of(ctx), World.key(ctx, args[1])).unwrap!
   body = World.read_all(World.file_path(ctx, args[0]))
   response = HTTP.upload("PUT", url, HTTP.whole(body), body.size).unwrap!
   BDD.assert(ctx, response.status == 200, "the PUT answered #{response.status}")
+end
+
+def changed_url(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  url = presigned_url(ctx, args[0], S3.Presign())
+  refused_url(ctx, url.replace("/#{World.key(ctx, args[0])}?", "/#{World.key(ctx, args[1])}?"), args[2].to_i!, args[3])
 end
 
 def refused_url(ctx: BDD.Context, url: String, status: Int, code: String) -> BDD.Context
@@ -237,12 +266,12 @@ end
 
 def start_upload(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  id = S3.create_multipart(client, args[0])
+  id = S3.create_multipart(client, World.key(ctx, args[0]))
   S3.close(client)
   BDD.assert(ctx, id.ok?, "create failed as #{World.failure_of(id)}")
   parts: List[S3.Part] = []
-  started = World.set_text(World.set_text(ctx, "upload", id.unwrap!), "upload_key", args[0])
-  BDD.set(started, "parts", JSON.from(parts))
+  started = World.set_text(World.set_text(ctx, "upload", id.unwrap!), "upload_key", World.key(ctx, args[0]))
+  BDD.set(World.drop_upload_after(started), "parts", JSON.from(parts))
 end
 
 def key_of(ctx: BDD.Context) -> String = World.text(ctx, "upload_key", "")
@@ -287,36 +316,53 @@ end
 
 def complete_upload(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  done = S3.complete_multipart(client, args[0], upload_id(ctx), kept_parts(ctx))
+  done = S3.complete_multipart(client, World.key(ctx, args[0]), upload_id(ctx), kept_parts(ctx))
   S3.close(client)
   BDD.assert(ctx, done.ok?, "complete failed as #{World.failure_of(done)}")
 end
 
 def completing_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  done = S3.complete_multipart(client, args[0], upload_id(ctx), kept_parts(ctx))
+  done = S3.complete_multipart(client, World.key(ctx, args[0]), upload_id(ctx), kept_parts(ctx))
   S3.close(client)
   World.fails_with(ctx, done, args[1], args[2].to_i!)
 end
 
 def abort_upload(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  aborted = S3.abort_multipart(client, args[0], upload_id(ctx))
+  aborted = S3.abort_multipart(client, World.key(ctx, args[0]), upload_id(ctx))
   S3.close(client)
   BDD.assert(ctx, aborted.ok?, "abort failed as #{World.failure_of(aborted)}")
 end
 
 def upload_is_gone(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  listed = S3.list_parts(client, args[0], upload_id(ctx))
+  listed = S3.list_parts(client, World.key(ctx, args[0]), upload_id(ctx))
   S3.close(client)
-  World.fails_with(ctx, listed, S3.NO_SUCH_UPLOAD, 404)
+  return World.fails_with(ctx, listed, S3.NO_SUCH_UPLOAD, 404) if not World.external?()
+
+  BDD.assert(ctx, not listed.ok?, "the parts of an aborted upload were listed")
+end
+
+# The stub says `InvalidAccessKeyId` (403) as S3 does; rustfs says 401.
+def unknown_access_key(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  client = World.client_of(ctx)
+  stored = S3.put(client, World.key(ctx, args[0]), "x".bytes)
+  S3.close(client)
+  return World.fails_with(ctx, stored, "s3.invalid_access_key_id", 403) if not World.external?()
+
+  failure = World.failure_of(stored)
+  BDD.assert(
+    ctx,
+    failure.start_with?("s3.") and (failure.end_with?(" 401") or failure.end_with?(" 403")),
+    "failed as #{failure}",
+  )
 end
 
 def upload_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
   options = S3.UploadOptions(part_size: args[2].to_i!)
-  info = S3.upload_file(client, args[1], World.file_path(ctx, args[0]), options)
+  info = S3.upload_file(client, World.key(ctx, args[1]), World.file_path(ctx, args[0]), options)
   S3.close(client)
   BDD.assert(ctx, info.ok?, "upload_file failed as #{World.failure_of(info)}")
   ctx
@@ -329,7 +375,7 @@ end
 
 def download_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  info = S3.get_file(client, args[0], World.file_path(ctx, args[1]))
+  info = S3.get_file(client, World.key(ctx, args[0]), World.file_path(ctx, args[1]))
   S3.close(client)
   World.fails_with(ctx, info, args[2], args[3].to_i!)
 end
@@ -347,10 +393,13 @@ end
 
 def text_dir(ctx: BDD.Context) -> String = World.text(ctx, "dir", "")
 
+# The stub answers 500 for the second part of a key under `fail-part-2/`; another server has no such door.
 def upload_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "the failing part is a door of the stub") if World.external?()
+
   client = World.client_of(ctx)
   options = S3.UploadOptions(part_size: args[2].to_i!)
-  info = S3.upload_file(client, args[1], World.file_path(ctx, args[0]), options)
+  info = S3.upload_file(client, World.key(ctx, args[1]), World.file_path(ctx, args[0]), options)
   S3.close(client)
   World.fails_with(ctx, info, args[3], args[4].to_i!)
 end
@@ -361,12 +410,16 @@ def requests_seen(ctx: BDD.Context) -> List[String]
 end
 
 def saw_abort(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "the list of requests is the stub's") if World.external?()
+
   prefix = "DELETE /#{World.config_of(ctx).bucket}/#{args[0]}?uploadId="
   aborted = requests_seen(ctx).any? { |line| line.start_with?(prefix) and line.end_with?(" 204") }
   BDD.assert(ctx, aborted, "no successful abort of #{args[0]}")
 end
 
 def saw_single_put(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return World.skip_external(ctx, "the list of requests is the stub's") if World.external?()
+
   path = "/#{World.config_of(ctx).bucket}/#{args[0]}"
   writes = requests_seen(ctx).filter { |line| line.start_with?("PUT #{path}") or line.start_with?("POST #{path}") }
   BDD.assert(ctx, writes == ["PUT #{path} 200"], "the server saw #{writes.inspect}")
@@ -374,7 +427,7 @@ end
 
 def etag_ends(ctx: BDD.Context, args: List[String]) -> BDD.Context
   client = World.client_of(ctx)
-  info = S3.head(client, args[0])
+  info = S3.head(client, World.key(ctx, args[0]))
   S3.close(client)
   BDD.assert(ctx, info.ok?, "head failed as #{World.failure_of(info)}")
   BDD.assert(ctx, info.unwrap!.etag.end_with?(args[1]), "the etag is #{info.unwrap!.etag}")

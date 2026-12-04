@@ -323,7 +323,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             have = found["parts"].get(number)
             if not have or have[0].strip('"') != (etag or "").strip('"'):
                 raise S3Error(400, "InvalidPart", "One or more of the specified parts could not be found.")
-            if have[1] < ARGS.min_part_bytes and index < len(wanted) - 1:
+            if have[1] < MIN_PART and index < len(wanted) - 1:
                 raise S3Error(400, "EntityTooSmall", "Your proposed upload is smaller than the minimum allowed size")
             digests += bytes.fromhex(have[0].strip('"'))
         path = os.path.join(ROOT, uuid.uuid4().hex)
@@ -383,7 +383,6 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--access-key", required=True)
-    parser.add_argument("--min-part-bytes", type=int, default=MIN_PART)
     parser.add_argument("--session-token", default="")
     parser.add_argument("--port", type=int, default=0)
     ARGS = parser.parse_args()

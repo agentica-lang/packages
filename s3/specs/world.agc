@@ -3,6 +3,8 @@
 
 import BDD from "std/bdd"
 import S3 from "../src/s3"
+import Request from "../src/request"
+import Xml from "../src/xml"
 
 BUCKET = "photos"
 ACCESS_KEY = "fake-access-key"
@@ -11,12 +13,10 @@ REGION = "us-east-1"
 
 ## Starts `fixtures/s3_stub.py` for the scenario and remembers its port. A process belongs to the task that opens it, so
 ## this runs in a step; the stub is closed (SIGTERM, which removes its files) when the scenario ends.
-def start_stub(ctx: BDD.Context, session_token: String, min_part_bytes: String = "") -> BDD.Context
-  args = ["-I", STUB, "--bucket", BUCKET, "--access-key", ACCESS_KEY]
-  if min_part_bytes != ""
-    args = args + ["--min-part-bytes", min_part_bytes]
-  end
+def start_stub(ctx: BDD.Context, session_token: String) -> BDD.Context
+  return use_external(ctx) if external?()
 
+  args = ["-I", STUB, "--bucket", BUCKET, "--access-key", ACCESS_KEY]
   if session_token != ""
     args = args + ["--session-token", session_token]
   end
@@ -27,7 +27,21 @@ def start_stub(ctx: BDD.Context, session_token: String, min_part_bytes: String =
   set_text(set_text(armed, "port", port), "session_token", session_token)
 end
 
+## With `S3_TEST_ENDPOINT` set, the specs run against that server instead (MinIO, rustfs, AWS) with `S3_TEST_REGION`,
+## `S3_TEST_BUCKET`, `S3_TEST_ACCESS_KEY` and `S3_TEST_SECRET_KEY`, in keys of a prefix of their own. The scenarios that
+## need the stub's session token or a virtual host skip.
+def external?() -> Bool = System.env("S3_TEST_ENDPOINT").ok?
+
 def set_text(ctx: BDD.Context, name: String, value: String) -> BDD.Context = BDD.set(ctx, name, JSON.from(value))
+
+## The key of a scenario: its own prefix on an external server, so that runs and scenarios never meet.
+def key(ctx: BDD.Context, name: String) -> String = "#{text(ctx, "prefix", "")}#{name}"
+
+def skip_external(ctx: BDD.Context, why: String) -> BDD.Context
+  return BDD.skip(ctx, why) if external?()
+
+  ctx
+end
 
 def text(ctx: BDD.Context, name: String, fallback: String) -> String
   case BDD.get(ctx, name)
@@ -44,10 +58,10 @@ def config_of(ctx: BDD.Context) -> S3.Config
   end
 
   S3.Config(
-    endpoint: "http://127.0.0.1:#{text(ctx, "port", "0")}",
-    region: REGION,
+    endpoint: text(ctx, "endpoint", "http://127.0.0.1:#{text(ctx, "port", "0")}"),
+    region: text(ctx, "region", REGION),
     access_key: text(ctx, "access_key", ACCESS_KEY),
-    secret_key: SECRET_KEY,
+    secret_key: text(ctx, "secret_key", SECRET_KEY),
     bucket: text(ctx, "bucket", BUCKET),
     session_token: text(ctx, "session_token", ""),
     addressing: addressing,
@@ -138,9 +152,61 @@ def fails_with[T](ctx: BDD.Context, result: Result[T], kind: String, status: Int
   BDD.assert(ctx, failure_of(result) == "#{kind} #{status}", "failed as #{failure_of(result)}")
 end
 
+## Aborts the multipart upload of the scenario when it ends, so that one that the scenario did not complete or abort
+## leaves no parts on an external server (an upload that is gone is not an error here).
+def drop_upload_after(ctx: BDD.Context) -> BDD.Context = BDD.after(ctx, ->(final) { drop_upload(final) })
+
 private
 
 STUB = "specs/fixtures/s3_stub.py"
+
+def use_external(ctx: BDD.Context) -> BDD.Context
+  settings = [
+    ["endpoint", "S3_TEST_ENDPOINT"],
+    ["region", "S3_TEST_REGION"],
+    ["bucket", "S3_TEST_BUCKET"],
+    ["access_key", "S3_TEST_ACCESS_KEY"],
+    ["secret_key", "S3_TEST_SECRET_KEY"],
+  ]
+
+  armed = set_text(ctx, "prefix", "spec-#{OpenSSL.Random.hex(6)}/")
+  for pair in settings
+    armed = set_text(armed, pair[0], System.env(pair[1]).unwrap_or(""))
+  end
+
+  BDD.after(armed, ->(final) { sweep(final) })
+end
+
+## Deletes what the scenario left under its prefix on the external server (the listing is the one page of 1000 keys,
+## which a scenario never fills).
+def sweep(ctx: BDD.Context) -> Result[Void]
+  client = try S3.client(config_of(ctx), options_of(ctx))
+  query = [S3.Param(name: "list-type", value: "2"), S3.Param(name: "prefix", value: text(ctx, "prefix", "none/"))]
+  listed = Request.send(client, "GET", "", query, [], "".bytes)
+  # A scenario with wrong credentials stored nothing, and cannot list either.
+  if not listed.ok?
+    S3.close(client)
+    return ok()
+  end
+
+  body = String.from_bytes(listed.unwrap!.body).unwrap_or("")
+  for entry in Xml.elements(body, "Contents")
+    name = Xml.text(entry, "Key").unwrap_or("")
+    if not name.empty?
+      _ = S3.delete(client, name)
+    end
+  end
+
+  S3.close(client)
+  ok()
+end
+
+def drop_upload(ctx: BDD.Context) -> Result[Void]
+  client = try S3.client(config_of(ctx), options_of(ctx))
+  _ = S3.abort_multipart(client, text(ctx, "upload_key", ""), text(ctx, "upload", ""))
+  S3.close(client)
+  ok()
+end
 
 def stop(stub: Process) -> Result[Void]
   Process.close(stub)

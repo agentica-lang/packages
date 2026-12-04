@@ -141,9 +141,9 @@ def test_presigned_put_and_part_sign_the_key_headers_and_session_token() -> Resu
     "http://h:80/photos/other?#{query}&X-Amz-Signature=f14338224f9d68d09a55715b8edff0bcce687ec5af721140b73b3ac0a364e264",
   )
 
-  part = S3.presign_part(config, "k", "u+/", 2, options).unwrap!
+  part = S3.presign_part(config, "k", "u+/", 7, options).unwrap!
   Test.eq(
     part,
-    "http://h:80/photos/k?#{query}&partNumber=2&uploadId=u%2B%2F&X-Amz-Signature=8b1023028fb6654bf40662ff9758200d7cce13cdc2ab88545b5c26d56a1446ed",
+    "http://h:80/photos/k?#{query}&partNumber=7&uploadId=u%2B%2F&X-Amz-Signature=fbef9115e698bab2ede054e6cdbc2de5c3349b3d144fc88ada9f6d9dff15180e",
   )
 end
