@@ -101,14 +101,7 @@ def test_the_error_names_the_character_and_the_element() -> Result[Void]
 end
 
 def test_names_are_checked() -> Result[Void]
-  good = [
-    "a",
-    "_a",
-    "A1",
-    "a-b.c",
-    "xml:lang",
-    "xmlns:atom",
-  ]
+  good = ["a", "_a", "A1", "a-b.c", "xml:lang", "xmlns:atom"]
 
   for name in good
     try must(Xml.to_s(bare(name, []), declaration: false).ok?, "element name refused: #{name}")
