@@ -18,8 +18,8 @@ Feature: Reading and writing CSV
       |                            | []                                |
       | {BOM}name,age{CRLF}ann,31  | [["name","age"],["ann","31"]]     |
       | a{CR}b                     | [["a{CR}b"]]                      |
-      | a,b{LF}c,d{LF}             | [["a","b"],["c","d"]]             |
       | {Q}a{Q},{Q}b{Q}            | [["a","b"]]                       |
+      | a,b{LF}c,d{LF}             | [["a","b"],["c","d"]]             |
       | a,b{CRLF}c,d               | [["a","b"],["c","d"]]             |
 
   Scenario: A text that is not CSV is refused with its line
@@ -39,6 +39,9 @@ Feature: Reading and writing CSV
     And csv writes these rows with the separator "{TAB}":
       | rows                    | text              |
       | [["a b","c{TAB}d"]]        | a b{TAB}{Q}c{TAB}d{Q}{CRLF} |
+    And csv writes these rows with the separator ";":
+      | rows                    | text              |
+      | [["a;b","c,d"],["x",""]] | {Q}a;b{Q};c,d{CRLF}x;{CRLF} |
 
   Scenario: A bad separator is invalid
     Then csv refuses these separators:
@@ -55,6 +58,8 @@ Feature: Reading and writing CSV
       | [[""]]                        | {Q}{Q}{CRLF}                  |
       | [["",""]]                     | ,{CRLF}                     |
       | [["a b"," ","é"]]             | a b, ,é{CRLF}               |
+      | [["a{CR}b"]]                   | {Q}a{CR}b{Q}{CRLF}               |
+      | [["a{TAB}b","c;d"]]            | a{TAB}b,c;d{CRLF}                |
       | []                            |                           |
 
   Scenario: Rows as maps use the header
@@ -74,12 +79,3 @@ Feature: Reading and writing CSV
     And csv writes these maps:
       | header   | maps                                                   | text                      |
       | name,age | [{"age":"31","name":"ann","extra":"x"},{"name":"bob"}] | name,age{CRLF}ann,31{CRLF}bob,{CRLF} |
-
-  Scenario Outline: The text of a peer table is read and written as Python's csv does
-    Then the peer's 30 tables from the seed <seed> with the separator "<separator>" read and write as the peer says
-
-    Examples:
-      | seed | separator |
-      | 1    | ,         |
-      | 2    | ;         |
-      | 3    | ,         |

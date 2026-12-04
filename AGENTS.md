@@ -242,7 +242,7 @@ web-fetch/           a page of the public web for a model (agc-agent's `web_fetc
 xml/                 a safe XML writer: src/xml.agc is the API (to_s, element, text, attr; Element, Node, Attr);
                      src/tree.agc the records, src/writer.agc the writer (a stack of frames, so any depth),
                      src/rules.agc the characters and names XML 1.0 allows, src/errors.agc the kinds; test/ has
-                     the unit tests (escaping, refusals, namespaces, depth, and a sitemap and an Atom golden)
+                     the unit tests (escaping, refusals, namespaces, depth, and an Atom golden)
 yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_all, Options); src/scanner.agc the scalars,
                      anchors and tags, src/parser.agc the documents and collections (a tree of src/types.agc nodes),
                      src/composer.agc the tree to JSON (aliases, keys), src/schema.agc the core schema, src/source.agc

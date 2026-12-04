@@ -43,6 +43,17 @@ def test_references_cdata_and_line_ends_become_text() -> Result[Void]
   Test.eq(root(text), ok(Xml.Element(name: "a", children: [Xml.text("<&>\"'A😀<b>&amp;]]>\n\n")])))
 end
 
+def test_a_quote_or_a_greater_than_sign_in_an_attribute_value_is_data() -> Result[Void]
+  wanted = Xml.Element(name: "a", attributes: [Xml.attr("k", "it's"), Xml.attr("j", "a\"b"), Xml.attr("h", ">")])
+
+  Test.eq(root("<a k=\"it's\" j='a\"b' h=\">\"/>"), ok(wanted))
+end
+
+def test_markup_characters_inside_a_comment_a_pi_or_cdata_stay_inside_them() -> Result[Void]
+  text = "<a><!-- <b> > --><?p <c>?>x<![CDATA[<<]]]]></a>"
+  Test.eq(root(text), ok(Xml.Element(name: "a", children: [Xml.text("x<<]]")])))
+end
+
 def test_attribute_values_are_normalized() -> Result[Void]
   text = "<a k=\"x\ty\r\nz&#10;&#9;&lt;\"/>"
   Test.eq(root(text), ok(Xml.Element(name: "a", attributes: [Xml.attr("k", "x y z\n\t<")])))
@@ -53,7 +64,7 @@ def test_what_the_writer_writes_reads_back_the_same() -> Result[Void]
     name: "feed",
     attributes: [Xml.attr("xmlns", "http://www.w3.org/2005/Atom"), Xml.attr("k", "\t\n\r<&>\"' é")],
     children: [
-      Xml.text("a ]]> b\r\n"),
+      Xml.text("a ]]> b ]] ]> <!----> <![CDATA[x]]>\r\n"),
       Xml.element("x:e", [Xml.attr("xmlns:x", "urn:x"), Xml.attr("x:k", "v")], [Xml.text("😀")]),
       Xml.element("empty"),
     ],
@@ -191,6 +202,14 @@ def test_malformed_documents_are_refused() -> Result[Void]
     "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>",
     "<a></a >x",
     "< a/>",
+    "<?xml encoding=\"UTF-8\"?><a/>",
+    "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>",
+    "<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>",
+    "<a><!-- x</a>",
+    "<a><?p x</a>",
+    "<a/><!--",
+    "<a/><?p",
+    "<a><!---></a>",
   ]
 
   for text in cases
@@ -226,6 +245,8 @@ def test_a_prefix_is_declared_and_kept_in_the_name() -> Result[Void]
   try refused("<a xmlns:xml=\"urn:x\"/>", "xml.namespace")
   try refused("<a xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>", "xml.namespace")
   try refused("<a xmlns=\"http://www.w3.org/2000/xmlns/\"/>", "xml.namespace")
+  try refused("<a xmlns=\"http://www.w3.org/XML/1998/namespace\"/>", "xml.namespace")
+  try refused("<a xmlns:p=\"http://www.w3.org/2000/xmlns/\"/>", "xml.namespace")
   try must(Xml.parse("<a xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>").ok?, "xml bound to its own name")
   prefixes = (1..5).map { |n| " xmlns:p#{n}=\"urn:#{n}\"" }.join("")
   try must(Xml.parse("<a#{prefixes}/>", Xml.ParseOptions(max_prefixes: 6)).ok?, "5 prefixes and xml")
@@ -291,4 +312,49 @@ def test_the_helpers_find_children_text_and_attributes() -> Result[Void]
   try Test.eq(Xml.find(feed, "nope"), none)
   try Test.eq(Xml.text_of(Xml.find_all(feed, "entry")[1]), "xy")
   Test.eq(Xml.attribute(feed, "id"), none)
+end
+
+def test_a_prolog_and_an_epilog_are_read_and_skipped() -> Result[Void]
+  mark = String.from_code(65279)
+  prolog = "#{mark}<?xml version='1.0' encoding='utf-8' standalone='no' ?><!-- p --><?pi x?><a/><!-- e --><?e?>\n"
+  try Test.eq(root(prolog), ok(Xml.Element(name: "a")))
+  try Test.eq(root("<?xml version=\"1.0\" standalone=\"yes\"?><a/>"), ok(Xml.Element(name: "a")))
+  try refused("<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "xml.syntax")
+  refused("<?xml version=\"1.0\" encoding=\"UTF-8\"?>#{mark}<a/>", "xml.syntax")
+end
+
+def test_a_reference_to_a_line_end_stays_and_a_comment_does_not_split_text() -> Result[Void]
+  try Test.eq(root("<a>x&#13;y&#10;&#x0D;</a>"), ok(Xml.Element(name: "a", children: [Xml.text("x\ry\n\r")])))
+  try Test.eq(root("<a>a<!--c-->b<?p x<y?>c</a>"), ok(Xml.Element(name: "a", children: [Xml.text("abc")])))
+  Test.eq(root("<a k=\"&#13;\"/>"), ok(Xml.Element(name: "a", attributes: [Xml.attr("k", "\r")])))
+end
+
+def broken(text: String) -> Result[Void]
+  case Xml.parse(text, Xml.ParseOptions(allow_doctype: true))
+    ok(_) -> ok()
+    error(e) -> must(e.kind.start_with?("xml."), "#{text.inspect} gave #{e.kind}")
+  end
+end
+
+# A hostile or damaged document is read or refused with an xml.* error, never a runtime error.
+def damaged_copies(document: String) -> Result[Void]
+  chars = (0...document.length).map(->(index) { document.at(index) })
+  for index in 0...(chars.size + 1)
+    before = chars.take(index).join("")
+    after = chars.drop(index).join("")
+    try broken(before + chars.drop(index + 1).join(""))
+    for extra in ["<", "&", "]]>", "</a>", String.from_code(1)]
+      try broken(before + extra + after)
+    end
+  end
+
+  ok()
+end
+
+def test_a_markup_document_with_one_character_added_or_removed_is_read_or_refused() -> Result[Void]
+  damaged_copies("<a k='1'><b>t&amp;<![CDATA[c]]></b></a>")
+end
+
+def test_a_namespaced_document_with_one_character_added_or_removed_is_read_or_refused() -> Result[Void]
+  damaged_copies("<x:a xmlns:x=\"urn:x\"><!--c--><?p d?></x:a>")
 end

@@ -26,10 +26,11 @@ def plain(value):
     return value
 
 
-def write(name, table, **options):
+def write(name, table, shape=None, **options):
+    """Writes name.parquet and the rows in `shape`.json (the fixtures of one table share one file)."""
     pq.write_table(table, HERE / f"{name}.parquet", **options)
     rows = [{key: plain(value) for key, value in row.items()} for row in table.to_pylist()]
-    (HERE / f"{name}.json").write_text(json.dumps({"rows": rows}, indent=1, sort_keys=True) + "\n")
+    (HERE / f"{shape or name}.json").write_text(json.dumps({"rows": rows}, indent=1, sort_keys=True) + "\n")
 
 
 def required(name, kind, values):
@@ -48,9 +49,9 @@ def main():
         required("fixed", pa.binary(3), [b"abc", b"\x00\x01\x02", b"xyz", b"\xff\xff\xff", b"123"]),
     )
     kinds = pa.Table.from_arrays(list(arrays), schema=pa.schema(list(fields)))
-    write("plain_required", kinds, use_dictionary=False, compression="NONE", data_page_version="1.0")
-    write("kinds_dictionary_snappy", kinds, use_dictionary=True, compression="SNAPPY", data_page_version="1.0")
-    write("kinds_v2_gzip", kinds, use_dictionary=True, compression="GZIP", data_page_version="2.0")
+    write("plain_required", kinds, "kinds", use_dictionary=False, compression="NONE", data_page_version="1.0")
+    write("kinds_dictionary_snappy", kinds, "kinds", use_dictionary=True, compression="SNAPPY", data_page_version="1.0")
+    write("kinds_v2_gzip", kinds, "kinds", use_dictionary=True, compression="GZIP", data_page_version="2.0")
     for codec in ("ZSTD", "LZ4"):
         pq.write_table(kinds, HERE / f"codec_{codec.lower()}.parquet", compression=codec)
 
@@ -58,12 +59,12 @@ def main():
     nums = [1, 2, None, 4, None, 6, 7, None]
     table = pa.table({"name": pa.array(names, pa.string()), "num": pa.array(nums, pa.int64()),
                       "flag": pa.array([True, None, False, None, True, False, None, True])})
-    write("nulls_plain", table, use_dictionary=False, compression="NONE", data_page_version="1.0")
-    write("nulls_dictionary", table, use_dictionary=True, compression="NONE", data_page_version="1.0")
-    write("nulls_snappy", table, use_dictionary=True, compression="SNAPPY", data_page_version="1.0")
-    write("nulls_gzip", table, use_dictionary=False, compression="GZIP", data_page_version="1.0")
-    write("nulls_v2_snappy", table, use_dictionary=False, compression="SNAPPY", data_page_version="2.0")
-    write("nulls_v2_plain", table, use_dictionary=True, compression="NONE", data_page_version="2.0")
+    write("nulls_plain", table, "nulls", use_dictionary=False, compression="NONE", data_page_version="1.0")
+    write("nulls_dictionary", table, "nulls", use_dictionary=True, compression="NONE", data_page_version="1.0")
+    write("nulls_snappy", table, "nulls", use_dictionary=True, compression="SNAPPY", data_page_version="1.0")
+    write("nulls_gzip", table, "nulls", use_dictionary=False, compression="GZIP", data_page_version="1.0")
+    write("nulls_v2_snappy", table, "nulls", use_dictionary=False, compression="SNAPPY", data_page_version="2.0")
+    write("nulls_v2_plain", table, "nulls", use_dictionary=True, compression="NONE", data_page_version="2.0")
 
     cycle = [["alpha", "beta", "gamma"][i % 3] for i in range(240)]
     dense = pa.table({"word": pa.array(cycle, pa.string()),
@@ -88,9 +89,9 @@ def main():
     many = pa.table({"n": pa.array([None if i % 7 == 3 else i * 3 for i in range(300)], pa.int64()),
                      "s": pa.array([None if i % 5 == 1 else f"row {i % 17}" for i in range(300)], pa.string())})
     paged = {"data_page_size": 100, "write_batch_size": 20, "row_group_size": 120}
-    write("pages_v1", many, use_dictionary=False, compression="NONE", data_page_version="1.0", **paged)
-    write("pages_v2_snappy", many, use_dictionary=False, compression="SNAPPY", data_page_version="2.0", **paged)
-    write("pages_dictionary", many, use_dictionary=True, compression="GZIP", data_page_version="1.0", **paged)
+    write("pages_v1", many, "pages", use_dictionary=False, compression="NONE", data_page_version="1.0", **paged)
+    write("pages_v2_snappy", many, "pages", use_dictionary=False, compression="SNAPPY", data_page_version="2.0", **paged)
+    write("pages_dictionary", many, "pages", use_dictionary=True, compression="GZIP", data_page_version="1.0", **paged)
 
     empty = pa.table({"n": pa.array([], pa.int64()), "s": pa.array([], pa.string())})
     write("empty", empty, compression="NONE", data_page_version="1.0")

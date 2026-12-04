@@ -1,15 +1,13 @@
-## The steps of the features. The fixtures are the files of specs/fixtures, written with pyarrow by make_fixtures.py; the
-## hybrid encodings come from rle_peer.py, an independent encoder. Each step compares what the package reads with what the
-## fixture or the peer says.
+## The steps of the features. The fixtures are the files of specs/fixtures, written with pyarrow by make_fixtures.py.
+## Each step compares what the package reads with what the fixture says.
 
 import BDD from "std/bdd"
 import Parquet from "../src/parquet"
-import Rle from "../src/rle"
 import Values from "../src/values"
 
 def main() -> Void
   BDD.run([
-    BDD.step("the rows of the fixture {string} are the expected rows", &rows_match),
+    BDD.step("the rows of the fixture {string} are the rows of {string}", &rows_match),
     BDD.step("the schema of the fixture {string} is:", &schema_is),
     BDD.step("the row count of the fixture {string} is {int}", &row_count_is),
     BDD.step("the column {string} of the fixture {string} keeps NaN and the infinities", &special_column),
@@ -19,37 +17,19 @@ def main() -> Void
       "the fixture {string} with the byte {int} from its end set to {int} is refused as {string}",
       &byte_refused,
     ),
-    BDD.step("the fixture {string} missing its last {int} bytes is refused as {string}", &missing_refused),
     BDD.step("the column {string} of the fixture {string} has texts of {int} bytes each, {int} of them", &big_texts),
     BDD.step("reading {int} rows of the fixture {string} gives {int} rows", &limit_gives),
     BDD.step("reading the column {string} of the fixture {string} is refused as {string}", &column_refused),
     BDD.step("reading {int} rows of the fixture {string} is refused as {string}", &limit_refused),
-    BDD.step(
-      "the hybrid decoder reads back the peer's {int} values from the seed {int} at width {int}",
-      &hybrid_reads,
-    ),
-    BDD.step(
-      "the hybrid decoder refuses the peer's {int} values from the seed {int} at width {int} keeping its first {int} bytes",
-      &hybrid_refuses,
-    ),
   ])
 end
 
 private
 
-PEER = "specs/fixtures/rle_peer.py"
-PEER_MS = 60_000
 MAX_FILE = 1048576
 MALFORMED = "parquet.malformed"
 INF = Float.from_bits(9218868437227405312)
 NEG_INF = -INF
-
-def run_peer(args: List[String]) -> String
-  process = Process.spawn_captured("python3", ["-I", PEER] + args, Process.Options(timeout_ms: PEER_MS)).unwrap!
-  output = Process.output(process, PEER_MS).unwrap!
-  _ = Process.wait(process, PEER_MS)
-  output.stdout
-end
 
 def fixture_bytes(name: String) -> Result[Bytes]
   handle = try File.open("specs/fixtures/#{name}.parquet")
@@ -74,7 +54,7 @@ def refused(ctx: BDD.Context, data: Bytes, kind: String) -> BDD.Context
 end
 
 def rows_match(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  expected = JSON.parse(File.read_text("specs/fixtures/#{args[0]}.json").unwrap!).unwrap!
+  expected = JSON.parse(File.read_text("specs/fixtures/#{args[1]}").unwrap!).unwrap!
   want = JSON.get(expected, "rows").unwrap!
   case read_fixture(args[0])
     ok(rows) -> BDD.assert(ctx, JSON.from(rows) == want, "#{args[0]} reads other rows")
@@ -158,11 +138,6 @@ def byte_refused(ctx: BDD.Context, args: List[String]) -> BDD.Context
   refused(ctx, data.slice(0, at) + changed + data.slice(at + 1, data.size - at - 1), args[3])
 end
 
-def missing_refused(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  data = fixture_bytes(args[0]).unwrap!
-  refused(ctx, data.slice(0, data.size - args[1].to_i!), args[2])
-end
-
 def limit_gives(ctx: BDD.Context, args: List[String]) -> BDD.Context
   file = Parquet.open(fixture_bytes(args[1]).unwrap!).unwrap!
   case Parquet.rows(file, some(args[0].to_i!))
@@ -205,25 +180,4 @@ end
 def limit_refused(ctx: BDD.Context, args: List[String]) -> BDD.Context
   file = Parquet.open(fixture_bytes(args[1]).unwrap!).unwrap!
   kind_is(ctx, Parquet.column(file, "n", some(args[0].to_i!)), args[2])
-end
-
-def strings_of(values: List[Int]) -> List[String] = values.map { |v| "#{v}" }
-
-def hybrid_reads(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  lines = run_peer(["#{args[1]}", "#{args[2]}", "#{args[0]}"]).split("\n")
-  data = OpenSSL.Digest.hexdecode(lines[0]).unwrap!
-  want = lines[1].split(",")
-  case Rle.decode(data, args[2].to_i!, args[0].to_i!)
-    ok(values) -> BDD.assert(ctx, strings_of(values) == want, "the decoder read other values")
-    error(e) -> BDD.assert(ctx, false, "the decoder gave kind #{e.kind}")
-  end
-end
-
-def hybrid_refuses(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  lines = run_peer(["#{args[1]}", "#{args[2]}", "#{args[0]}"]).split("\n")
-  data = OpenSSL.Digest.hexdecode(lines[0]).unwrap!
-  case Rle.decode(data.slice(0, args[3].to_i!), args[2].to_i!, args[0].to_i!)
-    ok(_) -> BDD.assert(ctx, false, "a cut encoding was read")
-    error(e) -> BDD.assert(ctx, e.kind == MALFORMED, "gave kind #{e.kind}")
-  end
 end

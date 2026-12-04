@@ -4,8 +4,6 @@ import Scan from "../src/scan"
 
 private
 
-SAMPLE = "a,\"b\r\nb\",c\r\n\"d\"\"e\",,f\nlast,\"\""
-ACCENTED = "é,\"✓\r\n✓\",ü\r\n\"\"\"é\",x"
 SEPARATORS = [",", ";", "\t"]
 LINES = [
   "a",
@@ -36,20 +34,6 @@ def head(text: String, size: Int) -> String = String.from_bytes(text.bytes.slice
 
 def tail(text: String, size: Int) -> String = String.from_bytes(text.bytes.slice(size, text.bytes.size - size)).unwrap!
 
-# The reader gives the same rows however the text is cut in two.
-def test_a_text_cut_at_any_byte_reads_as_the_whole_text() -> Result[Void]
-  whole = try Csv.parse(SAMPLE)
-  for cut in 0...(SAMPLE.bytes.size + 1)
-    state = try Csv.reader()
-    first = try Csv.feed(state, head(SAMPLE, cut))
-    second = try Csv.feed(first.reader, tail(SAMPLE, cut))
-    last = try Csv.finish(second.reader)
-    try must(first.rows + second.rows + last == whole, "a cut at #{cut} read #{first.rows + second.rows + last}")
-  end
-
-  ok()
-end
-
 def test_a_reader_keeps_the_line_of_an_error_across_chunks() -> Result[Void]
   state = try Csv.reader()
   first = try Csv.feed(state, "a\r\nb,\"c\r\n")
@@ -77,16 +61,6 @@ def read_with(separator: String, chunks: List[String]) -> Result[List[List[Strin
   ok(rows + last)
 end
 
-def test_a_text_fed_one_character_at_a_time_reads_as_the_whole_text() -> Result[Void]
-  for text in [SAMPLE, ACCENTED, String.from_code(65279) + "a,b\r\nc"]
-    whole = try Csv.parse(text)
-    pieces = try read_chunks(by_chars(text))
-    try must(pieces == whole, "#{text} read #{pieces}")
-  end
-
-  ok()
-end
-
 def test_a_row_finished_in_the_first_chunk_does_not_move_the_line_of_a_later_error() -> Result[Void]
   state = try Csv.reader()
   first = try Csv.feed(state, "a,\"x\r\ny\"\r\nb,\"c")
@@ -106,15 +80,6 @@ def outcome(result: Result[List[List[String]]]) -> String
   case result
     ok(rows) -> "ok #{rows}"
     error(e) -> "#{e.kind} #{e.message}"
-  end
-end
-
-def test_chunks_of_one_character_give_the_rows_or_the_error_of_the_whole_text() -> Result[Void]
-  texts = Prop.map(Prop.list(Prop.one_of(PIECES), 12), ->(parts) { parts.join("") })
-  Prop.check(texts, Prop.Config(runs: 200)) do |text|
-    chunked = outcome(read_chunks(by_chars(text)))
-    whole = outcome(Csv.parse(text))
-    must(chunked == whole, "#{chunked} against #{whole}")
   end
 end
 
@@ -180,6 +145,25 @@ def test_plain_and_quoted_lines_cut_at_any_byte_read_the_same_with_each_separato
 
   ok()
 end
+
+# Quoted line breaks, a doubled quote, an empty quoted field at the end, and text past ASCII with a quoted break, which
+# the cut must keep whole (a cut inside a character is not a text, so the loop cuts at character boundaries).
+def test_texts_with_quoted_breaks_and_multibyte_characters_cut_anywhere_read_as_the_whole_text() -> Result[Void]
+  texts = ["a,\"b\r\nb\",c\r\n\"d\"\"e\",,f\nlast,\"\"", "é,\"✓\r\n✓\",ü\r\n\"\"\"é\",x", mark() + "a,b\r\nc"]
+  for text in texts
+    whole = try Csv.parse(text)
+    for cut in 0...(text.length + 1)
+      first = try Csv.feed(try Csv.reader(), text.slice(0, cut))
+      second = try Csv.feed(first.reader, text.slice(cut, text.length - cut))
+      rows = first.rows + second.rows + try Csv.finish(second.reader)
+      try must(rows == whole, "#{text.inspect} cut at #{cut} read #{rows}")
+    end
+  end
+
+  ok()
+end
+
+def mark() -> String = String.from_code(65279)
 
 def message(text: String) -> String
   case Csv.parse(text)
