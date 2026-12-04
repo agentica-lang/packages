@@ -92,6 +92,9 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
     "/brotli" -> coded_reply("text/html", "br", "not brotli either".bytes)
     "/twice" -> coded_reply("text/html", "gzip, gzip", unhex(GZIP_PAGE))
     "/accept" -> text_reply("text/plain", HTTP.header_values(request.headers, "accept-encoding").join(","))
+    "/busy" ->
+      many = (1..12).to_a.map { |n| HTTP.Header(name: "x-h#{n}", value: "v#{n}") }
+      HTTP.Response(status: 429, headers: many.push(HTTP.Header(name: "Retry-After", value: "7")), body: "".bytes)
     "/redirect" -> HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: "/text")], body: "".bytes)
     "/to" ->
       location = request.target.split("?").drop(1).join("?")
@@ -251,7 +254,8 @@ def test_a_host_that_resolves_to_a_private_address_is_refused() -> Result[Void]
   ok()
 end
 
-# With the address rule off in the test only: HTML and text and JSON, the headers (the first ten) and the content type.
+# With the address rule off in the test only: HTML and text and JSON, the headers (the first ten, and `retry-after`
+# wherever it is) and the content type.
 def test_a_response_is_shaped_for_the_model() -> Result[Void]
   peer = try start_peer()
   settings = local()
@@ -266,6 +270,13 @@ def test_a_response_is_shaped_for_the_model() -> Result[Void]
   try Test.eq([json.body, json.processor_used], ["{\"a\":   1}", "none"])
   headers = try get(settings, "#{base}/headers")
   try Test.eq(headers.headers.size, WebFetch.MAX_HEADERS)
+  busy = try get(settings, "#{base}/busy")
+  try Test.eq([busy.status, busy.headers.size], [429, WebFetch.MAX_HEADERS + 1])
+  try Test.eq(
+    busy.headers.keys.select { |name| name.downcase == "retry-after" }.map { |name| busy.headers[name] },
+    ["7"],
+  )
+
   missing = try get(settings, "#{base}/missing")
   try Test.eq(missing.status, 404)
   stop_peer(peer)

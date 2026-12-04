@@ -441,9 +441,16 @@ def content_type(headers: List[HTTP.Header]) -> String
   value.split(";").take(1).join("").strip.downcase
 end
 
+## The first `MAX_HEADERS` headers, which keep a page short for a model, and `retry-after` wherever it is: a caller
+## needs it to wait after a 429 or 503, and a host behind a CDN often sends it after ten others.
 def first_headers(headers: List[HTTP.Header]) -> Map[String, String]
+  kept = (
+    headers.take(MAX_HEADERS) +
+    headers.drop(MAX_HEADERS).select { |header| header.name.downcase == "retry-after" }
+  )
+
   shown: Map[String, String] = {}
-  for header in headers.take(MAX_HEADERS)
+  for header in kept
     shown = shown.put(header.name, header.value)
   end
 
