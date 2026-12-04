@@ -70,7 +70,9 @@ end
 
 ## What a good call gives. `final_url` is the URL that answered (the request URL, or the last hop of the redirects
 ## followed) in the form of `canonical_url`, so it compares with a URL put in that form; a URL that `canonical_url`
-## refuses keeps the client's form (the port always written).
+## refuses keeps the client's form (the port always written). `refresh_url` is the target of the page's
+## `<meta http-equiv="refresh">` as it wrote it (`HtmlCompact.refresh_url`), "" when none; it is read with the
+## compaction, so a page over `compact_chars`, or whose compaction fails or takes too long, has none. Following it is the caller's choice.
 struct Page
   status: Int
   final_url: String
@@ -80,6 +82,7 @@ struct Page
   truncated: Bool
   truncated_chars: Bool
   processor_used: String
+  refresh_url: String = ""
 end
 
 ## What a failed call gives, as the text of the error.
@@ -130,6 +133,7 @@ end
 struct Processed
   text: String
   name: String
+  refresh_url: String = ""
 end
 
 def failure_of(args: FetchArgs, url: String, e: Error) -> Failure
@@ -401,15 +405,15 @@ def shaped(settings: Settings, stream: HttpClient.Stream, content: Bytes) -> Pag
     truncated: content.size > settings.max_bytes,
     truncated_chars: cut,
     processor_used: processed.name,
+    refresh_url: processed.refresh_url,
   )
 end
 
 def process(settings: Settings, text: String, type: String, html: Bool) -> Processed
   if html
-    case compacted(settings, text)
-      some(compact) -> return Processed(text: compact, name: "html_compact")
-      none -> nil
-    end
+    reading = compacted(settings, text)
+    return Processed(text: reading.text, name: "html_compact", refresh_url: reading.refresh_url) if reading.text != ""
+    return Processed(text: plain(text), name: "plain", refresh_url: reading.refresh_url)
   end
 
   return Processed(text: text, name: "none") if type == "application/json" or type.end_with?("+json")
@@ -419,21 +423,28 @@ end
 
 def plain(text: String) -> String = Regex.split(text, /\s+/).select { |word| not word.empty? }.join(" ")
 
-## The compact text of a page, or none when the page is over `compact_chars`, the compaction took more than
-## `compact_timeout_ms` or failed, or it found no text.
-def compacted(settings: Settings, text: String) -> Optional[String]
-  return none if text.length > settings.compact_chars
+## The compact text of a page and its meta refresh; the text is "" when the page is over `compact_chars`, the
+## compaction took more than `compact_timeout_ms` or failed, or it found no text, and the refresh is "" for all of
+## these but the last.
+def compacted(settings: Settings, text: String) -> HtmlCompact.Reading
+  nothing = HtmlCompact.Reading(text: "", refresh_url: "")
+  return nothing if text.length > settings.compact_chars
 
-  compact = settings.compactor.unwrap_or(->(html: String) { HtmlCompact.compact(html) })
-  work = Task.spawn(-> { ok(compact.call(text)) })
+  work = Task.spawn(-> { ok(reading(settings, text)) })
   answered = Task.await(work, settings.compact_timeout_ms)
   Task.cancel(work)
   case answered
-    Await.Done(ok(compact_text)) -> return some(compact_text) if compact_text != ""
-    _ -> nil
+    Await.Done(ok(read)) -> read
+    _ -> nothing
   end
+end
 
-  none
+## One reading of the page for both, unless a test replaced the compaction.
+def reading(settings: Settings, html: String) -> HtmlCompact.Reading
+  case settings.compactor
+    some(compact) -> HtmlCompact.Reading(text: compact.call(html), refresh_url: HtmlCompact.refresh_url(html))
+    none -> HtmlCompact.read(html)
+  end
 end
 
 def content_type(headers: List[HTTP.Header]) -> String
