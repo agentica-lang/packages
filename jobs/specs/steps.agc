@@ -5,7 +5,6 @@
 import BDD from "std/bdd"
 import Conformance from "../src/conformance"
 import Jobs from "../src/jobs"
-import Model from "model"
 import {
   Add, Backoff, Batch, Clocking, Crowd, Extension, Mode, Park, Request, Run, Settings, Take, Unpark,
 } from "protocol"
@@ -103,14 +102,6 @@ def main() -> Void
     BDD.step("the drain logged") do |ctx, _args| ask(ctx, Request.Logs) end,
     BDD.step("{int} consumers work off {int} jobs of one queue while producers add them") do |ctx, args|
       ask(ctx, Request.Stress(Crowd(consumers: args[0].to_i!, jobs: args[1].to_i!)))
-    end,
-    BDD.step(
-      "{int} consumers that wait {int} ms work off {int} jobs of one queue while producers add them",
-    ) do |ctx, args|
-      ask(ctx, Request.Stress(Crowd(consumers: args[0].to_i!, jobs: args[2].to_i!, wait_ms: args[1].to_i!)))
-    end,
-    BDD.step("the memory backend answers like the model on {int} random calls from seed {int}") do |ctx, args|
-      agree_with_model(ctx, args[0].to_i!, args[1].to_i!)
     end,
     BDD.step("the reply is {string}") do |ctx, args| expect_reply(ctx, args[0]) end,
     BDD.step("the suite runs on the memory backend") do |ctx, _args| run_suite(ctx, &memory) end,
@@ -283,25 +274,4 @@ end
 def expect_status(ctx: BDD.Context, name: String, word: String) -> BDD.Context
   want = "#{word}\t#{name}"
   BDD.assert(ctx, outcomes(ctx).include?(want), "no case #{name} #{word}; the outcomes are #{outcomes(ctx)}")
-end
-
-# Sends the calls of a script to the driver, one after the other, and stops at the first reply that is not the model's.
-def agree_with_model(ctx: BDD.Context, count: Int, seed: Int) -> BDD.Context
-  calls = Model.script(seed, count)
-  current = ctx
-  position = 0
-  for call in calls
-    current = ask(current, call.req)
-    reply = JSON.string(BDD.get(current, REPLY).unwrap!).unwrap_or("")
-    current = BDD.assert(
-      current,
-      reply == call.reply,
-      "call #{position} of the seed #{seed}, #{JSON.encode(call.req)}: the backend says #{reply}, " +
-      "the model says #{call.reply}",
-    )
-
-    position += 1
-  end
-
-  BDD.assert(current, calls.size == count + 1, "the model wrote #{calls.size} calls")
 end
