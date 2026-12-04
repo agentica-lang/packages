@@ -79,7 +79,7 @@ end
 
 An alignment is the `align` attribute, as the GFM spec writes it, not a `style` attribute: a page with a strict Content Security Policy blocks inline styles, but not `align`. A stylesheet can match it, as in `th[align="right"]`.
 
-The examples of the CommonMark spec for these sections pass, byte for byte, except those that need what is left out below. The tests list each skipped example with its reason. The table examples of the GFM spec pass too, and so do 200 random documents with tables against [markdown-it-py](https://github.com/executablebooks/markdown-it-py).
+The examples of the CommonMark spec for these sections pass, byte for byte, except those that need what is left out below. The tests list each skipped example with its reason. The table examples of the GFM spec pass too.
 
 ## What is left out
 

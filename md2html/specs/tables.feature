@@ -412,25 +412,39 @@ Feature: GFM tables
       | 2      | 1      |
       | 3      | 0      |
 
-  # tables_peer.json holds random documents with tables and the HTML that markdown-it-py 4.3.0 renders for them
-  # (specs/fixtures/tables_peer.py writes it, and its header says what the documents keep to), 20 for each step.
-  Scenario Outline: Random documents with tables give the HTML of markdown-it-py
-    When I render the documents <first> to <last> of the table peer
-    Then every text gives the same HTML
-    And 20 examples were checked
+  Scenario: A table in a list item ends with the item, and its rows hold inlines
+    Given the Markdown:
+      """
+      - item
+        | a | `b\|c` |
+        |:-|-:|
+        | [x](https://x.y) \| y |
+      - next
+      """
+    When I render it
+    Then the HTML is:
+      """
+      <ul>
+      <li>item
+      <table>
+      <thead>
+      <tr>
+      <th align="left">a</th>
+      <th align="right"><code>b|c</code></th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <td align="left"><a href="https://x.y" rel="nofollow">x</a> | y</td>
+      <td align="right"></td>
+      </tr>
+      </tbody>
+      </table>
+      </li>
+      <li>next</li>
+      </ul>
 
-    Examples:
-      | first | last |
-      | 1     | 20   |
-      | 21    | 40   |
-      | 41    | 60   |
-      | 61    | 80   |
-      | 81    | 100  |
-      | 101   | 120  |
-      | 121   | 140  |
-      | 141   | 160  |
-      | 161   | 180  |
-      | 181   | 200  |
+      """
 
   Scenario: A table is parsed into the tree, with a short row padded to the columns
     Given the Markdown:

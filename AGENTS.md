@@ -98,12 +98,10 @@ md2html/             Markdown to safe HTML: src/md2html.agc is the API (to_html,
                      src/ast.agc the tree, the options and the depth limit (all pure); specs/ has the features:
                      commonmark.feature runs the CommonMark spec examples of fixtures/commonmark.json (with its list of
                      skipped examples and why), and checks every example against fixtures/md2html-0.2.0.json, what 0.2.0
-                     wrote; tables.feature the GFM table examples and the documents of fixtures/tables_peer.json, the
-                     HTML of markdown-it-py (written by fixtures/tables_peer.py, installed by the hashes of
-                     markdown-it-requirements.txt; CI reads the committed file); safety.feature the escaping, the
-                     schemes, rel, images and the depth limit, work.feature the steps per character and per line,
-                     tree.feature the tree; fixtures/measure.agc renders the long texts and counts their steps, as a
-                     step's budget is too small for them
+                     wrote (fixtures/before.agc wrote it); tables.feature the GFM table examples and the other table
+                     rules; safety.feature the escaping, the schemes, rel, images and the depth limit, work.feature the
+                     steps per character and per line, tree.feature the tree; fixtures/measure.agc renders the long
+                     texts and counts their steps, as a step's budget is too small for them
 native-gen/          the C header of an `extern module` block: cli.agc is the command, src/native_gen.agc the API
                      (`header`), src/header.agc the text of the header, src/codecs.agc the C values of the structs and
                      enums, src/collections.agc the Lists, Maps, Optionals and Results, src/types.agc the type

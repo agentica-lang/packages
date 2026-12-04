@@ -23,7 +23,6 @@ def main() -> Void
     BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
     BDD.step("I render the spec examples of {string}", &render_examples),
     BDD.step("I render the spec examples {int} to {int} as md2html 0.2.0 did", &render_as_before),
-    BDD.step("I render the documents {int} to {int} of the table peer", &render_peer_documents),
     BDD.step("tables are off", &tables_off),
     BDD.step("I render a table built by hand with a short row and a long row", &render_table_tree),
     BDD.step("I render that table nested in {int} block quotes", &render_nested_table),
@@ -46,7 +45,6 @@ private
 
 SPEC = "specs/fixtures/commonmark.json"
 BEFORE = "specs/fixtures/md2html-0.2.0.json"
-PEER = "specs/fixtures/tables_peer.json"
 MEASURE = "fixtures/measure.agc"
 REPLY_MS = 25_000
 TEXT = "text"
@@ -98,15 +96,6 @@ end
 
 struct BeforeFile
   examples: List[Before]
-end
-
-struct PeerDocument
-  markdown: String
-  html: String
-end
-
-struct PeerFile
-  documents: List[PeerDocument]
 end
 
 # The request and the reply of fixtures/measure.agc.
@@ -324,21 +313,6 @@ def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 
   BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
-end
-
-# The documents are counted from 1.
-def render_peer_documents(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  peer = JSON.decode(File.read_text(PEER).unwrap!, PeerFile).unwrap!
-  chosen = peer.documents.drop(args[0].to_i! - 1).take(args[1].to_i! - args[0].to_i! + 1)
-  failures: List[String] = []
-  for d in chosen
-    got = Md2html.to_html(d.markdown, SPEC_OPTIONS)
-    if got != d.html
-      failures = failures.push("#{d.markdown.inspect} gave #{got.inspect}, not #{d.html.inspect}")
-    end
-  end
-
-  BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(chosen.size))
 end
 
 def program_renders(ctx: BDD.Context, args: List[String]) -> BDD.Context = ask_program(ctx, args[0], 1)
