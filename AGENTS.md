@@ -87,8 +87,8 @@ jobs/                jobs to produce and consume, with the backend swappable: sr
 jwt/                 JSON Web Tokens with HMAC: src/jwt.agc is the API (hs256, hs512, encode, decode, Key, Rules, Algorithm, the
                      error kinds), src/segments.agc the parts of a token (strict base64url, JSON objects with no repeated
                      member; pure); test/ has the unit test of the parts; specs/ has jwt.feature (the RFC 7515 A.1 token,
-                     forged and changed tokens, the claims and the rules), whose peer is fixtures/jwt_peer.py (a JWT on
-                     Python's standard library that signs any header and checks the tokens of the package)
+                     crafted and changed tokens signed directly in steps.agc with `OpenSSL.HMAC`, the claims and the
+                     rules)
 md2html/             Markdown to safe HTML: src/md2html.agc is the API (to_html, parse, render, Options, Block, Inline,
                      Align); src/blocks.agc the blocks (and GFM tables), line by line with a stack of open containers,
                      src/cursor.agc a position in a line in characters and columns (tabs), src/inlines.agc the inlines
