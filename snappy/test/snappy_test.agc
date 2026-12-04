@@ -56,7 +56,7 @@ def model(literal: List[Int]) -> List[Int]
   out
 end
 
-# 5000 pseudo-random bytes from a linear congruential generator.
+# size pseudo-random bytes from a linear congruential generator.
 def period_bytes(size: Int) -> Bytes
   values: List[Int] = []
   state = 7
@@ -114,23 +114,34 @@ def test_reads_a_literal_of_60_bytes_and_one_of_61() -> Result[Void]
   Test.eq(decompressed(bytes_of([61, 0xF0, 60] + List.repeat(0x42, 61))), ok(bytes_of(List.repeat(0x42, 61))))
 end
 
-# 70000 bytes of noise, then a copy of 8 at offset 70000 (tag 7 << 2 | 3, the offset in four bytes), so the
-# copy reaches
-# back past 65535. The preamble is 70008 (f8 a2 04) and the literal has 69999 in three bytes after its tag (62 << 2).
+# 70000 bytes of noise, then a copy of 8 at offset 70000 (tag 7 << 2 | 3, the offset in four bytes), so the copy
+# reaches back past 65535. The preamble is 70008 (f8 a2 04) and the literal has 69999 in three bytes after its tag
+# (62 << 2).
 def test_reads_a_copy_that_reaches_back_past_65535_bytes() -> Result[Void]
   noise = period_bytes(70_000)
   block = bytes_of([0xF8, 0xA2, 0x04, 0xF8, 0x6F, 0x11, 0x01]) + noise + bytes_of([0x1F, 0x70, 0x11, 0x01, 0x00])
   Test.eq(decompressed(block), ok(noise + noise.take(8)))
 end
 
-# What the codec writes, from the format: a literal with its length in the tag, in one byte and in two, and a copy of
-# one byte of offset. The noise has no 4-byte word twice, so it is one literal.
+# The blocks this encoder writes, which the format allows (another encoder may choose others): a literal with its
+# length in the tag, in one byte and in two, and copies with one byte of offset, at 4 and at 300 (the high bits of the
+# offset in the tag: 1 | 1 << 5, then 0x2C). The noise has no 4-byte word twice in its first 300 bytes; if a literal
+# case fails, look at the noise first.
 def test_writes_each_literal_form_and_a_short_copy() -> Result[Void]
-  noise = period_bytes(257)
+  noise = period_bytes(300)
   try Test.eq(compressed("abcdabcd".bytes), bytes_of([8, 0x0C, 0x61, 0x62, 0x63, 0x64, 0x01, 0x04]))
   try Test.eq(compressed(noise.take(60)), bytes_of([60, 0xEC]) + noise.take(60))
   try Test.eq(compressed(noise.take(61)), bytes_of([61, 0xF0, 60]) + noise.take(61))
-  Test.eq(compressed(noise), bytes_of([0x81, 0x02, 0xF4, 0x00, 0x01]) + noise)
+  try Test.eq(compressed(noise.take(257)), bytes_of([0x81, 0x02, 0xF4, 0x00, 0x01]) + noise.take(257))
+  at_300 = bytes_of([0xB0, 0x02, 0xF4, 0x2B, 0x01]) + noise + bytes_of([0x21, 0x2C])
+  Test.eq(compressed(noise + noise.take(4)), at_300)
+end
+
+# A copy with one byte of offset reaches back up to 2047: the top 3 bits of the offset are in the tag.
+def test_reads_a_short_copy_at_an_offset_over_255() -> Result[Void]
+  literal = pattern(300)
+  block = bytes_of([0xB0, 0x02, 0xF4, 0x2B, 0x01] + literal + [0x21, 0x2C])
+  Test.eq(decompressed(block), ok(bytes_of(literal + literal.take(4))))
 end
 
 # A repeat at an offset of 3000 needs a copy with two bytes of offset, at 70000 one with four. The decoder reads each
