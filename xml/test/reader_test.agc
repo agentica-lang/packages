@@ -292,3 +292,48 @@ def test_the_helpers_find_children_text_and_attributes() -> Result[Void]
   try Test.eq(Xml.text_of(Xml.find_all(feed, "entry")[1]), "xy")
   Test.eq(Xml.attribute(feed, "id"), none)
 end
+
+def test_a_prolog_and_an_epilog_are_read_and_skipped() -> Result[Void]
+  mark = String.from_code(65279)
+  prolog = "#{mark}<?xml version='1.0' encoding='utf-8' standalone='no' ?><!-- p --><?pi x?><a/><!-- e --><?e?>\n"
+  try Test.eq(root(prolog), ok(Xml.Element(name: "a")))
+  try Test.eq(root("<?xml version=\"1.0\" standalone=\"yes\"?><a/>"), ok(Xml.Element(name: "a")))
+  try refused("<?xml version=\"1.0\" standalone=\"maybe\"?><a/>", "xml.syntax")
+  refused("<?xml version=\"1.0\" encoding=\"UTF-8\"?>#{mark}<a/>", "xml.syntax")
+end
+
+def test_a_reference_to_a_line_end_stays_and_a_comment_does_not_split_text() -> Result[Void]
+  try Test.eq(root("<a>x&#13;y&#10;&#x0D;</a>"), ok(Xml.Element(name: "a", children: [Xml.text("x\ry\n\r")])))
+  try Test.eq(root("<a>a<!--c-->b<?p x<y?>c</a>"), ok(Xml.Element(name: "a", children: [Xml.text("abc")])))
+  Test.eq(root("<a k=\"&#13;\"/>"), ok(Xml.Element(name: "a", attributes: [Xml.attr("k", "\r")])))
+end
+
+def broken(text: String) -> Result[Void]
+  case Xml.parse(text, Xml.ParseOptions(allow_doctype: true))
+    ok(_) -> ok()
+    error(e) -> must(e.kind.start_with?("xml."), "#{text.inspect} gave #{e.kind}")
+  end
+end
+
+# A hostile or damaged document is read or refused with an xml.* error, never a runtime error.
+def damaged_copies(document: String) -> Result[Void]
+  chars = (0...document.length).map(->(index) { document.at(index) })
+  for index in 0...(chars.size + 1)
+    before = chars.take(index).join("")
+    after = chars.drop(index).join("")
+    try broken(before + chars.drop(index + 1).join(""))
+    for extra in ["<", "&", "]]>", "</a>", String.from_code(1)]
+      try broken(before + extra + after)
+    end
+  end
+
+  ok()
+end
+
+def test_a_markup_document_with_one_character_added_or_removed_is_read_or_refused() -> Result[Void]
+  damaged_copies("<a k='1'><b>t&amp;<![CDATA[c]]></b></a>")
+end
+
+def test_a_namespaced_document_with_one_character_added_or_removed_is_read_or_refused() -> Result[Void]
+  damaged_copies("<x:a xmlns:x=\"urn:x\"><!--c--><?p d?></x:a>")
+end

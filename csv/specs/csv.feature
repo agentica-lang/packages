@@ -19,6 +19,8 @@ Feature: Reading and writing CSV
       | {BOM}name,age{CRLF}ann,31  | [["name","age"],["ann","31"]]     |
       | a{CR}b                     | [["a{CR}b"]]                      |
       | {Q}a{Q},{Q}b{Q}            | [["a","b"]]                       |
+      | a,b{LF}c,d{LF}             | [["a","b"],["c","d"]]             |
+      | a,b{CRLF}c,d               | [["a","b"],["c","d"]]             |
 
   Scenario: A text that is not CSV is refused with its line
     Then csv refuses these texts as "csv.malformed":

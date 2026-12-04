@@ -37,25 +37,48 @@ def test_an_empty_gzip_stream_is_an_empty_page_and_other_bytes_are_not() -> Resu
   refused(Compression.expand(GZIP, "not gzip".bytes, 0), MALFORMED)
 end
 
-def test_an_uncompressed_v2_page_must_have_the_size_its_header_says() -> Result[Void]
-  header = Header.Header(
+def v2_header(definition: Int, repetition: Int, size: Int, is_compressed: Bool) -> Header.Header
+  Header.Header(
     kind: 3,
-    size: 10,
-    compressed: 10,
+    size: size,
+    compressed: size,
     count: 1,
     encoding: 0,
     level_encoding: 3,
-    definition_bytes: 0,
-    repetition_bytes: 0,
-    is_compressed: false,
+    definition_bytes: definition,
+    repetition_bytes: repetition,
+    is_compressed: is_compressed,
     start: 0,
   )
+end
 
+def v2_values(header: Header.Header, codec: Int) -> Result[Void]
   layout = Pages.Layout(
     kind: Plain.Kind(physical: Plain.INT32, text: false, width: 0, unsigned: false),
     max_level: 0,
-    codec: UNCOMPRESSED,
+    codec: codec,
   )
 
-  refused(Pages.page_values(header, "abcd".bytes, layout, none), MALFORMED)
+  refused(Pages.page_values(header, "abcde".bytes, layout, none), MALFORMED)
+end
+
+def test_an_uncompressed_v2_page_must_have_the_size_its_header_says() -> Result[Void]
+  v2_values(v2_header(0, 0, 10, false), UNCOMPRESSED)
+end
+
+def test_a_v2_page_with_bad_levels_or_a_bad_compressed_body_is_malformed() -> Result[Void]
+  try v2_values(v2_header(6, 0, 5, false), UNCOMPRESSED)
+  try v2_values(v2_header(0, 1, 5, false), UNCOMPRESSED)
+  try v2_values(v2_header(0, 0, 5, true), SNAPPY)
+  v2_values(v2_header(0, 0, 5, true), GZIP)
+end
+
+def test_a_gzip_page_must_expand_to_the_size_its_header_says_and_be_whole() -> Result[Void]
+  stream = Zlib.gzip("abc".bytes).unwrap!
+  body = try Compression.expand(GZIP, stream, 3)
+  try must(body == "abc".bytes, "a good page read as another body")
+  try refused(Compression.expand(GZIP, stream, 4), MALFORMED)
+  try refused(Compression.expand(GZIP, stream, 2), MALFORMED)
+  try refused(Compression.expand(GZIP, stream.slice(0, stream.size - 6), 3), MALFORMED)
+  refused(Compression.expand(GZIP, "not gzip".bytes, 3), MALFORMED)
 end

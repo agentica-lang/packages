@@ -64,3 +64,5 @@ def test_a_damaged_fixture_is_read_or_refused() -> Result[Void]
 end
 
 def test_damaged_dictionary_pages_are_read_or_refused() -> Result[Void] = pages_of("kinds_dictionary_snappy")
+
+def test_damaged_v2_pages_are_read_or_refused() -> Result[Void] = pages_of("nulls_v2_snappy")

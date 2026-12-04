@@ -146,6 +146,25 @@ def test_plain_and_quoted_lines_cut_at_any_byte_read_the_same_with_each_separato
   ok()
 end
 
+# Quoted line breaks, a doubled quote, an empty quoted field at the end, and text past ASCII with a quoted break, which
+# the cut must keep whole (a cut inside a character is not a text, so the loop cuts at character boundaries).
+def test_texts_with_quoted_breaks_and_multibyte_characters_cut_anywhere_read_as_the_whole_text() -> Result[Void]
+  texts = ["a,\"b\r\nb\",c\r\n\"d\"\"e\",,f\nlast,\"\"", "é,\"✓\r\n✓\",ü\r\n\"\"\"é\",x", mark() + "a,b\r\nc"]
+  for text in texts
+    whole = try Csv.parse(text)
+    for cut in 0...(text.length + 1)
+      first = try Csv.feed(try Csv.reader(), text.slice(0, cut))
+      second = try Csv.feed(first.reader, text.slice(cut, text.length - cut))
+      rows = first.rows + second.rows + try Csv.finish(second.reader)
+      try must(rows == whole, "#{text.inspect} cut at #{cut} read #{rows}")
+    end
+  end
+
+  ok()
+end
+
+def mark() -> String = String.from_code(65279)
+
 def message(text: String) -> String
   case Csv.parse(text)
     ok(_) -> "read"

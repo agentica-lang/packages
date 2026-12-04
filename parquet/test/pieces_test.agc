@@ -72,6 +72,14 @@ def test_runs_and_packed_groups_read_at_every_width() -> Result[Void]
   try must(word == [4294967295, 4294967295], "32 bits read #{word}")
   run17 = try Rle.decode(bytes_of([6, 205, 171, 1]), 17, 3)
   try must(run17 == [109517, 109517, 109517], "a 17 bit run read #{run17}")
+  full = bytes_of([
+    3, 255, 255, 255, 255, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 128, 5, 0, 0, 0, 6, 0, 0, 0, 7, 0, 0, 0, 8, 0, 0, 0,
+  ])
+
+  words = try Rle.decode(full, 32, 8)
+  try must(words == [4294967295, 0, 1, 2147483648, 5, 6, 7, 8], "32 bits read #{words}")
+  two = try Rle.decode(bytes_of([5, 136, 198, 250, 119, 57, 5]), 3, 10)
+  try must(two == [0, 1, 2, 3, 4, 5, 6, 7, 7, 6], "two groups cut at 10 read #{two}")
   zeros = try Rle.decode(bytes_of([8, 3]), 0, 12)
   try must(zeros == List.repeat(0, 12), "width 0 read #{zeros}")
   mixed = try Rle.decode(bytes_of([4, 5, 3, 136, 198, 250]), 3, 10)
