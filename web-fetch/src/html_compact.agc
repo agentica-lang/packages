@@ -57,8 +57,9 @@ def compact(html: String) -> String = read(html).text
 ## The URL of the first `<meta http-equiv="refresh">` of `html` that the HTML standard can read, as the page wrote it
 ## (entities decoded, not resolved against the page's URL): `0;url=/next` gives `/next`. It is "" when there is none,
 ## when that refresh has no URL (it reloads the page) or one with a control character or over 8192 characters, and for
-## one inside `template` or another element that a browser does not act on; one inside `noscript` counts, as this
-## reader runs no scripts. Tabs and line breaks are removed, as a URL parser does. The URL is the page's: any scheme, any host, the page itself.
+## one inside `template` or another element that a browser does not act on; one inside `noscript` counts, as this reader
+## runs no scripts. Tabs and line breaks are removed, as a URL parser does. The URL is the page's: any scheme, any host,
+## the page itself.
 def refresh_url(html: String) -> String = read(html).refresh_url
 
 ## `compact` and `refresh_url` of `html`, from one reading of it.
@@ -92,7 +93,8 @@ MAX_REFRESH_URL = 8192
 REFRESH_SEPARATOR = /\A[\t\n\f\r ]*[;,]?[\t\n\f\r ]*(.*)\z/m
 REFRESH_URL = /\A(?i:url)[\t\n\f\r ]*=[\t\n\f\r ]*(.*)\z/m
 ## Where a browser never acts on a meta refresh: `template`, and the elements whose text it does not read as markup
-## (this reader does). `noscript` is not one: this reader runs no scripts, which is the client it is written for.
+## (this reader does). `noscript` is not one: this reader runs no scripts, which is the client it is written for. Its
+## text is still dropped from the compact text (`DROP`): a notice to turn on scripts is noise for a model.
 INERT = ["template", "iframe", "noembed", "noframes", "xmp", "plaintext"]
 ## How much of a tag is read for its attributes, and how much of a tag is looked at in one piece.
 MAX_ATTRIBUTES = 16384
