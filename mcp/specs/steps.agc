@@ -1,5 +1,6 @@
 ## The steps of the features. The client runs in `driver.agc`, which a step drives by JSON lines (`protocol.agc`); the
-## servers are the Python peers of `fixtures/`, or `fixtures/server.agc`, whose Python client a step drives by lines. Each scenario has a folder of its own, where the stdio peer writes what
+## servers are the Python peers of `fixtures/`, or `fixtures/server.agc`, whose clients (`fixtures/stdio_client.agc`,
+## `fixtures/http_client.agc`) a step drives by lines. Each scenario has a folder of its own, where the stdio peer writes what
 ## it got (`seen`) and each of its starts (`starts`), and the HTTP peer each request (`requests.jsonl`).
 
 import BDD from "std/bdd"
@@ -9,9 +10,8 @@ import {Reply, Request} from "protocol"
 private
 
 STDIO_PEER = "specs/fixtures/stdio_peer.py"
-STDIO_CLIENT = "specs/fixtures/stdio_client.py"
-HTTP_CLIENT = "specs/fixtures/http_client.py"
-MODERN_CLIENT = "specs/fixtures/modern_client.py"
+STDIO_CLIENT = "specs/fixtures/stdio_client.agc"
+HTTP_CLIENT = "specs/fixtures/http_client.agc"
 SERVER_URL = "server_url"
 LAST_HTTP = "last_http"
 SPEC_SERVER = "specs/fixtures/server.agc"
@@ -59,25 +59,25 @@ def main() -> Void
       server = Mcp.Server(name: "spec", command: "agentica", args: [Path.resolve(SPEC_SERVER).unwrap!])
       start(ctx, server, Mcp.Options())
     end,
-    BDD.step("the Python client of the spec server") do |ctx, _args| python_client(ctx, {}) end,
-    BDD.step("the Python client of the spec server, asking for the version {string}") do |ctx, args|
-      python_client(ctx, {"PEER_VERSION": args[0]})
+    BDD.step("a stdio client of the spec server") do |ctx, _args| stdio_client(ctx, {}) end,
+    BDD.step("a stdio client of the spec server, asking for the version {string}") do |ctx, args|
+      stdio_client(ctx, {"PEER_VERSION": args[0]})
     end,
-    BDD.step("the Python client of the spec server, with pages of {int}") do |ctx, args|
-      python_client(ctx, {"PAGE_SIZE": args[0]})
+    BDD.step("a stdio client of the spec server, with pages of {int}") do |ctx, args|
+      stdio_client(ctx, {"PAGE_SIZE": args[0]})
     end,
-    BDD.step("the Python client of the spec server, with the identity {string}") do |ctx, args|
-      python_client(ctx, {"MCP_IDENTITY": args[0]})
+    BDD.step("a stdio client of the spec server, with the identity {string}") do |ctx, args|
+      stdio_client(ctx, {"MCP_IDENTITY": args[0]})
     end,
-    BDD.step("the Python client of the spec server, with a live registry") do |ctx, _args|
-      python_client(ctx, {"MCP_LIVE": "1"})
+    BDD.step("a stdio client of the spec server, with a live registry") do |ctx, _args|
+      stdio_client(ctx, {"MCP_LIVE": "1"})
     end,
-    BDD.step("the Python client of the spec server, without initialize") do |ctx, _args|
-      python_client(ctx, {"PEER_SKIP_INIT": "1"})
+    BDD.step("a stdio client of the spec server, without initialize") do |ctx, _args|
+      stdio_client(ctx, {"PEER_SKIP_INIT": "1"})
     end,
-    BDD.step("the Python client of the spec server, keeping its stderr") do |ctx, _args|
+    BDD.step("a stdio client of the spec server, keeping its stderr") do |ctx, _args|
       ready = with_folder(ctx)
-      python_client(ready, {"PEER_STDERR": "#{folder(ready)}/server.err"})
+      stdio_client(ready, {"PEER_STDERR": "#{folder(ready)}/server.err"})
     end,
     BDD.step("the server wrote {string} to stderr") do |ctx, args|
       written = File.read_text("#{folder(ctx)}/server.err").unwrap_or("")
@@ -89,13 +89,13 @@ def main() -> Void
     end,
     BDD.step("the spec server on HTTP") do |ctx, _args| spec_on_http(ctx, [["setting", "value"]]) end,
     BDD.step("the spec server on HTTP with:") do |ctx, _args| spec_on_http(ctx, BDD.table(ctx)) end,
-    BDD.step("the Python HTTP client") do |ctx, _args| python_http_client(ctx, [["setting", "value"]]) end,
-    BDD.step("the Python HTTP client with:") do |ctx, _args| python_http_client(ctx, BDD.table(ctx)) end,
+    BDD.step("an HTTP client of the spec server") do |ctx, _args| spec_http_client(ctx, [["setting", "value"]]) end,
+    BDD.step("an HTTP client of the spec server with:") do |ctx, _args| spec_http_client(ctx, BDD.table(ctx)) end,
     BDD.step("the modern HTTP client") do |ctx, _args|
-      modern_client(ctx, JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!, {})
+      http_client_of(ctx, JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!, {})
     end,
     BDD.step("the modern HTTP client of the HTTP server") do |ctx, _args|
-      modern_client(ctx, JSON.string(BDD.get(ctx, URL).unwrap!).unwrap!, {"PEER_TOKEN": TOKEN})
+      http_client_of(ctx, JSON.string(BDD.get(ctx, URL).unwrap!).unwrap!, {"PEER_TOKEN": TOKEN})
     end,
     BDD.step("the modern HTTP client asks {string}") do |ctx, args|
       http_step(ctx, JSON.object({"call": JSON.from(args[0])}))
@@ -621,13 +621,13 @@ def versions(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, first and rest, "the versions were #{requests.map { |r| r.version }.inspect}")
 end
 
-# The Python client starts the spec server and prints its welcome; a service then sends it a line and reads the line
+# The stdio client starts the spec server and prints its welcome; a service then sends it a line and reads the line
 # it prints back.
-def python_client(ctx: BDD.Context, env: Map[String, String]) -> BDD.Context
+def stdio_client(ctx: BDD.Context, env: Map[String, String]) -> BDD.Context
   args = [Path.resolve(STDIO_CLIENT).unwrap!, "agentica", Path.resolve(SPEC_SERVER).unwrap!]
-  peer = Process.spawn_captured("python3", args, Process.Options(env: env)).unwrap!
+  peer = Process.spawn_captured("agentica", args, Process.Options(env: env)).unwrap!
   welcome = Process.read_line(peer, PEER_MS).unwrap_or("{}")
-  kept = BDD.keep(ctx, "python client") do |request|
+  kept = BDD.keep(ctx, "stdio client") do |request|
     try Process.send(peer, "#{JSON.string(request).unwrap!}\n", PEER_MS)
     ok(JSON.from(try Process.read_line(peer, PEER_MS)))
   end
@@ -636,7 +636,7 @@ def python_client(ctx: BDD.Context, env: Map[String, String]) -> BDD.Context
 end
 
 def client_line(ctx: BDD.Context, line: String) -> BDD.Context
-  answer = BDD.call(ctx, "python client", JSON.from(line)).unwrap_or(JSON.from("{}"))
+  answer = BDD.call(ctx, "stdio client", JSON.from(line)).unwrap_or(JSON.from("{}"))
   BDD.set(ctx, ANSWER, answer)
 end
 
@@ -728,14 +728,9 @@ def spec_on_http(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
   BDD.set(kept, SERVER_URL, JSON.from("http://127.0.0.1:#{port}/mcp"))
 end
 
-# The modern Python client (fixtures/modern_client.py) of `url`, as the "http client" of the steps of the answer.
-def modern_client(ctx: BDD.Context, url: String, env: Map[String, String]) -> BDD.Context
-  peer = Process.spawn_captured(
-    "python3",
-    [Path.resolve(MODERN_CLIENT).unwrap!, url],
-    Process.Options(env: env),
-  ).unwrap!
-
+# The HTTP client (fixtures/http_client.agc) of `url`, as the "http client" of the steps of the answer.
+def http_client_of(ctx: BDD.Context, url: String, env: Map[String, String]) -> BDD.Context
+  peer = Process.spawn_captured("agentica", [Path.resolve(HTTP_CLIENT).unwrap!, url], Process.Options(env: env)).unwrap!
   BDD.keep(ctx, "http client") do |request|
     try Process.send(peer, "#{JSON.encode(request)}\n", PEER_MS)
     ok(JSON.from(try Process.read_line(peer, PEER_MS)))
@@ -762,19 +757,14 @@ def modern_changed(ctx: BDD.Context, args: List[String], where: String) -> BDD.C
   http_step(ctx, JSON.object(fields))
 end
 
-# The Python HTTP client of the spec server, from a table of settings (`token`, `origin`).
-def python_http_client(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
+# The HTTP client of the spec server, from a table of settings (`token`, `origin`, `user`).
+def spec_http_client(ctx: BDD.Context, table: List[List[String]]) -> BDD.Context
   env: Map[String, String] = {}
   for row in table.drop(1)
     env = env.put("PEER_#{row[0].upcase}", row[1])
   end
 
-  url = JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!
-  peer = Process.spawn_captured("python3", [Path.resolve(HTTP_CLIENT).unwrap!, url], Process.Options(env: env)).unwrap!
-  BDD.keep(ctx, "http client") do |request|
-    try Process.send(peer, "#{JSON.encode(request)}\n", PEER_MS)
-    ok(JSON.from(try Process.read_line(peer, PEER_MS)))
-  end
+  http_client_of(ctx, JSON.string(BDD.get(ctx, SERVER_URL).unwrap!).unwrap!, env)
 end
 
 # A step of the HTTP client: its line is kept, and the message it read, so that the steps of the answer apply.

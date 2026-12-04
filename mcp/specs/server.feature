@@ -1,10 +1,10 @@
 Feature: A server on stdio
   The server of fixtures/server.agc is declared with the package and served with `serve_stdio`. Its client is
-  fixtures/stdio_client.py, written from the protocol in Python, which shares nothing with the package and checks that
+  fixtures/stdio_client.agc, which writes the JSON-RPC lines by hand, shares nothing with the package and checks that
   every line is a JSON-RPC 2.0 message with the id of its request; and the client of the package, end to end.
 
   Scenario: The server agrees on the version the client asks for, and says what it offers
-    Given the Python client of the spec server, asking for the version "2025-06-18"
+    Given a stdio client of the spec server, asking for the version "2025-06-18"
     Then the welcome is:
       """
       {"protocolVersion": "2025-06-18", "capabilities": {"logging": {}, "tools": {}, "resources": {}, "prompts": {}},
@@ -13,11 +13,11 @@ Feature: A server on stdio
       """
 
   Scenario: A version the server does not speak gets its newest
-    Given the Python client of the spec server, asking for the version "2024-11-05"
+    Given a stdio client of the spec server, asking for the version "2024-11-05"
     Then the server agreed on the version "2025-11-25"
 
   Scenario: Before initialize only ping is served
-    Given the Python client of the spec server, without initialize
+    Given a stdio client of the spec server, without initialize
     When the client asks "ping"
     Then the result is:
       """
@@ -27,7 +27,7 @@ Feature: A server on stdio
     Then the answer is the error "-32600"
 
   Scenario: The tools are listed in pages, and a cursor that is not one is refused
-    Given the Python client of the spec server, with pages of 3
+    Given a stdio client of the spec server, with pages of 3
     When the client asks "tools/list"
     Then the names in the result are "echo, add, fail"
     When the client asks for the next page of "tools/list"
@@ -45,7 +45,7 @@ Feature: A server on stdio
     Then the answer is the error "-32602"
 
   Scenario: A tool gives text, JSON, or a failure that a model can read
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client asks "tools/call" with:
       """
       {"name": "add", "arguments": {"a": 2, "b": 3}}
@@ -74,7 +74,7 @@ Feature: A server on stdio
     Then the answer is the error "-32602"
 
   Scenario: A tool that logs writes to stderr, and stdout keeps only messages
-    Given the Python client of the spec server, keeping its stderr
+    Given a stdio client of the spec server, keeping its stderr
     When the client asks "tools/call" with:
       """
       {"name": "shout", "arguments": {"text": "hi"}}
@@ -86,7 +86,7 @@ Feature: A server on stdio
     And the server wrote "shouting hi" to stderr
 
   Scenario: A tool tells its progress and logs at the level the client asked for
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client asks "tools/call" keeping the notifications, with:
       """
       {"name": "count", "arguments": {"n": 2}, "_meta": {"progressToken": "t1"}}
@@ -125,7 +125,7 @@ Feature: A server on stdio
     Then the answer is the error "-32602"
 
   Scenario: A tool knows who calls it: the identity that serve_stdio was given
-    Given the Python client of the spec server, with the identity "ana"
+    Given a stdio client of the spec server, with the identity "ana"
     When the client asks "tools/call" with:
       """
       {"name": "whoami", "arguments": {}}
@@ -136,7 +136,7 @@ Feature: A server on stdio
       """
 
   Scenario: A live registry changes while it is served, and the client is told
-    Given the Python client of the spec server, with a live registry
+    Given a stdio client of the spec server, with a live registry
     Then the welcome says the tools may change
     When the client asks "tools/call" with:
       """
@@ -158,7 +158,7 @@ Feature: A server on stdio
       """
 
   Scenario: A handler that crashes is an internal error, and the server goes on
-    Given the Python client of the spec server, keeping its stderr
+    Given a stdio client of the spec server, keeping its stderr
     When the client asks "tools/call" with:
       """
       {"name": "count", "arguments": {"n": -1}}
@@ -172,7 +172,7 @@ Feature: A server on stdio
       """
 
   Scenario: A cancelled request stops, and gets no answer
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client sends, without waiting:
       """
       {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "wait", "arguments": {}}}
@@ -189,7 +189,7 @@ Feature: A server on stdio
       """
 
   Scenario: Resources are listed and read, as text or as base64
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client asks "resources/list"
     Then the names in the result are "readme, logo, broken"
     When the client asks "resources/read" with:
@@ -220,7 +220,7 @@ Feature: A server on stdio
     Then the answer is the error "-32603"
 
   Scenario Outline: A resource template is listed, and reads the URIs that match it
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client asks "resources/templates/list"
     Then the names in the result are "day"
     When the client asks "resources/read" with:
@@ -244,7 +244,7 @@ Feature: A server on stdio
       | note://days/a?x/c.txt              | -32002         |
 
   Scenario: Prompts are listed and got with their arguments
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client asks "prompts/list"
     Then the result is:
       """
@@ -274,7 +274,7 @@ Feature: A server on stdio
     Then the answer is the error "-32603"
 
   Scenario: Lines that are no message, and unknown methods, get their error codes
-    Given the Python client of the spec server
+    Given a stdio client of the spec server
     When the client sends the line:
       """
       not json

@@ -1,6 +1,6 @@
 Feature: MCP 2026-07-28 on Streamable HTTP
-  The server of fixtures/server.agc on HTTP, called by fixtures/modern_client.py, written from the 2026-07-28 spec in
-  Python, which shares nothing with the package: no session and no initialize, each request with its version and the
+  The server of fixtures/server.agc on HTTP, called by fixtures/http_client.agc, written from the 2026-07-28 spec
+  by hand, which shares nothing with the package: no session and no initialize, each request with its version and the
   capabilities of its client in `_meta`, mirrored in headers. The server also speaks the legacy versions, as the other
   HTTP features show. The client is also dual-era: it falls back to `initialize` on a legacy server.
 

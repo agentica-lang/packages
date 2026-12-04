@@ -1,11 +1,12 @@
 Feature: A server on Streamable HTTP
   The server of fixtures/server.agc on HTTP: the endpoint `/mcp` mounted in an app whose other paths answer `the rest`.
-  Its client is fixtures/http_client.py, written from the protocol in Python, which shares nothing with the package;
+  Its client is fixtures/http_client.agc, which writes the requests by hand on std/http and shares nothing with the
+  package;
   and the client of the package, end to end.
 
   Scenario: A session starts with initialize, carries its id, and ends with a DELETE
     Given the spec server on HTTP
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     Then the HTTP status is 200
     And the HTTP answer has a session id and came as "application/json"
@@ -29,7 +30,7 @@ Feature: A server on Streamable HTTP
 
   Scenario Outline: A request outside its session, or that the endpoint does not take, is refused
     Given the spec server on HTTP
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client sends a ping as "<verb>" to "<path>" with the header "<header>" set to "<value>"
     Then the HTTP status is <status>
@@ -50,7 +51,7 @@ Feature: A server on Streamable HTTP
 
   Scenario: A line that is no message is refused with its code
     Given the spec server on HTTP
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client sends the raw request:
       """
       {"verb": "POST", "body": "not json"}
@@ -61,7 +62,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | stream  | 1     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     Then the HTTP answer has a session id and came as "text/event-stream"
     When the HTTP client asks "tools/call" with:
@@ -77,7 +78,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | stream  | 1     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/call" with:
       """
@@ -96,7 +97,7 @@ Feature: A server on Streamable HTTP
 
   Scenario: On JSON answers, a handler that sends a notification turns its answer into an SSE stream
     Given the spec server on HTTP
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/call" with:
       """
@@ -121,7 +122,7 @@ Feature: A server on Streamable HTTP
 
   Scenario Outline: A cancelled request, or one whose session ends, stops and gets no answer
     Given the spec server on HTTP
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/call", <how> after 300 ms, with:
       """
@@ -148,7 +149,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting  | value      |
       | sessions | <sessions> |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/call", leaving after the first event, with:
       """
@@ -166,7 +167,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting  | value |
       | sessions | 0     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/call", cancelling it after 300 ms, with:
       """
@@ -181,7 +182,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | live    | 1     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client opens the GET stream for 1 messages while it asks "tools/call" with:
       """
@@ -211,7 +212,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | live    | 1     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/call" with:
       """
@@ -225,7 +226,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | users   | 1     |
-    And the Python HTTP client with:
+    And an HTTP client of the spec server with:
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
@@ -241,7 +242,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | users   | 1     |
-    And the Python HTTP client with:
+    And an HTTP client of the spec server with:
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
@@ -259,7 +260,7 @@ Feature: A server on Streamable HTTP
       | setting                   | value |
       | users                     | 1     |
       | max_sessions_per_identity | 2     |
-    And the Python HTTP client with:
+    And an HTTP client of the spec server with:
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
@@ -286,7 +287,7 @@ Feature: A server on Streamable HTTP
       | users                     | 1     |
       | max_sessions_per_identity | 1     |
       | idle_ms                   | 1000  |
-    And the Python HTTP client with:
+    And an HTTP client of the spec server with:
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
@@ -302,7 +303,7 @@ Feature: A server on Streamable HTTP
       | setting | value                   |
       | origin  | https://app.example.com |
       | token   | secret                  |
-    And the Python HTTP client with:
+    And an HTTP client of the spec server with:
       | setting | value    |
       | origin  | <origin> |
       | token   | <token>  |
@@ -321,7 +322,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value  |
       | token   | secret |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client sends a ping as "POST" to "/mcp" with the header "Authorization" set to "bearer secret"
     Then the HTTP status is 400
     When the HTTP client sends a ping as "POST" to "/mcp" with the header "Authorization" set to "Bearer secre"
@@ -331,7 +332,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting | value |
       | idle_ms | 1000  |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client asks "tools/list"
     Then the HTTP status is 200
@@ -344,7 +345,7 @@ Feature: A server on Streamable HTTP
       | setting      | value |
       | max_sessions | 1     |
       | idle_ms      | 1000  |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And 1500 ms pass
     And the HTTP client sends the raw request:
@@ -359,7 +360,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting      | value |
       | max_sessions | 1     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     Then the HTTP status is 200
     When the HTTP client sends the raw request:
@@ -395,7 +396,7 @@ Feature: A server on Streamable HTTP
       | setting  | value  |
       | sessions | auto   |
       | live     | <live> |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client sends a ping as "DELETE" to "/mcp" with the header "X-None" set to ""
     Then the HTTP status is <status>
@@ -412,7 +413,7 @@ Feature: A server on Streamable HTTP
       | users                     | 1     |
       | max_sessions              | 1     |
       | max_sessions_per_identity | 1     |
-    And the Python HTTP client with:
+    And an HTTP client of the spec server with:
       | setting | value |
       | user    | ana   |
     When the HTTP client initializes
@@ -439,7 +440,7 @@ Feature: A server on Streamable HTTP
     Given the spec server on HTTP with:
       | setting  | value |
       | sessions | 0     |
-    And the Python HTTP client
+    And an HTTP client of the spec server
     When the HTTP client initializes
     And the HTTP client sends a ping as "<verb>" to "/mcp" with the header "<header>" set to "<value>"
     Then the HTTP status is <status>
