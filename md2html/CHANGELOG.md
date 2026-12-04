@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-04
 
 - Read GFM pipe tables: a header row, a delimiter row whose colons align the columns, and body rows, with inlines and `\|` in the cells. An alignment is the `align` attribute, which a strict CSP allows. Tables count toward `max_depth`, and a text without a table gives the same HTML as before.
 - **Breaking:** with tables on by default, a text that holds a table now renders it as one; `Options.tables: false` keeps it a paragraph. `Block` has the new variant `Table`, with the new enum `Align`, so a `case` on `Block` needs a branch for it.
