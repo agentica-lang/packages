@@ -25,6 +25,7 @@ def main() -> Void
       BDD.step("the frame gets {int} more bytes", &gets_bytes),
       BDD.step("the frame is cut to its first {int} bytes", &is_cut),
       BDD.step("a node decodes the payload {string}", &reads_kind),
+      BDD.step("a node reads a frame with the payload {string}", &reads_framed_kind),
       BDD.step("another node refuses it as {string}", &frame_refused_as),
       BDD.step("it is refused as {string}", &refused_as),
       BDD.step("it is accepted", &accepted),
@@ -148,6 +149,12 @@ def is_cut(ctx: BDD.Context, args: List[String]) -> BDD.Context = keep_frame(ctx
 def reads_kind(ctx: BDD.Context, args: List[String]) -> BDD.Context
   payload = OpenSSL.Digest.hexdecode(args[0]).unwrap!
   keep_outcome(ctx, read_outcome(Wire.decode(payload)))
+end
+
+def reads_framed_kind(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  payload = OpenSSL.Digest.hexdecode(args[0]).unwrap!
+  frame = Binary.frame(payload).unwrap!
+  keep_outcome(ctx, read_outcome(Wire.read(frame, Types.MAX_FRAME_BYTES)))
 end
 
 def refused_as(ctx: BDD.Context, args: List[String]) -> BDD.Context = refused(ctx, outcome_of(ctx), args[0])

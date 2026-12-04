@@ -79,7 +79,9 @@ end
 def test_the_client_answers_with_its_proof_once_the_server_proof_is_right() -> Result[Void]
   answer = try Handshake.answer(cookie(), session(), bytes_of(SERVER_PROOF))
   try Test.eq(answer, Types.Message.Proof(bytes_of(CLIENT_PROOF)))
-  Test.eq(Handshake.accept(cookie(), session(), bytes_of(CLIENT_PROOF)), ok(Types.Message.Welcome))
+  proof = bytes_of(CLIENT_PROOF)
+  try Test.eq(Handshake.accept(cookie(), session(), proof), ok(Types.Message.Welcome))
+  Test.eq(kind_of(Handshake.accept(cookie(), session(), proof.take(Types.PROOF_BYTES - 1))), Types.REFUSED)
 end
 
 def test_the_client_refuses_a_server_proof_that_is_wrong_or_is_its_own() -> Result[Void]

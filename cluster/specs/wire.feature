@@ -88,10 +88,13 @@ Feature: The frames that nodes write and read
 
     Examples:
       | payload | outcome                       |
-      | 44a0    | ignored as 68                 |
       | 7f      | ignored as 127                |
       | 00a0    | refused as "cluster.protocol" |
       | 3fa0    | refused as "cluster.protocol" |
       | 80a0    | refused as "cluster.protocol" |
       | ffa0    | refused as "cluster.protocol" |
       |         | refused as "cluster.protocol" |
+
+  Scenario: A complete frame of an ignorable kind is ignored
+    When a node reads a frame with the payload "44a0"
+    Then it is ignored as 68

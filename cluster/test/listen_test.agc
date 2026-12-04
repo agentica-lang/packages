@@ -41,6 +41,7 @@ def linked_in_the_window(alpha: Cluster.Node, beta: Cluster.Node) -> Result[Void
   try Cluster.listen(alpha)
   try Test.eq(events.recv(WAIT_MS), ok(Cluster.Event.NodeUp("beta")))
   try Test.eq(beta_events.recv(WAIT_MS), ok(Cluster.Event.NodeUp("alpha")))
+  try Test.eq(beta.counts.get(Types.DIALS), ok(1))
   try Cluster.send(beta, "alpha", "inbox", "hi".bytes)
   got = try inbox.recv(WAIT_MS)
   try Test.eq(got.body, "hi".bytes)
@@ -49,18 +50,22 @@ end
 
 def silent_until_listen(alpha: Cluster.Node) -> Result[Void]
   peer = try TCP.connect("127.0.0.1", Cluster.port(alpha), WAIT_MS)
-  early = TCP.recv_bytes(peer, 1, PREAMBLE_WAIT_MS)
-  TCP.close(peer)
-  case early
-    error(e) -> try Test.eq(e.kind, "net.timeout")
-    ok(_) -> return error("the node wrote its preamble before listen")
-  end
+  first_byte: Channel[Result[Bytes]] = Channel.new(1)
+  _ = Task.spawn do _ = first_byte.send(TCP.recv_bytes(peer, 1, WAIT_MS), 0) end
 
+  early = first_byte.recv(PREAMBLE_WAIT_MS)
+  try Test.assert(not early.ok?, "the connection answered before listen: #{early}")
+  events: Channel[Cluster.Event] = Channel.new(1)
+  try Cluster.watch(alpha, events.address, ->(event) { event })
   try Cluster.listen(alpha)
   try Cluster.listen(alpha)
-  linked = try RawPeer.connect(Cluster.port(alpha), "raw")
-  TCP.close(linked)
-  ok()
+  prefix = try try first_byte.recv(WAIT_MS)
+  try Test.eq(prefix, "A".bytes)
+  _ = try RawPeer.handshake(peer, "raw", prefix)
+  try RawPeer.write(peer, Types.Message.Pong)
+  up = events.recv(WAIT_MS)
+  TCP.close(peer)
+  Test.eq(up, ok(Cluster.Event.NodeUp("raw")))
 end
 
 # What a test did, and then the node stopped whatever happened, and no task is left.

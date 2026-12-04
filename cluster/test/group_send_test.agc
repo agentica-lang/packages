@@ -89,12 +89,18 @@ end
 def in_order(alpha: Cluster.Node) -> Result[Void]
   peer = try raw_member(alpha, "raw", ["m3", "m1", "m2"])
   try Test.assert(members_within(alpha, 3), "alpha did not hear the members")
+  case Cluster.group_send(alpha, "workers", body_of(2000))
+    error(e) -> try Test.eq(e.kind, Types.TOO_LARGE)
+    ok(count) -> return error("oversized group send reached #{count} members")
+  end
+
   try Test.eq(Cluster.group_send(alpha, "workers", "x".bytes), ok(3))
-  first = mailbox_of(try RawPeer.read_frame(peer))
+  first = try RawPeer.read_frame(peer)
   second = mailbox_of(try RawPeer.read_frame(peer))
   third = mailbox_of(try RawPeer.read_frame(peer))
   TCP.close(peer)
-  Test.eq([first, second, third], ["m1", "m2", "m3"])
+  try Test.eq(first, Types.Message.Mail("m1", "x".bytes))
+  Test.eq([second, third], ["m2", "m3"])
 end
 
 # A peer that reads nothing fills its buffers, and then a write takes the whole time that the call has: it is not
@@ -161,7 +167,7 @@ def finished(before: Int, alpha: Cluster.Node, outcome: Result[Void]) -> Result[
   Test.eq(Task.pending_count(), before)
 end
 
-def test_the_members_of_one_peer_get_the_message_in_order() -> Result[Void]
+def test_a_peer_gets_group_mail_in_order_after_an_oversized_send_is_refused() -> Result[Void]
   before = Task.pending_count()
   alpha = node()
   finished(before, alpha, in_order(alpha))
@@ -279,11 +285,15 @@ def older_peer(alpha: Cluster.Node) -> Result[Void]
   _ = try RawPeer.read_frame(peer)
   _ = try RawPeer.read_frame(peer)
   early = events.recv(QUIET_MS)
+  before = Cluster.nodes(alpha)
   try RawPeer.write(peer, Types.Message.Pong)
   up = events.recv(READ_MS)
+  after = Cluster.nodes(alpha)
   TCP.close(peer)
   try Test.assert(not early.ok?, "the peer was published before its first frame: #{early}")
-  Test.eq(up, ok(Cluster.Event.NodeUp("old")))
+  try Test.eq(before, [])
+  try Test.eq(up, ok(Cluster.Event.NodeUp("old")))
+  Test.eq(after, ["old"])
 end
 
 def test_an_older_peer_is_kept_only_after_its_first_frame() -> Result[Void]
