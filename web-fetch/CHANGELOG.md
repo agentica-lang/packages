@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-04
 
 - Fix `Page.refresh_url` being "" for a meta refresh inside `noscript`, where redirect stubs put it next to their script: `fetch` runs no scripts, so that refresh is the one meant for it (on some sites it leads to a page for clients without JavaScript). `template` and the raw-text elements stay ignored.
 
