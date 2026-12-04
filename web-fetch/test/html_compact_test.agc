@@ -261,8 +261,8 @@ end
 
 # The target of the first `<meta http-equiv="refresh">` whose `content` the HTML standard reads (a delay, then `url=`
 # in any case, quoted or not, or the URL alone), with no tab or line break. "" for none, for a refresh with no URL (a
-# reload), a control character or a huge URL, and for one in `noscript`, `template` or `iframe`, which a browser that
-# runs scripts never acts on.
+# reload), a control character or a huge URL, and for one in `template` or `iframe`, which a browser never acts on. One
+# in `noscript` counts: the reader runs no scripts, and that is the client `noscript` is written for.
 def test_the_target_of_a_meta_refresh_is_found() -> Result[Void]
   table = [
     ["<meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"><title>Redirecting</title>", "/blog/next"],
@@ -282,7 +282,11 @@ def test_the_target_of_a_meta_refresh_is_found() -> Result[Void]
     ["<meta http-equiv=\"refresh\" content=\"soon\"><meta http-equiv=\"refresh\" content=\"0;url=/valid\">", "/valid"],
     ["<meta http-equiv=\"refresh\" content=\"0x;url=/bad\">", ""],
     ["<meta name=\"refresh\" content=\"0;url=/name\"><meta charset=\"utf-8\">", ""],
-    ["<noscript><meta http-equiv=\"refresh\" content=\"0;url=/nojs\"></noscript>", ""],
+    ["<noscript><meta http-equiv=\"refresh\" content=\"0;url=/nojs\"></noscript>", "/nojs"],
+    [
+      "<script data-agy-redirect>location.replace('/js')</script><noscript><meta http-equiv=\"refresh\" content=\"0;url=/blog/next\"></noscript>",
+      "/blog/next",
+    ],
     ["<template><meta http-equiv=\"refresh\" content=\"0;url=/inert\"></template>", ""],
     ["<script>var s = '<meta http-equiv=\"refresh\" content=\"0;url=/js\">';</script>", ""],
     ["<!-- <meta http-equiv=\"refresh\" content=\"0;url=/comment\"> -->", ""],
