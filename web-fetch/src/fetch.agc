@@ -14,10 +14,10 @@
 ## `max_parse_bytes`); there is no file for the rest. HTML is given as compact text (`HtmlCompact`), plain text with its
 ## whitespace normalized, JSON as it is. The request asks for no compression (`accept-encoding: identity`, unless the
 ## call names its own); a body that is compressed all the same is decoded when it is `gzip`, `x-gzip` or `deflate` (the
-## zlib format), and the limits count its decoded bytes; any other coding is a failure, never its bytes as text. The
-## compaction runs in a task of its own with a time limit and a cap on its input; a page that is cut by the cap, takes
-## too long, fails or gives nothing is given as plain text (`processor_used` is `plain`), so one hostile page cannot
-## hold the turn. The text is the page's, whatever it says.
+## zlib format, or raw DEFLATE), and the limits count its decoded bytes; any other coding, or a part (206) of a coded
+## body, is a failure, never its bytes as text. The compaction runs in a task of its own with a time limit and a cap on
+## its input; a page that is cut by the cap, takes too long, fails or gives nothing is given as plain text
+## (`processor_used` is `plain`), so one hostile page cannot hold the turn. The text is the page's, whatever it says.
 
 import HttpClient from "pkg/http-client/http_client"
 import HTTP from "std/http"
@@ -119,6 +119,12 @@ private
 struct RequestBody
   bytes: Optional[Bytes]
   json: Optional[JSON.Value]
+end
+
+struct Body
+  bytes: Bytes
+  ## The body came in a coding and was decoded.
+  decoded: Bool
 end
 
 struct Processed
@@ -229,44 +235,52 @@ def exchange(
   deadline = Time.monotonic_ms() + settings.timeout_ms * TOTAL_TIMEOUT_FACTOR
   stream = try HttpClient.stream(client, method, url, body: body.bytes, json: body.json, headers: headers)
   limit = read_limit(settings, content_type(stream.headers))
-  coding = coding_of(stream.headers)
+  coding = coding_of(stream.status, stream.headers)
   content = body_of(stream, coding, limit, deadline)
   HttpClient.cancel(stream)
   got = try content
   headers = stream.headers
-  if not got.empty? and coding != ok(NO_CODING)
+  if got.decoded
     headers = headers.select { |header| not ["content-encoding", "content-length"].include?(header.name.downcase) }
   end
 
-  ok(shaped(settings, stream.with(headers: headers), got))
+  ok(shaped(settings, stream.with(headers: headers), got.bytes))
 end
 
 ## The body as it was sent, or decoded when the server compressed it although it was asked not to. A body that is
 ## empty has nothing to decode, whatever its `content-encoding` says (the answer to a `HEAD`).
-def body_of(stream: HttpClient.Stream, coding: Result[String], limit: Int, deadline: Int) -> Result[Bytes]
+def body_of(stream: HttpClient.Stream, coding: Result[String], limit: Int, deadline: Int) -> Result[Body]
   first = try next_piece(stream.body, deadline)
   case first
     some(piece) ->
       name = try coding
-      return read(stream.body, piece, limit, deadline) if name == NO_CODING
+      return ok(Body(bytes: try read(stream.body, piece, limit, deadline), decoded: false)) if name == NO_CODING
 
       out: Channel[Result[Bytes]] = Channel.new(1)
       worker = Task.spawn do decode(stream.body, piece, name, deadline, out) end
       content = read(out, "".bytes, limit, deadline)
       Task.cancel(worker)
-      content
-    none -> ok("".bytes)
+      ok(Body(bytes: try content, decoded: true))
+    none -> ok(Body(bytes: "".bytes, decoded: false))
   end
 end
 
-## The coding of a body: `NO_CODING`, `gzip` or `deflate`. Another one, or more than one, is a failure.
-def coding_of(headers: List[HTTP.Header]) -> Result[String]
+## The coding of a body: `NO_CODING`, `gzip` or `deflate`. Another one, or more than one, is a failure, and so is any
+## coding of a part (206): the coding applies to the whole body, so a range of it does not decode.
+def coding_of(status: Int, headers: List[HTTP.Header]) -> Result[String]
   codings = HTTP.header_values(headers, "content-encoding")
     .flat_map { |value| value.split(",") }
     .map { |coding| coding.strip.downcase }
     .select { |coding| not coding.empty? and coding != "identity" }
 
   return ok(NO_CODING) if codings.empty?
+  if status == 206
+    return error(
+      "a part (206) of a body in the content-encoding #{codings.join(", ")} cannot be decoded",
+      kind: "web_fetch.encoding",
+    )
+  end
+
   return ok("gzip") if codings == ["gzip"] or codings == ["x-gzip"]
   return ok("deflate") if codings == ["deflate"]
 
@@ -292,7 +306,7 @@ def decode(
 
   decoded = pieces.gunzip
   if coding == "deflate"
-    decoded = pieces.inflate
+    decoded = pieces.inflate(not zlib_header?(first))
   end
 
   done = decoded.each { |chunk| out.send(ok(chunk), left(deadline)) }
@@ -319,6 +333,14 @@ def read_limit(settings: Settings, type: String) -> Int
 end
 
 def html?(type: String) -> Bool = type == "text/html" or type == "application/xhtml+xml"
+
+# `deflate` is the zlib format (RFC 9110), but some servers send raw DEFLATE, as browsers accept: a stream that does
+# not start with a zlib header is read as raw.
+def zlib_header?(start: Bytes) -> Bool
+  return true if start.size < 2
+
+  start[0] % 16 == 8 and (start[0] * 256 + start[1]) % 31 == 0
+end
 
 ## `body` after its piece `first`, up to `limit` bytes.
 def read(body: Channel[Result[Bytes]], first: Bytes, limit: Int, deadline: Int) -> Result[Bytes]

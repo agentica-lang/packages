@@ -4,7 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Fix a compressed body that the server sent unasked being given as scrubbed text: the request sends `accept-encoding: identity` unless its headers name one, a `gzip`, `x-gzip` or `deflate` body is decoded (the limits count decoded bytes), and any other coding, or a body that does not decode, fails with `web_fetch_failed`.
+- Fix a compressed body that the server sent unasked being given as scrubbed text: the request sends `accept-encoding: identity` unless its headers name one, a `gzip`, `x-gzip` or `deflate` body is decoded (the limits count decoded bytes), and any other coding, a part (206) of a coded body, or a body that does not decode fails with `web_fetch_failed`.
 
 ## [0.3.0] - 2026-12-02
 

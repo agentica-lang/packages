@@ -49,7 +49,7 @@ The text of a page is the page's, whatever it says. Give it to a model as data, 
 
 ### `WebFetch.fetch(settings, args) -> Result[WebFetch.Page]`
 
-Makes the request of `args` (its URL stripped) within the limits of `settings`, and gives the page shaped for a model: HTML as compact text, plain text with its whitespace normalized, JSON as it is. A body over `max_bytes` is cut and the page says so. The request asks for no compression (`accept-encoding: identity`, unless `args.headers` names its own); a body that comes compressed all the same is decoded when its `content-encoding` is `gzip`, `x-gzip` or `deflate` (the zlib format), and the limits count its decoded bytes. Another coding, or a body that does not decode, fails with `web_fetch_failed`. An error has a kind that `code_of` maps to an error code; `failure` makes the text of it.
+Makes the request of `args` (its URL stripped) within the limits of `settings`, and gives the page shaped for a model: HTML as compact text, plain text with its whitespace normalized, JSON as it is. A body over `max_bytes` is cut and the page says so. The request asks for no compression (`accept-encoding: identity`, unless `args.headers` names its own); a body that comes compressed all the same is decoded when its `content-encoding` is `gzip`, `x-gzip` or `deflate` (the zlib format, or raw DEFLATE as some servers send it), and the limits count its decoded bytes. Another coding, a part (206) of a coded body, or a body that does not decode fails with `web_fetch_failed`. An error has a kind that `code_of` maps to an error code; `failure` makes the text of it.
 
 ### `WebFetch.get(url, settings = WebFetch.Settings()) -> Result[WebFetch.Page]`
 
