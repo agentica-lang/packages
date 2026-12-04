@@ -53,7 +53,7 @@ def test_what_the_writer_writes_reads_back_the_same() -> Result[Void]
     name: "feed",
     attributes: [Xml.attr("xmlns", "http://www.w3.org/2005/Atom"), Xml.attr("k", "\t\n\r<&>\"' é")],
     children: [
-      Xml.text("a ]]> b\r\n"),
+      Xml.text("a ]]> b ]] ]> <!----> <![CDATA[x]]>\r\n"),
       Xml.element("x:e", [Xml.attr("xmlns:x", "urn:x"), Xml.attr("x:k", "v")], [Xml.text("😀")]),
       Xml.element("empty"),
     ],
@@ -191,6 +191,14 @@ def test_malformed_documents_are_refused() -> Result[Void]
     "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>",
     "<a></a >x",
     "< a/>",
+    "<?xml encoding=\"UTF-8\"?><a/>",
+    "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>",
+    "<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>",
+    "<a><!-- x</a>",
+    "<a><?p x</a>",
+    "<a/><!--",
+    "<a/><?p",
+    "<a><!---></a>",
   ]
 
   for text in cases

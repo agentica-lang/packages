@@ -39,6 +39,9 @@ Feature: Reading and writing CSV
     And csv writes these rows with the separator "{TAB}":
       | rows                    | text              |
       | [["a b","c{TAB}d"]]        | a b{TAB}{Q}c{TAB}d{Q}{CRLF} |
+    And csv writes these rows with the separator ";":
+      | rows                    | text              |
+      | [["a;b","c,d"],["x",""]] | {Q}a;b{Q};c,d{CRLF}x;{CRLF} |
 
   Scenario: A bad separator is invalid
     Then csv refuses these separators:
