@@ -157,16 +157,19 @@ def test_the_link_opens_the_connection_and_moves_frames_in_both_directions() -> 
   try outbox.send("abc".bytes, 1_000)
   try outbox.send(big_frame(), 1_000)
 
-  # A heartbeat is no event. A method of channel 0 is a command, and a frame of another channel is left to the session.
+  # A heartbeat is no event. A method of channel 0 is a command, a method of another channel is a method of that
+  # channel, and any other frame of a channel is left to the session.
   try Test.eq(try command(run), blocked)
   case try next_event(run)
     Link.Event.Other(frame) -> try Test.eq(frame, body)
-    _ -> return error("a frame of channel 1 is not Other")
+    _ -> return error("a body of channel 1 is not Other")
   end
 
   case try next_event(run)
-    Link.Event.Other(frame) -> try Test.eq(frame.channel, 1)
-    _ -> return error("a frame of channel 1 is not Other")
+    Link.Event.ChannelMethod(channel, method) ->
+      try Test.eq(channel, 1)
+      try Test.eq(method, Types.Method.ChannelOpenOk)
+    _ -> return error("a method of channel 1 is not a ChannelMethod")
   end
 
   try Test.eq(try command(run), Types.Method.ConnectionUnblocked)
@@ -525,12 +528,17 @@ def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() ->
   piece = kilobyte()
   chunk = Bytes.concat((1..1024).map { |_| piece })
   sent = 0
-  while sent < 256 and outbox.send(chunk, 1_000).ok?
+  while sent < 256 and not outbox.closed? and outbox.send(chunk, 1_000).ok?
     sent += 1
   end
 
+  # The outbox holds more than what is sent here, so the failed write is waited for.
+  deadline = Time.monotonic_ms() + 3_000
+  while not outbox.closed? and Time.monotonic_ms() < deadline
+    Task.sleep(10)
+  end
+
   try Test.assert(outbox.closed?, "the writer did not fail")
-  try Test.assert(sent < 256, "the writer took every frame")
   try Test.eq(try command(run), blocked)
   try Test.eq(try command(run), blocked)
   try Test.eq(try command(run), blocked)

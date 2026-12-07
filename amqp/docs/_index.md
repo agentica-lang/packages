@@ -1,11 +1,11 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ. This release connects and closes, with the heartbeat and the notices of the broker; channels and messages come next.
+description: An AMQP 0-9-1 client for RabbitMQ. This release connects, opens channels, and declares exchanges and queues; publishing and consuming come next.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it; channels, publishing and consuming come in later parts. It also has the codec of the wire (frames, field tables and the methods of the connection and its channels), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs. The codec functions are pure and return a `Result`: bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels and declares exchanges and queues on them; publishing and consuming come in later parts. It also has the codec of the wire (frames, field tables and the methods of the connection, its channels, exchanges and queues), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs. The codec functions are pure and return a `Result`: bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
@@ -19,9 +19,10 @@ A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, n
 - `amqp.too_large`: a frame or a table over its limit, found before it is written.
 - `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too, and a URL that `parse_url` cannot read.
 - `amqp.connect`: the socket could not be opened (the `cause` has the error of the system).
-- `amqp.timeout`: the connection did not open in `connect_timeout_ms`, or the broker did not answer `connection.close` in the time that `close` was given.
+- `amqp.timeout`: the connection did not open in `connect_timeout_ms`, the broker did not answer `connection.close` in the time that `close` was given, or it did not answer a call on a channel in `rpc_timeout_ms`.
+- `amqp.limit`: `open` found no free channel id: all of `channel_max` (at most 4096) are open.
 - `amqp.auth`: the broker refused the login, which is reply code 403 while the connection opens. The same code 403 on a channel is `amqp.closed.access_refused`. It has the `code` too. The opening also gives it when the broker offers no PLAIN login or asks a challenge that PLAIN does not have, and when the broker closes the socket cleanly, between two frames, right after the login (RabbitMQ does it without `authentication_failure_close`).
-- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. A connection that is lost with no word from the broker (the socket ends, a write fails, the broker is silent for two heartbeat intervals) is `amqp.closed.connection` with no `code`. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
+- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. A connection that is lost with no word from the broker (the socket ends, a write fails, the broker is silent for two heartbeat intervals) is `amqp.closed.connection` with no `code`. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406). A call on a channel that is closed or closing, or whose connection ended, is `amqp.closed.channel` or `amqp.closed.connection`, and the error that closed it is the `cause` (for a connection that ended, its reply code is the `code` too).
 
 A message never holds the bytes of a peer as they came: an unknown octet is shown as hex (`0xCF`), and a text of the broker (a reply text) as printable ASCII cut at 100 bytes, so the text is safe to log.
 
@@ -69,7 +70,7 @@ amqp.argument: amqp: amqps:// needs TLS, which this version does not have
 
 ### `Options`
 
-`heartbeat_s` (60), `frame_max` (131072), `channel_max` (2047), `connect_timeout_ms` (10000), `write_timeout_ms` (10000) and `connection_name` (none: the name that the management page of RabbitMQ shows). For `channel_max` and `frame_max`, 0 means "no limit" and the broker's number is taken; for `heartbeat_s`, 0 takes the broker's value (off when it offers 0 too). A write that does not finish in `write_timeout_ms` ends the connection, so a broker that stops reading does not hold it for ever.
+`heartbeat_s` (60), `frame_max` (131072), `channel_max` (2047), `connect_timeout_ms` (10000), `write_timeout_ms` (10000), `rpc_timeout_ms` (30000: the time that a call on a channel waits for the broker) and `connection_name` (none: the name that the management page of RabbitMQ shows). For `channel_max` and `frame_max`, 0 means "no limit" and the broker's number is taken; for `heartbeat_s`, 0 takes the broker's value (off when it offers 0 too). A write that does not finish in `write_timeout_ms` ends the connection, so a broker that stops reading does not hold it for ever.
 
 ### `Connection`
 
@@ -86,12 +87,59 @@ Sends `connection.close` and waits at most `timeout_ms` for the broker's `close-
 
 ### The tasks of a connection
 
-- The **session** is an actor that holds the state and decides what each event means. It does no I/O: it puts frames in the channel of the writer and answers its callers. It never waits for the broker. The channel of the writer holds 64 frames; one that does not fit means the writer is stuck, and a stuck writer ends the connection by the time of its write.
+- The **session** is an actor that holds the state and decides what each event means. It does no I/O: it puts frames in the channel of the writer and answers its callers. It never waits for the broker. The channel of the writer holds two frames for each channel that can be open (a call and its close, at most 4096 channels) and 64 for the session itself (a heartbeat, a close, an answer to `channel.flow`), so the calls of many tasks wait for the writer without taking the room of the session; a frame of the session that does not fit means the writer is stuck, and a stuck writer ends the connection by the time of its write.
 - The **link** task opens the socket, opens the connection with the pure rules above, then reads frames, decodes them and tells the session. A read has no time limit once the connection is open, because a read that times out closes the socket; the session watches the time with the heartbeat instead (with the heartbeat off nothing watches, and a broker that goes silent is not noticed). Every chunk that arrives is stamped, and the session reads the stamp, so a big frame that comes slowly is not silence. This is by design: any chunk is a sign of life, as any frame is, so a peer that sends one byte in each interval keeps the connection alive. Judging a peer that slow is for the caller, who can close the connection. What breaks the protocol (a frame-end that is not `0xCE`, a size over the `frame_max`, an unknown type octet, a method that cannot be decoded) ends the link with the reply code to tell the broker, 501, 502 or 540. The frames of the opening are read with a limit of 128 KiB, since the broker has not told its `frame_max` yet; the ones the client writes have 4096 bytes at most. A frame is read whole into memory, so the reader holds at most one frame, and none is over 16 MiB. A peer that sends one byte at a time makes a read for each byte; the reads of a frame are joined every 1024, so the list stays small (a 16 MiB frame in single bytes took about 1.6 GB of list items before this, 100 bytes for each byte). After the tune, a heartbeat before `open-ok` is skipped.
 - The **writer** task is the only one that writes after the opening: it takes finished frames from its channel and writes them in order, in pieces of at most 1 MiB, so the frames of two commands never mix, each piece with `write_timeout_ms`: that is the time of each send of at most 1 MiB, not of a whole frame. The runtime closes the socket when a send times out, so what the broker sent that was not read yet is lost then. A write that fails for another reason only closes the channel of the writer: the socket stays open until the link has read to its end, so a `connection.close` that the broker sent just before it closed is not lost.
-- The heartbeat is the timeout of the session: it runs when no message waits. Any frame that the session writes counts as a write, not only a heartbeat, so the heartbeat is half of the interval after the last frame of any kind. A heartbeat that does not fit in the channel of the writer (64 frames) is a writer that is stuck, and ends the connection; one that cannot be queued because the channel is closed is a writer that ended, and the link tells the end, so what the broker said just before it closed is not lost. A connection that is closing writes no heartbeat. A heartbeat goes after half of the negotiated interval with nothing written; the broker is dead after two intervals with nothing read. Any frame counts, not only a heartbeat frame.
+- The heartbeat is the timeout of the session: it runs when no message waits. Any frame that the session writes counts as a write, not only a heartbeat, so the heartbeat is half of the interval after the last frame of any kind. A heartbeat that does not fit in the channel of the writer is a writer that is stuck, and ends the connection; one that cannot be queued because the channel is closed is a writer that ended, and the link tells the end, so what the broker said just before it closed is not lost. A connection that is closing writes no heartbeat. A heartbeat goes after half of the negotiated interval with nothing written; the broker is dead after two intervals with nothing read. Any frame counts, not only a heartbeat frame.
 - The link tells the end once (`Ended`, with the error, and a failed write is its cause when the end is a lost socket). The writer goes on after that until its channel is closed, so a last frame queued in answer still goes out; a writer that is not done a `write_timeout_ms` after the end is stopped, and its channel is closed when the link ends, also when it is cancelled.
 - When the broker or the protocol ends the connection, the last frame (`close-ok`, or the `connection.close` that tells the broker what it broke) is sent before the socket closes.
+
+## Channels, exchanges and queues
+
+A channel is where the calls of a connection are made. Open one channel for each task that works with the broker at the same time: the broker answers the calls of a channel in order, so a second call on one channel waits behind the first (a call that waits is written when the one before it is answered). A task that uses a channel needs no lock, and tasks that use different channels never wait for each other.
+
+```agentica {mode="check"}
+import Amqp from "pkg/amqp/amqp"
+
+def main() -> Void
+  connection = Amqp.connect("amqp://app:secret@localhost/").unwrap!
+  chan = Amqp.open(connection).unwrap!
+  Amqp.declare_exchange(chan, "jobs", "direct", durable: true).unwrap!
+  arguments = {"x-message-ttl": Amqp.Value.Int32(60_000), "x-queue-type": Amqp.Value.Text("quorum")}
+  queue = Amqp.declare_queue(chan, "emails", durable: true, arguments: arguments).unwrap!
+  puts("#{queue.messages} messages, #{queue.consumers} consumers")
+  _ = Amqp.close_channel(chan)
+  _ = Amqp.close(connection)
+end
+```
+
+### `open(connection) -> Result[Chan]`
+
+Opens a channel with the lowest free id. When all of them are open (`channel_max`, or 4096 when that is more) it is `amqp.limit`. The id is free again when the channel is closed and the broker has answered, and a `Chan` that was closed never reaches the channel that gets its id: its calls are `amqp.closed.channel`.
+
+### `close_channel(chan) -> Result[Void]`
+
+Sends `channel.close` and waits for `close-ok`. The calls that wait on the channel fail with `amqp.closed.channel`. A channel that is closed already (also by the broker) and a connection that is closed are `ok`.
+
+### What a call can say
+
+A call that the broker refuses is an error of the kind of its reply code: `amqp.closed.not_found` (404: a passive declare of something that does not exist), `amqp.closed.precondition_failed` (406: the same queue declared again with other arguments), `amqp.closed.resource_locked` (405: an exclusive queue of another connection) and `amqp.closed.access_refused` (403). The broker closes the channel with it, and only that channel: its other calls fail with `amqp.closed.channel` (the error that closed it is the `cause`), and the connection and the other channels go on. A call that is not answered in `rpc_timeout_ms` is `amqp.timeout`; it stays in flight, so a call behind it waits for its late answer. A request that cannot be written (a name over 255 bytes, a frame over the `frame_max`) is `amqp.argument` or `amqp.too_large` and nothing is sent. A call that is waiting when the connection ends gets the error of its end at once.
+
+### `declare_exchange(chan, name, kind, durable = false, auto_delete = false, arguments = {}, passive = false) -> Result[Void]`
+
+Declares an exchange of the type `kind` (`direct`, `fanout`, `topic`, `headers`). Declaring it again with the same arguments is `ok`. With `passive` it only checks that it exists.
+
+### `declare_queue(chan, name, durable = false, exclusive = false, auto_delete = false, arguments = {}, passive = false) -> Result[QueueState]`
+
+Declares a queue and returns what the broker says of it: `QueueState(name, messages, consumers)`, the messages ready in it (not the ones that wait for an ack) and its consumers. With an empty `name` the broker names the queue and `name` of the result is the name (such a queue is usually `exclusive` and `auto_delete`). `arguments` holds the options of RabbitMQ: `x-message-ttl`, `x-dead-letter-exchange`, `x-dead-letter-routing-key`, `x-queue-type`. A `passive` declare, which needs a name, fails when the queue does not exist, and is how to read the counts of one that does.
+
+### `purge(chan, queue) -> Result[Int]`
+
+Removes the messages ready in a queue and returns how many.
+
+### `Chan` and `QueueState`
+
+`Chan` is a handle that can be shared by tasks: the state of the channel is the connection's. `QueueState(name: String, messages: Int, consumers: Int)`.
 
 ## Frames
 

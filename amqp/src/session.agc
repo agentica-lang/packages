@@ -2,14 +2,23 @@
 ## puts frames in the channel of the writer and answers its callers. It is the child of the task that opened the
 ## connection, and the link task (which owns the socket) is its child, so the end of one is the end of the other.
 ##
-## It never waits for the peer: a frame that does not fit in the channel of the writer, which holds 64, means the
-## writer is stuck, and a stuck writer ends the connection by the time of its write. The heartbeat is the timeout of
-## the actor: it runs when no message waits, so a session that is never idle (a flood of messages with no pause) sees
-## its heartbeat and the time of a close late, which is a session that is the bottleneck of the connection anyway.
+## It never waits for the peer: a frame that does not fit in the channel of the writer (room for two frames of each
+## channel and 64 of its own) means the writer is stuck, and a stuck writer ends the connection by the time of its
+## write. The heartbeat is the timeout of the actor: it runs when no message waits, so a session that is never idle (a
+## flood of messages with no pause) sees its heartbeat and the time of a close late, which is a session that is the
+## bottleneck of the connection anyway.
 ##
-## A caller of `close` waits for its own time, on its own channel, and then leaves: what one caller gives up never stops
-## the session or the others. The session waits for the most patient caller, and it answers all of them when it ends
-## (a caller also watches the session, so one that ends with a `close` still in its inbox leaves the caller no worse).
+## It also holds the channels (`Channels`, pure rules): a caller of `open_channel`, `call` or `close_channel` casts a
+## message with its own reply channel and waits on it for its time; the session writes what the rules say and answers
+## who they say. A caller that gives up closes its reply channel, so an answer that nobody takes is known: a channel
+## that opened for such a caller is closed at once. Every caller that waits is answered when the connection ends, and
+## the ones that the session could not answer (it was cancelled) find the end by themselves, since the channel of the
+## notices closes in any end.
+##
+## A caller of `close` waits for its own time, on its own channel, and then leaves: what one caller gives up never
+## stops the session or the others. The session waits for the most patient caller, and it answers all of them when it
+## ends (a caller also watches the session, so one that ends with a `close` still in its inbox leaves the caller no
+## worse).
 ##
 ## How a connection ends (the `Notice.Closed` error, when nobody called `close`):
 ## - the broker sent `connection.close`: answered with `close-ok`, and the error of its reply code;
@@ -17,6 +26,7 @@
 ## - the socket ended, a write failed or the broker was silent for two heartbeat intervals: `amqp.closed.connection`.
 
 import Actor from "std/actor"
+import Channels from "channels"
 import Errors from "errors"
 import Failure from "failure"
 import Handshake from "handshake"
@@ -36,6 +46,7 @@ struct Start
   config: Handshake.Config
   connect_timeout_ms: Int
   write_timeout_ms: Int
+  rpc_timeout_ms: Int
 end
 
 ## An open connection. `notices` is the channel of its notices (`Types.Notice`), which holds the newest 16: a reader
@@ -48,6 +59,20 @@ struct Connection
 
   address: Address[Msg]
   task: Task[Result[Void]]
+  frame_max: Int
+  rpc_timeout_ms: Int
+  ended: ATS[String, Error]
+end
+
+## A channel of a connection. It is a handle: the state of the channel is the session's, so a channel that the broker
+## closed, or that was closed here, answers every call with `amqp.closed.channel`, and the id that it had may belong to
+## another channel by then without this handle reaching it.
+struct Chan
+  private
+
+  connection: Connection
+  id: Int
+  serial: Int
 end
 
 ## What the session is told. Internal.
@@ -55,6 +80,9 @@ enum Msg
   FromLink(Link.Event)
   LinkDown(TaskDown)
   Close(Channel[Result[Void]], Int) # the answer, and the deadline of the caller (monotonic ms)
+  OpenChannel(Channel[Result[Channels.Reply]])
+  Call(Int, Int, Channels.Call) # the id and the serial of the channel
+  CloseChannel(Int, Int, Channel[Result[Channels.Reply]])
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
@@ -62,10 +90,12 @@ end
 def open(start: Start) -> Result[Connection]
   try check_timeout("connect_timeout_ms", start.connect_timeout_ms)
   try check_timeout("write_timeout_ms", start.write_timeout_ms)
-  ready: Channel[Result[Void]] = Channel.new(1)
+  try check_timeout("rpc_timeout_ms", start.rpc_timeout_ms)
+  ready: Channel[Result[Types.Tune]] = Channel.new(1)
   notices: Channel[Types.Notice] = Channel.new(NOTICES)
+  ended: ATS[String, Error] = ATS.new()
   behaviour: Actor.Behaviour[State, Msg] = Actor.Behaviour(
-    init: -> { begin(start, ready, notices) },
+    init: -> { begin(start, ready, notices, ended) },
     handle: &handle,
     terminate: some(&terminate),
     timeout: some(Actor.Timeout(after_ms: &wait_ms, handle: &tick)),
@@ -78,7 +108,17 @@ def open(start: Start) -> Result[Connection]
 
   opened = ready.recv(start.connect_timeout_ms + OPEN_GRACE_MS)
   case opened
-    ok(ok(_)) -> ok(Connection(notices: notices, address: session.address, task: session.task))
+    ok(ok(tune)) ->
+      ok(
+        Connection(
+          notices: notices,
+          address: session.address,
+          task: session.task,
+          frame_max: tune.frame_max,
+          rpc_timeout_ms: start.rpc_timeout_ms,
+          ended: ended,
+        ),
+      )
     ok(error(e)) ->
       Task.cancel(session.task)
       error(e)
@@ -91,8 +131,8 @@ end
 ## Closes a connection: sends `connection.close` and waits at most `timeout_ms` for the broker's `close-ok`. A
 ## connection that is already closed, also one that ends while the call waits, is `ok`. A connection whose socket is
 ## gone when `close` is called, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not
-## answer in time is `amqp.timeout` for this caller; the session goes on until the most patient caller has had its time,
-## and then closes the connection all the same.
+## answer in time is `amqp.timeout` for this caller; the session goes on until the most patient caller has had its
+## time, and then closes the connection all the same.
 def close(connection: Connection, timeout_ms: Int) -> Result[Void]
   try check_timeout("timeout_ms", timeout_ms)
   reply: Channel[Result[Void]] = Channel.new(2)
@@ -109,18 +149,75 @@ def close(connection: Connection, timeout_ms: Int) -> Result[Void]
   end
 end
 
+## Opens a channel: the lowest free id of the connection. `amqp.limit` when there is none, `amqp.timeout` when the
+## broker does not answer in the `rpc_timeout_ms` of the connection, and the error of the end of the connection when it
+## ends.
+def open_channel(connection: Connection) -> Result[Chan]
+  reply: Channel[Result[Channels.Reply]] = Channel.new(1)
+  deadline = Time.monotonic_ms() + connection.rpc_timeout_ms
+  try send(connection, Msg.OpenChannel(reply), deadline)
+  case try await(connection, reply, deadline)
+    Channels.Reply.Opened(id, serial) -> ok(Chan(connection: connection, id: id, serial: serial))
+    Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a channel.open")
+  end
+end
+
+## One call on a channel: the request is sent when the channel has none in flight (else after the calls before it) and
+## the answer of the broker is returned. The frame is made here, so a request that cannot be written is `amqp.argument`
+## or `amqp.too_large` with nothing sent. A channel that is closed, or that closes before the answer, fails the call
+## with `amqp.closed.channel` (or the kind of the reply code of the broker), a connection that ends with the error of
+## its end, and a broker that does not answer in the `rpc_timeout_ms` with `amqp.timeout`: the call then stays in
+## flight, so the calls behind it wait for its late answer.
+## The caller waits until the `deadline` of the call (one value for both), so a call that the caller left is the one
+## that the channel drops when it still waits behind another.
+def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
+  frame = try Methods.frame(chan.id, request, chan.connection.frame_max)
+  reply: Channel[Result[Channels.Reply]] = Channel.new(1)
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  made = Channels.Call(request: request, frame: frame, reply: reply, deadline: deadline)
+  try send(chan.connection, Msg.Call(chan.id, chan.serial, made), deadline)
+  case try await(chan.connection, reply, deadline)
+    Channels.Reply.Answered(method) -> ok(method)
+    Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
+  end
+end
+
+## Closes a channel: `channel.close` goes out and the call ends at `close-ok`, when the id is free again. A channel
+## that is closed or closing, and a connection that is closed, have nothing to close: `ok`. The calls that wait on the
+## channel fail with `amqp.closed.channel`.
+def close_channel(chan: Chan) -> Result[Void]
+  reply: Channel[Result[Channels.Reply]] = Channel.new(1)
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  case send(chan.connection, Msg.CloseChannel(chan.id, chan.serial, reply), deadline)
+    ok(_) -> nil
+    error(e) if e.is_a?(Errors.TIMEOUT) -> return error(e)
+    error(_) -> return ok()
+  end
+
+  case await(chan.connection, reply, deadline)
+    ok(_) -> ok()
+    error(e) if e.is_a?(Errors.TIMEOUT) -> error(e)
+    error(_) -> ok()
+  end
+end
+
 private
 
 # The notices that wait for a reader.
 NOTICES = 16
 OPEN_GRACE_MS = 2_000
 REPLY_SUCCESS = 200
+# How often a caller that waits for the session looks whether it is still there.
+WATCH_MS = 200
+# The key of the error that ended a connection, in the table that its callers read.
+ENDED = "ended"
 
 # What the connection can send and read once it is open.
 struct Wires
   tune: Types.Tune
   outbox: Channel[Bytes]
   beat: Heartbeat.State
+  channels: Channels.State
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -137,8 +234,9 @@ end
 
 struct State
   phase: Phase
-  ready: Channel[Result[Void]]
+  ready: Channel[Result[Types.Tune]]
   notices: Channel[Types.Notice]
+  ended: ATS[String, Error]
   link: Task[Void]
   keeper: Task[Void]
   seen: ATS[String, Int]
@@ -151,7 +249,12 @@ def check_timeout(name: String, value: Int) -> Result[Void]
   Errors.argument("#{name} #{value} is not in 1 to #{MAX_TIMEOUT_MS}")
 end
 
-def begin(start: Start, ready: Channel[Result[Void]], notices: Channel[Types.Notice]) -> State
+def begin(
+  start: Start,
+  ready: Channel[Result[Types.Tune]],
+  notices: Channel[Types.Notice],
+  ended: ATS[String, Error],
+) -> State
   inbox: Channel[Msg] = Actor.inbox
   address = inbox.address
   seen = Link.new_seen()
@@ -173,6 +276,7 @@ def begin(start: Start, ready: Channel[Result[Void]], notices: Channel[Types.Not
     phase: Phase.Opening,
     ready: ready,
     notices: notices,
+    ended: ended,
     link: link,
     keeper: keeper,
     seen: seen,
@@ -193,6 +297,16 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.FromLink(event) -> on_event(state, event)
     Msg.LinkDown(down) -> link_down(state, down)
     Msg.Close(reply, deadline) -> on_close(state, reply, deadline)
+    Msg.OpenChannel(reply) ->
+      with_channels(state, reply, ->(channels: Channels.State) { Channels.open(channels, reply) })
+    Msg.Call(id, serial, call) ->
+      with_channels(
+        state,
+        call.reply,
+        ->(channels: Channels.State) { Channels.call(channels, id, serial, call, Time.monotonic_ms()) },
+      )
+    Msg.CloseChannel(id, serial, reply) ->
+      with_channels(state, reply, ->(channels: Channels.State) { Channels.close(channels, id, serial, some(reply)) })
   end
 end
 
@@ -232,11 +346,13 @@ def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
   case event
     Link.Event.Opened(tune, outbox) ->
       beat = Heartbeat.start(tune.heartbeat, Time.monotonic_ms())
-      _ = state.ready.send(ok(), 0)
-      Actor.continue(state.with(phase: Phase.Open(Wires(tune: tune, outbox: outbox, beat: beat))))
+      _ = state.ready.send(ok(tune), 0)
+      channels = Channels.new(Link.channel_limit(tune), tune.frame_max)
+      Actor.continue(state.with(phase: Phase.Open(Wires(tune: tune, outbox: outbox, beat: beat, channels: channels))))
     Link.Event.Failed(e) -> lost(state, e)
     Link.Event.Ended(e) -> lost(state, e)
     Link.Event.Command(_) -> Actor.continue(state)
+    Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
   end
 end
@@ -244,6 +360,7 @@ end
 def while_open(state: State, wires: Wires, event: Link.Event) -> Actor.Step[State]
   case event
     Link.Event.Command(method) -> on_method(state, wires, method)
+    Link.Event.ChannelMethod(id, method) -> on_channel_method(state, wires, id, method)
     Link.Event.Other(frame) -> unexpected(state, wires, frame)
     Link.Event.Ended(e) -> told_if_protocol(state, wires, e)
     Link.Event.Opened(_, _) -> Actor.continue(state)
@@ -265,6 +382,7 @@ def while_closing(
       drain(state, wires, closers)
     Link.Event.Ended(_) -> closed_clean(state, closers)
     Link.Event.Command(_) -> Actor.continue(state)
+    Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
     Link.Event.Opened(_, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
@@ -277,6 +395,7 @@ def while_draining(state: State, closers: List[Channel[Result[Void]]], event: Li
   case event
     Link.Event.Ended(_) -> closed_clean(state, closers)
     Link.Event.Command(_) -> Actor.continue(state)
+    Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
     Link.Event.Opened(_, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
@@ -296,14 +415,91 @@ def on_method(state: State, wires: Wires, method: Types.Method) -> Actor.Step[St
   end
 end
 
-# No channel is open yet, so any frame of a channel is a channel error, and a header or a body on channel 0 is not
-# expected.
+# A header or a body is content, which no call of this version waits for: it is out of turn on any channel, and on one
+# that is not open it is also a channel that does not exist.
 def unexpected(state: State, wires: Wires, frame: Types.Frame) -> Actor.Step[State]
-  if frame.channel == 0
-    return told_why(state, wires, Errors.UNEXPECTED_FRAME, "a #{frame.kind.name} frame arrives on channel 0")
+  if frame.channel == 0 or Channels.open?(wires.channels, frame.channel)
+    return told_why(
+      state,
+      wires,
+      Errors.UNEXPECTED_FRAME,
+      "a #{frame.kind.name} frame arrives on channel #{frame.channel}, where none is expected",
+    )
   end
 
   told_why(state, wires, Errors.CHANNEL_ERROR, "a frame arrives on channel #{frame.channel}, which is not open")
+end
+
+def on_channel_method(state: State, wires: Wires, id: Int, method: Types.Method) -> Actor.Step[State]
+  case Channels.on_method(wires.channels, id, method, Time.monotonic_ms())
+    ok(step) -> apply(state, wires, step)
+    error(e) -> told_if_protocol(state, wires, e)
+  end
+end
+
+# What the rules of the channels decided for a message of a caller: the frames are written and the callers answered. A
+# connection that is not open refuses it.
+def with_channels(
+  state: State,
+  reply: Channel[Result[Channels.Reply]],
+  decide: Fn[Channels.State, Channels.Step],
+) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) -> apply(state, wires, decide.call(wires.channels))
+    _ ->
+      refused: Result[Channels.Reply] = ending(state.ended, "the connection is closing")
+      _ = Actor.reply(reply, refused)
+      Actor.continue(state)
+  end
+end
+
+# A channel that a caller opened and gave up on before `open-ok` is closed at once, or its id would be lost.
+def apply(state: State, wires: Wires, step: Channels.Step) -> Actor.Step[State]
+  channels = step.state
+  frames = step.frames
+  for unread in give(step.answers)
+    case unread
+      Channels.Reply.Opened(id, serial) ->
+        abandoned = Channels.close(channels, id, serial, none)
+        channels = abandoned.state
+        frames = frames + abandoned.frames
+      Channels.Reply.Answered(_) -> nil
+    end
+  end
+
+  wired = wires.with(channels: channels)
+  case write_frames(wired, frames)
+    ok(written) -> Actor.continue(state.with(phase: Phase.Open(written)))
+    error(e) -> lost(state.with(phase: Phase.Open(wired)), e)
+  end
+end
+
+# The answers go to their callers. Those that nobody takes (the caller gave up) and that opened a channel are returned.
+def give(answers: List[Channels.Answer]) -> List[Channels.Reply]
+  unread: List[Channels.Reply] = []
+  for answer in answers
+    if not Actor.reply(answer.to, answer.outcome)
+      case answer.outcome
+        ok(Channels.Reply.Opened(id, serial)) -> unread = unread.push(Channels.Reply.Opened(id, serial))
+        _ -> nil
+      end
+    end
+  end
+
+  unread
+end
+
+def fail_channels(wires: Wires, e: Error) -> Void
+  _ = give(Channels.fail_all(wires.channels, e).answers)
+end
+
+def write_frames(wires: Wires, frames: List[Bytes]) -> Result[Wires]
+  written = wires
+  for frame in frames
+    written = try write(written, frame)
+  end
+
+  ok(written)
 end
 
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.
@@ -355,10 +551,19 @@ def on_close(state: State, reply: Channel[Result[Void]], deadline: Int) -> Actor
 end
 
 def begin_close(state: State, wires: Wires, reply: Channel[Result[Void]], deadline: Int) -> Actor.Step[State]
+  fail_closing(wires)
   goodbye = Types.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
   case queue(wires, Types.Method.ConnectionClose(goodbye))
     ok(written) -> Actor.continue(state.with(phase: Phase.Closing(written, deadline, [reply])))
     error(e) -> closed_with(state, [reply], error(e))
+  end
+end
+
+def fail_closing(wires: Wires) -> Void
+  closing: Result[Void] = Errors.closed("the connection is closing")
+  case closing
+    error(e) -> fail_channels(wires, e)
+    ok(_) -> nil
   end
 end
 
@@ -409,7 +614,10 @@ end
 def conclude(state: State, e: Error) -> Void
   case state.phase
     Phase.Opening -> _ = state.ready.send(error(e), 0)
-    Phase.Open(_) -> notify(state.notices, Types.Notice.Closed(e))
+    Phase.Open(wires) ->
+      state.ended.put(ENDED, e)
+      notify(state.notices, Types.Notice.Closed(e))
+      fail_channels(wires, e)
     Phase.Closing(_, _, closers) -> answer(closers, closing_outcome(e))
     Phase.Draining(_, closers) -> answer(closers, ok())
   end
@@ -554,5 +762,57 @@ def terminate(state: State) -> Void
     Phase.Closing(wires, _, _) -> wires.outbox.close
     Phase.Draining(_, _) -> nil
     Phase.Opening -> nil
+  end
+end
+
+def send(connection: Connection, msg: Msg, deadline: Int) -> Result[Void]
+  left = deadline - Time.monotonic_ms()
+  return Errors.timeout("the call did not start in time") if left <= 0
+
+  case Actor.cast(connection.address, msg, left)
+    ok(_) -> ok()
+    error(_) if Time.monotonic_ms() >= deadline -> Errors.timeout("the connection did not take the call in time")
+    error(_) -> gone(connection)
+  end
+end
+
+# The answer of the session. The session answers every caller that waits when it ends in a way that it can, and the
+# channel of the notices closes when it ends in any way, so a caller looks at that channel between the slices of its
+# wait: a monitor of the session for each call cannot be taken away and would stay for the life of the connection. A
+# caller that gives up closes its channel, so the session knows that nobody reads the answer.
+def await(connection: Connection, reply: Channel[Result[Channels.Reply]], deadline: Int) -> Result[Channels.Reply]
+  while true
+    left = deadline - Time.monotonic_ms()
+    if left <= 0
+      reply.close
+      return Errors.timeout("the broker did not answer in time")
+    end
+
+    case reply.recv([left, WATCH_MS].min.unwrap!)
+      ok(outcome) -> return outcome
+      error(_) if connection.notices.closed? or reply.closed? ->
+        # An answer may have come together with the end.
+        case reply.recv(0)
+          ok(outcome) -> return outcome
+          error(_) ->
+            reply.close
+            return gone(connection)
+        end
+
+      error(_) -> nil
+    end
+  end
+
+  Errors.timeout("the broker did not answer in time")
+end
+
+# The connection ended: with the error that ended it (its reply code is the code), or with none when the caller
+# closed it.
+def gone[T](connection: Connection) -> Result[T] = ending(connection.ended, "the connection is closed")
+
+def ending[T](ended: ATS[String, Error], message: String) -> Result[T]
+  case ended.get(ENDED)
+    ok(e) -> Errors.ended(e)
+    error(_) -> Errors.closed(message)
   end
 end
