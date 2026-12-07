@@ -1,11 +1,11 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ. This release has the codec of the wire (frames, field tables, methods) and the rules of the opening, with no socket yet.
+description: An AMQP 0-9-1 client for RabbitMQ. This release has the codec of the wire, the rules of the opening and of the heartbeat, with no socket yet.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part has no socket, so connecting, channels, publishing and consuming come in later parts. It is the codec of the wire (frames, field tables and the methods of the connection and its channels), the rules of the opening of a connection.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part has no socket, so connecting, channels, publishing and consuming come in later parts. It is the codec of the wire (frames, field tables and the methods of the connection and its channels), the rules of the opening and of the heartbeat.
 
 Every function is pure and returns a `Result`. Bytes from the network that break the format give an error and never stop the program.
 
@@ -154,3 +154,7 @@ The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ e
 - the heartbeat: if either side gives 0, the greater value wins, else the smaller one. Both 0 is off.
 
 A `connection.close` at any step is the error of its reply code, and a method out of turn is `amqp.protocol`.
+
+## The heartbeat
+
+`src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps.
