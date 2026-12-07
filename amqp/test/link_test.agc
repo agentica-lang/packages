@@ -190,6 +190,16 @@ def test_a_frame_that_arrives_one_byte_at_a_time_is_read_whole() -> Result[Void]
   ok()
 end
 
+# Once the tune is agreed a broker may send a heartbeat before `open-ok`: it is no method, and the opening goes on.
+def test_a_heartbeat_before_open_ok_is_skipped() -> Result[Void]
+  steps = Broker.opening()
+  beat = Broker.Step.Send(Hex.bytes_of(HEARTBEAT_FRAME))
+  run = start(steps.take(steps.size - 1) + [beat, steps.last, Broker.Step.Eof(EVENT_MS)], config())
+  _ = try opened(run)
+  _ = try finish(run)
+  ok()
+end
+
 # The time of the last read moves while a frame arrives, so a frame that comes slowly is a sign of life.
 def test_every_chunk_of_a_slow_frame_stamps_the_time_of_the_last_read() -> Result[Void]
   text = "x" * 150
@@ -264,6 +274,11 @@ def test_each_failure_of_the_opening_has_its_kind() -> Result[Void]
     Refusal(
       name: "frame over the limit",
       steps: [Broker.Step.Send(Hex.bytes_of("01 0000 00030d40"))],
+      kind: "amqp.protocol",
+    ),
+    Refusal(
+      name: "heartbeat before the tune",
+      steps: after_start_ok + [Broker.Step.Send(Hex.bytes_of(HEARTBEAT_FRAME))],
       kind: "amqp.protocol",
     ),
     Refusal(name: "tune before start", steps: [Broker.Step.SendMethod(tune)], kind: "amqp.protocol"),

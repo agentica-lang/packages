@@ -427,9 +427,11 @@ def watch_open(state: State, wires: Wires) -> Result[State]
     Heartbeat.Action.Dead ->
       Errors.closed("the broker sent nothing for #{Heartbeat.MISSED_TIMEOUTS} heartbeat intervals")
     Heartbeat.Action.Send ->
-      # A frame that cannot be queued is a writer that ended: the link says so by itself.
-      _ = wires.outbox.send(heartbeat_frame(), 0)
-      ok(state.with(phase: Phase.Open(wires.with(beat: Heartbeat.sent(beat, now)))))
+      case wires.outbox.send(heartbeat_frame(), 0)
+        ok(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: Heartbeat.sent(beat, now)))))
+        error(e) -> Errors.closed_by("the connection cannot be written", e)
+      end
+
     Heartbeat.Action.Wait(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: beat))))
     Heartbeat.Action.Off -> ok(state)
   end
