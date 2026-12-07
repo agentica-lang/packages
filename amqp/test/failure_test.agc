@@ -15,10 +15,10 @@ private
 def test_a_reply_code_has_the_kind_of_its_scope() -> Result[Void]
   closed = ["amqp.closed.connection", "amqp.closed.channel"]
   replies = [
-    Reply(code: 403, handshake: "amqp.auth", connection: closed[0], channel: "amqp.access_refused"),
-    Reply(code: 404, handshake: closed[0], connection: closed[0], channel: "amqp.not_found"),
-    Reply(code: 405, handshake: closed[0], connection: closed[0], channel: "amqp.resource_locked"),
-    Reply(code: 406, handshake: closed[0], connection: closed[0], channel: "amqp.precondition_failed"),
+    Reply(code: 403, handshake: "amqp.auth", connection: closed[0], channel: "amqp.closed.access_refused"),
+    Reply(code: 404, handshake: closed[0], connection: closed[0], channel: "amqp.closed.not_found"),
+    Reply(code: 405, handshake: closed[0], connection: closed[0], channel: "amqp.closed.resource_locked"),
+    Reply(code: 406, handshake: closed[0], connection: closed[0], channel: "amqp.closed.precondition_failed"),
     Reply(code: 311, handshake: closed[0], connection: closed[0], channel: closed[1]),
     Reply(code: 320, handshake: closed[0], connection: closed[0], channel: closed[1]),
     Reply(code: 530, handshake: closed[0], connection: closed[0], channel: closed[1]),
@@ -43,6 +43,8 @@ def test_the_message_of_a_close_holds_no_byte_of_the_broker_as_it_came() -> Resu
   failed: Result[Void] = Failure.of_close(close, Failure.Scope.Channel)
   case failed
     error(e) ->
+      try Test.eq(e.code, some(403))
+      try Test.eq(e.kind, "amqp.closed.access_refused")
       try Test.eq(e.message.include?(escape), false)
       try Test.eq(e.message.include?("\n"), false)
       try Test.eq(e.message.include?("é"), false)
@@ -53,4 +55,19 @@ def test_the_message_of_a_close_holds_no_byte_of_the_broker_as_it_came() -> Resu
       )
     ok(_) -> error("a close is not an error")
   end
+end
+
+# One test of `amqp.closed` finds every kind of a broker close, the ones of a code too.
+def test_every_kind_of_a_close_is_under_amqp_closed() -> Result[Void]
+  for code in [311, 320, 403, 404, 405, 406, 530, 9999]
+    for scope in [Failure.Scope.Connection, Failure.Scope.Channel]
+      failed: Result[Void] = Failure.of_close(Types.Close(code: code, text: "", class_id: 0, method_id: 0), scope)
+      case failed
+        error(e) -> try Test.assert(e.is_a?("amqp.closed"), "#{e.kind} is not under amqp.closed")
+        ok(_) -> return error("a close is not an error")
+      end
+    end
+  end
+
+  ok()
 end

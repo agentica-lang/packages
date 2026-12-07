@@ -199,11 +199,19 @@ end
 
 def read_close(data: Bytes, at: Int, make: Fn[Types.Close, Types.Method]) -> Result[Types.Method]
   code = try read_u16(data, at)
-  text = try Table.read_short(data, code.next, data.size)
+  text = try read_reply_text(data, code.next)
   class_id = try read_u16(data, text.next)
   method_id = try read_u16(data, class_id.next)
   close = Types.Close(code: code.value, text: text.value, class_id: class_id.value, method_id: method_id.value)
   finish(data, method_id.next, make.call(close))
+end
+
+# The reply text is for people and a broker may send any bytes in it: a text that is not UTF-8 reads with replacement
+# characters, so the reply code and its kind are not lost to a strict decoder.
+def read_reply_text(data: Bytes, at: Int) -> Result[Types.Read[String]]
+  size = try read_u8(data, at)
+  try need(data, size.next, size.value, "a reply text")
+  ok(Types.Read(value: data.slice(size.next, size.value).scrub(), next: size.next + size.value))
 end
 
 def read_blocked(data: Bytes, at: Int) -> Result[Types.Method]

@@ -1,4 +1,4 @@
-## The errors of the codec. A caller branches on the kind, never on the message.
+## The kinds of the errors of the package. A caller branches on the kind, never on the message.
 
 # The peer broke the protocol: a bad frame, a bad length, an unknown tag.
 PROTOCOL = "amqp.protocol"
@@ -6,6 +6,16 @@ PROTOCOL = "amqp.protocol"
 TOO_LARGE = "amqp.too_large"
 # The caller gave a value that cannot be written.
 ARGUMENT = "amqp.argument"
+# The broker refused the login while the connection opened (reply code 403).
+AUTH = "amqp.auth"
+# The broker closed the connection or a channel: every kind below is under `amqp.closed`, and the error has the reply
+# code as its `code`.
+CLOSED_CONNECTION = "amqp.closed.connection"
+CLOSED_CHANNEL = "amqp.closed.channel"
+CLOSED_ACCESS_REFUSED = "amqp.closed.access_refused"
+CLOSED_NOT_FOUND = "amqp.closed.not_found"
+CLOSED_RESOURCE_LOCKED = "amqp.closed.resource_locked"
+CLOSED_PRECONDITION_FAILED = "amqp.closed.precondition_failed"
 
 ## A byte for a message, in one form (`0xCE`): bytes from a peer never go into a message as they are.
 def hex(octet: Int) -> String = "0x" + OpenSSL.Digest.hexencode(Bytes.from_list([octet]).unwrap!).upcase

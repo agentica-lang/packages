@@ -1,10 +1,12 @@
-## An AMQP 0-9-1 client for RabbitMQ. This release has no socket yet: the frames of a connection, the field tables that
-## methods and message headers carry, and the parser of `amqp://` URLs. Every function is pure and returns a `Result`.
-## Bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
+## An AMQP 0-9-1 client for RabbitMQ. This release has no socket yet: it has the frames of a connection, the field
+## tables that methods and message headers carry, and the parser of `amqp://` URLs. Every function is pure and returns
+## a `Result`. Bytes from the network that break the format give an `amqp.protocol` error, so they never halt a
+## program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.protocol")` and never by the message:
 ## `amqp.protocol` for bytes that break the format, `amqp.too_large` for a frame or a table over its limit, found
-## before it is written, and `amqp.argument` for a value or a URL that cannot be used.
+## before it is written, and `amqp.argument` for a value or a URL that cannot be used. The kinds of a close from the
+## broker (`amqp.auth`, `amqp.closed.*`) come with the socket part.
 
 import Table from "table"
 import Types from "types"

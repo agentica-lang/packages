@@ -125,7 +125,7 @@ def on_tune(config: Config, method: Types.Method) -> Result[Step]
       send = [Types.Method.ConnectionTuneOk(tune), Types.Method.ConnectionOpen(config.vhost)]
       ok(Step(state: State.AwaitOpenOk(tune), send: send))
     Types.Method.ConnectionSecure(_) ->
-      error("amqp: the broker asked for a challenge, which PLAIN does not have", kind: "amqp.auth")
+      error("amqp: the broker asked for a challenge, which PLAIN does not have", kind: Errors.AUTH)
     _ -> out_of_turn(State.AwaitTune(config), method)
   end
 end
@@ -178,7 +178,7 @@ def check_mechanism(start: Types.Start) -> Result[Void]
   offered = try words(start.mechanisms, "mechanisms")
   return ok() if offered.any? { |name| name == MECHANISM }
 
-  error("amqp: the broker offers no PLAIN login: #{Errors.printable(offered.join(" "))}", kind: "amqp.auth")
+  error("amqp: the broker offers no PLAIN login: #{Errors.printable(offered.join(" "))}", kind: Errors.AUTH)
 end
 
 # The locale is one the broker offers: en_US when it does, else the first.
