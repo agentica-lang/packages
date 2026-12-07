@@ -11,6 +11,8 @@ def main() -> Void
     BDD.step("the Markdown:", &markdown),
     BDD.step("the Markdown is built from:", &built_from),
     BDD.step("the Markdown is {string}", &markdown_line),
+    BDD.step("the Markdown, with ¶ for a line break, is {string}", &markdown_lines),
+    BDD.step("I render it with the default options", &render_default),
     BDD.step("the class of {string} is {string}", &class_of),
     BDD.step("the depth limit is {int}", &depth_limit),
     BDD.step("the rel is {string}", &rel_is),
@@ -21,7 +23,10 @@ def main() -> Void
     BDD.step("I render it", &render),
     BDD.step("I parse it", &parse),
     BDD.step("I render a heading of level {int} with the text {string}", &render_heading),
-    BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
+    BDD.step(
+      "I render a tree of {int} {string} blocks, each in the one before, around a paragraph",
+      &render_deep_tree,
+    ),
     BDD.step("I render the spec examples of {string}", &render_examples),
     BDD.step("tables are off", &tables_off),
     BDD.step("I render a table built by hand with a short row and a long row", &render_table_tree),
@@ -30,6 +35,7 @@ def main() -> Void
     BDD.step("the program renders it, and again with each count three times larger", &program_renders_scaled),
     BDD.step("the HTML is:", &html_is),
     BDD.step("the HTML is {string}", &html_line_is),
+    BDD.step("the HTML, with ¶ for a line break, is {string}", &html_lines_are),
     BDD.step("the HTML has {int} of {string}", &html_has),
     BDD.step("the tree is:", &tree_is),
     BDD.step("every example that is not skipped gives the HTML of the spec", &examples_pass),
@@ -117,6 +123,10 @@ def markdown(ctx: BDD.Context, _args: List[String]) -> BDD.Context = BDD.set(ctx
 
 def markdown_line(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.set(ctx, TEXT, JSON.from(args[0]))
 
+def markdown_lines(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  BDD.set(ctx, TEXT, JSON.from(args[0].replace(LINE_MARK, "\n")))
+end
+
 # The table has a header row, then one row for each part: its text and how many times it repeats. A third column,
 # `rise`, when there, makes the part runs of the text of each length from 1 to `rise`, each run ending with a space.
 def built_from(ctx: BDD.Context, _args: List[String]) -> BDD.Context
@@ -183,6 +193,11 @@ def render(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, HTML, JSON.from(Md2html.to_html(text(ctx), options(ctx))))
 end
 
+# No options at all: what `Md2html.Options()` holds.
+def render_default(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  BDD.set(ctx, HTML, JSON.from(Md2html.to_html(text(ctx))))
+end
+
 def parse(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, TREE, JSON.from(Md2html.parse(text(ctx), options(ctx)).inspect))
 end
@@ -192,13 +207,22 @@ def render_heading(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(ctx, HTML, JSON.from(Md2html.render([heading])))
 end
 
+# `kind` is the tag of the block that is nested: blockquote, ul or ol.
 def render_deep_tree(ctx: BDD.Context, args: List[String]) -> BDD.Context
   tree = Md2html.Block.Paragraph([Md2html.Inline.Text("deep")])
   for _ in 0...args[0].to_i!
-    tree = Md2html.Block.Quote([tree])
+    tree = nest(args[1], tree)
   end
 
   BDD.set(ctx, HTML, JSON.from(Md2html.render([tree], options(ctx))))
+end
+
+def nest(kind: String, inner: Md2html.Block) -> Md2html.Block
+  case kind
+    "ul" -> Md2html.Block.BulletList(true, [[inner]])
+    "ol" -> Md2html.Block.OrderedList(1, true, [[inner]])
+    _ -> Md2html.Block.Quote([inner])
+  end
 end
 
 def cell(text: String) -> List[Md2html.Inline] = [Md2html.Inline.Text(text)]
@@ -337,6 +361,12 @@ end
 
 def html_line_is(ctx: BDD.Context, args: List[String]) -> BDD.Context
   expected = args[0] + "\n"
+  got = html(ctx)
+  BDD.assert(ctx, got == expected, "the HTML is #{got.inspect}, not #{expected.inspect}")
+end
+
+def html_lines_are(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  expected = args[0].replace(LINE_MARK, "\n") + "\n"
   got = html(ctx)
   BDD.assert(ctx, got == expected, "the HTML is #{got.inspect}, not #{expected.inspect}")
 end

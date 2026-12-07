@@ -46,3 +46,18 @@ Feature: The CommonMark spec examples
     When I render the spec examples of "Autolinks"
     Then every example that is not skipped gives the HTML of the spec
     And 15 examples were checked
+
+  # md2html reads no link reference definitions, so a definition is a paragraph and a reference link is text; the spec
+  # examples with one are skipped above. The last row is example 524 of the spec.
+  Scenario Outline: A link reference definition is a paragraph, and a reference to it is text
+    Given the Markdown, with ¶ for a line break, is "<markdown>"
+    When I render it with the default options
+    Then the HTML, with ¶ for a line break, is "<html>"
+
+    Examples:
+      | markdown                       | html |
+      | [foo]¶¶[foo]: /url \\"title\\" | <p>[foo]</p>¶<p>[foo]: /url &quot;title&quot;</p> |
+      | [foo][bar]¶¶[bar]: /url        | <p>[foo][bar]</p>¶<p>[bar]: /url</p> |
+      | [foo][]                        | <p>[foo][]</p> |
+      | ![foo]¶¶[foo]: /url            | <p>![foo]</p>¶<p>[foo]: /url</p> |
+      | [foo <bar attr=\\"](baz)\\">   | <p>foo &lt;bar attr=&quot;&quot;&gt;</p> |

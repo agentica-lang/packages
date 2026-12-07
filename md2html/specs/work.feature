@@ -18,6 +18,7 @@ Feature: The work grows in step with the text
       | head      | line                        | count | limit |
       |           | plain·text·of·a·paragraph¶ | 1000  | 32    |
       |           | a¶¶                         | 1000  | 32    |
+      |           | Title¶===¶                  | 1000  | 32    |
       |           | -·an·item¶                  | 1000  | 32    |
       |           | >·a·quote¶                  | 1000  | 32    |
       |           | ····indented·code¶          | 1000  | 32    |

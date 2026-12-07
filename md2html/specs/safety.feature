@@ -165,6 +165,15 @@ Feature: Safe output
       |              | <p><a href=\\"https://x.y\\">a</a> <a href=\\"https://x.y\\">https://x.y</a></p>                                               |
       | a\\"b        | <p><a href=\\"https://x.y\\" rel=\\"a&quot;b\\">a</a> <a href=\\"https://x.y\\" rel=\\"a&quot;b\\">https://x.y</a></p>         |
 
+  Scenario: With no options, links have rel nofollow, bare addresses are links and images are their description
+    Given the Markdown is "[a](https://x.y) www.a.co ![i](https://x.y/i.png)"
+    When I render it with the default options
+    Then the HTML is:
+      """
+      <p><a href="https://x.y" rel="nofollow">a</a> <a href="http://www.a.co" rel="nofollow">www.a.co</a> i</p>
+
+      """
+
   Scenario: Images are off by default: an image is its description
     Given the Markdown is "![a *cat*](https://x.y/cat.png)"
     When I render it
@@ -262,13 +271,15 @@ Feature: Safe output
 
   Scenario Outline: A tree built by hand is written down to the depth limit
     Given the depth limit is <limit>
-    When I render a tree of <quotes> block quotes, each in the one before, around a paragraph
-    Then the HTML has <tags> of "<blockquote>"
+    When I render a tree of <nested> "<kind>" blocks, each in the one before, around a paragraph
+    Then the HTML has <tags> of "<<kind>>"
 
     Examples:
-      | limit | quotes | tags |
-      | 32    | 33     | 32   |
-      | 5000  | 1100   | 1000 |
+      | limit | nested | kind       | tags |
+      | 32    | 33     | blockquote | 32   |
+      | 5000  | 1100   | blockquote | 1000 |
+      | 32    | 33     | ul         | 32   |
+      | 32    | 33     | ol         | 32   |
 
   Scenario: A heading level out of 1 to 6 is written as the nearest level
     When I render a heading of level 9 with the text "deep"
