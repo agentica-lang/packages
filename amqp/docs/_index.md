@@ -1,11 +1,11 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ. This release has the codec of the wire, the rules of the opening and of the heartbeat, with no socket yet.
+description: An AMQP 0-9-1 client for RabbitMQ. This release has the codec of the wire, the opening and heartbeat rules and the URL parser, with no socket yet.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part has no socket, so connecting, channels, publishing and consuming come in later parts. It has the codec of the wire (frames, field tables and the methods of the connection and its channels) and the rules of the opening and of the heartbeat.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part has no socket, so connecting, channels, publishing and consuming come in later parts. It is the codec of the wire (frames, field tables and the methods of the connection and its channels), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs.
 
 Every function is pure and returns a `Result`. Bytes from the network that break the format give an error and never stop the program.
 
@@ -19,7 +19,7 @@ A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, n
 
 - `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels.
 - `amqp.too_large`: a frame or a table over its limit, found before it is written.
-- `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too.
+- `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too, and a URL that `parse_url` cannot read.
 - `amqp.auth`: the broker refused the login, which is reply code 403 while the connection opens. The same code 403 on a channel is `amqp.closed.access_refused`. It has the `code` too. The opening also gives it when the broker offers no PLAIN login or asks a challenge that PLAIN does not have.
 - `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
 
@@ -158,3 +158,45 @@ A `connection.close` at any step is the error of its reply code, and a method ou
 ## The heartbeat
 
 `src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps; pass `now_ms` from a monotonic clock, not the wall clock, which can be set back.
+
+## URLs
+
+### `parse_url(text) -> Result[Url]`
+
+The parts of an `amqp://` or `amqps://` URL, as the [RabbitMQ URI specification](https://www.rabbitmq.com/docs/uri-spec) says: `amqp://user:password@host:port/vhost?heartbeat=30`. `amqps` is TLS and has the default port 5671; `amqp` has 5672. A part that is left out has its default: host `localhost`, user and password `guest`, vhost `/`. A user with no password has an empty password. An empty path (`host/`) is the vhost `/` too: the specification gives it the empty vhost, but a connection cannot open that, so `parse_url` keeps the result usable. The vhost is one segment, so `/` is written `%2F`. The user, password, host and vhost are percent-decoded and must be UTF-8. An IPv6 host is written in brackets and kept without them. A password may hold a bare `@` before the host.
+
+The query may have `heartbeat` (seconds), `channel_max`, `frame_max` and `connection_timeout` (milliseconds), each at most once and a number. Their range is checked when the connection opens.
+
+A text with no `amqp://` or `amqps://`, a fragment, a port outside 1 to 65535, a bad `%`, an unknown option and a URL over 2048 bytes are `amqp.argument`. The message names the part that is wrong and never shows the text, because the URL has a password.
+
+```agentica
+import Amqp from "pkg/amqp/amqp"
+
+def main() -> Void
+  url = Amqp.parse_url("amqps://app:p%40ss@mq.example.com/%2Fprod?heartbeat=30").unwrap!
+  puts("#{url.user} #{url.host} #{url.port} #{url.vhost} #{url.tls} #{url.heartbeat_s}")
+  end
+```
+
+```output
+app mq.example.com 5671 /prod true some(30)
+```
+
+```agentica
+import Amqp from "pkg/amqp/amqp"
+
+def main() -> Void
+  case Amqp.parse_url("amqp://app:secret@mq.example.com:70000")
+    ok(url) -> puts(url.port)
+    error(e) -> puts("#{e.kind}: #{e.message}")
+  end
+end
+```
+
+```output
+amqp.argument: amqp: the port 70000 is not in 1 to 65535
+```
+
+### `Url`
+
+The fields are `tls`, `host`, `port`, `user`, `password`, `vhost` and the options `heartbeat_s`, `channel_max`, `frame_max` and `connect_timeout_ms`, which are `Optional[Int]`. A `Url` holds the password: do not print it.
