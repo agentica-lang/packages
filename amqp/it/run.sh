@@ -21,10 +21,14 @@ agentica=${2:?$USAGE}
 min=${3:?$USAGE}
 cd "$(dirname "$0")/.."
 # A program that a test starts (`agentica` by name) runs on the same version.
-export PATH="${agentica%/*}:$PATH"
+case $agentica in
+  */*) export PATH="${agentica%/*}:$PATH" ;;
+esac
 
 name=
 output=
+# The end of the whole run (seconds since the epoch), set when the first `agentica test` starts.
+run_deadline=
 cleanup() {
   local code=$?
   trap - EXIT
@@ -65,16 +69,20 @@ run_tests() {
   expected=$(count_tests "$@")
   [ "$expected" -gt 0 ] || fail "$label: the files hold no tests"
   output=$(mktemp)
+  [ -n "$run_deadline" ] || run_deadline=$(($(date +%s) + RUN_SECONDS))
+  local left=$((run_deadline - $(date +%s)))
+  [ "$left" -gt 0 ] || fail "$label: the run is over its limit of $RUN_SECONDS seconds"
   # `timeout` is not on every machine (macOS): without it a run has no limit but the one of each test.
   local run=(agentica test --jobs "$jobs" --test-timeout-ms 60000 "$@")
-  if command -v timeout >/dev/null 2>&1; then run=(timeout "$RUN_SECONDS" "${run[@]}"); fi
+  if command -v timeout >/dev/null 2>&1; then run=(timeout "$left" "${run[@]}"); fi
   # In the background and waited for, so that a signal to this script is handled at once (the trap stops the run)
-  # and not when the run ends.
+  # and not when the run ends. The trap stops it by killing `timeout`, which forwards TERM to `agentica test`; without
+  # `timeout` it kills `agentica test` itself.
   "${run[@]}" 2>&1 | tee "$output" &
   wait $! || true
   local summary
   summary=$(grep -E '^[0-9]+ passed, ' "$output" | tail -1 || true)
-  [ -n "$summary" ] || fail "$label: agentica test printed no summary (a crash or the limit of $RUN_SECONDS seconds)"
+  [ -n "$summary" ] || fail "$label: agentica test printed no summary (a crash, or the limit of $RUN_SECONDS seconds for the whole run)"
   local passed failed skipped missed errors
   read -r passed failed skipped missed errors <<<"$(echo "$summary" | grep -oE '[0-9]+' | head -5 | tr '\n' ' ')"
   [ "$failed" -eq 0 ] || fail "$label: $failed failed"
@@ -111,8 +119,8 @@ start_broker() {
 # `connection.start`), a check with no client of ours, and the broker says its ports are up. The second check runs as
 # the user of the broker: a root that runs it while the container starts leaves an Erlang cookie that it cannot read.
 wait_for_broker() {
-  local port=$1 second
-  for second in $(seq 1 "$READY_SECONDS"); do
+  local port=$1 deadline=$(($(date +%s) + READY_SECONDS))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || fail "the broker container stopped"
     if speaks_amqp "$port" && ports_up; then return 0; fi
 

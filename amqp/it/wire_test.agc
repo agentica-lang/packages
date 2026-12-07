@@ -39,11 +39,12 @@ def read_method(socket: TCP.Socket) -> Result[Types.Method]
   Methods.decode(frame.payload)
 end
 
-# True when the broker ended the connection: a read gives no byte, or an error (a reset).
+# True when the broker ended the connection: a read gives no byte, or an error that is not a timeout (a reset). A
+# broker that says nothing is not an end.
 def ended?(socket: TCP.Socket) -> Bool
   case TCP.recv_bytes(socket, 1, WAIT_MS)
     ok(bytes) -> bytes.empty?
-    error(_) -> true
+    error(e) -> not e.is_a?("net.timeout")
   end
 end
 
@@ -73,9 +74,9 @@ def start_ok(padding: Int, tells_failure: Bool) -> Result[Types.Method]
   )
 end
 
-# What a broker sends in `connection.start` and does not change from run to run: not the name of the cluster (it
-# has the
-# id of the container) and not the order of the mechanisms (RabbitMQ lists them in the order of a hash that changes).
+# What a broker sends in `connection.start` and does not change from run to run: not the name of the cluster (it has
+# the id of the container) and not the order of the mechanisms (RabbitMQ lists them in the order of a hash that
+# changes).
 def stable(start: Types.Start) -> Types.Start
   mechanisms = String.from_bytes(start.mechanisms).unwrap!.split(" ").sort().join(" ")
   start.with(properties: start.properties.delete("cluster_name"), mechanisms: mechanisms.bytes)
