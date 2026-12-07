@@ -49,7 +49,7 @@ def frame(channel: Int, method: Types.Method, frame_max: Int) -> Result[Bytes]
 end
 
 ## The method in the payload of a method frame. An unknown class or method, a cut argument, a string that is not UTF-8
-## and bytes after the last argument are `amqp.protocol`.
+## and bytes after the last argument are `amqp.protocol`; an unknown class or method has the code 540 (not implemented).
 def decode(data: Bytes) -> Result[Types.Method]
   class_id = try read_u16(data, 0)
   method_id = try read_u16(data, class_id.next)
@@ -61,6 +61,8 @@ def decode(data: Bytes) -> Result[Types.Method]
 end
 
 private
+
+NOT_IMPLEMENTED = 540
 
 def payload(class_id: Int, method_id: Int, arguments: List[Result[Bytes]]) -> Result[Bytes]
   parts: List[Bytes] = [Binary.write_u16_be(class_id.to_uint16!), Binary.write_u16_be(method_id.to_uint16!)]
@@ -247,8 +249,13 @@ def finish(data: Bytes, next: Int, method: Types.Method) -> Result[Types.Method]
   ok(method)
 end
 
+# The reply code for a class or a method that this client does not know (the specification says 540, not 502).
 def unknown(class_id: Int, method_id: Int) -> Result[Types.Method]
-  Errors.protocol("the method #{method_id} of the class #{class_id} is not known")
+  error(
+    "amqp: the method #{method_id} of the class #{class_id} is not known",
+    kind: Errors.PROTOCOL,
+    code: NOT_IMPLEMENTED,
+  )
 end
 
 def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]

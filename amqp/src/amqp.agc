@@ -1,14 +1,17 @@
-## An AMQP 0-9-1 client for RabbitMQ. This release has no socket yet: it has the frames of a connection, the field
-## tables that methods and message headers carry, and the parser of `amqp://` URLs. Every function is pure and returns
-## a `Result`. Bytes from the network that break the format give an `amqp.protocol` error, so they never halt a
-## program.
+## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), and tells
+## the owner what the broker says about the connection; channels, publishing and consuming come next. It also has the
+## codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`, and
+## bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
 ##
-## The errors have a kind, which a caller tests with `e.is_a?("amqp.protocol")` and never by the message:
-## `amqp.protocol` for bytes that break the format, `amqp.too_large` for a frame or a table over its limit, found
-## before it is written, and `amqp.argument` for a value or a URL that cannot be used. The kinds of a close from the
-## broker, `amqp.auth` and `amqp.closed.*`, are made by code that is not public yet and reach a caller with the socket
-## part.
+## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
+## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the
+## connection did not open, or a close was not answered, in time), `amqp.auth` (the login was refused), `amqp.protocol`
+## (the peer broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and,
+## under `amqp.closed`, the end of a connection by the broker or by a lost socket.
 
+import Errors from "errors"
+import Handshake from "handshake"
+import Session from "session"
 import Table from "table"
 import Types from "types"
 import Uri from "uri"
@@ -20,6 +23,9 @@ export Types.FrameKind
 export Types.MIN_FRAME_MAX
 export Types.MAX_FRAME_MAX
 export Types.DEFAULT_FRAME_MAX
+export Types.Notice
+export Types.Options
+export Session.Connection
 export Uri.Url
 
 ## The bytes of a frame. A payload over `frame_max - 8` is `amqp.too_large`.
@@ -50,3 +56,45 @@ end
 ## The parts of an `amqp://` or `amqps://` URL (`Url`), so an app can check one early. A bad URL is `amqp.argument`,
 ## and its message never holds the password. An empty path (`amqp://host/`) is the vhost `/`.
 def parse_url(text: String) -> Result[Uri.Url] = Uri.parse(text)
+
+## Connects to the broker of an `amqp://` URL and opens the connection (the login, the limits and the heartbeat, which
+## is agreed but not sent yet). The session that owns the connection is a child of the task that calls `connect`, so
+## call it from `main` or from a task that lives as long as the connection: when that task ends, the connection ends.
+## A URL for `amqps://` is `amqp.argument` until TLS (phase 8), which `connect` will choose from the URL. The login,
+## the vhost and the options that cannot be sent are `amqp.argument` too, found before the socket is opened. A socket
+## that cannot be opened is `amqp.connect`, a broker that does not answer in `connect_timeout_ms` is `amqp.timeout`,
+## and a refused login is `amqp.auth`.
+def connect(url: String, options: Types.Options = Types.Options()) -> Result[Session.Connection]
+  parsed = try Uri.parse(url)
+  return Errors.argument("amqps:// needs TLS, which this version does not have") if parsed.tls
+
+  config = Handshake.Config(
+    user: parsed.user,
+    password: parsed.password,
+    vhost: parsed.vhost,
+    heartbeat_s: parsed.heartbeat_s.unwrap_or(options.heartbeat_s),
+    frame_max: parsed.frame_max.unwrap_or(options.frame_max),
+    channel_max: parsed.channel_max.unwrap_or(options.channel_max),
+    connection_name: options.connection_name,
+  )
+
+  _ = try Handshake.begin(config)
+  Session.open(
+    Session.Start(
+      host: parsed.host,
+      port: parsed.port,
+      config: config,
+      connect_timeout_ms: parsed.connect_timeout_ms.unwrap_or(options.connect_timeout_ms),
+      write_timeout_ms: options.write_timeout_ms,
+    ),
+  )
+end
+
+## Closes the connection: sends `connection.close` and waits at most `timeout_ms` for the broker to answer. A connection
+## that is already closed, also one that ends while the call waits, is `ok`; one whose socket is gone when the call is made, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not answer in time is
+## `amqp.timeout` for the call, and the connection is closed all the same: when several tasks call `close`, each waits
+## for its own time, and the connection waits for the longest of them. The tasks of the connection are stopped right
+## after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
+def close(connection: Session.Connection, timeout_ms: Int = 5_000) -> Result[Void]
+  Session.close(connection, timeout_ms)
+end

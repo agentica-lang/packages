@@ -45,18 +45,34 @@ def closed_by[T](message: String, cause: Error) -> Result[T]
   error("amqp: #{message}", kind: CLOSED_CONNECTION, cause: cause)
 end
 
-## A text from a peer as it may go into a message: printable ASCII only, anything else shown as `?`, cut at 100 bytes.
-def printable(text: String) -> String
+## A text from a peer as it may go into a message: printable ASCII only, anything else shown as `?`, cut at
+## `max_bytes` (100 by default) with `...` after it.
+def printable(text: String, max_bytes: Int = MAX_SHOWN) -> String
   octets = text.bytes.to_a
-  shown = String.from_bytes(Bytes.from_list(octets.take(MAX_SHOWN).map { |octet| visible(octet) }).unwrap!).unwrap!
-  return shown + "..." if octets.size > MAX_SHOWN
+  shown = String.from_bytes(Bytes.from_list(octets.take(max_bytes).map { |octet| visible(octet) }).unwrap!).unwrap!
+  return shown + "..." if octets.size > max_bytes
 
   shown
+end
+
+## The text of a `connection.close` that this client sends for an error of its own: the message without the `amqp: `
+## prefix, as printable ASCII, and at most 255 bytes with the `...` that a cut adds (a reply text is a short string, and
+## a longer one would make the frame fail to encode).
+def reply_text(message: String) -> String
+  text = message
+  if message.start_with?(MESSAGE_PREFIX)
+    text = message.slice(MESSAGE_PREFIX.length, message.length - MESSAGE_PREFIX.length)
+  end
+
+  printable(text, MAX_REPLY_BYTES - ELLIPSIS_BYTES)
 end
 
 private
 
 MAX_SHOWN = 100
+MAX_REPLY_BYTES = 255
+ELLIPSIS_BYTES = 3
+MESSAGE_PREFIX = "amqp: "
 QUESTION_MARK = 63
 
 def visible(octet: Int) -> Int

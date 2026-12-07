@@ -367,6 +367,12 @@ def test_what_breaks_the_protocol_after_the_opening_ends_the_link_with_the_reply
       name: "method that does not exist",
       step: Broker.Step.Send(Hex.bytes_of("01 0000 00000004 00630001 ce")),
       kind: "amqp.protocol",
+      code: some(540),
+    ),
+    Cut(
+      name: "method that is cut",
+      step: Broker.Step.Send(Hex.bytes_of("01 0000 00000004 000a000b ce")),
+      kind: "amqp.protocol",
       code: some(502),
     ),
     Cut(

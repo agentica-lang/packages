@@ -21,6 +21,7 @@ enum Step
   ReadBytes(Int)
   Sleep(Int)
   Eof(Int)
+  AnswerClose(Int)
   Close
 end
 
@@ -168,9 +169,32 @@ def run(socket: TCP.Socket, step: Step, played: Played, started: Int) -> Result[
       Task.sleep(ms)
       ok(played)
     Step.Eof(wait_ms) -> ok(played.with(eof: ended(socket, wait_ms)))
+    Step.AnswerClose(wait_ms) -> answer_close(socket, wait_ms, played, started)
     Step.Close ->
       TCP.close(socket)
       ok(played)
+  end
+end
+
+# Reads and records frames until `connection.close` and answers it with `close-ok`.
+def answer_close(socket: TCP.Socket, wait_ms: Int, played: Played, started: Int) -> Result[Played]
+  deadline = Time.monotonic_ms() + wait_ms
+  while Time.monotonic_ms() < deadline
+    frame = try read_frame(socket, deadline - Time.monotonic_ms())
+    played = played.with(got: played.got.push(Got(frame: frame, at_ms: Time.monotonic_ms() - started)))
+    if frame.kind == Types.FrameKind.Method and closes?(frame)
+      try TCP.send_bytes(socket, frame_of(Types.Method.ConnectionCloseOk), READ_MS)
+      return ok(played)
+    end
+  end
+
+  error("the client did not close the connection")
+end
+
+def closes?(frame: Types.Frame) -> Bool
+  case Methods.decode(frame.payload)
+    ok(Types.Method.ConnectionClose(_)) -> true
+    _ -> false
   end
 end
 
