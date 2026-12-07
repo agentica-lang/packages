@@ -1,8 +1,7 @@
-## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
-## heartbeat, and tells the owner what the broker says about the connection; channels, publishing and consuming come
-## next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call
-## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
-## halt a program.
+## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), and tells
+## the owner what the broker says about the connection; channels, publishing and consuming come next. It also has the
+## codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`, and
+## bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
 ## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the
@@ -58,12 +57,13 @@ end
 ## and its message never holds the password. An empty path (`amqp://host/`) is the vhost `/`.
 def parse_url(text: String) -> Result[Uri.Url] = Uri.parse(text)
 
-## Connects to the broker of an `amqp://` URL and opens the connection (the login, the limits and the heartbeat). The
-## session that owns the connection is a child of the task that calls `connect`, so call it from `main` or from a task
-## that lives as long as the connection: when that task ends, the connection ends. A URL for `amqps://` is
-## `amqp.argument` until TLS (phase 8), which `connect` will choose from the URL. The login, the vhost and the options
-## that cannot be sent are `amqp.argument` too, found before the socket is opened. A socket that cannot be opened is `amqp.connect`, a broker that does not answer
-## in `connect_timeout_ms` is `amqp.timeout`, and a refused login is `amqp.auth`.
+## Connects to the broker of an `amqp://` URL and opens the connection (the login, the limits and the heartbeat, which
+## is agreed but not sent yet). The session that owns the connection is a child of the task that calls `connect`, so
+## call it from `main` or from a task that lives as long as the connection: when that task ends, the connection ends.
+## A URL for `amqps://` is `amqp.argument` until TLS (phase 8), which `connect` will choose from the URL. The login,
+## the vhost and the options that cannot be sent are `amqp.argument` too, found before the socket is opened. A socket
+## that cannot be opened is `amqp.connect`, a broker that does not answer in `connect_timeout_ms` is `amqp.timeout`,
+## and a refused login is `amqp.auth`.
 def connect(url: String, options: Types.Options = Types.Options()) -> Result[Session.Connection]
   parsed = try Uri.parse(url)
   return Errors.argument("amqps:// needs TLS, which this version does not have") if parsed.tls
