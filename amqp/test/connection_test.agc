@@ -175,8 +175,13 @@ def test_a_broker_that_does_not_answer_close_is_a_timeout_and_the_connection_is_
   began = Time.monotonic_ms()
   try Test.eq(outcome(Amqp.close(connection, 300)), "amqp.timeout none")
   try Test.assert(Time.monotonic_ms() - began < 1_500, "the close waited for too long")
-  try Test.eq(outcome(Amqp.close(connection, 300)), "ok")
+  # The call gave up at its time, and the session ends at the same time: a second call at that moment may find
+  # it ending
+  # (`ok`) or join it (`amqp.timeout` at its own time), and a call after the end is `ok`.
+  second = outcome(Amqp.close(connection, 300))
+  try Test.assert(second == "ok" or second == "amqp.timeout none", "the second close was #{second}")
   played = try finish(setup)
+  try Test.eq(outcome(Amqp.close(connection)), "ok")
   Test.eq(played.eof, true)
 end
 

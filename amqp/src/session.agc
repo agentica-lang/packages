@@ -3,7 +3,9 @@
 ## connection, and the link task (which owns the socket) is its child, so the end of one is the end of the other.
 ##
 ## It never waits for the peer: a frame that does not fit in the channel of the writer, which holds 64, means the
-## writer is stuck, and a stuck writer ends the connection by the time of its write.
+## writer is stuck, and a stuck writer ends the connection by the time of its write. The heartbeat is the timeout of
+## the actor: it runs when no message waits, so a session that is never idle (a flood of messages with no pause) sees
+## its heartbeat and the time of a close late, which is a session that is the bottleneck of the connection anyway.
 ##
 ## A caller of `close` waits for its own time, on its own channel, and then leaves: what one caller gives up never stops
 ## the session or the others. The session waits for the most patient caller, and it answers all of them when it ends
@@ -12,15 +14,17 @@
 ## How a connection ends (the `Notice.Closed` error, when nobody called `close`):
 ## - the broker sent `connection.close`: answered with `close-ok`, and the error of its reply code;
 ## - the broker broke the protocol: told with a `connection.close` of the code, and an `amqp.protocol` error;
-## - the socket ended or a write failed: `amqp.closed.connection`.
+## - the socket ended, a write failed or the broker was silent for two heartbeat intervals: `amqp.closed.connection`.
 
 import Actor from "std/actor"
 import Errors from "errors"
 import Failure from "failure"
 import Handshake from "handshake"
+import Heartbeat from "heartbeat"
 import Link from "link"
 import Methods from "methods"
 import Types from "types"
+import Wire from "wire"
 
 # The most a time given by the caller may be: it is added to a clock.
 MAX_TIMEOUT_MS = 3_600_000
@@ -119,6 +123,7 @@ CHANNEL_ERROR = 504
 struct Wires
   tune: Types.Tune
   outbox: Channel[Bytes]
+  beat: Heartbeat.State
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -139,6 +144,7 @@ struct State
   notices: Channel[Types.Notice]
   link: Task[Void]
   keeper: Task[Void]
+  seen: ATS[String, Int]
   flush_ms: Int
 end
 
@@ -151,7 +157,6 @@ end
 def begin(start: Start, ready: Channel[Result[Void]], notices: Channel[Types.Notice]) -> State
   inbox: Channel[Msg] = Actor.inbox
   address = inbox.address
-  # The heartbeat of the next part reads the time of the last read from this table.
   seen = Link.new_seen()
   dial = Link.Dial(
     host: start.host,
@@ -173,6 +178,7 @@ def begin(start: Start, ready: Channel[Result[Void]], notices: Channel[Types.Not
     notices: notices,
     link: link,
     keeper: keeper,
+    seen: seen,
     flush_ms: start.write_timeout_ms,
   )
 end
@@ -185,15 +191,7 @@ def own(notices: Channel[Types.Notice]) -> Void
   end
 end
 
-# Every message is handled after a look at the time of a close that waits.
 def handle(state: State, msg: Msg) -> Actor.Step[State]
-  case watch(state)
-    ok(watched) -> dispatch(watched, msg)
-    error(e) -> lost(state, e)
-  end
-end
-
-def dispatch(state: State, msg: Msg) -> Actor.Step[State]
   case msg
     Msg.FromLink(event) -> on_event(state, event)
     Msg.LinkDown(down) -> link_down(state, down)
@@ -236,8 +234,9 @@ end
 def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
   case event
     Link.Event.Opened(tune, outbox) ->
+      beat = Heartbeat.start(tune.heartbeat, Time.monotonic_ms())
       _ = state.ready.send(ok(), 0)
-      Actor.continue(state.with(phase: Phase.Open(Wires(tune: tune, outbox: outbox))))
+      Actor.continue(state.with(phase: Phase.Open(Wires(tune: tune, outbox: outbox, beat: beat))))
     Link.Event.Failed(e) -> lost(state, e)
     Link.Event.Ended(e) -> lost(state, e)
     Link.Event.Command(_) -> Actor.continue(state)
@@ -313,10 +312,10 @@ end
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.
 def closed_by_broker(state: State, wires: Wires, close: Types.Close) -> Actor.Step[State]
   why: Result[Void] = Failure.of_close(close, Failure.Scope.Connection)
-  _ = queue(wires, Types.Method.ConnectionCloseOk)
+  answered = queue(wires, Types.Method.ConnectionCloseOk)
   case why
     error(e) -> ended_flushed(state, wires, e)
-    ok(_) -> Actor.continue(state)
+    ok(_) -> Actor.continue(written(state, answered))
   end
 end
 
@@ -361,7 +360,7 @@ end
 def begin_close(state: State, wires: Wires, reply: Channel[Result[Void]], deadline: Int) -> Actor.Step[State]
   goodbye = Types.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
   case queue(wires, Types.Method.ConnectionClose(goodbye))
-    ok(_) -> Actor.continue(state.with(phase: Phase.Closing(wires, deadline, [reply])))
+    ok(written) -> Actor.continue(state.with(phase: Phase.Closing(written, deadline, [reply])))
     error(e) -> closed_with(state, [reply], error(e))
   end
 end
@@ -440,17 +439,37 @@ def notify(notices: Channel[Types.Notice], notice: Types.Notice) -> Void
 end
 
 # A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck.
-def queue(wires: Wires, method: Types.Method) -> Result[Void]
-  frame = try Methods.frame(0, method, wires.tune.frame_max)
+# Any frame
+# counts for the heartbeat, so the wires that come back have the time of this write.
+def queue(wires: Wires, method: Types.Method) -> Result[Wires]
+  write(wires, try Methods.frame(0, method, wires.tune.frame_max))
+end
+
+def write(wires: Wires, frame: Bytes) -> Result[Wires]
   case wires.outbox.send(frame, 0)
-    ok(_) -> ok()
+    ok(_) -> ok(wires.with(beat: Heartbeat.sent(wires.beat, Time.monotonic_ms())))
     error(e) -> Errors.closed_by("the connection cannot be written", e)
   end
 end
 
-# The time of a close that is not answered, and of a last frame that is not written, ends the connection.
+# The state after a frame that was queued while the connection is open: the time of the write is kept.
+def written(state: State, queued: Result[Wires]) -> State
+  case state.phase
+    Phase.Open(_) ->
+      case queued
+        ok(wires) -> state.with(phase: Phase.Open(wires))
+        error(_) -> state
+      end
+
+    _ -> state
+  end
+end
+
+# The heartbeat: a frame when nothing was written for half of the timeout. A broker that was silent for two timeouts is
+# an error. Every chunk that the link read counts, so the state is refreshed first.
 def watch(state: State) -> Result[State]
   case state.phase
+    Phase.Open(wires) -> watch_open(state, wires)
     Phase.Closing(_, deadline, _) ->
       return Errors.timeout("the broker did not answer connection.close in time") if Time.monotonic_ms() >= deadline
 
@@ -459,20 +478,68 @@ def watch(state: State) -> Result[State]
       return Errors.timeout("the last frame was not written in time") if Time.monotonic_ms() >= deadline
 
       ok(state)
-    Phase.Open(_) -> ok(state)
     Phase.Opening -> ok(state)
   end
 end
 
-# The timeout of the actor: no limit while the connection opens (the link has its deadline) or is open, and the time
-# left to answer while it closes.
+def watch_open(state: State, wires: Wires) -> Result[State]
+  now = Time.monotonic_ms()
+  beat = refreshed(wires.beat, state.seen)
+  case Heartbeat.step(beat, now)
+    Heartbeat.Action.Dead ->
+      Errors.closed("the broker sent nothing for #{Heartbeat.MISSED_TIMEOUTS} heartbeat intervals")
+    Heartbeat.Action.Send -> heartbeat(state, wires.with(beat: beat), now)
+    Heartbeat.Action.Wait(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: beat))))
+    Heartbeat.Action.Off -> ok(state)
+  end
+end
+
+# A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because the
+# channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket to
+# its end,
+# so what the broker said just before it closed (a `connection.close`) is not lost to this error. The time of the
+# try is
+# kept, so that it is not tried again at once.
+def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
+  case write(wires, heartbeat_frame())
+    ok(written) -> ok(state.with(phase: Phase.Open(written)))
+    error(e) ->
+      return error(e) if not wires.outbox.closed?
+
+      tried = Heartbeat.sent(wires.beat, now)
+      ok(state.with(phase: Phase.Open(wires.with(beat: tried))))
+  end
+end
+
+def refreshed(beat: Heartbeat.State, seen: ATS[String, Int]) -> Heartbeat.State
+  last = Link.last_read(seen, beat.last_received_ms)
+  return beat if last <= beat.last_received_ms
+
+  Heartbeat.received(beat, last)
+end
+
+def heartbeat_frame() -> Bytes
+  Wire.encode(Types.Frame(kind: Types.FrameKind.Heartbeat, channel: 0, payload: "".bytes), Types.MIN_FRAME_MAX).unwrap!
+end
+
+# The timeout of the actor: no limit while the connection opens (the link has its deadline), the heartbeat while it is
+# open, and the time left to answer while it closes.
 def wait_ms(state: State) -> Optional[Int]
   now = Time.monotonic_ms()
   case state.phase
     Phase.Opening -> none
-    Phase.Open(_) -> none
+    Phase.Open(wires) -> beat_wait(Heartbeat.step(refreshed(wires.beat, state.seen), now))
     Phase.Closing(_, deadline, _) -> some([deadline - now, 0].max.unwrap!)
     Phase.Draining(deadline, _) -> some([deadline - now, 0].max.unwrap!)
+  end
+end
+
+def beat_wait(action: Heartbeat.Action) -> Optional[Int]
+  case action
+    Heartbeat.Action.Wait(ms) -> some(ms)
+    Heartbeat.Action.Off -> none
+    Heartbeat.Action.Send -> some(0)
+    Heartbeat.Action.Dead -> some(0)
   end
 end
 

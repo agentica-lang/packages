@@ -5,9 +5,10 @@
 ## session's work): it reads, decodes and reports.
 ##
 ## Frames are read with no time limit once the connection is open, because a read that times out closes the socket:
-## whoever owns the link has to watch the time and stop it when the peer is silent (the session does it with the
-## heartbeat, in the release that sends one). With nothing watching, a broker that goes silent is not noticed. The
-## link stamps every chunk that arrives in the `seen` table, so a big frame that comes slowly counts as a sign of life.
+## whoever owns the link has to watch the time and stop it when the peer is silent: the session does it with the
+## heartbeat, and with the heartbeat off nothing watches, so a broker that goes silent is not noticed. The link stamps
+## every chunk that arrives in the `seen` table, which the session reads, so a big frame that comes slowly counts as a
+## sign of life.
 ##
 ## The reader is the only one that tells the end of the link. A failed write closes the channel of the writer and
 ## nothing else, so the reader goes on to the end of what the broker sent (a `connection.close` that crossed the
