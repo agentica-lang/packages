@@ -1,0 +1,225 @@
+import Handshake from "../src/handshake"
+import Hex from "hex"
+import Methods from "../src/methods"
+import Types from "../src/types"
+
+# The rules are the ones of amqp0-9-1.xml (connection.start to open-ok) and of https://www.rabbitmq.com/docs/heartbeats
+# (the heartbeat is the greater value when one side gives 0, else the smaller) and the errata of RabbitMQ, items on
+# channel-max and frame-max (0 is no limit).
+struct Case
+  offered: Int
+  asked: Int
+  agreed: Int
+end
+
+private
+
+OFFER = Types.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 60)
+
+def config() -> Handshake.Config
+  Handshake.Config(user: "app", password: "pw", vhost: "/v", heartbeat_s: 30, connection_name: some("worker"))
+end
+
+def start(
+  major: Int = 0,
+  minor: Int = 9,
+  mechanisms: String = "PLAIN AMQPLAIN",
+  locales: String = "en_US",
+) -> Types.Method
+  Types.Method.ConnectionStart(
+    Types.Start(
+      version_major: major,
+      version_minor: minor,
+      properties: {"product": Types.Value.Text("RabbitMQ")},
+      mechanisms: mechanisms.bytes,
+      locales: locales.bytes,
+    ),
+  )
+end
+
+def state_of(config: Handshake.Config) -> Handshake.State = Handshake.begin(config).unwrap!
+
+def step_ok(state: Handshake.State, method: Types.Method) -> Handshake.Step = Handshake.step(state, method).unwrap!
+
+def test_the_whole_opening_runs_in_memory() -> Result[Void]
+  first = step_ok(state_of(config()), start())
+  try Test.eq(first.send.size, 1)
+  case first.send[0]
+    Types.Method.ConnectionStartOk(start_ok) ->
+      try Test.eq(start_ok.mechanism, "PLAIN")
+      try Test.eq(start_ok.locale, "en_US")
+      try Test.eq(Hex.of(start_ok.response), "00 617070 00 7077".replace(" ", ""))
+      try Test.eq(start_ok.properties["connection_name"], Types.Value.Text("worker"))
+      try Test.eq(start_ok.properties["capabilities"], Types.Value.Table(capabilities()))
+    _ -> return error("the answer to connection.start is not start-ok")
+  end
+
+  second = step_ok(first.state, Types.Method.ConnectionTune(OFFER))
+  agreed = Types.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 30)
+  try Test.eq(second.send, [Types.Method.ConnectionTuneOk(agreed), Types.Method.ConnectionOpen("/v")])
+  try Test.eq(Handshake.ready(second.state), none)
+
+  third = step_ok(second.state, Types.Method.ConnectionOpenOk)
+  try Test.eq(third.send, [])
+  Test.eq(Handshake.ready(third.state), some(agreed))
+end
+
+def capabilities() -> Map[String, Types.Value]
+  {
+    "publisher_confirms": Types.Value.Flag(true),
+    "consumer_cancel_notify": Types.Value.Flag(true),
+    "connection.blocked": Types.Value.Flag(true),
+    "authentication_failure_close": Types.Value.Flag(true),
+    "basic.nack": Types.Value.Flag(true),
+  }
+end
+
+# The bytes of the broker go through the decoder and the bytes of the client through the encoder.
+def test_the_answers_are_methods_that_encode() -> Result[Void]
+  first = step_ok(state_of(config()), start())
+  for method in first.send
+    try Test.ok?(Methods.encode(method))
+  end
+
+  second = step_ok(first.state, Types.Method.ConnectionTune(OFFER))
+  expected = "000a 001f 07ff 00020000 001e"
+  try Test.eq(Hex.of(Methods.encode(second.send[0]).unwrap!), Hex.of(Hex.bytes_of(expected)))
+  Test.eq(Hex.of(Methods.encode(second.send[1]).unwrap!), Hex.of(Hex.bytes_of("000a 0028 02 2f76 00 00")))
+end
+
+def test_channel_max_and_frame_max_take_the_smaller_number_and_zero_is_no_limit() -> Result[Void]
+  cases = [
+    Case(offered: 2047, asked: 100, agreed: 100),
+    Case(offered: 100, asked: 2047, agreed: 100),
+    Case(offered: 0, asked: 100, agreed: 100),
+    Case(offered: 100, asked: 0, agreed: 100),
+    Case(offered: 0, asked: 0, agreed: 65_535),
+    Case(offered: 7, asked: 7, agreed: 7),
+  ]
+
+  for item in cases
+    offer = Types.Tune(channel_max: item.offered, frame_max: 131_072, heartbeat: 0)
+    ask = config().with(channel_max: item.asked)
+    try Test.eq(Handshake.negotiate(offer, ask).unwrap!.channel_max, item.agreed)
+  end
+
+  frames = [
+    Case(offered: 131_072, asked: 4_096, agreed: 4_096),
+    Case(offered: 4_096, asked: 131_072, agreed: 4_096),
+    Case(offered: 0, asked: 8_192, agreed: 8_192),
+    Case(offered: 8_192, asked: 0, agreed: 8_192),
+    Case(offered: 0, asked: 0, agreed: Types.MAX_FRAME_MAX),
+  ]
+
+  for item in frames
+    offer = Types.Tune(channel_max: 1, frame_max: item.offered, heartbeat: 0)
+    try Test.eq(Handshake.negotiate(offer, config().with(frame_max: item.asked)).unwrap!.frame_max, item.agreed)
+  end
+
+  ok()
+end
+
+def test_the_heartbeat_is_the_greater_with_a_zero_and_else_the_smaller() -> Result[Void]
+  cases = [
+    Case(offered: 60, asked: 30, agreed: 30),
+    Case(offered: 30, asked: 60, agreed: 30),
+    Case(offered: 0, asked: 30, agreed: 30),
+    Case(offered: 60, asked: 0, agreed: 60),
+    Case(offered: 0, asked: 0, agreed: 0),
+  ]
+
+  for item in cases
+    offer = Types.Tune(channel_max: 1, frame_max: 131_072, heartbeat: item.offered)
+    try Test.eq(Handshake.negotiate(offer, config().with(heartbeat_s: item.asked)).unwrap!.heartbeat, item.agreed)
+  end
+
+  ok()
+end
+
+def test_a_frame_max_under_4096_is_a_protocol_error() -> Result[Void]
+  for offered in [1, 1_000, 4_095]
+    offer = Types.Tune(channel_max: 1, frame_max: offered, heartbeat: 0)
+    try Test.eq(Hex.outcome(Handshake.negotiate(offer, config())), "amqp.protocol")
+  end
+
+  offer = Types.Tune(channel_max: 1, frame_max: 4_096, heartbeat: 0)
+  Test.eq(Handshake.negotiate(offer, config()).unwrap!.frame_max, 4_096)
+end
+
+def test_a_close_at_any_step_is_the_error_of_its_reply_code() -> Result[Void]
+  first = step_ok(state_of(config()), start())
+  second = step_ok(first.state, Types.Method.ConnectionTune(OFFER))
+  refused = Types.Method.ConnectionClose(
+    Types.Close(code: 403, text: "ACCESS_REFUSED - no", class_id: 0, method_id: 0),
+  )
+
+  forced = Types.Method.ConnectionClose(Types.Close(code: 320, text: "CONNECTION_FORCED", class_id: 0, method_id: 0))
+  for state in [state_of(config()), first.state, second.state]
+    try Test.eq(Hex.outcome(Handshake.step(state, refused)), "amqp.auth")
+    case Handshake.step(state, forced)
+      error(e) ->
+        try Test.eq(e.kind, "amqp.closed.connection")
+        try Test.eq(e.code, some(320))
+      ok(_) -> return error("a close did not fail the opening")
+    end
+  end
+
+  ok()
+end
+
+def test_a_refused_opening_is_an_error() -> Result[Void]
+  state = state_of(config())
+  try Test.eq(Hex.outcome(Handshake.step(state, start(minor: 8))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(major: 1, minor: 0))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(mechanisms: "AMQPLAIN EXTERNAL"))), "amqp.auth")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(mechanisms: ""))), "amqp.auth")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(locales: ""))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(locales: "fr_FR de_DE"))), "ok")
+  not_text = Types.Method.ConnectionStart(
+    Types.Start(
+      version_major: 0,
+      version_minor: 9,
+      properties: {},
+      mechanisms: Hex.bytes_of("ff fe"),
+      locales: "en_US".bytes,
+    ),
+  )
+
+  try Test.eq(Hex.outcome(Handshake.step(state, not_text)), "amqp.protocol")
+  waiting = step_ok(state, start()).state
+  Test.eq(Hex.outcome(Handshake.step(waiting, Types.Method.ConnectionSecure("challenge".bytes))), "amqp.auth")
+end
+
+def test_a_method_out_of_turn_is_a_protocol_error() -> Result[Void]
+  first = step_ok(state_of(config()), start())
+  second = step_ok(first.state, Types.Method.ConnectionTune(OFFER))
+  third = step_ok(second.state, Types.Method.ConnectionOpenOk)
+  tune = Types.Method.ConnectionTune(OFFER)
+  try Test.eq(Hex.outcome(Handshake.step(state_of(config()), tune)), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(state_of(config()), Types.Method.ConnectionOpenOk)), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(first.state, start())), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(second.state, tune)), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(third.state, Types.Method.ConnectionOpenOk)), "amqp.protocol")
+  Test.eq(Hex.outcome(Handshake.step(third.state, Types.Method.ChannelFlow(true))), "amqp.protocol")
+end
+
+def test_a_config_that_cannot_be_sent_is_an_argument_error() -> Result[Void]
+  nul = String.from_code(0)
+  bad = [
+    config().with(user: "a#{nul}b"),
+    config().with(password: "a#{nul}b"),
+    config().with(vhost: "v" * 128),
+    config().with(heartbeat_s: 65_536),
+    config().with(heartbeat_s: -1),
+    config().with(channel_max: 65_536),
+    config().with(frame_max: 4_095),
+    config().with(frame_max: 4_294_967_296),
+  ]
+
+  for item in bad
+    try Test.eq(Hex.outcome(Handshake.begin(item)), "amqp.argument")
+  end
+
+  try Test.ok?(Handshake.begin(config().with(frame_max: 0, channel_max: 0, heartbeat_s: 0)))
+  Test.ok?(Handshake.begin(config().with(vhost: "v" * 127)))
+end
