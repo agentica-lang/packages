@@ -5,9 +5,11 @@ import Link from "../src/link"
 import Types from "../src/types"
 import Wire from "../src/wire"
 
-# The link runs against the broker of the tests (broker.agc). The rules of the opening are proven
-# in handshake_test.agc;
-# these tests prove the wiring: the socket, the tasks, the time and the end of the link.
+# The link runs against the broker of the tests (broker.agc). The rules of the opening are proven in
+# handshake_test.agc; these tests prove the wiring: the socket, the tasks, the time and the end of the link. Two things
+# cannot be proven with a broker on 127.0.0.1: a write that times out during the opening (the frames of the opening
+# are under 4096 bytes, which the kernel buffers whatever the broker does), and a connect that times out when the
+# broker answers nothing at all, which needs a host that drops packets.
 struct Refusal
   name: String
   steps: List[Broker.Step]
@@ -23,7 +25,7 @@ end
 
 private
 
-EVENT_MS = 3_000
+EVENT_MS = 5_000
 SETTLE_MS = 2_000
 POLL_MS = 10
 HEARTBEAT_FRAME = "08000000000000ce"
@@ -35,6 +37,7 @@ struct Run
   peer: Task[Result[Broker.Played]]
   link: Task[Void]
   events: Channel[Link.Event]
+  seen: ATS[String, Int]
 end
 
 def config(heartbeat_s: Int = 30, frame_max: Int = 131_072) -> Handshake.Config
@@ -45,16 +48,18 @@ def start(steps: List[Broker.Step], config: Handshake.Config, connect_ms: Int = 
   idle = Task.pending_count()
   listener = Broker.listen().unwrap!
   events: Channel[Link.Event] = Channel.new(64)
-  link = dial(TCP.local_port(listener), events, config, connect_ms, write_ms)
-  Run(idle: idle, peer: Broker.spawn(listener, steps), link: link, events: events)
+  seen = Link.new_seen()
+  link = dial(TCP.local_port(listener), config, connect_ms, write_ms, seen, ->(event) { events.send(event, 1_000) })
+  Run(idle: idle, peer: Broker.spawn(listener, steps), link: link, events: events, seen: seen)
 end
 
 def dial(
   port: Int,
-  events: Channel[Link.Event],
   config: Handshake.Config,
   connect_ms: Int,
   write_ms: Int,
+  seen: ATS[String, Int],
+  report: Fn[Link.Event, Result[Void]],
 ) -> Task[Void]
   args = Link.Dial(
     host: "127.0.0.1",
@@ -62,8 +67,8 @@ def dial(
     config: config,
     connect_timeout_ms: connect_ms,
     write_timeout_ms: write_ms,
-    seen: Link.new_seen(),
-    report: ->(event) { events.send(event, 1_000) },
+    seen: seen,
+    report: report,
   )
 
   Task.spawn(&Link.run, args)
@@ -96,11 +101,20 @@ def failure(run: Run) -> Result[Error]
   end
 end
 
+# The link returns by itself, without a cancel.
+def returned(run: Run) -> Result[Void]
+  case Task.await(run.link, EVENT_MS)
+    Await.Done(_) -> ok()
+    Await.TimedOut -> error("the link did not return")
+  end
+end
+
 # The link and the broker end, and no task is left (the harness fails a test that leaves one).
 def finish(run: Run) -> Result[Broker.Played]
   Task.cancel(run.link)
   played = Task.await(run.peer)
   try settle(run.idle)
+  try Test.assert(run.events.empty?, "the link told more than what the test took")
   played
 end
 
@@ -169,9 +183,30 @@ end
 
 def test_a_frame_that_arrives_one_byte_at_a_time_is_read_whole() -> Result[Void]
   slow = Broker.say(Types.Method.ConnectionBlocked("slow"), true)
-  run = start(Broker.opening(slow: true) + [slow, Broker.Step.Eof(EVENT_MS)], config())
+  run = start(Broker.opening(slow: true) + [slow, Broker.Step.Eof(EVENT_MS)], config(), connect_ms: 20_000)
   _ = try opened(run)
   try Test.eq(try command(run), Types.Method.ConnectionBlocked("slow"))
+  _ = try finish(run)
+  ok()
+end
+
+# The time of the last read moves while a frame arrives, so a frame that comes slowly is a sign of life.
+def test_every_chunk_of_a_slow_frame_stamps_the_time_of_the_last_read() -> Result[Void]
+  text = "x" * 150
+  slow = Broker.say(Types.Method.ConnectionBlocked(text), true)
+  run = start(Broker.opening() + [Broker.Step.Sleep(100), slow, Broker.Step.Eof(EVENT_MS)], config())
+  _ = try opened(run)
+  stamps: List[Int] = []
+  arrived = false
+  while not arrived
+    case run.events.recv(5)
+      ok(_) -> arrived = true
+      error(_) -> stamps = stamps.push(Link.last_read(run.seen, 0))
+    end
+  end
+
+  moved = stamps.uniq.size
+  try Test.assert(moved >= 5, "the time of the last read moved #{moved} times while a frame arrived")
   _ = try finish(run)
   ok()
 end
@@ -188,6 +223,16 @@ def test_each_failure_of_the_opening_has_its_kind() -> Result[Void]
       kind: "amqp.auth",
     ),
     Refusal(name: "socket closed after start-ok", steps: after_start_ok + [Broker.Step.Close], kind: "amqp.auth"),
+    Refusal(
+      name: "tune cut in half after start-ok",
+      steps: after_start_ok + [Broker.Step.Send(Broker.frame_of(tune).slice(0, 9)), Broker.Step.Close],
+      kind: "amqp.closed.connection",
+    ),
+    Refusal(
+      name: "reset after start-ok",
+      steps: [Broker.Step.SendMethod(Broker.start()), Broker.Step.Sleep(300), Broker.Step.Close],
+      kind: "amqp.closed.connection",
+    ),
     Refusal(
       name: "socket closed after open",
       steps: (
@@ -236,6 +281,11 @@ def test_each_failure_of_the_opening_has_its_kind() -> Result[Void]
     _ = try finish(run)
   end
 
+  # Its own header is told apart from a frame that does not parse: a header is eight bytes, and that frame is not.
+  own_header = start([Broker.Step.Send(Hex.bytes_of("414d5150 00000800")), Broker.Step.Close], config())
+  header_error = try failure(own_header)
+  try Test.assert(header_error.message.include?("own protocol header"), "the header gave: #{header_error.message}")
+  _ = try finish(own_header)
   ok()
 end
 
@@ -251,12 +301,17 @@ def test_the_opening_ends_by_its_time_and_a_port_with_no_broker_is_refused() -> 
   try Test.eq((try failure(stalled)).kind, "amqp.timeout")
   _ = try finish(stalled)
 
+  no_time = start([Broker.Step.Sleep(500)], config(), connect_ms: 0)
+  try Test.eq((try failure(no_time)).kind, "amqp.timeout")
+  Task.cancel(no_time.peer)
+  try settle(no_time.idle)
+
   idle = Task.pending_count()
   listener = Broker.listen().unwrap!
   port = TCP.local_port(listener)
   TCP.close_listener(listener)
   events: Channel[Link.Event] = Channel.new(4)
-  link = dial(port, events, config(), 1_000, 1_000)
+  link = dial(port, config(), 1_000, 1_000, Link.new_seen(), ->(event) { events.send(event, 1_000) })
   case try events.recv(EVENT_MS)
     Link.Event.Failed(e) -> try Test.eq(e.kind, "amqp.connect")
     _ -> return error("a port with no broker did not fail the opening")
@@ -320,6 +375,26 @@ def test_what_breaks_the_protocol_after_the_opening_ends_the_link_with_the_reply
   ok()
 end
 
+# A frame-max of 0 is "no limit" for the broker and for the config, and the link still has a ceiling.
+def test_a_header_that_asks_for_gigabytes_ends_the_link_without_reading_them() -> Result[Void]
+  hostile = Hex.bytes_of("01 0000 7fffffff")
+  run = start(
+    Broker.opening(frame_max: 0) + [Broker.Step.Send(hostile), Broker.Step.Eof(EVENT_MS)],
+    config(frame_max: 0),
+  )
+
+  case try next_event(run)
+    Link.Event.Opened(tune, _) -> try Test.eq(tune.frame_max, Handshake.MAX_AGREED_FRAME_MAX)
+    _ -> return error("the first event is not Opened")
+  end
+
+  failed = try failure(run)
+  try Test.eq(failed.kind, "amqp.protocol")
+  try Test.eq(failed.code, some(501))
+  _ = try finish(run)
+  ok()
+end
+
 def test_a_peer_that_does_not_read_ends_the_link_by_the_time_of_a_write() -> Result[Void]
   run = start(Broker.opening() + [Broker.Step.Sleep(10_000)], config(), write_ms: 300)
   outbox = try opened(run)
@@ -332,22 +407,127 @@ def test_a_peer_that_does_not_read_ends_the_link_by_the_time_of_a_write() -> Res
 
   failed = try failure(run)
   try Test.eq(failed.kind, "amqp.closed.connection")
-  # The socket that a timeout closes may end the read before the writer has told of its own end.
-  deadline = Time.monotonic_ms() + SETTLE_MS
-  while not outbox.closed? and Time.monotonic_ms() < deadline
-    Task.sleep(POLL_MS)
-  end
-
+  try returned(run)
+  try Test.assert(run.events.empty?, "the end was told twice")
   try Test.assert(outbox.closed?, "the writer left its channel open")
   try Test.assert(not outbox.send(chunk, 0).ok?, "a frame went into the channel of a writer that ended")
   Task.cancel(run.peer)
-  Task.cancel(run.link)
   settle(run.idle)
+end
+
+# The session may not close the channel of the writer (it is slow, or it forgets): the link stops the writer by the
+# time of a write, and closes the channel itself.
+def test_a_writer_that_nobody_closes_is_stopped_by_the_time_of_a_write() -> Result[Void]
+  run = start(
+    Broker.opening() + [Broker.Step.Send(Hex.bytes_of("09 0000 00000000")), Broker.Step.Eof(EVENT_MS)],
+    config(),
+    write_ms: 300,
+  )
+
+  outbox = try opened(run)
+  failed = try failure(run)
+  try Test.eq(failed.kind, "amqp.protocol")
+  try Test.assert(not outbox.closed?, "the channel was closed before the session could use it")
+  began = Time.monotonic_ms()
+  try returned(run)
+  try Test.assert(outbox.closed?, "the link returned and left the channel open")
+  try Test.assert(Time.monotonic_ms() - began < 1_500, "the link waited too long for the writer")
+  _ = try finish(run)
+  ok()
+end
+
+# The writer is stopped when the time of a write has passed since the end, also when it is moving: a peer that reads
+# a little at a time keeps every send inside its time, and the backlog would take longer than the link waits.
+def test_a_writer_that_is_still_moving_is_stopped_after_the_end() -> Result[Void]
+  slow_reads = (1..24).flat_map { |_| [Broker.Step.ReadBytes(1_048_576), Broker.Step.Sleep(100)] }
+  steps = Broker.opening() + [Broker.Step.Send(Hex.bytes_of("09 0000 00000000")), Broker.Step.Sleep(500)] + slow_reads
+  run = start(steps, config(), write_ms: 1_000)
+  outbox = try opened(run)
+  piece = kilobyte()
+  chunk = Bytes.concat((1..1024).map { |_| piece })
+  sent = 0
+  while sent < 48 and outbox.send(chunk, 100).ok?
+    sent += 1
+  end
+
+  try Test.eq((try failure(run)).kind, "amqp.protocol")
+  try returned(run)
+  # The broker is still reading, so only the writer can be the second task left.
+  deadline = Time.monotonic_ms() + 400
+  while Task.pending_count() > run.idle + 1 and Time.monotonic_ms() < deadline
+    Task.sleep(POLL_MS)
+  end
+
+  try Test.assert(Task.pending_count() <= run.idle + 1, "the writer went on after the link ended")
+  try Test.assert(outbox.closed?, "the link returned and left the channel open")
+  Task.cancel(run.peer)
+  settle(run.idle)
+end
+
+# A session that is gone cannot close the channel, so the link does not wait for it.
+def test_a_session_that_is_gone_ends_the_link_at_once() -> Result[Void]
+  blocked = Types.Method.ConnectionBlocked("x")
+  steps = Broker.opening() + [Broker.Step.Sleep(500), Broker.Step.SendMethod(blocked), Broker.Step.Eof(EVENT_MS)]
+  run = start(steps, config(), write_ms: 3_000)
+  outbox = try opened(run)
+  run.events.close
+  began = Time.monotonic_ms()
+  try returned(run)
+  try Test.assert(Time.monotonic_ms() - began < 1_500, "the link waited for a session that is gone")
+  try Test.assert(outbox.closed?, "the link returned and left the channel open")
+  _ = try finish(run)
+  ok()
+end
+
+def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() -> Result[Void]
+  refused = Types.Close(code: 406, text: "PRECONDITION_FAILED", class_id: 0, method_id: 0)
+  blocked = Types.Method.ConnectionBlocked("low on memory")
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.SendMethod(blocked),
+      Broker.Step.SendMethod(blocked),
+      Broker.Step.SendMethod(blocked),
+      Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)),
+      Broker.Step.Close,
+    ]
+  )
+
+  idle = Task.pending_count()
+  listener = Broker.listen().unwrap!
+  events: Channel[Link.Event] = Channel.new(1)
+  seen = Link.new_seen()
+  link = dial(TCP.local_port(listener), config(), 2_000, 2_000, seen, ->(event) { events.send(event, 5_000) })
+  peer = Broker.spawn(listener, steps)
+  run = Run(idle: idle, peer: peer, link: link, events: events, seen: seen)
+  outbox = try opened(run)
+  piece = kilobyte()
+  chunk = Bytes.concat((1..1024).map { |_| piece })
+  sent = 0
+  while sent < 256 and outbox.send(chunk, 1_000).ok?
+    sent += 1
+  end
+
+  try Test.assert(outbox.closed?, "the writer did not fail")
+  try Test.assert(sent < 256, "the writer took every frame")
+  try Test.eq(try command(run), blocked)
+  try Test.eq(try command(run), blocked)
+  try Test.eq(try command(run), blocked)
+  case try command(run)
+    Types.Method.ConnectionClose(close) -> try Test.eq(close.code, 406)
+    _ -> return error("the close of the broker did not arrive")
+  end
+
+  failed = try failure(run)
+  try Test.eq(failed.kind, "amqp.closed.connection")
+  _ = try finish(run)
+  ok()
 end
 
 def test_a_cancelled_link_closes_its_socket_and_stops_its_tasks() -> Result[Void]
   run = start(Broker.opening() + [Broker.Step.Eof(EVENT_MS)], config())
-  _ = try opened(run)
+  outbox = try opened(run)
   played = try finish(run)
+  try Test.assert(outbox.closed?, "the cancelled link left the channel open")
   Test.eq(played.eof, true)
 end

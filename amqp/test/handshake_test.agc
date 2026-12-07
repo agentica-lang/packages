@@ -108,7 +108,9 @@ def test_channel_max_and_frame_max_take_the_smaller_number_and_zero_is_no_limit(
     Case(offered: 4_096, asked: 131_072, agreed: 4_096),
     Case(offered: 0, asked: 8_192, agreed: 8_192),
     Case(offered: 8_192, asked: 0, agreed: 8_192),
-    Case(offered: 0, asked: 0, agreed: Types.MAX_FRAME_MAX),
+    Case(offered: 0, asked: 0, agreed: Handshake.MAX_AGREED_FRAME_MAX),
+    Case(offered: Types.MAX_FRAME_MAX, asked: 0, agreed: Handshake.MAX_AGREED_FRAME_MAX),
+    Case(offered: 0, asked: 100_000_000, agreed: Handshake.MAX_AGREED_FRAME_MAX),
   ]
 
   for item in frames
@@ -254,6 +256,9 @@ def test_a_config_that_cannot_be_sent_is_an_argument_error() -> Result[Void]
     config().with(heartbeat_s: 65_536),
     config().with(heartbeat_s: -1),
     config().with(channel_max: 65_536),
+    config().with(user: "u" * 2_049),
+    config().with(user: "u" * 1_024, password: "p" * 1_025),
+    config().with(connection_name: some("n" * 256)),
     config().with(frame_max: 4_095),
     config().with(frame_max: 4_294_967_296),
   ]
@@ -263,5 +268,10 @@ def test_a_config_that_cannot_be_sent_is_an_argument_error() -> Result[Void]
   end
 
   try Test.ok?(Handshake.begin(config().with(frame_max: 0, channel_max: 0, heartbeat_s: 0)))
-  Test.ok?(Handshake.begin(config().with(vhost: "v" * 127)))
+  try Test.ok?(Handshake.begin(config().with(vhost: "v" * 127)))
+
+  # The biggest login that is allowed still fits the first frames, which are 4096 bytes before the tune.
+  biggest = config().with(user: "u" * 1_024, password: "p" * 1_024, connection_name: some("n" * 255), vhost: "v" * 127)
+  sent = step_ok(state_of(biggest), start()).send[0]
+  Test.ok?(Methods.frame(0, sent, Types.MIN_FRAME_MAX))
 end
