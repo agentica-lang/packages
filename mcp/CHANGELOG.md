@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] - 2026-12-07
+
+- The client goes on with a server that answers `initialize` with MCP 2024-11-05, on stdio and on Streamable HTTP, as many servers of older SDKs do; it still asks for 2025-11-25 and refuses any other version it does not speak. The old HTTP+SSE transport of 2024-11-05 is not spoken. `Lifecycle.accepted?` and `Lifecycle.OLDER` name these versions; the server answers and checks the same versions as before.
+
 ## [0.4.0] - 2026-12-02
 
 - The HTTP server speaks MCP 2026-07-28 to the clients that speak it (no session and no `initialize`; `server/discover`, `tools/list` and `tools/call`), and the older versions to the others, request by request.
