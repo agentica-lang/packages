@@ -50,7 +50,7 @@ end
 enum Msg
   FromLink(Link.Event)
   LinkDown(TaskDown)
-  Close(Channel[Result[Void]], Int)
+  Close(Channel[Result[Void]], Int) # the answer, and the deadline of the caller (monotonic ms)
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
@@ -85,14 +85,16 @@ def open(start: Start) -> Result[Connection]
 end
 
 ## Closes a connection: sends `connection.close` and waits at most `timeout_ms` for the broker's `close-ok`. A
-## connection that is already closed, also one that ends while the call waits, is `ok`. A broker that does not answer in
-## time is `amqp.timeout` for this caller; the session goes on until the most patient caller has had its time, and then
-## closes the connection all the same.
+## connection that is already closed, also one that ends while the call waits, is `ok`. A connection whose socket is
+## gone when `close` is called, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not
+## answer in time is `amqp.timeout` for this caller; the session goes on until the most patient caller has had its time,
+## and then closes the connection all the same.
 def close(connection: Connection, timeout_ms: Int) -> Result[Void]
   try check_timeout("timeout_ms", timeout_ms)
   reply: Channel[Result[Void]] = Channel.new(2)
   Task.monitor(connection.task, reply) do |_down| ok() end
-  case Actor.cast(connection.address, Msg.Close(reply, timeout_ms))
+  deadline = Time.monotonic_ms() + timeout_ms
+  case Actor.cast(connection.address, Msg.Close(reply, deadline))
     ok(_) -> nil
     error(_) -> return ok()
   end
@@ -112,9 +114,6 @@ REPLY_SUCCESS = 200
 COMMAND_INVALID = 503
 UNEXPECTED_FRAME = 505
 CHANNEL_ERROR = 504
-# The most that a reply text may have: it is a short string.
-MAX_REPLY_TEXT = 255
-REPLY_PREFIX = "amqp: "
 
 # What the connection can send and read once it is open.
 struct Wires
@@ -178,9 +177,8 @@ def begin(start: Start, ready: Channel[Result[Void]], notices: Channel[Types.Not
   )
 end
 
-# The channel of the notices belongs to this task, a child of the session, so that it closes when the session ends
-# in any
-# way (a cancel, a crash or its own end), and the reader of the notices is never left waiting.
+# The channel of the notices belongs to this task, a child of the session, so that it closes when the session ends in
+# any way (a cancel, a crash or its own end), and the reader of the notices is never left waiting.
 def own(notices: Channel[Types.Notice]) -> Void
   while true
     Task.sleep(MAX_TIMEOUT_MS)
@@ -199,7 +197,7 @@ def dispatch(state: State, msg: Msg) -> Actor.Step[State]
   case msg
     Msg.FromLink(event) -> on_event(state, event)
     Msg.LinkDown(down) -> link_down(state, down)
-    Msg.Close(reply, timeout_ms) -> on_close(state, reply, timeout_ms)
+    Msg.Close(reply, deadline) -> on_close(state, reply, deadline)
   end
 end
 
@@ -340,26 +338,19 @@ def told_if_protocol(state: State, wires: Wires, e: Error) -> Actor.Step[State]
 end
 
 def told(state: State, wires: Wires, e: Error, code: Int, text: String) -> Actor.Step[State]
-  shown = Errors.printable(without_prefix(text), MAX_REPLY_TEXT)
+  shown = Errors.reply_text(text)
   _ = queue(wires, Types.Method.ConnectionClose(Types.Close(code: code, text: shown, class_id: 0, method_id: 0)))
   ended_flushed(state, wires, e)
 end
 
-# The reply texts have one form: what happened, with no `amqp: ` prefix and no full stop.
-def without_prefix(text: String) -> String
-  return text if not text.start_with?(REPLY_PREFIX)
-
-  text.slice(REPLY_PREFIX.length, text.length - REPLY_PREFIX.length)
-end
-
-def on_close(state: State, reply: Channel[Result[Void]], timeout_ms: Int) -> Actor.Step[State]
+def on_close(state: State, reply: Channel[Result[Void]], deadline: Int) -> Actor.Step[State]
   case state.phase
     Phase.Opening ->
       _ = Actor.reply(reply, ok())
       Actor.continue(state)
-    Phase.Open(wires) -> begin_close(state, wires, reply, timeout_ms)
-    Phase.Closing(wires, deadline, closers) ->
-      later = [deadline, Time.monotonic_ms() + timeout_ms].max.unwrap!
+    Phase.Open(wires) -> begin_close(state, wires, reply, deadline)
+    Phase.Closing(wires, current, closers) ->
+      later = [current, deadline].max.unwrap!
       Actor.continue(state.with(phase: Phase.Closing(wires, later, closers.push(reply))))
     Phase.Draining(_, _) ->
       _ = Actor.reply(reply, ok())
@@ -367,19 +358,22 @@ def on_close(state: State, reply: Channel[Result[Void]], timeout_ms: Int) -> Act
   end
 end
 
-def begin_close(state: State, wires: Wires, reply: Channel[Result[Void]], timeout_ms: Int) -> Actor.Step[State]
+def begin_close(state: State, wires: Wires, reply: Channel[Result[Void]], deadline: Int) -> Actor.Step[State]
   goodbye = Types.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
   case queue(wires, Types.Method.ConnectionClose(goodbye))
-    ok(_) ->
-      deadline = Time.monotonic_ms() + timeout_ms
-      Actor.continue(state.with(phase: Phase.Closing(wires, deadline, [reply])))
-    error(_) -> closed_clean(state, [reply])
+    ok(_) -> Actor.continue(state.with(phase: Phase.Closing(wires, deadline, [reply])))
+    error(e) -> closed_with(state, [reply], error(e))
   end
 end
 
 # The close that the caller asked for is over, and the link is stopped.
 def closed_clean(state: State, closers: List[Channel[Result[Void]]]) -> Actor.Step[State]
-  answer(closers, ok())
+  closed_with(state, closers, ok())
+end
+
+# The same, with the answer for the callers of `close`: an error when the broker could not be told.
+def closed_with(state: State, closers: List[Channel[Result[Void]]], outcome: Result[Void]) -> Actor.Step[State]
+  answer(closers, outcome)
   stop_tasks(state)
   Actor.done(state)
 end

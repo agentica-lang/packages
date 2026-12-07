@@ -1,3 +1,4 @@
+import Errors from "../src/errors"
 import Failure from "../src/failure"
 import Types from "../src/types"
 
@@ -55,6 +56,21 @@ def test_the_message_of_a_close_holds_no_byte_of_the_broker_as_it_came() -> Resu
       )
     ok(_) -> error("a close is not an error")
   end
+end
+
+# The text of a `connection.close` that the client sends fits a short string, ellipsis included, and has one form.
+def test_the_reply_text_of_a_close_fits_255_bytes_with_its_ellipsis() -> Result[Void]
+  try Test.eq(Errors.reply_text("amqp: a frame ends with 0xCF"), "a frame ends with 0xCF")
+  try Test.eq(Errors.reply_text("no prefix"), "no prefix")
+  for size in [252, 253, 254, 255, 256, 300, 1_000]
+    shown = Errors.reply_text("amqp: " + "y" * size)
+    try Test.assert(shown.bytesize <= 255, "a text of #{size} bytes gave #{shown.bytesize}")
+  end
+
+  long = Errors.reply_text("amqp: " + "y" * 300)
+  try Test.eq(long.bytesize, 255)
+  try Test.assert(long.end_with?("..."), "a cut text has no ellipsis")
+  Test.eq(Errors.reply_text("amqp: " + "y" * 255).bytesize, 255)
 end
 
 # One test of `amqp.closed` finds every kind of a broker close, the ones of a code too.

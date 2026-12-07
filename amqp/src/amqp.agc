@@ -91,7 +91,7 @@ def connect(url: String, options: Types.Options = Types.Options()) -> Result[Ses
 end
 
 ## Closes the connection: sends `connection.close` and waits at most `timeout_ms` for the broker to answer. A connection
-## that is already closed, also one that ends while the call waits, is `ok`. A broker that does not answer in time is
+## that is already closed, also one that ends while the call waits, is `ok`; one whose socket is gone when the call is made, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not answer in time is
 ## `amqp.timeout` for the call, and the connection is closed all the same: when several tasks call `close`, each waits
 ## for its own time, and the connection waits for the longest of them. The tasks of the connection are stopped right
 ## after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
