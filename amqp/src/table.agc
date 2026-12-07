@@ -4,8 +4,10 @@
 ## container never reads past the end of its parent, so bytes from the network give an `amqp.protocol` error and never
 ## halt.
 ##
-## A table has no repeated key (a table that has one is an error), a text is strict UTF-8, and tables and arrays nest
-## at most `MAX_DEPTH` levels, the first table being level 1.
+## A key is a short string and must be valid UTF-8, or the table is an error. A value `S` may hold any bytes: see
+## `Types.Value`. A key that is repeated keeps its first place and its last value, as in RabbitMQ. Tables and arrays
+## nest at most `MAX_DEPTH` levels, the first table being level 1. The functions that take `at` and `stop` give an
+## `amqp.argument` error when they do not fit the bytes (`at` below 0, `stop` past the end).
 
 import Binary from "std/binary"
 import Errors from "errors"
@@ -39,6 +41,7 @@ end
 
 ## The table that starts at `at`, with its size, and the offset after it. `stop` is the end of the bytes it may use.
 def read_table(data: Bytes, at: Int, stop: Int, max_bytes: Int) -> Result[Types.Read[Map[String, Types.Value]]]
+  try check_span(data, at, stop)
   read_table_in(data, at, stop, 1, max_bytes)
 end
 
@@ -54,6 +57,7 @@ end
 
 ## The short string that starts at `at`, and the offset after it.
 def read_short(data: Bytes, at: Int, stop: Int) -> Result[Types.Read[String]]
+  try check_span(data, at, stop)
   try room(at, stop, 1, "a short string")
   size = (try Binary.read_u8(data, at)).to_i
   try room(at + 1, stop, size, "a short string")
@@ -67,6 +71,7 @@ def encode_long(data: Bytes) -> Result[Bytes] = sized(data)
 
 ## The long string that starts at `at`, and the offset after it.
 def read_long(data: Bytes, at: Int, stop: Int) -> Result[Types.Read[Bytes]]
+  try check_span(data, at, stop)
   size = try read_size(data, at, stop, "a long string")
   try room(at + 4, stop, size, "a long string")
   ok(Types.Read(value: data.slice(at + 4, size), next: at + 4 + size))
@@ -111,6 +116,7 @@ def encode_value(value: Types.Value, depth: Int) -> Result[Bytes]
     Types.Value.Float64(x) -> tagged("d", Binary.write_f64_be(x))
     Types.Value.Decimal(scale, number) -> encode_decimal(scale, number)
     Types.Value.Text(text) -> tagged("S", try encode_long(text.bytes))
+    Types.Value.RawText(data) -> tagged("S", try encode_long(data))
     Types.Value.Binary(data) -> tagged("x", try encode_long(data))
     Types.Value.Timestamp(seconds) -> encode_timestamp(seconds)
     Types.Value.List(items) -> encode_array(items, depth + 1)
@@ -119,6 +125,8 @@ def encode_value(value: Types.Value, depth: Int) -> Result[Bytes]
   end
 end
 
+# The value is signed (the errata of RabbitMQ, item 3: "We treat the decimal value as signed integer"), though the
+# grammar of the specification says long-uint.
 def encode_decimal(scale: Int, number: Int) -> Result[Bytes]
   return Errors.argument("a decimal has a scale of 0 to 255, not #{scale}") if scale < 0 or scale > 255
   return Errors.argument("a decimal has a value of 32 bits, not #{number}") if number < MIN_INT32 or number > MAX_INT32
@@ -172,7 +180,6 @@ def read_table_in(
   place = start
   while place < finish
     key = try read_short(data, place, finish)
-    return Errors.protocol("the key \"#{key.value}\" is repeated in a table") if entries.key?(key.value)
 
     value = try read_value(data, key.next, finish, depth, max_bytes)
     entries = entries.put(key.value, value.value)
@@ -239,8 +246,7 @@ def read_sized(
   case tag
     "S" ->
       long = try read_long(data, at, stop)
-      text = try text_of(long.value, "a long string")
-      ok(Types.Read(value: Types.Value.Text(text), next: long.next))
+      ok(Types.Read(value: text_value(long.value), next: long.next))
     "x" ->
       long = try read_long(data, at, stop)
       ok(Types.Read(value: Types.Value.Binary(long.value), next: long.next))
@@ -270,6 +276,22 @@ def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> R
   ok(Types.Read(value: Types.Value.List(items), next: finish))
 end
 
+# RabbitMQ treats `S` as bytes, so bytes that are not UTF-8 are still a value.
+def text_value(raw: Bytes) -> Types.Value
+  case String.from_bytes(raw)
+    ok(text) -> Types.Value.Text(text)
+    error(_) -> Types.Value.RawText(raw)
+  end
+end
+
+def check_span(data: Bytes, at: Int, stop: Int) -> Result[Void]
+  if at < 0 or stop > data.size or at > stop
+    return Errors.argument("the span #{at} to #{stop} is not inside the #{data.size} bytes")
+  end
+
+  ok()
+end
+
 def read_size(data: Bytes, at: Int, stop: Int, what: String) -> Result[Int]
   try room(at, stop, 4, "the size of #{what}")
   ok((try Binary.read_u32_be(data, at)).to_i)
@@ -289,7 +311,5 @@ def text_of(raw: Bytes, what: String) -> Result[String]
   end
 end
 
-def describe(octet: Int) -> String
-  letter = Bytes.from_list([octet]).unwrap!.decode("latin-1").unwrap!
-  "'#{letter}' (0x#{OpenSSL.Digest.hexencode(Bytes.from_list([octet]).unwrap!)})"
-end
+# Only the hex form: a letter from the peer could hold a line break.
+def describe(octet: Int) -> String = Errors.hex(octet)

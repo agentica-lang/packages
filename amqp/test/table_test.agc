@@ -30,6 +30,7 @@ def vectors() -> List[Vector]
     Vector(letter: "d", value: Amqp.Value.Float64(-0.0025), wire: "0000000b 016b 64 bf647ae147ae147b"),
     Vector(letter: "D", value: Amqp.Value.Decimal(2, -1234), wire: "00000008 016b 44 02 fffffb2e"),
     Vector(letter: "S", value: Amqp.Value.Text("añ"), wire: "0000000a 016b 53 00000003 61c3b1"),
+    Vector(letter: "S", value: Amqp.Value.RawText(Hex.bytes_of("ff")), wire: "00000008 016b 53 00000001 ff"),
     Vector(letter: "x", value: Amqp.Value.Binary(Hex.bytes_of("00ff80")), wire: "0000000a 016b 78 00000003 00ff80"),
     Vector(letter: "T", value: Amqp.Value.Timestamp(1700000000), wire: "0000000b 016b 54 000000006553f100"),
     Vector(
@@ -210,12 +211,105 @@ def test_the_limits_of_size_depth_and_names_are_errors() -> Result[Void]
   Test.eq(Hex.outcome(Amqp.encode_table(entry(Amqp.Value.Timestamp(-1)))), "amqp.argument")
 end
 
+# RabbitMQ keeps `S` as raw bytes and pika sends `bytes` as `S`, so a header that is not UTF-8 is a value and not an
+# error (errata of RabbitMQ, item 16).
+def test_a_long_string_that_is_not_utf_8_is_a_raw_value() -> Result[Void]
+  try Test.eq(
+    Amqp.decode_table(Hex.bytes_of("00000008 016b 53 00000001 ff")),
+    ok(entry(Amqp.Value.RawText(Hex.bytes_of("ff")))),
+  )
+
+  # A text and bytes that are valid UTF-8 are the same wire bytes and read as `Text`.
+  wire = Amqp.encode_table(entry(Amqp.Value.RawText("añ".bytes))).unwrap!
+  try Test.eq(Amqp.decode_table(wire), ok(entry(Amqp.Value.Text("añ"))))
+  # Cut inside a character, in the middle of a table of other values.
+  mixed = {"a": Amqp.Value.RawText(Hex.bytes_of("c3")), "b": Amqp.Value.Text("ok"), "c": Amqp.Value.RawText("".bytes)}
+  Test.eq(
+    Amqp.decode_table(Amqp.encode_table(mixed).unwrap!),
+    ok({"a": Amqp.Value.RawText(Hex.bytes_of("c3")), "b": Amqp.Value.Text("ok"), "c": Amqp.Value.Text("")}),
+  )
+end
+
+def test_a_repeated_key_keeps_its_place_and_its_last_value() -> Result[Void]
+  wire = Hex.bytes_of("0000000b 0161 74 01 0162 56 0161 74 00")
+  back = Amqp.decode_table(wire).unwrap!
+  try Test.eq(back, {"a": Amqp.Value.Flag(false), "b": Amqp.Value.Void})
+  Test.eq(back.keys, ["a", "b"])
+end
+
 def test_bytes_that_the_codec_does_not_read_as_written_are_errors() -> Result[Void]
-  # A repeated key, a text that is not UTF-8 (in a value and in a key) and a timestamp past the largest Int.
-  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000006 016b56 016b56"))), "amqp.protocol")
-  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000008 016b 53 00000001 ff"))), "amqp.protocol")
+  # A key that is not UTF-8 and a timestamp past the largest Int.
   try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000004 01ff 56 00"))), "amqp.protocol")
   try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("0000000b 016b 54 8000000000000000"))), "amqp.protocol")
   # Any other octet than 0 is a true flag, as in RabbitMQ.
   Test.eq(Amqp.decode_table(Hex.bytes_of("00000004 016b 74 07")), ok(entry(Amqp.Value.Flag(true))))
+end
+
+def test_a_span_outside_the_bytes_is_an_argument_error_and_never_halts() -> Result[Void]
+  data = Hex.bytes_of("0161 00000000")
+  try Test.eq(Hex.outcome(Table.read_short(data, 0, 99)), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.read_short(data, -1, 3)), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.read_long(data, 0, data.size + 1)), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.read_long(data, 5, 3)), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.read_table(data, 2, data.size + 1, 100)), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.read_table(data, -4, 2, 100)), "amqp.argument")
+  Test.eq(Hex.outcome(Table.read_table(data, 2, data.size, 100)), "ok")
+end
+
+# The root holds the middle table "x" and then the entry "y". The inner table of "x" says 6 bytes, but the
+# middle table has 3 left: the other 3 are the entry "y" of the root, which the inner table must not read.
+def test_an_inner_table_cannot_read_the_bytes_of_its_grandparent() -> Result[Void]
+  wire = "00000014 0178 46 0000000a 0169 46 00000006 016156 017956"
+  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of(wire))), "amqp.protocol")
+  # The same bytes with the size of the inner table that fits.
+  Test.eq(
+    Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000014 0178 46 0000000a 0169 46 00000003 016156 017956"))),
+    "ok",
+  )
+end
+
+def test_an_unknown_letter_is_written_in_hex_and_never_as_the_peer_sent_it() -> Result[Void]
+  failed = Amqp.decode_table(Hex.bytes_of("00000004 016b 0a 00"))
+  try Test.eq(Hex.outcome(failed), "amqp.protocol")
+  Test.assert(
+    failed.message.include?("0x0A") and not failed.message.include?("\n"),
+    "the message is #{failed.message}",
+  )
+end
+
+def table_of(entries: Int) -> Map[String, Amqp.Value]
+  table: Map[String, Amqp.Value] = {}
+  for number in 1..entries
+    table = table.put("k#{number}", Amqp.Value.Flag(true))
+  end
+
+  table
+end
+
+def milliseconds(block: Fn[Void]) -> Int
+  started = Time.monotonic_ms()
+  block.call()
+  Time.monotonic_ms() - started
+end
+
+# Four times the entries must cost about four times the time, not sixteen: the table is built and read in one pass.
+def test_a_table_of_many_small_entries_costs_time_in_proportion_to_its_size() -> Result[Void]
+  small = table_of(4_000)
+  large = table_of(16_000)
+  small_wire = Amqp.encode_table(small, 1_000_000).unwrap!
+  large_wire = Amqp.encode_table(large, 1_000_000).unwrap!
+  try Test.eq(Amqp.decode_table(large_wire, 1_000_000), ok(large))
+  small_ms = milliseconds(-> { _ = Amqp.decode_table(small_wire, 1_000_000) })
+  large_ms = milliseconds(-> { _ = Amqp.decode_table(large_wire, 1_000_000) })
+  small_encode_ms = milliseconds(-> { _ = Amqp.encode_table(small, 1_000_000) })
+  large_encode_ms = milliseconds(-> { _ = Amqp.encode_table(large, 1_000_000) })
+  try Test.assert(
+    large_ms < 10 * [small_ms, 20].max.unwrap!,
+    "decode took #{small_ms} ms for 4000 entries and #{large_ms} ms for 16000",
+  )
+
+  Test.assert(
+    large_encode_ms < 10 * [small_encode_ms, 20].max.unwrap!,
+    "encode took #{small_encode_ms} and #{large_encode_ms} ms",
+  )
 end

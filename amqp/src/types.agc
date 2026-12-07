@@ -8,7 +8,11 @@ DEFAULT_FRAME_MAX = 131_072
 
 ## A value of a field table or an array, with the type letters of RabbitMQ (the errata of the specification): `Flag`
 ## t, `Int8` b, `UInt8` B, `Int16` s, `UInt16` u, `Int32` I, `UInt32` i, `Int64` l, `Float32` f, `Float64` d,
-## `Decimal` D, `Text` S, `Binary` x, `Timestamp` T, `List` A, `Table` F and `Void` V.
+## `Decimal` D, `Text` S, `RawText` S, `Binary` x, `Timestamp` T, `List` A, `Table` F and `Void` V.
+##
+## A long string `S` holds bytes (RabbitMQ and pika send bytes as `S`): it reads as `Text` when the bytes are valid
+## UTF-8 and as `RawText` when they are not, and both are written as `S`, so the bytes of a table that is read and
+## written again do not change. A NaN is written as the canonical NaN, not with the bits it had.
 ##
 ## `Decimal(scale, value)` is `value` shifted `scale` places, 0 to 255: `Decimal(2, 1234)` is 12.34. `Timestamp` is
 ## seconds since the epoch and is never negative.
@@ -25,6 +29,7 @@ enum Value
   Float64(Float)
   Decimal(Int, Int)
   Text(String)
+  RawText(Bytes)
   Binary(Bytes)
   Timestamp(Int)
   List(List[Value])

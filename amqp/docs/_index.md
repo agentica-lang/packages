@@ -17,13 +17,15 @@ There is no release yet, so there is no tag to add.
 
 A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, never by the message.
 
-- `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a repeated key, a text that is not UTF-8 or too many levels.
+- `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels.
 - `amqp.too_large`: a frame or a table over its limit, found before it is written.
-- `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels.
+- `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too.
+
+A message never holds the bytes of a peer as they came: an unknown octet is shown as hex (`0xCF`), so the text is safe to log.
 
 ## Frames
 
-A frame is a type octet, a channel, a payload and the end octet `0xCE`. The `frame_max` of a connection counts the whole frame, so the payload has at most `frame_max - 8` bytes. The first frames of a connection use 4096, the least a peer may offer (`MIN_FRAME_MAX`). `DEFAULT_FRAME_MAX` is 131072, which is the default of the calls below.
+A frame is a type octet, a channel, a payload and the end octet `0xCE`. The `frame_max` of a connection counts the whole frame, so the payload has at most `frame_max - 8` bytes.
 
 ```agentica
 import Amqp from "pkg/amqp/amqp"
@@ -41,6 +43,14 @@ end
 true
 ```
 
+### `MIN_FRAME_MAX`, `DEFAULT_FRAME_MAX` and `MAX_FRAME_MAX`
+
+`MIN_FRAME_MAX` is 4096, the least a peer may offer and the limit of the first frames of a connection. `MAX_FRAME_MAX` is 4294967295, since a size is 32 bits. `DEFAULT_FRAME_MAX` is 131072, the default of the calls below. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is `amqp.argument`. A tuned `frame_max` of 0 means "no limit": a later part maps it to `MAX_FRAME_MAX`.
+
+### `FrameKind`
+
+The kind of a frame: `Method` (type octet 1), `Header` (2), `Body` (3) and `Heartbeat` (8).
+
 ### `Frame(kind: FrameKind, channel: Int, payload: Bytes)`
 
 One frame. `kind` is `Method`, `Header`, `Body` or `Heartbeat`. Channel 0 is the connection. A heartbeat has channel 0 and no payload. The payload is not read here: a method, a content header and a body are for the next parts.
@@ -51,7 +61,7 @@ The bytes of a frame. A payload over `frame_max - 8` is `amqp.too_large`. A chan
 
 ### `decode_frame(buffer, frame_max = DEFAULT_FRAME_MAX) -> Result[Frame]`
 
-The frame that fills `buffer`, and nothing else. A buffer that is short, a buffer with bytes after the frame, a size over `frame_max`, an unknown type octet and a last octet that is not `0xCE` are `amqp.protocol`, and so is a heartbeat that has a channel or a payload.
+The frame that fills `buffer`, and nothing else. A `frame_max` outside 4096 to 4294967295 is `amqp.argument`. A buffer that is short, a buffer with bytes after the frame, a size over `frame_max`, an unknown type octet and a last octet that is not `0xCE` are `amqp.protocol`, and so is a heartbeat that has a channel or a payload.
 
 ```agentica
 import Amqp from "pkg/amqp/amqp"
@@ -71,7 +81,11 @@ amqp.protocol: amqp: a frame ends with 0xCF, not 0xCE
 
 ## Field tables
 
-A field table holds the arguments of a method and the headers of a message: names with values. `Value` has one variant for each type letter of RabbitMQ, which are not all the letters of the specification (`s` is a signed 16-bit integer and `l` a signed 64-bit one; see the [errata](https://www.rabbitmq.com/amqp-0-9-1-errata)).
+A field table holds the arguments of a method and the headers of a message: names with values.
+
+### `Value`
+
+One variant for each type letter of RabbitMQ, which are not all the letters of the specification (`s` is a signed 16-bit integer and `l` a signed 64-bit one; see the [errata](https://www.rabbitmq.com/amqp-0-9-1-errata)).
 
 | Variant | Letter | Wire type |
 |---|---|---|
@@ -82,14 +96,18 @@ A field table holds the arguments of a method and the headers of a message: name
 | `Int64(Int)` | `l` | signed 64-bit integer |
 | `Float32(Float32)`, `Float64(Float)` | `f`, `d` | float |
 | `Decimal(scale, value)` | `D` | `value` with `scale` places (0 to 255) and a 32-bit signed value: `Decimal(2, 1234)` is 12.34 |
-| `Text(String)` | `S` | long string, UTF-8 |
+| `Text(String)` | `S` | long string that is valid UTF-8 |
+| `RawText(Bytes)` | `S` | long string that is not valid UTF-8 |
 | `Binary(Bytes)` | `x` | byte array |
 | `Timestamp(Int)` | `T` | seconds since the epoch, not negative |
 | `List(List[Value])` | `A` | array |
 | `Table(Map[String, Value])` | `F` | nested table |
 | `Void` | `V` | no value |
 
-A table keeps the order of its keys. A key is a short string of at most 255 bytes. A key that is repeated, and a text that is not valid UTF-8, are errors when a table is read. A flag is true for any octet but 0, as RabbitMQ reads it. Tables and arrays may nest to 32 levels, the first table being level 1.
+A table keeps the order of its keys. A key is a short string of at most 255 bytes and must be valid UTF-8: a table with another key is an `amqp.protocol` error. A key that is repeated keeps its first place and its last value, as in RabbitMQ.
+
+RabbitMQ keeps an `S` value as bytes, and other clients send bytes as `S`. So a value that is not valid UTF-8 is not an error: it reads as `RawText`, and both `Text` and `RawText` are written as `S`, so a table that is read and written again has the same bytes. A `Text` read from bytes that you wrote as `RawText` is the same bytes. A flag is true for any octet but 0, as RabbitMQ reads it. A NaN is written as the canonical NaN, not with the bits it had. Tables and arrays may nest to 32 levels, the first table being level 1.
+
 
 ```agentica
 import Amqp from "pkg/amqp/amqp"
@@ -116,4 +134,6 @@ The bytes of a table: its size (4 bytes) and its entries, in the order of the ma
 
 ### `decode_table(data, max_bytes = DEFAULT_FRAME_MAX) -> Result[Map[String, Value]]`
 
-The table that fills `data`. A size over `max_bytes`, a length that points past the data (also in a nested table or array, which cannot use the bytes of its parent), an unknown type letter, a repeated key, a text that is not UTF-8, a timestamp past the greatest `Int`, too many levels and bytes after the table are `amqp.protocol`.
+The table that fills `data`. A size over `max_bytes`, a length that points past the data (also in a nested table or array, which cannot use the bytes of its parent), an unknown type letter, a key that is not UTF-8, a timestamp past the greatest `Int`, too many levels and bytes after the table are `amqp.protocol`.
+
+`max_bytes` is the bound on the memory and the time of a read: a table of arrays of one-byte items takes about 90 times its size in memory. Pass the `frame_max` of the connection, never a large number for bytes you do not trust.

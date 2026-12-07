@@ -67,7 +67,7 @@ def decode(buffer: Bytes, frame_max: Int) -> Result[Types.Frame]
   return Errors.protocol("#{buffer.size - total} bytes follow a frame of #{total} bytes") if buffer.size > total
 
   last = buffer[total - 1]
-  return Errors.protocol("a frame ends with #{hex(last)}, not #{hex(FRAME_END)}") if last != FRAME_END
+  return Errors.protocol("a frame ends with #{Errors.hex(last)}, not #{Errors.hex(FRAME_END)}") if last != FRAME_END
 
   kind = try kind_of(buffer[0])
   channel = (try Binary.read_u16_be(buffer, 1)).to_i
@@ -101,7 +101,7 @@ def kind_of(octet: Int) -> Result[Types.FrameKind]
     _ if octet == TYPE_HEADER -> ok(Types.FrameKind.Header)
     _ if octet == TYPE_BODY -> ok(Types.FrameKind.Body)
     _ if octet == TYPE_HEARTBEAT -> ok(Types.FrameKind.Heartbeat)
-    _ -> Errors.protocol("unknown frame type #{hex(octet)}")
+    _ -> Errors.protocol("unknown frame type #{Errors.hex(octet)}")
   end
 end
 
@@ -112,5 +112,3 @@ def check_frame_max(frame_max: Int) -> Result[Void]
 
   ok()
 end
-
-def hex(octet: Int) -> String = "0x" + OpenSSL.Digest.hexencode(Bytes.from_list([octet]).unwrap!).upcase

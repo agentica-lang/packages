@@ -35,6 +35,9 @@ def frame_of(sample: Sample) -> Amqp.Frame
   Amqp.Frame(kind: sample.kind, channel: sample.channel, payload: Hex.bytes_of(sample.payload))
 end
 
+# Byte i is i mod 256, so a payload that is cut or moved does not read as the same one.
+def pattern(size: Int) -> Bytes = Bytes.from_list((0...size).map { |i| i % 256 }).unwrap!
+
 def decoded(wire: String, frame_max: Int = FRAME_MAX) -> String
   Hex.outcome(Amqp.decode_frame(Hex.bytes_of(wire), frame_max))
 end
@@ -74,24 +77,22 @@ end
 def test_a_frame_of_any_size_up_to_the_frame_max_round_trips() -> Result[Void]
   most = FRAME_MAX - Wire.OVERHEAD
   for kind in [Amqp.FrameKind.Method, Amqp.FrameKind.Header, Amqp.FrameKind.Body]
-    for size in [0, 1, 255, 256, 65535 - Wire.OVERHEAD, most]
-      next if size > most
-
-      frame = Amqp.Frame(kind: kind, channel: size % 7, payload: OpenSSL.Random.random_bytes(size))
+    for size in [0, 1, 255, 256, most]
+      frame = Amqp.Frame(kind: kind, channel: size % 7, payload: pattern(size))
       wire = try Amqp.encode_frame(frame, FRAME_MAX)
       try Test.eq(wire.size, size + Wire.OVERHEAD)
       try Test.eq(Amqp.decode_frame(wire, FRAME_MAX), ok(frame))
     end
   end
 
-  big = Amqp.Frame(kind: Amqp.FrameKind.Body, channel: 3, payload: OpenSSL.Random.random_bytes(300_000))
+  big = Amqp.Frame(kind: Amqp.FrameKind.Body, channel: 3, payload: pattern(300_000))
   try Test.eq(Hex.outcome(Amqp.encode_frame(big)), "amqp.too_large")
   big_wire = try Amqp.encode_frame(big, 300_008)
   Test.eq(Amqp.decode_frame(big_wire, 300_008), ok(big))
 end
 
 def test_a_frame_over_the_frame_max_is_refused_by_both_sides() -> Result[Void]
-  over = Amqp.Frame(kind: Amqp.FrameKind.Body, channel: 1, payload: OpenSSL.Random.random_bytes(FRAME_MAX - 7))
+  over = Amqp.Frame(kind: Amqp.FrameKind.Body, channel: 1, payload: pattern(FRAME_MAX - 7))
   try Test.eq(Hex.outcome(Amqp.encode_frame(over, FRAME_MAX)), "amqp.too_large")
   # The size field says more than the frame-max allows, whatever follows it, and the largest size the wire holds.
   try Test.eq(decoded("03 0001 00000ff9 00 ce"), "amqp.protocol")

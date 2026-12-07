@@ -7,6 +7,9 @@ TOO_LARGE = "amqp.too_large"
 # The caller gave a value that cannot be written.
 ARGUMENT = "amqp.argument"
 
+## A byte for a message, in one form (`0xCE`): bytes from a peer never go into a message as they are.
+def hex(octet: Int) -> String = "0x" + OpenSSL.Digest.hexencode(Bytes.from_list([octet]).unwrap!).upcase
+
 def protocol[T](message: String) -> Result[T] = error("amqp: #{message}", kind: PROTOCOL)
 
 def too_large[T](what: String, size: Int, max_bytes: Int) -> Result[T]
