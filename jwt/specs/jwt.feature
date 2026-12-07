@@ -40,14 +40,15 @@ Feature: Signing and checking JSON Web Tokens
     Then it is refused as "<kind>"
 
     Examples:
-      | header                                    | claims                     | kind          |
-      | {"alg":"none","kid":"k1"}                 | {"exp":2000000000}         | jwt.algorithm |
-      | {"alg":"HS512","kid":"k1"}                | {"exp":2000000000}         | jwt.algorithm |
-      | {"kid":"k1"}                              | {"exp":2000000000}         | jwt.algorithm |
-      | {"alg":"HS256","kid":"k9"}                | {"exp":2000000000}         | jwt.key       |
-      | {"alg":"HS256","kid":"k1","alg":"HS256"}  | {"exp":2000000000}         | jwt.malformed |
-      | {"alg":"HS256","kid":"k1","crit":["exp"]} | {"exp":2000000000}         | jwt.malformed |
-      | {"alg":"HS256","kid":7}                   | {"exp":2000000000}         | jwt.malformed |
+      | header                                    | claims                                 | kind          |
+      | {"alg":"none","kid":"k1"}                 | {"exp":2000000000}                     | jwt.algorithm |
+      | {"alg":"HS512","kid":"k1"}                | {"exp":2000000000}                     | jwt.algorithm |
+      | {"kid":"k1"}                              | {"exp":2000000000}                     | jwt.algorithm |
+      | {"alg":"HS256","kid":"k9"}                | {"exp":2000000000}                     | jwt.key       |
+      | {"alg":"hs256","kid":"k1"}                | {"exp":2000000000}                     | jwt.algorithm |
+      | {"alg":"HS256","kid":"k1","alg":"HS256"}  | {"exp":2000000000}                     | jwt.malformed |
+      | {"alg":"HS256","kid":"k1","crit":["exp"]} | {"exp":2000000000}                     | jwt.malformed |
+      | {"alg":"HS256","kid":7}                   | {"exp":2000000000}                     | jwt.malformed |
       | {"alg":"HS256","kid":"k1"}                | {"exp":2000000000,"exp":1}             | jwt.malformed |
       | {"alg":"HS256","kid":"k1"}                | {"exp":"2000000000"}                   | jwt.claim     |
       | {"alg":"HS256","kid":"k1"}                | {"exp":200000000000000000000000000000} | jwt.claim     |
@@ -107,6 +108,8 @@ Feature: Signing and checking JSON Web Tokens
       | {"exp":1000}                       | 1029999 | accepted          |
       | {"exp":1000}                       | 1030000 | jwt.expired       |
       | {"exp":1000.5}                     | 1030499 | accepted          |
+      | {"exp":1000.5}                     | 1030500 | jwt.expired       |
+      | {"nbf":"soon","exp":5000}          | 1000    | jwt.claim         |
       | {"nbf":2000,"exp":5000}            | 1969999 | jwt.not_yet_valid |
       | {"nbf":2000,"iat":2000,"exp":5000} | 1970000 | accepted          |
       | {"iat":2000,"exp":5000}            | 1969999 | jwt.not_yet_valid |
@@ -132,6 +135,7 @@ Feature: Signing and checking JSON Web Tokens
       | {"iss":"https://auth.test","aud":"https://api.test/mcp","exp":5000}     | accepted  |
       | {"iss":"https://auth.test","aud":[7,"https://api.test/mcp"],"exp":5000} | accepted  |
       | {"iss":"https://auth.test","aud":"https://other.test/mcp","exp":5000}   | jwt.claim |
+      | {"iss":"https://auth.test","aud":[7],"exp":5000}                        | jwt.claim |
       | {"iss":"https://auth.test","exp":5000}                                  | jwt.claim |
       | {"iss":"https://auth.test/","aud":"https://api.test/mcp","exp":5000}    | jwt.claim |
       | {"aud":"https://api.test/mcp","exp":5000}                               | jwt.claim |

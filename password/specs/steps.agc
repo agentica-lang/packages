@@ -72,16 +72,21 @@ def ask_problem(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(ctx, ANSWER, JSON.from(Password.problem(text)))
 end
 
-# `Password` exposes no KDF call counter without altering its public API, so the two work properties (`verify_nobody`
-# runs scrypt, and `verify` skips scrypt above `MAX_BYTES`) are proved with generous ratios against one default-cost
-# `verify` run, avoiding host-speed wall-clock thresholds.
+# The two work properties (`verify_nobody` runs scrypt, and `verify` skips scrypt above `MAX_BYTES`) are proved with
+# ratios of wall-clock times against one default-cost `verify`. That is a deliberate exception to the no-timing rule:
+# the output is the same either way, scrypt is one native call, and no seam exists without changing the `src/` API.
+# The correctness of the 257-byte rule is the deterministic matching-digest step, not this one.
 def measure_work(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   ref = golden_vector("default cost").unwrap!
   long_pw = List.repeat("x", 257).join("")
   heavy = "scrypt$131072$8$16$#{TEST_SALT}$#{TEST_KEY}"
   t0 = Time.now_ms()
   ref_ok = Password.verify(ref.password, ref.digest) == ok(true)
-  verify_ms = Time.now_ms() - t0
+  first_ms = Time.now_ms() - t0
+  t0b = Time.now_ms()
+  _ = Password.verify(ref.password, ref.digest)
+  second_ms = Time.now_ms() - t0b
+  verify_ms = [first_ms, second_ms].min.unwrap!
   t1 = Time.now_ms()
   Password.verify_nobody()
   nobody_ms = Time.now_ms() - t1
@@ -184,6 +189,8 @@ def long_verify_ratio(ctx: BDD.Context, args: List[String]) -> BDD.Context
   )
 end
 
+# The vectors were recorded once from Python's `hashlib.scrypt` (the differential peer this suite no longer runs) and
+# committed, so they stand as a fixed known-answer check.
 def golden_vector(name: String) -> Result[Vector]
   text = File.read_text(GOLDEN).unwrap!
   vectors = JSON.decode(text, List[Vector]).unwrap!

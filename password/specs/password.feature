@@ -48,9 +48,11 @@ Feature: Hashing and checking passwords
       | 128   | é    | is empty               |
       | 129   | é    | mentions "at most 256" |
 
-  Scenario: A password of more than 256 bytes is not hashed, and checking nobody does the KDF work
-    When I measure verify, verify_nobody, and a 257-byte verify
+  Scenario: A password of more than 256 bytes is not hashed, and one against a matching digest is not accepted
     Then hashing 257 copies of "x" is an error
     And verifying 257 copies of "x" against a matching digest is false
-    And verify_nobody takes at least 25 percent of a verify
+
+  Scenario: Checking nobody does the KDF work, and a password over 256 bytes skips it
+    When I measure verify, verify_nobody, and a 257-byte verify
+    Then verify_nobody takes at least 25 percent of a verify
     And the 257-byte verify is false in under 10 percent of a verify

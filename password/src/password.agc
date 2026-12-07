@@ -49,7 +49,7 @@ end
 ## not this one.
 def verify_nobody() -> Void
   # The key is dropped on purpose (`_ =` is how a `Result` is discarded): the call is made for its time. It runs to its
-  # end whether or not the result is read, which the spec checks by timing it against `hash`.
+  # end whether or not the result is read, which the spec checks by timing it against `verify`.
   _ = OpenSSL.KDF.scrypt(NOBODY_PASSWORD.bytes, NOBODY_SALT.bytes, COST, BLOCK_SIZE, PARALLELISM, KEY_BYTES)
 end
 
