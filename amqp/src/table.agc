@@ -5,9 +5,9 @@
 ## halt.
 ##
 ## A key is a short string and must be valid UTF-8, or the table is an error. A value `S` may hold any bytes: see
-## `Types.Value`. A key that is repeated keeps its first place and its last value, as in RabbitMQ. Tables and arrays
-## nest at most `MAX_DEPTH` levels, the first table being level 1. The functions that take `at` and `stop` give an
-## `amqp.argument` error when they do not fit the bytes (`at` below 0, `stop` past the end).
+## `Types.Value`. A key that is repeated keeps its first place and its first value; phase 4 checks that against the
+## broker. Tables and arrays nest at most `MAX_DEPTH` levels, the first table being level 1. The functions that take
+## `at` and `stop` give an `amqp.argument` error when they do not fit the bytes (`at` below 0, `stop` past the end).
 
 import Binary from "std/binary"
 import Errors from "errors"
@@ -180,9 +180,11 @@ def read_table_in(
   place = start
   while place < finish
     key = try read_short(data, place, finish)
-
     value = try read_value(data, key.next, finish, depth, max_bytes)
-    entries = entries.put(key.value, value.value)
+    if not entries.key?(key.value)
+      entries = entries.put(key.value, value.value)
+    end
+
     place = value.next
   end
 

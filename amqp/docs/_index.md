@@ -104,7 +104,7 @@ One variant for each type letter of RabbitMQ, which are not all the letters of t
 | `Table(Map[String, Value])` | `F` | nested table |
 | `Void` | `V` | no value |
 
-A table keeps the order of its keys. A key is a short string of at most 255 bytes and must be valid UTF-8: a table with another key is an `amqp.protocol` error. A key that is repeated keeps its first place and its last value, as in RabbitMQ.
+A table keeps the order of its keys. A key is a short string of at most 255 bytes and must be valid UTF-8: a table with another key is an `amqp.protocol` error. A key that is repeated keeps its first place and its first value; a later part checks that against a real broker.
 
 RabbitMQ keeps an `S` value as bytes, and other clients send bytes as `S`. So a value that is not valid UTF-8 is not an error: it reads as `RawText`, and both `Text` and `RawText` are written as `S`, so a table that is read and written again has the same bytes. A `Text` read from bytes that you wrote as `RawText` is the same bytes. A flag is true for any octet but 0, as RabbitMQ reads it. A NaN is written as the canonical NaN, not with the bits it had. Tables and arrays may nest to 32 levels, the first table being level 1.
 

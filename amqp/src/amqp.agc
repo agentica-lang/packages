@@ -23,8 +23,8 @@ def encode_frame(frame: Types.Frame, frame_max: Int = Types.DEFAULT_FRAME_MAX) -
 end
 
 ## The frame that fills `buffer` exactly, and nothing else. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is
-## `amqp.argument`. A frame over `frame_max`, a short buffer, bytes after the
-## frame, an unknown type octet and a last octet that is not 0xCE are `amqp.protocol`.
+## `amqp.argument`. A frame over `frame_max`, a short buffer, bytes after the frame, an unknown type octet and a last
+## octet that is not 0xCE are `amqp.protocol`.
 def decode_frame(buffer: Bytes, frame_max: Int = Types.DEFAULT_FRAME_MAX) -> Result[Types.Frame]
   Wire.decode(buffer, frame_max)
 end
@@ -37,7 +37,7 @@ end
 
 ## The field table that fills `data`, in the order of the wire. `max_bytes` is the bound on the memory and the time of
 ## the read, so it is the `frame_max` of the connection and not a large number. A size over `max_bytes`, a key that
-## is not UTF-8 and a length that does not fit the bytes are `amqp.protocol`; a repeated key keeps its last value.
+## is not UTF-8 and a length that does not fit the bytes are `amqp.protocol`; a repeated key keeps its first value.
 def decode_table(data: Bytes, max_bytes: Int = Types.DEFAULT_FRAME_MAX) -> Result[Map[String, Types.Value]]
   Table.decode(data, max_bytes)
 end

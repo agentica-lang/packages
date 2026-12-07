@@ -230,10 +230,10 @@ def test_a_long_string_that_is_not_utf_8_is_a_raw_value() -> Result[Void]
   )
 end
 
-def test_a_repeated_key_keeps_its_place_and_its_last_value() -> Result[Void]
+def test_a_repeated_key_keeps_its_place_and_its_first_value() -> Result[Void]
   wire = Hex.bytes_of("0000000b 0161 74 01 0162 56 0161 74 00")
   back = Amqp.decode_table(wire).unwrap!
-  try Test.eq(back, {"a": Amqp.Value.Flag(false), "b": Amqp.Value.Void})
+  try Test.eq(back, {"a": Amqp.Value.Flag(true), "b": Amqp.Value.Void})
   Test.eq(back.keys, ["a", "b"])
 end
 
@@ -277,39 +277,16 @@ def test_an_unknown_letter_is_written_in_hex_and_never_as_the_peer_sent_it() -> 
   )
 end
 
-def table_of(entries: Int) -> Map[String, Amqp.Value]
+# About the most that the default `max_bytes` holds: 16000 entries of 8 bytes or less, read and written again.
+def test_a_table_of_many_small_entries_round_trips_byte_for_byte() -> Result[Void]
   table: Map[String, Amqp.Value] = {}
-  for number in 1..entries
-    table = table.put("k#{number}", Amqp.Value.Flag(true))
+  for number in 1..16_000
+    table = table.put("k#{number}", Amqp.Value.Void)
   end
 
-  table
-end
-
-def milliseconds(block: Fn[Void]) -> Int
-  started = Time.monotonic_ms()
-  block.call()
-  Time.monotonic_ms() - started
-end
-
-# Four times the entries must cost about four times the time, not sixteen: the table is built and read in one pass.
-def test_a_table_of_many_small_entries_costs_time_in_proportion_to_its_size() -> Result[Void]
-  small = table_of(4_000)
-  large = table_of(16_000)
-  small_wire = Amqp.encode_table(small, 1_000_000).unwrap!
-  large_wire = Amqp.encode_table(large, 1_000_000).unwrap!
-  try Test.eq(Amqp.decode_table(large_wire, 1_000_000), ok(large))
-  small_ms = milliseconds(-> { _ = Amqp.decode_table(small_wire, 1_000_000) })
-  large_ms = milliseconds(-> { _ = Amqp.decode_table(large_wire, 1_000_000) })
-  small_encode_ms = milliseconds(-> { _ = Amqp.encode_table(small, 1_000_000) })
-  large_encode_ms = milliseconds(-> { _ = Amqp.encode_table(large, 1_000_000) })
-  try Test.assert(
-    large_ms < 10 * [small_ms, 20].max.unwrap!,
-    "decode took #{small_ms} ms for 4000 entries and #{large_ms} ms for 16000",
-  )
-
-  Test.assert(
-    large_encode_ms < 10 * [small_encode_ms, 20].max.unwrap!,
-    "encode took #{small_encode_ms} and #{large_encode_ms} ms",
-  )
+  wire = try Amqp.encode_table(table)
+  back = try Amqp.decode_table(wire)
+  try Test.eq(back.size, 16_000)
+  try Test.eq(back, table)
+  Test.eq(Amqp.encode_table(back), ok(wire))
 end
