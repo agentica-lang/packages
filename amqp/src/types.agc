@@ -87,7 +87,8 @@ struct Tune
 end
 
 ## The arguments of `connection.close` and `channel.close`: a reply code, its text, and the class and method that
-## caused it (0 and 0 when none did).
+## caused it (0 and 0 when none did). The text is read leniently: bytes that are not UTF-8 become replacement
+## characters.
 struct Close
   code: Int
   text: String

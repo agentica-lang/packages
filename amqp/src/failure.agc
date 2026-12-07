@@ -1,20 +1,18 @@
 ## The error of a `connection.close` or `channel.close` from the broker, by reply code. The kinds are the ones of the
-## package: a caller tests `e.is_a?("amqp.closed")` or the kind of a code, and reads `e.code`, never the message. The
-## reply text is the broker's and may hold any character, so the message shows it as printable ASCII, cut short.
+## package: a caller tests `e.is_a?("amqp.closed")` (every kind of a close, the code-specific ones too) and reads
+## `e.code`, never the message. The reply text is the broker's and may hold any character, so the message shows it as
+## printable ASCII, cut short.
 
 import Errors from "errors"
 import Types from "types"
 
-CLOSED_CONNECTION = "amqp.closed.connection"
-CLOSED_CHANNEL = "amqp.closed.channel"
-AUTH = "amqp.auth"
 ACCESS_REFUSED = 403
 # The channel errors that have a kind of their own: the reply codes of the specification and the kind of each.
 CHANNEL_KINDS = {
-  403: "amqp.access_refused",
-  404: "amqp.not_found",
-  405: "amqp.resource_locked",
-  406: "amqp.precondition_failed",
+  403: Errors.CLOSED_ACCESS_REFUSED,
+  404: Errors.CLOSED_NOT_FOUND,
+  405: Errors.CLOSED_RESOURCE_LOCKED,
+  406: Errors.CLOSED_PRECONDITION_FAILED,
 }
 # The names of the constants of amqp0-9-1.xml, with 312 of RabbitMQ (a message that cannot be routed).
 NAMES = {
@@ -51,11 +49,11 @@ end
 def kind_of(code: Int, scope: Scope) -> String
   case scope
     Scope.Handshake ->
-      return AUTH if code == ACCESS_REFUSED
+      return Errors.AUTH if code == ACCESS_REFUSED
 
-      CLOSED_CONNECTION
-    Scope.Connection -> CLOSED_CONNECTION
-    Scope.Channel -> CHANNEL_KINDS.get(code, CLOSED_CHANNEL)
+      Errors.CLOSED_CONNECTION
+    Scope.Connection -> Errors.CLOSED_CONNECTION
+    Scope.Channel -> CHANNEL_KINDS.get(code, Errors.CLOSED_CHANNEL)
   end
 end
 

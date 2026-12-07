@@ -158,9 +158,27 @@ def test_lengths_that_point_past_the_data_are_protocol_errors() -> Result[Void]
   ok()
 end
 
-def test_text_that_is_not_utf_8_is_a_protocol_error() -> Result[Void]
+# The reply text of a close is for people: it reads with replacement characters, so a close keeps its code. Every
+# other short string is strict.
+def test_a_reply_text_that_is_not_utf_8_keeps_the_reply_code() -> Result[Void]
+  expected = Types.Close(code: 320, text: "�(", class_id: 0, method_id: 0)
+  try Test.eq(
+    Methods.decode(Hex.bytes_of("000a 0032 0140 02 c328 0000 0000")),
+    ok(Types.Method.ConnectionClose(expected)),
+  )
+
+  try Test.eq(
+    Methods.decode(Hex.bytes_of("0014 0028 0140 02 c328 0000 0000")),
+    ok(Types.Method.ChannelClose(expected)),
+  )
+
+  # The size and the bytes of the text are still checked.
+  Test.eq(kind_of_decode("000a 0032 0140 05 ff41 0000 0000"), "amqp.protocol")
+end
+
+def test_text_that_is_not_utf_8_is_a_protocol_error_in_the_other_strings() -> Result[Void]
   try Test.eq(kind_of_decode("000a 0028 01 ff 00 00"), "amqp.protocol")
-  try Test.eq(kind_of_decode("000a 0032 0140 02 c328 0000 0000"), "amqp.protocol")
+  try Test.eq(kind_of_decode("000a 003c 01 ff"), "amqp.protocol")
   # A key of the properties table that is not UTF-8.
   Test.eq(kind_of_decode("000a 000a 00 09 00000004 01 ff 56 00 00000000 00000000"), "amqp.protocol")
 end
