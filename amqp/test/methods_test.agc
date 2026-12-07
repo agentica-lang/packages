@@ -2,9 +2,10 @@ import Hex from "hex"
 import Methods from "../src/methods"
 import Types from "../src/types"
 
-# The expected bytes are worked out from amqp0-9-1.xml (classes connection 10 and channel 20, the fields of
-# each method,
-# and the domains: shortstr is a size octet and the text, longstr a 4 byte size and the bytes, a bit is the lowest bit
+# The expected bytes are worked out from amqp0-9-1.xml (classes connection 10, channel 20, exchange 40 and queue
+# 50, the
+# fields of each method, and the domains: shortstr is a size octet and the text, longstr a 4 byte size and the bytes, a
+# bit is the lowest bit
 # of an octet) and, for blocked and unblocked, from amqp-rabbitmq-0.9.1.json (connection 60 and 61). Each line is the
 # class, the method, then the arguments.
 struct Vector
@@ -166,6 +167,15 @@ def vectors() -> List[Vector]
   ]
 end
 
+def deep(levels: Int) -> Map[String, Types.Value]
+  table: Map[String, Types.Value] = {}
+  for _ in 1..levels
+    table = {"k": Types.Value.Table(table)}
+  end
+
+  table
+end
+
 def kind_of_decode(wire: String) -> String = Hex.outcome(Methods.decode(Hex.bytes_of(wire)))
 
 def test_each_method_has_its_exact_bytes_both_ways() -> Result[Void]
@@ -227,9 +237,25 @@ def test_bytes_after_the_last_argument_are_a_protocol_error() -> Result[Void]
   ok()
 end
 
-def test_an_unknown_class_or_method_is_a_protocol_error() -> Result[Void]
-  for wire in ["0032 000a", "003c 0028", "000a 0046", "000a 0000", "0014 0016", "0014 0032", "ffff ffff"]
-    try Test.eq(kind_of_decode(wire), "amqp.protocol")
+# 540 (not implemented) is the reply code that the connection tells the broker for them.
+def test_an_unknown_class_or_method_is_a_protocol_error_with_the_code_540() -> Result[Void]
+  wires = [
+    "0064 000a",
+    "003c 0028",
+    "000a 0046",
+    "000a 0000",
+    "0014 0016",
+    "0014 0032",
+    "0028 0063",
+    "0032 0063",
+    "ffff ffff",
+  ]
+
+  for wire in wires
+    case Methods.decode(Hex.bytes_of(wire))
+      error(e) -> try Test.eq("#{wire}: #{e.kind} #{e.code}", "#{wire}: amqp.protocol some(540)")
+      ok(_) -> return error("#{wire} was read")
+    end
   end
 
   ok()
@@ -291,6 +317,18 @@ def test_a_method_that_cannot_be_written_is_an_argument_error() -> Result[Void]
     Types.Method.ConnectionTuneOk(tune.with(channel_max: 1, frame_max: 4294967296)),
     Types.Method.ConnectionTuneOk(tune.with(channel_max: 1, heartbeat: -1)),
     Types.Method.QueuePurge(long_text),
+    Types.Method.ExchangeDeclare(
+      Types.ExchangeSpec(
+        exchange: long_text,
+        kind: "direct",
+        passive: false,
+        durable: false,
+        auto_delete: false,
+        internal: false,
+        arguments: {},
+      ),
+    ),
+    Types.Method.QueueBind(Types.Binding(queue: "q", exchange: "ex", routing_key: "k", arguments: deep(40))),
     Types.Method.QueueDeclareOk(Types.QueueState(name: "q", messages: 4_294_967_296, consumers: 0)),
     Types.Method.QueueDeleteOk(-1),
     Types.Method.ConnectionStart(

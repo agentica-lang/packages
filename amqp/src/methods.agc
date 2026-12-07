@@ -1,7 +1,8 @@
-## The methods of the `connection`, `channel`, `exchange` and `queue` classes as bytes: the payload of a method frame is the class (2
-## bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions
-## (`blocked` and `unblocked`, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks each length
-## against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and never halts.
+## The methods of the `connection`, `channel`, `exchange` and `queue` classes as bytes: the payload of a method frame
+## is the class (2 bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ
+## extensions (`blocked` and `unblocked`, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks
+## each length against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and
+## never halts.
 ##
 ## Consecutive `bit` fields share an octet, the first in the lowest bit; the padding bits are not read.
 
@@ -85,7 +86,8 @@ def frame(channel: Int, method: Types.Method, frame_max: Int) -> Result[Bytes]
 end
 
 ## The method in the payload of a method frame. An unknown class or method, a cut argument, a string that is not UTF-8
-## and bytes after the last argument are `amqp.protocol`; an unknown class or method has the code 540 (not implemented).
+## and bytes after the last argument are `amqp.protocol`; an unknown class or method has the code 540 (not
+## implemented).
 def decode(data: Bytes) -> Result[Types.Method]
   class_id = try read_u16(data, 0)
   method_id = try read_u16(data, class_id.next)

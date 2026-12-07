@@ -264,6 +264,18 @@ def test_what_breaks_the_protocol_is_told_to_the_broker_and_ends_the_connection(
     ),
     Violation(name: "method out of turn", step: Broker.Step.SendMethod(Types.Method.ChannelOpenOk), code: 503),
     Violation(
+      name: "exchange method on the connection",
+      step: Broker.Step.SendMethod(Types.Method.ExchangeDeclareOk),
+      code: 503,
+    ),
+    Violation(
+      name: "queue method on the connection",
+      step: Broker.Step.SendMethod(
+        Types.Method.QueueDeclareOk(Types.QueueState(name: "q", messages: 0, consumers: 0)),
+      ),
+      code: 503,
+    ),
+    Violation(
       name: "frame of a closed channel",
       step: Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
       code: 504,
