@@ -116,7 +116,8 @@ struct Wires
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
-# it and closes the socket, which ends the link. The time is the deadline, and the callers of `close` wait for it.
+# it and closes the socket, which ends the link (it tells its end once, so the link returning is the end of the drain
+# when the end was told before). The time is the deadline, and the callers of `close` wait for it.
 enum Phase
   Opening
   Open(Wires)
@@ -170,8 +171,17 @@ end
 def dispatch(state: State, msg: Msg) -> Actor.Step[State]
   case msg
     Msg.FromLink(event) -> on_event(state, event)
-    Msg.LinkDown(_) -> lost_by(state, Errors.closed("the link task stopped"))
+    Msg.LinkDown(_) -> link_down(state)
     Msg.Close(reply, timeout_ms) -> on_close(state, reply, timeout_ms)
+  end
+end
+
+# The link returns after it told its end (once) and the writer is done, so for a connection that is draining it is the
+# end of the last frame going out.
+def link_down(state: State) -> Actor.Step[State]
+  case state.phase
+    Phase.Draining(_, closers) -> closed_clean(state, closers)
+    _ -> lost_by(state, Errors.closed("the link task stopped"))
   end
 end
 
@@ -227,7 +237,8 @@ def while_closing(
   end
 end
 
-# The last frame is queued: nothing more is written, and the connection ends when the socket does.
+# The last frame is queued: nothing more is written, and the connection ends when the socket does (`Ended`, if the link
+# has not told it yet) or when the link returns (`LinkDown`).
 def while_draining(state: State, closers: List[Channel[Result[Void]]], event: Link.Event) -> Actor.Step[State]
   case event
     Link.Event.Ended(_) -> closed_clean(state, closers)
