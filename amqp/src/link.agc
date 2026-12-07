@@ -84,6 +84,7 @@ SEEN = "seen"
 # TCP.send_bytes and TCP.recv_bytes take at most 1 MiB.
 IO_PIECE = 1_048_576
 IDLE_MS = 1_000
+JOIN_READS = 1_024
 
 struct Open
   socket: TCP.Socket
@@ -167,14 +168,30 @@ end
 
 # The next method of the broker in the opening. A broker that closes the socket cleanly right after `start-ok`, between
 # two frames, is refusing the login (RabbitMQ without `authentication_failure_close` does it), so that is `amqp.auth`.
-# A reset, or a close in the middle of a frame, is a lost connection.
+# A reset, or a close in the middle of a frame, is a lost connection. Once the tune is agreed the broker may send
+# heartbeats, which are skipped (their chunk was stamped).
 def read_method(reader: Reader, state: Handshake.State) -> Result[Types.Method]
-  case try read_frame(reader, OPENING_FRAME_MAX)
-    some(frame) -> method_of(frame)
-    none ->
-      return error("amqp: the broker closed the connection after the login", kind: Errors.AUTH) if refused_after(state)
+  while true
+    case try read_frame(reader, OPENING_FRAME_MAX)
+      some(frame) -> return method_of(frame) if not (frame.kind == Types.FrameKind.Heartbeat and tuned(state))
+      none ->
+        if refused_after(state)
+          return error("amqp: the broker closed the connection after the login", kind: Errors.AUTH)
+        end
 
-      Errors.closed("the broker closed the connection while it opened")
+        return Errors.closed("the broker closed the connection while it opened")
+    end
+  end
+
+  Errors.closed("the broker closed the connection while it opened")
+end
+
+def tuned(state: Handshake.State) -> Bool
+  case state
+    Handshake.State.AwaitOpenOk(_) -> true
+    Handshake.State.Ready(_) -> true
+    Handshake.State.AwaitStart(_) -> false
+    Handshake.State.AwaitTune(_) -> false
   end
 end
 
@@ -214,20 +231,27 @@ def read_frame(reader: Reader, frame_max: Int) -> Result[Optional[Types.Frame]]
 end
 
 # The bytes up to `count`, from as many reads as it takes (a read may give fewer); `have` is what was read already. A
-# close before the end cuts a frame.
+# close before the end cuts a frame. A peer that sends one byte at a time makes a read for each byte, and a list item
+# costs about 100 bytes, so the reads are joined every `JOIN_READS` of them: the memory is the frame plus that many
+# small items, not an item for each byte.
 def read_more(reader: Reader, have: Bytes, count: Int) -> Result[Bytes]
-  parts = [have]
+  joined: List[Bytes] = []
+  recent = [have]
   size = have.size
   while size < count
     got = try read_some(reader, [count - size, IO_PIECE].min.unwrap!)
     return Errors.closed("the broker closed the connection in the middle of a frame") if got.empty?
 
     stamp(reader.seen)
-    parts = parts.push(got)
+    recent = recent.push(got)
     size += got.size
+    if recent.size >= JOIN_READS
+      joined = joined.push(Bytes.concat(recent))
+      recent = []
+    end
   end
 
-  ok(Bytes.concat(parts))
+  ok(Bytes.concat(joined.push(Bytes.concat(recent))))
 end
 
 def read_some(reader: Reader, count: Int) -> Result[Bytes]
