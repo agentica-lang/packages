@@ -1,13 +1,11 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ. This release has the codec of the wire, the opening and heartbeat rules and the URL parser, with no socket yet.
+description: An AMQP 0-9-1 client for RabbitMQ. This release connects, closes and reports the notices of the broker; channels, publishing and consuming come next.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part has no socket, so connecting, channels, publishing and consuming come in later parts. It is the codec of the wire (frames, field tables and the methods of the connection and its channels), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs.
-
-Every function is pure and returns a `Result`. Bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it; channels, publishing and consuming come in later parts. It also has the codec of the wire (frames, field tables and the methods of the connection and its channels), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs. The codec functions are pure and return a `Result`: bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
@@ -20,10 +18,62 @@ A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, n
 - `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels.
 - `amqp.too_large`: a frame or a table over its limit, found before it is written.
 - `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too, and a URL that `parse_url` cannot read.
+- `amqp.connect`: the socket could not be opened (the `cause` has the error of the system).
+- `amqp.timeout`: the connection did not open in `connect_timeout_ms`, or the broker did not answer `connection.close` in the time that `close` was given.
 - `amqp.auth`: the broker refused the login, which is reply code 403 while the connection opens. The same code 403 on a channel is `amqp.closed.access_refused`. It has the `code` too. The opening also gives it when the broker offers no PLAIN login or asks a challenge that PLAIN does not have.
-- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
+- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. A connection that is lost with no word from the broker (the socket ends or a write fails) is `amqp.closed.connection` with no `code`. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
 
 A message never holds the bytes of a peer as they came: an unknown octet is shown as hex (`0xCF`), and a text of the broker (a reply text) as printable ASCII cut at 100 bytes, so the text is safe to log.
+
+## Connecting
+
+```agentica {mode="check"}
+import Amqp from "pkg/amqp/amqp"
+
+def main() -> Void
+  options = Amqp.Options(heartbeat_s: 30, connection_name: some("worker"))
+  connection = Amqp.connect("amqp://app:secret@localhost/", options).unwrap!
+  case connection.notices.recv(60_000)
+    ok(Amqp.Notice.Blocked(reason)) -> puts("blocked: #{reason}")
+    ok(Amqp.Notice.Unblocked) -> puts("unblocked")
+    ok(Amqp.Notice.Closed(e)) -> puts("lost: #{e.kind}")
+    error(_) -> nil
+  end
+
+  _ = Amqp.close(connection)
+end
+```
+
+### `connect(url, options = Options()) -> Result[Connection]`
+
+Connects to the broker of an `amqp://` URL (`parse_url` says how it is read) and opens the connection: the PLAIN login, the vhost, and the limits and heartbeat agreed with the broker. A `heartbeat`, `channel_max`, `frame_max` or `connection_timeout` in the query of the URL replaces the same field of `Options`. Everything that can be found wrong before the socket is opened is `amqp.argument`: a URL for `amqps://` (TLS comes in a later part), a NUL in the user or the password, a vhost over 127 bytes, a limit or a timeout out of range (`connect_timeout_ms` and `write_timeout_ms` are 1 to 3600000). Then `amqp.connect` (the socket), `amqp.timeout` (the socket and the opening share `connect_timeout_ms`), `amqp.auth` (the login was refused: a `connection.close` with 403, or the socket closed right after the login, as a broker that does not tell why does) and `amqp.protocol` (the broker answers the protocol header with its own, sends HTTP text, or breaks the framing).
+
+The connection belongs to the task that calls `connect`: its session is a child of that task, so when that task ends the connection ends, and everything it started with it. Call `connect` in `main` or in a task that lives as long as the connection.
+
+### `Options`
+
+`heartbeat_s` (60), `frame_max` (131072), `channel_max` (2047), `connect_timeout_ms` (10000), `write_timeout_ms` (10000) and `connection_name` (none: the name that the management page of RabbitMQ shows). For `channel_max` and `frame_max`, 0 means "no limit" and the broker's number is taken; for `heartbeat_s`, 0 takes the broker's value (off when it offers 0 too). A write that does not finish in `write_timeout_ms` ends the connection, so a broker that stops reading does not hold it for ever.
+
+### `Connection`
+
+`connection.notices` is a `Channel[Notice]`; read it with `connection.notices.recv(ms)` from any task. It holds the 16 newest notices that nobody read, so a reader that does not read never stops the connection, and the end is never lost. After the last notice the channel closes.
+
+### `Notice`
+
+- `Blocked(reason)` and `Unblocked`: the broker blocked the connection (a memory or disk alarm) and lifted the block. While it is blocked the broker stops reading the publishes of the connection.
+- `Closed(error)`: the connection ended without a call to `close`. The `error` is the reply code of a `connection.close` of the broker (`amqp.closed.connection` with its `code`, and the broker is answered with `close-ok`), `amqp.protocol` (the broker broke the protocol: the broker is told with a `connection.close` of the code, 501 for a bad frame, 502 for a method that cannot be read, 503 a method out of turn, 504 a frame of a channel that is not open, 505 a frame that is not expected), or `amqp.closed.connection` with no code (the socket ended or a write failed).
+
+### `close(connection, timeout_ms = 5000) -> Result[Void]`
+
+Sends `connection.close` and waits at most `timeout_ms` for the broker's `close-ok`, then stops the session, the link and the writer and closes the socket. A close of the caller that crosses a close of the broker is `ok`. A connection that is already closed (also one that ended by itself) is `ok`, so `close` is always safe to call. When the broker does not answer in time the connection is closed all the same, and the error is `amqp.timeout`. No `Closed` notice follows a `close`: the channel of the notices closes. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
+
+### The tasks of a connection
+
+- The **session** is an actor that holds the state and decides what each event means. It does no I/O: it puts frames in the channel of the writer and answers its callers. It never waits for the broker. The channel of the writer holds 64 frames; one that does not fit means the writer is stuck, and a stuck writer ends the connection by the time of its write.
+- The **link** task opens the socket (so it owns it), opens the connection with the pure rules above, then reads frames, decodes them and tells the session. A read has no time limit once the connection is open, because a read that times out closes the socket.
+- The **writer** task is the only one that writes after the opening: it takes finished frames from its channel and writes them in order, in pieces of at most 1 MiB, so the frames of two commands never mix, each piece with `write_timeout_ms`.
+- The session sends no heartbeat yet (the next part does). Until then RabbitMQ closes a connection that has nothing to read for two intervals, which is 2 minutes with the default of 60 seconds, and the owner gets `Notice.Closed`.
+- When the broker or the protocol ends the connection, the last frame (`close-ok`, or the `connection.close` that tells the broker what it broke) is sent before the socket closes.
 
 ## Frames
 
@@ -47,7 +97,7 @@ true
 
 ### `MIN_FRAME_MAX`, `DEFAULT_FRAME_MAX` and `MAX_FRAME_MAX`
 
-`MIN_FRAME_MAX` is 4096, the least a peer may offer and the limit of the first frames of a connection. `MAX_FRAME_MAX` is 4294967295, since a size is 32 bits. `DEFAULT_FRAME_MAX` is 131072, the default of the calls below. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is `amqp.argument`. A tuned `frame_max` of 0 means "no limit": a later part maps it to `MAX_FRAME_MAX`.
+`MIN_FRAME_MAX` is 4096, the least a peer may offer and the limit of the first frames of a connection. `MAX_FRAME_MAX` is 4294967295, since a size is 32 bits. `DEFAULT_FRAME_MAX` is 131072, the default of the calls below. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is `amqp.argument`. A `frame_max` of 0 in the options of a connection means "no limit": the number of the broker is taken, and `MAX_FRAME_MAX` when it offers 0 too.
 
 ### `FrameKind`
 
@@ -142,7 +192,7 @@ The table that fills `data`. A size over `max_bytes`, a length that points past 
 
 ## Methods and replies of the broker
 
-The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ extensions `blocked` and `unblocked`) and of the `channel` class (`open`, `flow` and `close`, with their replies) are encoded and decoded in `src/methods.agc`, in the layout of [`amqp0-9-1.xml`](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml) and the [RabbitMQ codegen JSON](https://github.com/rabbitmq/rabbitmq-codegen). Consecutive `bit` fields share an octet, and the reserved fields are written empty and dropped when read. These functions are internal: the part with the socket uses them, so they are not in `Amqp` yet. `Methods` and `Failure` can be imported but are not a stable API before 0.1.0. A payload that is cut, has bytes after the last argument, holds a string that is not UTF-8 (except the reply text of a close, see below) or has a length that points past the data is `amqp.protocol`; a value that does not fit its field is `amqp.argument`.
+The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ extensions `blocked` and `unblocked`) and of the `channel` class (`open`, `flow` and `close`, with their replies) are encoded and decoded in `src/methods.agc`, in the layout of [`amqp0-9-1.xml`](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml) and the [RabbitMQ codegen JSON](https://github.com/rabbitmq/rabbitmq-codegen). Consecutive `bit` fields share an octet, and the reserved fields are written empty and dropped when read. These functions are internal: the connection uses them, so they are not in `Amqp`. `Methods` and `Failure` can be imported but are not a stable API before 0.1.0. A payload that is cut, has bytes after the last argument, holds a string that is not UTF-8 (except the reply text of a close, see below) or has a length that points past the data is `amqp.protocol`; a value that does not fit its field is `amqp.argument`.
 
 `src/failure.agc` turns a `connection.close` or `channel.close` of the broker into an error: the kind is in the list above, the `code` is the reply code, and the message names the code and shows the reply text as printable ASCII. The reply text of a close that is not UTF-8 is read with replacement characters, so the close keeps its code and kind.
 
@@ -158,15 +208,6 @@ A `connection.close` at any step is the error of its reply code, and a method ou
 ## The heartbeat
 
 `src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps; pass `now_ms` from a monotonic clock, not the wall clock, which can be set back.
-
-## The socket
-
-`src/link.agc` is the part that touches the network, in two tasks. The link task opens the socket (so it owns it), runs the opening with the pure rules above, and then reads frames and tells the session what they are. The writer task, which the link starts, is the only task that writes after the opening: it takes finished frames from a bounded channel and writes them in order, in pieces of at most 1 MiB, so the frames of two commands never mix. Both are internal until `connect`.
-
-- Time: the connect and the opening share one deadline (`amqp.timeout`), and each write has its own, so a peer that stops reading ends the connection with `amqp.closed.connection` and does not hold the writer for ever. A read has no limit once the connection is open, because a read that times out closes the socket; the heartbeat watches the peer instead, and every chunk that arrives is stamped, so a big frame that comes slowly is not silence.
-- A socket that cannot be opened is `amqp.connect`. A broker that closes the socket right after `start-ok` is refusing the login (`amqp.auth`); at any other moment the end of the socket is `amqp.closed.connection`, with the cause. A broker that answers the protocol header with its own header, HTTP text or a frame over the `frame_max` is `amqp.protocol`.
-- What breaks the protocol after the opening ends the link with the reply code to tell the broker: 501 for a bad frame (a frame-end that is not `0xCE`, a size over `frame_max`, an unknown type octet) and 502 for a method that cannot be decoded.
-- The end: the link tells its owner (`Ended`, with the error), and the writer goes on until its channel is closed, so a last frame queued in answer (a `connection.close`) still goes out; the writer then closes the socket. A link that is cancelled stops the writer with it, and a write that does not move ends by its time.
 
 ## URLs
 
