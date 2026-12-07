@@ -33,12 +33,12 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      unit tests in test/ and, from a later phase, integration and smoke tests in it/ against a RabbitMQ in
                      Docker (127.0.0.1, a random port, always removed; its own workflow, never part of `make test`).
                      So far the pure parts: src/amqp.agc is the API (encode_frame, decode_frame, encode_table,
-                     decode_table, Frame, FrameKind, Value), src/wire.agc the frames, src/table.agc the field tables
-                     and strings with the type letters of RabbitMQ, src/methods.agc the methods of connection and
-                     channel, src/failure.agc the errors of a broker close by reply code, src/handshake.agc the opening
-                     rules, src/heartbeat.agc the heartbeat rules, src/types.agc the records, src/errors.agc the error
-                     kinds (all pure); test/ has the byte vectors of the specification, the round trips and every
-                     malformed input
+                     decode_table, Frame, FrameKind, Value, parse_url, Url), src/wire.agc the frames, src/table.agc the
+                     field tables and strings with the type letters of RabbitMQ, src/methods.agc the methods of
+                     connection and channel, src/failure.agc the errors of a broker close by reply code,
+                     src/handshake.agc the opening rules, src/heartbeat.agc the heartbeat rules, src/uri.agc the URLs,
+                     src/types.agc the records, src/errors.agc the error kinds (all pure); test/ has the byte vectors
+                     of the specification, the round trips and every malformed input
 bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);
                      src/protocol.agc the frames (pure), src/hub.agc the hub (an actor), src/connection.agc one connection, src/types.agc the records;
                      turbo_streams, stream_key and signed_stream_name are in src/channels.agc too: src/signing.agc the
