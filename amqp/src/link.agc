@@ -5,9 +5,9 @@
 ## session's work): it reads, decodes and reports.
 ##
 ## Frames are read with no time limit once the connection is open, because a read that times out closes the socket:
-## the session watches the time (the heartbeat) and stops the link when the peer is silent. With the heartbeat off
-## nothing watches, so a broker that goes silent is not noticed. The link stamps every chunk that arrives in the
-## `seen` table, so a big frame that comes slowly counts as a sign of life.
+## whoever owns the link has to watch the time and stop it when the peer is silent (the session does it with the
+## heartbeat, in the release that sends one). With nothing watching, a broker that goes silent is not noticed. The
+## link stamps every chunk that arrives in the `seen` table, so a big frame that comes slowly counts as a sign of life.
 ##
 ## The reader is the only one that tells the end of the link. A failed write closes the channel of the writer and
 ## nothing else, so the reader goes on to the end of what the broker sent (a `connection.close` that crossed the
@@ -25,7 +25,8 @@ OUTBOX_FRAMES = 64
 # RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since RabbitMQ reads them
 # with that limit until the tune; `Handshake.begin` keeps the login small enough.
 OPENING_FRAME_MAX = 131_072
-# The reply codes that the session sends when the broker breaks the protocol.
+# The reply codes that the session sends when the broker breaks the protocol. A class or a method that is not known has
+# its own, 540 (`Methods.decode`).
 FRAME_ERROR = 501
 SYNTAX_ERROR = 502
 
@@ -375,7 +376,7 @@ end
 def with_code[T](result: Result[T], code: Int) -> Result[T]
   case result
     ok(value) -> ok(value)
-    error(e) if e.is_a?(Errors.PROTOCOL) -> error(e.message, kind: e.kind, code: code)
+    error(e) if e.is_a?(Errors.PROTOCOL) -> error(e.message, kind: e.kind, code: e.code.unwrap_or(code))
     error(e) -> error(e)
   end
 end

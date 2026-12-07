@@ -120,8 +120,8 @@ enum Method
 end
 
 ## What a connection tells its owner on `Connection.notices`: the broker blocked the connection (`Blocked`, with its
-## reason: a memory or disk alarm) or lifted the block, or the connection ended without a call to `close`, with the
-## error that says why. After the last notice the channel closes.
+## reason as printable ASCII cut at 100 bytes: a memory or disk alarm) or lifted the block, or the connection ended without a call to `close`, with the
+## error that says why. After the last notice the channel closes, also when the connection ends because the task that opened it ended.
 enum Notice
   Blocked(String)
   Unblocked

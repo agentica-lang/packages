@@ -46,9 +46,26 @@ end
 
 ### `connect(url, options = Options()) -> Result[Connection]`
 
-Connects to the broker of an `amqp://` URL (`parse_url` says how it is read) and opens the connection: the PLAIN login, the vhost, and the limits and heartbeat agreed with the broker. The heartbeat is agreed but not sent yet (the next part does): the session writes no heartbeat frame and does not watch for the broker's, so RabbitMQ closes a connection that is idle for two intervals (2 minutes with the default of 60 seconds), and the owner gets `Notice.Closed`. A `heartbeat_s` of 0 or a broker that offers 0 keeps the connection open with no heartbeat at all. A `heartbeat`, `channel_max`, `frame_max` or `connection_timeout` in the query of the URL replaces the same field of `Options`. Everything that can be found wrong before the socket is opened is `amqp.argument`: a URL for `amqps://` (TLS is phase 8: `connect` will choose it from the URL and open the socket with it, and until then the link only opens plain sockets), a NUL in the user or the password, a user and password over 2048 bytes together, a connection name over 255 bytes (the opening must fit the 4096 bytes that RabbitMQ reads before the tune), a vhost over 127 bytes, a limit or a timeout out of range (`connect_timeout_ms` and `write_timeout_ms` are 1 to 3600000). Then `amqp.connect` (the socket), `amqp.timeout` (the socket and the opening share `connect_timeout_ms`), `amqp.auth` (the login was refused: a `connection.close` with 403, or the socket closed cleanly, between two frames, right after the login, as a broker that does not tell why does; a reset or a cut frame is `amqp.closed.connection`) and `amqp.protocol` (the broker answers the protocol header with its own, sends HTTP text, or breaks the framing).
+Connects to the broker of an `amqp://` URL (`parse_url` says how it is read) and opens the connection: the PLAIN login, the vhost, and the limits and heartbeat agreed with the broker. The heartbeat is agreed but not sent yet (the next part does): the session writes no heartbeat frame and does not watch for the broker's, so RabbitMQ closes a connection that is idle for two intervals (2 minutes with the default of 60 seconds), and the owner gets `Notice.Closed`. Only when both sides say 0 is the heartbeat off; a `heartbeat_s` of 0 takes the broker's number. A `heartbeat`, `channel_max`, `frame_max` or `connection_timeout` in the query of the URL replaces the same field of `Options`. Everything that can be found wrong before the socket is opened is `amqp.argument`: a URL for `amqps://` (TLS is phase 8: `connect` will choose it from the URL and open the socket with it, and until then the link only opens plain sockets), a NUL in the user or the password, a user and password over 2048 bytes together, a connection name over 255 bytes (the opening must fit the 4096 bytes that RabbitMQ reads before the tune), a vhost over 127 bytes, a limit or a timeout out of range (`connect_timeout_ms` and `write_timeout_ms` are 1 to 3600000). Then `amqp.connect` (the socket), `amqp.timeout` (the socket and the opening share `connect_timeout_ms`), `amqp.auth` (the login was refused: a `connection.close` with 403, or the socket closed cleanly, between two frames, right after the login, as a broker that does not tell why does; a reset or a cut frame is `amqp.closed.connection`) and `amqp.protocol` (the broker answers the protocol header with its own, sends HTTP text, or breaks the framing).
 
 The connection belongs to the task that calls `connect`: its session is a child of that task, so when that task ends the connection ends, and everything it started with it. Call `connect` in `main` or in a task that lives as long as the connection.
+
+A call that cannot be sent fails before any socket is opened, so this runs with no broker (a `connect` that reaches one, and a `close`, need a RabbitMQ, so their example above is only checked):
+
+```agentica
+import Amqp from "pkg/amqp/amqp"
+
+def main() -> Void
+  case Amqp.connect("amqps://mq.example.com/")
+    ok(_) -> puts("connected")
+    error(e) -> puts("#{e.kind}: #{e.message}")
+  end
+end
+```
+
+```output
+amqp.argument: amqp: amqps:// needs TLS, which this version does not have
+```
 
 ### `Options`
 
@@ -56,16 +73,16 @@ The connection belongs to the task that calls `connect`: its session is a child 
 
 ### `Connection`
 
-`connection.notices` is a `Channel[Notice]`; read it with `connection.notices.recv(ms)` from any task. It holds the 16 newest notices that nobody read, so a reader that does not read never stops the connection, and the end is never lost. After the last notice the channel closes.
+`connection.notices` is a `Channel[Notice]`; read it with `connection.notices.recv(ms)` from any task. It holds the 16 newest notices that nobody read, so a reader that does not read never stops the connection, and the end is never lost. After the last notice the channel closes, also when the connection ends because the task that opened it ended.
 
 ### `Notice`
 
-- `Blocked(reason)` and `Unblocked`: the broker blocked the connection (a memory or disk alarm) and lifted the block. While it is blocked the broker stops reading the publishes of the connection.
-- `Closed(error)`: the connection ended without a call to `close`. The `error` is the reply code of a `connection.close` of the broker (`amqp.closed.connection` with its `code`, and the broker is answered with `close-ok`), `amqp.protocol` (the broker broke the protocol: the broker is told with a `connection.close` of the code, 501 for a bad frame, 502 for a method that cannot be read, 503 a method out of turn, 504 a frame of a channel that is not open, 505 a frame that is not expected), or `amqp.closed.connection` with no code (the socket ended or a write failed).
+- `Blocked(reason)` and `Unblocked`: the broker blocked the connection (a memory or disk alarm) and lifted the block. The reason is the text of the broker as printable ASCII (anything else shown as `?`), cut at 100 bytes, so it is safe to log. While it is blocked the broker stops reading the publishes of the connection.
+- `Closed(error)`: the connection ended without a call to `close`. The `error` is the reply code of a `connection.close` of the broker (`amqp.closed.connection` with its `code`, and the broker is answered with `close-ok`), `amqp.protocol` (the broker broke the protocol: the broker is told with a `connection.close` of the code, 501 for a bad frame, 502 for a method that cannot be read, 540 for a class or a method that is not known, 503 a method out of turn, 504 a frame of a channel that is not open, 505 a frame that is not expected), or `amqp.closed.connection` with no code (the socket ended or a write failed).
 
 ### `close(connection, timeout_ms = 5000) -> Result[Void]`
 
-Sends `connection.close` and waits at most `timeout_ms` for the broker's `close-ok`, then stops the session, the link and the writer and closes the socket. A close of the caller that crosses a close of the broker is `ok`. A connection that is already closed (also one that ended by itself) is `ok`, so `close` is always safe to call. When the broker does not answer in time the connection is closed all the same, and the error is `amqp.timeout`. No `Closed` notice follows a `close`: the channel of the notices closes. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
+Sends `connection.close` and waits at most `timeout_ms` for the broker's `close-ok`; the session, the link and the writer are stopped right after the answer, without waiting for anything. A close of the caller that crosses a close of the broker is `ok`. A connection that is already closed (also one that ended by itself, or that ends while the call waits) is `ok`, so `close` is always safe to call. When the broker does not answer in time the error is `amqp.timeout` for that call and the connection is closed all the same. Several tasks may call `close` at once: each waits for its own `timeout_ms` and gets its own answer, a short one never stops the connection for the others, and the connection waits for the longest of them. No `Closed` notice follows a `close`: the channel of the notices closes. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
 
 ### The tasks of a connection
 
