@@ -9,7 +9,7 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 ## Status
 
-`mcp-0.4.0` is the current release; `mcp-0.1.0` was the first ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and 0.2.0 gives a tool the identity of its caller and caps the sessions of each identity ([packages#342](https://github.com/agentica-lang/packages/issues/342)), 0.3.0 serves Streamable HTTP with no sessions, for clients that open a session for every call, and 0.4.0 serves the 2026-07-28 protocol version on HTTP. It speaks the protocol versions 2025-11-25, 2025-06-18 and 2025-03-26 on stdio and Streamable HTTP, and its HTTP server also speaks 2026-07-28 (tools only):
+`mcp-0.4.1` is the current release; `mcp-0.1.0` was the first ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and 0.2.0 gives a tool the identity of its caller and caps the sessions of each identity ([packages#342](https://github.com/agentica-lang/packages/issues/342)), 0.3.0 serves Streamable HTTP with no sessions, for clients that open a session for every call, 0.4.0 serves the 2026-07-28 protocol version on HTTP, and 0.4.1 lets the client take servers that answer 2024-11-05. It speaks the protocol versions 2025-11-25, 2025-06-18 and 2025-03-26 on stdio and Streamable HTTP, and its HTTP server also speaks 2026-07-28 (tools only). The client also goes on with a server that answers `initialize` with 2024-11-05, on stdio and on Streamable HTTP, but not over the old HTTP+SSE transport of that version (a GET that gives an `endpoint` event); a server that answers `initialize` with any other version is `mcp.unavailable`:
 
 - the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; a live registry changes while it is served and tells its clients;
 - the client (`pkg/mcp/mcp`): it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them; it passes on the progress and log lines of a call and the lists that changed, and cancels a call that times out or that its caller cancels;
@@ -22,14 +22,14 @@ Not yet: the client lists and calls tools only (no resources or prompts), offers
 Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add mcp https://github.com/agentica-lang/packages --tag mcp-0.4.0 --subdir mcp
+agentica add mcp https://github.com/agentica-lang/packages --tag mcp-0.4.1 --subdir mcp
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-mcp = { git = "https://github.com/agentica-lang/packages", tag = "mcp-0.4.0", subdir = "mcp" }
+mcp = { git = "https://github.com/agentica-lang/packages", tag = "mcp-0.4.1", subdir = "mcp" }
 ```
 
 ## Getting started
@@ -562,11 +562,11 @@ The result of an answer, or its failure as an error of the kind `mcp.rpc` with t
 
 ### Lifecycle.Hello, Welcome and Implementation
 
-`Hello(protocol_version: String = LATEST, capabilities: JSON.Value, client: Implementation)` is the params of `initialize`, and `Welcome(protocol_version: String, capabilities: JSON.Value, server: Implementation, instructions: String = "")` its result. `Implementation(name: String, version: String, description: String = "")` names a client or a server, with a description for people (2025-11-25). `hello_json` and `welcome_json` write them; `read_hello` and `read_welcome` read them back. `read_welcome` refuses a version that is not spoken (kind `mcp.lifecycle`), and takes a missing `capabilities` or `serverInfo` as `{}` and `""`; `read_hello` needs a `capabilities` object and a `clientInfo` with `name` and `version`. `INITIALIZE`, `INITIALIZED` and `PING` are the method names, and `INVALID` the kind of the errors.
+`Hello(protocol_version: String = LATEST, capabilities: JSON.Value, client: Implementation)` is the params of `initialize`, and `Welcome(protocol_version: String, capabilities: JSON.Value, server: Implementation, instructions: String = "")` its result. `Implementation(name: String, version: String, description: String = "")` names a client or a server, with a description for people (2025-11-25). `hello_json` and `welcome_json` write them; `read_hello` and `read_welcome` read them back. `read_welcome` refuses a version that is neither spoken nor in `OLDER` (kind `mcp.lifecycle`), and takes a missing `capabilities` or `serverInfo` as `{}` and `""`; `read_hello` needs a `capabilities` object and a `clientInfo` with `name` and `version`. `INITIALIZE`, `INITIALIZED` and `PING` are the method names, and `INVALID` the kind of the errors.
 
 ### Lifecycle.negotiate and supported?
 
-`negotiate(wanted: String) -> String` is the version a server answers: `wanted` when it is spoken (`VERSIONS`: 2025-11-25, 2025-06-18 and 2025-03-26), else `LATEST`. `supported?(version: String) -> Bool` says whether a version is spoken.
+`negotiate(wanted: String) -> String` is the version a server answers: `wanted` when it is spoken (`VERSIONS`: 2025-11-25, 2025-06-18 and 2025-03-26), else `LATEST`. `supported?(version: String) -> Bool` says whether a version is spoken. `accepted?(version: String) -> Bool` says whether a client goes on with a server that answers `initialize` with `version`: a spoken one, or one of `OLDER` (2024-11-05); `negotiate` never answers `OLDER`.
 
 ```agentica
 import Lifecycle from "pkg/mcp/lifecycle"

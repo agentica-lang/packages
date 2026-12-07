@@ -103,6 +103,8 @@ end
 def test_the_version_is_negotiated() -> Result[Void]
   try Test.eq(Lifecycle.negotiate("2025-03-26"), "2025-03-26")
   try Test.eq(Lifecycle.negotiate("2024-11-05"), Lifecycle.LATEST)
+  try Test.eq(Lifecycle.accepted?("2024-11-05"), true)
+  try Test.eq(Lifecycle.supported?("2024-11-05"), false)
   welcome = Lifecycle.Welcome(
     protocol_version: "2099-01-01",
     capabilities: JSON.object({}),

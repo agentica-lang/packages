@@ -1,7 +1,8 @@
 ## The start of an MCP session: the client sends `initialize` with the protocol version it wants, the server answers
 ## with the version they will speak, and the client sends `notifications/initialized`. Pure.
 ##
-## The versions with Streamable HTTP are spoken; 2024-11-05, with its older HTTP transport, is not.
+## A server speaks the versions with Streamable HTTP. A client also takes 2024-11-05 from a server, on stdio and on
+## Streamable HTTP; the older HTTP+SSE transport of that version is not spoken.
 
 import JsonRpc from "jsonrpc"
 import {Call, Message} from "jsonrpc"
@@ -10,6 +11,8 @@ import {Call, Message} from "jsonrpc"
 LATEST = "2025-11-25"
 ## The versions spoken, newest first.
 VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]
+## The older versions a client takes from a server that answers `initialize` with one; a server never answers them.
+OLDER = ["2024-11-05"]
 INITIALIZE = "initialize"
 INITIALIZED = "notifications/initialized"
 PING = "ping"
@@ -41,6 +44,9 @@ end
 
 ## Whether this package speaks `version`.
 def supported?(version: String) -> Bool = VERSIONS.include?(version)
+
+## Whether a client goes on with a server that answers `initialize` with `version`.
+def accepted?(version: String) -> Bool = supported?(version) or OLDER.include?(version)
 
 ## The version a server answers to a client that asks for `wanted`: that one when spoken, else the newest.
 def negotiate(wanted: String) -> String
@@ -79,13 +85,14 @@ def welcome_json(welcome: Welcome) -> JSON.Value
   JSON.object(fields.put("instructions", JSON.from(welcome.instructions)))
 end
 
-## The result of `initialize`. A version that is not spoken is an error: the client must not go on. A server that
+## The result of `initialize`. A version that is neither spoken nor older (`OLDER`) is an error: the client must not go on. A server that
 ## leaves out `capabilities` or a part of `serverInfo` is still taken, with `{}` and `""` for them, as the client of
 ## agc-agent took it.
 def read_welcome(result: JSON.Value) -> Result[Welcome]
   version = try text_at(result, "protocolVersion")
-  if not supported?(version)
-    return error("mcp: the server speaks MCP #{version.inspect}, not one of #{VERSIONS.join(", ")}", kind: INVALID)
+  if not accepted?(version)
+    wanted = (VERSIONS + OLDER).join(", ")
+    return error("mcp: the server speaks MCP #{version.inspect}, not one of #{wanted}", kind: INVALID)
   end
 
   info = object_at(result, "serverInfo").unwrap_or(JSON.object({}))

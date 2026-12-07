@@ -47,13 +47,25 @@ Feature: A client of a server on Streamable HTTP
     And the call took at least 1000 ms
     And the resumes asked for the events after "session-1-poll-1, session-1-poll-2, session-1-poll-3, session-1-poll-4, session-1-poll-5, session-1-poll-6"
 
-  Scenario: The version the server answers is the one of the session
+  Scenario Outline: The version the server answers is the one of the session
     Given a client of the HTTP server with:
-      | setting               | value      |
-      | header X-Peer-Version | 2025-03-26 |
+      | setting               | value     |
+      | header X-Peer-Version | <version> |
     When I call "echo" with "hello"
     Then the call gives "hello"
-    And the requests after the first carried the protocol version "2025-03-26"
+    And the requests after the first carried the protocol version "<version>"
+
+    Examples:
+      | version    |
+      | 2025-03-26 |
+      | 2024-11-05 |
+
+  Scenario: A version that is not spoken at all is refused
+    Given a client of the HTTP server with:
+      | setting               | value      |
+      | header X-Peer-Version | 2099-01-01 |
+    When I call "echo" with "hello"
+    Then the call fails with "mcp.unavailable"
 
   Scenario: A session started again gets at most the time left on its call
     Given a client of the HTTP server with:

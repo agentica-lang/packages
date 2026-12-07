@@ -133,5 +133,16 @@ Feature: A client of a server on stdio
       | 2025-11-25 | gives "hello"                |
       | 2025-06-18 | gives "hello"                |
       | 2025-03-26 | gives "hello"                |
-      | 2024-11-05 | fails with "mcp.unavailable" |
+      | 2024-11-05 | gives "hello"                |
       | 2099-01-01 | fails with "mcp.unavailable" |
+
+  Scenario: A server of 2024-11-05 is listed, called, heard and cancelled like the others
+    Given a stdio server that speaks the version "2024-11-05"
+    When I call "work"
+    Then the call gives "done"
+    And the notices are "progress 1.0/2.0 half way, log info peer \"working\", changed tools"
+    When I list the tools
+    Then the tools are "echo, fail, greeting, image, grandchild, crash, hang, cwd"
+    When I call "hang", cancelling it after 300 ms
+    Then the call fails with "mcp.cancelled" in under 2000 ms
+    And the server was told that the call of "hang" was cancelled
