@@ -159,6 +159,15 @@ A `connection.close` at any step is the error of its reply code, and a method ou
 
 `src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps; pass `now_ms` from a monotonic clock, not the wall clock, which can be set back.
 
+## The socket
+
+`src/link.agc` is the part that touches the network, in two tasks. The link task opens the socket (so it owns it), runs the opening with the pure rules above, and then reads frames and tells the session what they are. The writer task, which the link starts, is the only task that writes after the opening: it takes finished frames from a bounded channel and writes them in order, in pieces of at most 1 MiB, so the frames of two commands never mix. Both are internal until `connect`.
+
+- Time: the connect and the opening share one deadline (`amqp.timeout`), and each write has its own, so a peer that stops reading ends the connection with `amqp.closed.connection` and does not hold the writer for ever. A read has no limit once the connection is open, because a read that times out closes the socket; the heartbeat watches the peer instead, and every chunk that arrives is stamped, so a big frame that comes slowly is not silence.
+- A socket that cannot be opened is `amqp.connect`. A broker that closes the socket right after `start-ok` is refusing the login (`amqp.auth`); at any other moment the end of the socket is `amqp.closed.connection`, with the cause. A broker that answers the protocol header with its own header, HTTP text or a frame over the `frame_max` is `amqp.protocol`.
+- What breaks the protocol after the opening ends the link with the reply code to tell the broker: 501 for a bad frame (a frame-end that is not `0xCE`, a size over `frame_max`, an unknown type octet) and 502 for a method that cannot be decoded.
+- The end: the link tells its owner (`Ended`, with the error), and the writer goes on until its channel is closed, so a last frame queued in answer (a `connection.close`) still goes out; the writer then closes the socket. A link that is cancelled stops the writer with it, and a write that does not move ends by its time.
+
 ## URLs
 
 ### `parse_url(text) -> Result[Url]`

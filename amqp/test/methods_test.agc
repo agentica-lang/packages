@@ -206,3 +206,20 @@ def test_a_method_that_cannot_be_written_is_an_argument_error() -> Result[Void]
 
   ok()
 end
+
+def test_a_method_frame_is_the_method_on_its_channel_and_cannot_pass_the_frame_max() -> Result[Void]
+  frame = Methods.frame(3, Types.Method.ConnectionCloseOk, Types.MIN_FRAME_MAX)
+  try Test.eq(Hex.of(frame.unwrap!), "01000300000004000a0033ce")
+  try Test.eq(Hex.outcome(Methods.frame(70_000, Types.Method.ConnectionCloseOk, Types.MIN_FRAME_MAX)), "amqp.argument")
+  start = Types.Method.ConnectionStart(
+    Types.Start(
+      version_major: 0,
+      version_minor: 9,
+      properties: {"x": Types.Value.Text((1..500).map { |_| "0123456789" }.join(""))},
+      mechanisms: "PLAIN".bytes,
+      locales: "en_US".bytes,
+    ),
+  )
+
+  Test.eq(Hex.outcome(Methods.frame(0, start, Types.MIN_FRAME_MAX)), "amqp.too_large")
+end

@@ -11,3 +11,5 @@ weight: 2
 - **A few smoke tests** against the same broker, in `it/smoke_test.agc` (a later part), which run first.
 
 Run the unit tests from the repository root with `make test PACKAGES=amqp`.
+
+The tests of the socket (`test/link_test.agc`) run against `test/broker.agc`, a broker written in Agentica for them. It listens on `127.0.0.1` with a port that the system picks, accepts one connection and plays a script: send these bytes or this method, send it one byte at a time, read a frame, wait, expect the client to close, close. The frames it reads are recorded, so a test checks exactly what the client sent. Its `connection.start` has the properties of RabbitMQ 4.2 written by hand, and a frame recorded from a real broker comes with the Docker tests. The `agentica test` harness fails a test that returns with a task still running, which is how these tests check that a close or a cancel leaves no task behind.

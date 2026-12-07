@@ -38,8 +38,9 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      connection and channel, src/failure.agc the errors of a broker close by reply code,
                      src/types.agc the records, src/handshake.agc the opening rules, src/heartbeat.agc the heartbeat
                      rules, src/uri.agc the URLs,
-                     src/errors.agc the error kinds (all pure); test/ has the byte vectors of the specification, the
-                     round trips and every malformed input
+                     src/errors.agc the error kinds (all pure); src/link.agc the socket tasks (the link that opens
+                     and reads, the writer); test/ has the byte vectors of the specification, the round trips and
+                     every malformed input, and broker.agc, a scripted broker on 127.0.0.1 that the socket tests use
 bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);
                      src/protocol.agc the frames (pure), src/hub.agc the hub (an actor), src/connection.agc one connection, src/types.agc the records;
                      turbo_streams, stream_key and signed_stream_name are in src/channels.agc too: src/signing.agc the

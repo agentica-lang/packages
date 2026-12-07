@@ -9,6 +9,7 @@ import Binary from "std/binary"
 import Errors from "errors"
 import Table from "table"
 import Types from "types"
+import Wire from "wire"
 
 ## The payload of a method frame. A short string over 255 bytes, a number that does not fit its field and a table
 ## nested too deep are `amqp.argument`.
@@ -39,6 +40,12 @@ def encode(method: Types.Method) -> Result[Bytes]
     Types.Method.ChannelClose(c) -> payload(20, 40, close_parts(c))
     Types.Method.ChannelCloseOk -> payload(20, 41, [])
   end
+end
+
+## The bytes of a method frame on `channel`. What `Wire.encode` refuses for the size of the frame is `amqp.too_large`.
+def frame(channel: Int, method: Types.Method, frame_max: Int) -> Result[Bytes]
+  payload = try encode(method)
+  Wire.encode(Types.Frame(kind: Types.FrameKind.Method, channel: channel, payload: payload), frame_max)
 end
 
 ## The method in the payload of a method frame. An unknown class or method, a cut argument, a string that is not UTF-8
