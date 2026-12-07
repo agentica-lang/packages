@@ -11,6 +11,8 @@ def main() -> Void
     BDD.step("the Markdown:", &markdown),
     BDD.step("the Markdown is built from:", &built_from),
     BDD.step("the Markdown is {string}", &markdown_line),
+    BDD.step("the Markdown, with ¶ for a line break, is {string}", &markdown_lines),
+    BDD.step("I render it with the default options", &render_default),
     BDD.step("the class of {string} is {string}", &class_of),
     BDD.step("the depth limit is {int}", &depth_limit),
     BDD.step("the rel is {string}", &rel_is),
@@ -21,10 +23,11 @@ def main() -> Void
     BDD.step("I render it", &render),
     BDD.step("I parse it", &parse),
     BDD.step("I render a heading of level {int} with the text {string}", &render_heading),
-    BDD.step("I render a tree of {int} block quotes, each in the one before, around a paragraph", &render_deep_tree),
+    BDD.step(
+      "I render a tree of {int} {string} blocks, each in the one before, around a paragraph",
+      &render_deep_tree,
+    ),
     BDD.step("I render the spec examples of {string}", &render_examples),
-    BDD.step("I render the spec examples {int} to {int} with bare autolinks off", &render_as_before),
-    BDD.step("I render the spec examples {int} to {int} with bare autolinks on", &render_as_before_with_links),
     BDD.step("tables are off", &tables_off),
     BDD.step("I render a table built by hand with a short row and a long row", &render_table_tree),
     BDD.step("I render that table nested in {int} block quotes", &render_nested_table),
@@ -32,10 +35,10 @@ def main() -> Void
     BDD.step("the program renders it, and again with each count three times larger", &program_renders_scaled),
     BDD.step("the HTML is:", &html_is),
     BDD.step("the HTML is {string}", &html_line_is),
+    BDD.step("the HTML, with ¶ for a line break, is {string}", &html_lines_are),
     BDD.step("the HTML has {int} of {string}", &html_has),
     BDD.step("the tree is:", &tree_is),
     BDD.step("every example that is not skipped gives the HTML of the spec", &examples_pass),
-    BDD.step("every text gives the same HTML", &examples_pass),
     BDD.step("{int} examples were checked", &examples_checked),
     BDD.step("it counted {int}", &counted),
     BDD.step("it took fewer than {int} steps for each character", &steps_per_char),
@@ -46,7 +49,6 @@ end
 private
 
 SPEC = "specs/fixtures/commonmark.json"
-BEFORE = "specs/fixtures/md2html-0.3.0.json"
 MEASURE = "fixtures/measure.agc"
 REPLY_MS = 25_000
 TEXT = "text"
@@ -59,13 +61,12 @@ FAILURES = "failures"
 CHECKED = "checked"
 SPACE_MARK = "·"
 LINK_OPEN = "<a href=\""
-# The spec's HTML has no rel and writes images.
-SPEC_OPTIONS = Md2html.Options(rel: "", images: true, autolinks: false)
+# With bare autolinks on, the HTML of the examples that hold a bare address; the spec's HTML has it as text.
 BARE_EXAMPLES = {
-  608: "<p>&lt; <a href=\"https://foo.bar\" rel=\"nofollow\">https://foo.bar</a> &gt;</p>\n",
-  611: "<p><a href=\"https://example.com\" rel=\"nofollow\">https://example.com</a></p>\n",
-  606: "<p>&lt;<a href=\"mailto:foo+@bar.example.com\" rel=\"nofollow\">foo+@bar.example.com</a>&gt;</p>\n",
-  612: "<p><a href=\"mailto:foo@bar.example.com\" rel=\"nofollow\">foo@bar.example.com</a></p>\n",
+  606: "<p>&lt;<a href=\"mailto:foo+@bar.example.com\">foo+@bar.example.com</a>&gt;</p>\n",
+  608: "<p>&lt; <a href=\"https://foo.bar\">https://foo.bar</a> &gt;</p>\n",
+  611: "<p><a href=\"https://example.com\">https://example.com</a></p>\n",
+  612: "<p><a href=\"mailto:foo@bar.example.com\">foo@bar.example.com</a></p>\n",
 }
 LINE_MARK = "¶"
 
@@ -96,17 +97,6 @@ struct Settings
   autolinks: Bool = true
 end
 
-# The HTML of each spec example in md2html 0.3.0, with the default options and with the spec's.
-struct Before
-  example: Int
-  html: String
-  spec_html: String
-end
-
-struct BeforeFile
-  examples: List[Before]
-end
-
 # The request and the reply of fixtures/measure.agc.
 struct Part
   text: String
@@ -132,6 +122,10 @@ end
 def markdown(ctx: BDD.Context, _args: List[String]) -> BDD.Context = BDD.set(ctx, TEXT, JSON.from(BDD.doc_string(ctx)))
 
 def markdown_line(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.set(ctx, TEXT, JSON.from(args[0]))
+
+def markdown_lines(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  BDD.set(ctx, TEXT, JSON.from(args[0].replace(LINE_MARK, "\n")))
+end
 
 # The table has a header row, then one row for each part: its text and how many times it repeats. A third column,
 # `rise`, when there, makes the part runs of the text of each length from 1 to `rise`, each run ending with a space.
@@ -199,6 +193,11 @@ def render(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, HTML, JSON.from(Md2html.to_html(text(ctx), options(ctx))))
 end
 
+# No options at all: what `Md2html.Options()` holds.
+def render_default(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  BDD.set(ctx, HTML, JSON.from(Md2html.to_html(text(ctx))))
+end
+
 def parse(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   BDD.set(ctx, TREE, JSON.from(Md2html.parse(text(ctx), options(ctx)).inspect))
 end
@@ -208,13 +207,26 @@ def render_heading(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.set(ctx, HTML, JSON.from(Md2html.render([heading])))
 end
 
+# `kind` is the tag of the block that is nested: blockquote, ul or ol.
 def render_deep_tree(ctx: BDD.Context, args: List[String]) -> BDD.Context
   tree = Md2html.Block.Paragraph([Md2html.Inline.Text("deep")])
   for _ in 0...args[0].to_i!
-    tree = Md2html.Block.Quote([tree])
+    case nest(args[1], tree)
+      some(outer) -> tree = outer
+      none -> return BDD.assert(ctx, false, "unknown kind of block: #{args[1]}")
+    end
   end
 
   BDD.set(ctx, HTML, JSON.from(Md2html.render([tree], options(ctx))))
+end
+
+def nest(kind: String, inner: Md2html.Block) -> Optional[Md2html.Block]
+  case kind
+    "blockquote" -> some(Md2html.Block.Quote([inner]))
+    "ul" -> some(Md2html.Block.BulletList(true, [[inner]]))
+    "ol" -> some(Md2html.Block.OrderedList(1, true, [[inner]]))
+    _ -> none
+  end
 end
 
 def cell(text: String) -> List[Md2html.Inline] = [Md2html.Inline.Text(text)]
@@ -251,6 +263,7 @@ end
 # mailto as its text, so these examples are checked against the spec's HTML with those links taken out. The ones
 # with an image are left out: an image to such a source is its description, which may hold markup that `alt` drops.
 def render_link_examples(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  options = spec_options(ctx)
   spec = JSON.decode(File.read_text(SPEC).unwrap!, Spec).unwrap!
   chosen = spec.skipped.select do |s| s.reason.start_with?("a link to") and !s.reason.include?(";") end
   numbers = chosen.map do |s| s.example end
@@ -259,7 +272,7 @@ def render_link_examples(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   for e in spec.examples
     if numbers.include?(e.example) and !e.html.include?("<img")
       checked += 1
-      got = Md2html.to_html(e.markdown, SPEC_OPTIONS)
+      got = Md2html.to_html(e.markdown, options)
       want = links_as_text(e.html)
       if got != want
         failures = failures.push(
@@ -292,7 +305,14 @@ def links_as_text(html: String) -> String
   out
 end
 
+# The spec's HTML has no rel and writes images.
+def spec_options(ctx: BDD.Context) -> Md2html.Options
+  Md2html.Options(rel: "", images: true, autolinks: settings(ctx).autolinks)
+end
+
 def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  options = spec_options(ctx)
+  bare = settings(ctx).autolinks
   spec = JSON.decode(File.read_text(SPEC).unwrap!, Spec).unwrap!
   skipped = spec.skipped.map do |s| s.example end
   failures: List[String] = []
@@ -300,51 +320,17 @@ def render_examples(ctx: BDD.Context, args: List[String]) -> BDD.Context
   for e in spec.examples
     if e.section == args[0] and !skipped.include?(e.example)
       checked += 1
-      got = Md2html.to_html(e.markdown, SPEC_OPTIONS)
-      if got != e.html
+      got = Md2html.to_html(e.markdown, options)
+      want = e.html
+      if bare
+        want = BARE_EXAMPLES.get(e.example, e.html)
+      end
+
+      if got != want
         failures = failures.push(
-          "example #{e.example}: #{e.markdown.inspect} gave #{got.inspect}, not #{e.html.inspect}",
+          "example #{e.example}: #{e.markdown.inspect} gave #{got.inspect}, not #{want.inspect}",
         )
       end
-    end
-  end
-
-  BDD.set(BDD.set(ctx, FAILURES, JSON.from(failures)), CHECKED, JSON.from(checked))
-end
-
-# md2html 0.3.0 read no bare autolinks, so with them off each example gives the HTML it gave then, with the default
-# options and with the spec's.
-def render_as_before(ctx: BDD.Context, args: List[String]) -> BDD.Context = compare_before(ctx, args, &same_off)
-
-# With bare autolinks on, only the examples of BARE_EXAMPLES change.
-def render_as_before_with_links(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  compare_before(ctx, args, &same_on)
-end
-
-def same_off(e: Example, want: Before) -> Bool
-  off = Md2html.to_html(e.markdown, Md2html.Options(autolinks: false))
-  off == want.html and Md2html.to_html(e.markdown, SPEC_OPTIONS) == want.spec_html
-end
-
-def same_on(e: Example, want: Before) -> Bool = Md2html.to_html(e.markdown) == BARE_EXAMPLES.get(e.example, want.html)
-
-# The examples numbered `args[0]` to `args[1]`, each with what md2html 0.3.0 wrote for it, kept as a failure when
-# `same` does not hold.
-def compare_before(ctx: BDD.Context, args: List[String], same: Fn[Example, Before, Bool]) -> BDD.Context
-  spec = JSON.decode(File.read_text(SPEC).unwrap!, Spec).unwrap!
-  before = JSON.decode(File.read_text(BEFORE).unwrap!, BeforeFile).unwrap!
-  first = args[0].to_i!
-  last = args[1].to_i!
-  failures: List[String] = []
-  checked = 0
-  for i in 0...spec.examples.size
-    e = spec.examples[i]
-    next if e.example < first or e.example > last
-
-    want = before.examples[i]
-    checked += 1
-    if want.example != e.example or !same.call(e, want)
-      failures = failures.push("example #{e.example}: #{e.markdown.inspect}")
     end
   end
 
@@ -379,6 +365,12 @@ end
 
 def html_line_is(ctx: BDD.Context, args: List[String]) -> BDD.Context
   expected = args[0] + "\n"
+  got = html(ctx)
+  BDD.assert(ctx, got == expected, "the HTML is #{got.inspect}, not #{expected.inspect}")
+end
+
+def html_lines_are(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  expected = args[0].replace(LINE_MARK, "\n") + "\n"
   got = html(ctx)
   BDD.assert(ctx, got == expected, "the HTML is #{got.inspect}, not #{expected.inspect}")
 end

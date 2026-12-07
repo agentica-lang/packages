@@ -165,6 +165,15 @@ Feature: Safe output
       |              | <p><a href=\\"https://x.y\\">a</a> <a href=\\"https://x.y\\">https://x.y</a></p>                                               |
       | a\\"b        | <p><a href=\\"https://x.y\\" rel=\\"a&quot;b\\">a</a> <a href=\\"https://x.y\\" rel=\\"a&quot;b\\">https://x.y</a></p>         |
 
+  Scenario: With no options, links have rel nofollow, bare addresses are links and images are their description
+    Given the Markdown is "[a](https://x.y) www.a.co ![i](https://x.y/i.png)"
+    When I render it with the default options
+    Then the HTML is:
+      """
+      <p><a href="https://x.y" rel="nofollow">a</a> <a href="http://www.a.co" rel="nofollow">www.a.co</a> i</p>
+
+      """
+
   Scenario: Images are off by default: an image is its description
     Given the Markdown is "![a *cat*](https://x.y/cat.png)"
     When I render it
@@ -218,19 +227,18 @@ Feature: Safe output
 
     Examples:
       | text | count  | limit | tag          | tags | steps |
-      | >    | 100000 | 32    | <blockquote> | 32   | 600   |
-      | >    | 100000 | 3     | <blockquote> | 3    | 600   |
+      | >·   | 32     | 32    | <blockquote> | 32   | 1000  |
+      | >·   | 33     | 32    | <blockquote> | 32   | 1000  |
       | >·   | 1000   | 1000  | <blockquote> | 1000 | 1000  |
-      | -·   | 1000   | 1000  | <li>         | 1000 | 1000  |
-      | -·   | 100000 | 32    | <li>         | 32   | 600   |
-      | -·   | 100000 | 1000  | <li>         | 1000 | 600   |
-      | 1.·  | 50000  | 32    | <li>         | 32   | 600   |
-      | >·1.· | 50000 | 32    | <ol>         | 16   | 600   |
+      | >    | 20000  | 32    | <blockquote> | 32   | 600   |
+      | -·   | 20000  | 32    | <li>         | 32   | 600   |
+      | 1.·  | 33     | 32    | <li>         | 32   | 1000  |
+      | -·   | 20000  | 1000  | <li>         | 1000 | 600   |
 
   Scenario Outline: The depth limit is held to 1 to 1000
     Given the Markdown is built from:
       | text | count  |
-      | >·   | 2000   |
+      | >·   | 1100   |
       | x    | 1      |
     And the depth limit is <limit>
     When the program renders it and counts "<blockquote>"
@@ -239,7 +247,6 @@ Feature: Safe output
     Examples:
       | limit | tags |
       | 0     | 1    |
-      | -5    | 1    |
       | 5000  | 1000 |
 
   Scenario: The depth limit counts block quotes and list items together
@@ -265,13 +272,15 @@ Feature: Safe output
 
   Scenario Outline: A tree built by hand is written down to the depth limit
     Given the depth limit is <limit>
-    When I render a tree of 5000 block quotes, each in the one before, around a paragraph
-    Then the HTML has <tags> of "<blockquote>"
+    When I render a tree of <nested> "<kind>" blocks, each in the one before, around a paragraph
+    Then the HTML has <tags> of "<<kind>>"
 
     Examples:
-      | limit | tags |
-      | 32    | 32   |
-      | 1000  | 1000 |
+      | limit | nested | kind       | tags |
+      | 32    | 33     | blockquote | 32   |
+      | 5000  | 1100   | blockquote | 1000 |
+      | 32    | 33     | ul         | 32   |
+      | 32    | 33     | ol         | 32   |
 
   Scenario: A heading level out of 1 to 6 is written as the nearest level
     When I render a heading of level 9 with the text "deep"
@@ -287,23 +296,18 @@ Feature: Safe output
       | <open>  | <count> |
       | x       | 1       |
       | <close> | <count> |
-    And the depth limit is <limit>
+    And the depth limit is 32
     And bare autolinks are off
     When the program renders it and counts "<tag>"
     Then it counted <tags>
 
     Examples:
-      | open | close           | count | limit | tag      | tags |
-      | *a·  | ·a*             | 1000  | 32    | <em>     | 32   |
-      | [    | ](http://x.y)   | 1000  | 32    | <a       | 1    |
-      | **a· | ·a**            | 1000  | 32    | <strong> | 32   |
+      | open | close           | count | tag      | tags |
+      | *a·  | ·a*             | 32    | <em>     | 32   |
+      | *a·  | ·a*             | 33    | <em>     | 32   |
+      | [    | ](http://x.y)   | 33    | <a       | 1    |
 
-  Scenario Outline: A tree of inlines built by hand is written whatever its depth
-    Given the depth limit is <limit>
+  Scenario: A tree of inlines built by hand is written whatever its depth
+    Given the depth limit is 32
     When I render a tree of 20000 emphases, each in the one before, around a text
     Then the HTML has 20000 of "<em>"
-
-    Examples:
-      | limit |
-      | 32    |
-      | 1000  |

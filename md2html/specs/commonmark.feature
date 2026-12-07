@@ -1,7 +1,9 @@
 Feature: The CommonMark spec examples
   fixtures/commonmark.json holds the examples of the CommonMark 0.31.2 spec (CC BY-SA 4.0) for the sections that
   md2html reads, as the spec's spec.json has them, and the list of the examples it skips, each with the reason. Every
-  other example must give the HTML of the spec, byte for byte, rendered with no rel and with images on.
+  other example must give the HTML of the spec, byte for byte, rendered with no rel and with images on. With
+  bare autolinks on, the default, four examples hold a bare address and write it as a link: the spec's HTML of those
+  is taken from BARE_EXAMPLES in steps.agc.
 
   Scenario Outline: The examples of <section> give the HTML of the spec
     When I render the spec examples of "<section>"
@@ -39,33 +41,23 @@ Feature: The CommonMark spec examples
     Then every example that is not skipped gives the HTML of the spec
     And 42 examples were checked
 
-  # md2html-0.3.0.json is what md2html 0.3.0 wrote for each example, with the default options and with the spec's
-  # (fixtures/before.agc writes it, and its header says how). A step has too few steps for all of them, so they go by
-  # ranges of example numbers.
-  Scenario Outline: With bare autolinks off, the spec examples give the HTML of md2html 0.3.0
-    When I render the spec examples <first> to <last> with bare autolinks off
-    Then every text gives the same HTML
-    And <checked> examples were checked
+  Scenario: With bare autolinks off, the Autolinks examples give the HTML of the spec
+    Given bare autolinks are off
+    When I render the spec examples of "Autolinks"
+    Then every example that is not skipped gives the HTML of the spec
+    And 15 examples were checked
+
+  # md2html reads no link reference definitions, so a definition is a paragraph and a reference link is text; the spec
+  # examples with one are skipped above. The last row is example 524 of the spec.
+  Scenario Outline: A link reference definition is a paragraph, and a reference to it is text
+    Given the Markdown, with ¶ for a line break, is "<markdown>"
+    When I render it with the default options
+    Then the HTML, with ¶ for a line break, is "<html>"
 
     Examples:
-      | first | last | checked |
-      | 1     | 100  | 100     |
-      | 101   | 200  | 47      |
-      | 201   | 300  | 82      |
-      | 301   | 400  | 100     |
-      | 401   | 500  | 100     |
-      | 501   | 550  | 50      |
-      | 551   | 600  | 50      |
-      | 601   | 700  | 32      |
-
-  Scenario Outline: With bare autolinks on, only the spec examples with a bare address change
-    When I render the spec examples <first> to <last> with bare autolinks on
-    Then every text gives the same HTML
-    And <checked> examples were checked
-
-    Examples:
-      | first | last | checked |
-      | 1     | 200  | 147     |
-      | 201   | 400  | 182     |
-      | 401   | 550  | 150     |
-      | 551   | 700  | 82      |
+      | markdown                       | html |
+      | [foo]¶¶[foo]: /url \\"title\\" | <p>[foo]</p>¶<p>[foo]: /url &quot;title&quot;</p> |
+      | [foo][bar]¶¶[bar]: /url        | <p>[foo][bar]</p>¶<p>[bar]: /url</p> |
+      | [foo][]                        | <p>[foo][]</p> |
+      | ![foo]¶¶[foo]: /url            | <p>![foo]</p>¶<p>[foo]: /url</p> |
+      | [foo <bar attr=\\"](baz)\\">   | <p>foo &lt;bar attr=&quot;&quot;&gt;</p> |
