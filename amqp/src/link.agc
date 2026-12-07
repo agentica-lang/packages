@@ -23,8 +23,8 @@ import Wire from "wire"
 # A frame waits here for the writer: a session that finds it full has a writer that is stuck.
 OUTBOX_FRAMES = 64
 # The frames that the opening reads may be this big: the broker has not told its frame-max yet (a `connection.start` of
-# RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since RabbitMQ reads them
-# with that limit until the tune; `Handshake.begin` keeps the login small enough.
+# RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since the specification
+# makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
 OPENING_FRAME_MAX = 131_072
 # The reply codes that the session sends when the broker breaks the protocol. A class or a method that is not known has
 # its own, 540 (`Methods.decode`).
