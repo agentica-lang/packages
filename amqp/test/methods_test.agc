@@ -89,6 +89,80 @@ def vectors() -> List[Vector]
       wire: "0014 0028 0194 09 4e4f545f464f554e44 0032 000a",
     ),
     Vector(method: Types.Method.ChannelCloseOk, wire: "0014 0029"),
+    Vector(
+      method: Types.Method.ExchangeDeclare(
+        Types.ExchangeSpec(
+          exchange: "ex",
+          kind: "topic",
+          passive: false,
+          durable: true,
+          auto_delete: false,
+          internal: false,
+          arguments: {},
+        ),
+      ),
+      wire: "0028 000a 0000 02 6578 05 746f706963 02 00000000",
+    ),
+    Vector(
+      method: Types.Method.ExchangeDeclare(
+        Types.ExchangeSpec(
+          exchange: "ex",
+          kind: "fanout",
+          passive: true,
+          durable: false,
+          auto_delete: true,
+          internal: true,
+          arguments: {"x-max-length": Types.Value.Int32(5)},
+        ),
+      ),
+      wire: "0028 000a 0000 02 6578 06 66616e6f7574 0d 00000012 0c 782d6d61782d6c656e677468 49 00000005",
+    ),
+    Vector(method: Types.Method.ExchangeDeclareOk, wire: "0028 000b"),
+    Vector(
+      method: Types.Method.ExchangeDelete(Types.ExchangeRemoval(exchange: "ex", if_unused: true)),
+      wire: "0028 0014 0000 02 6578 01",
+    ),
+    Vector(method: Types.Method.ExchangeDeleteOk, wire: "0028 0015"),
+    Vector(
+      method: Types.Method.QueueDeclare(
+        Types.QueueSpec(
+          queue: "tasks",
+          passive: false,
+          durable: true,
+          exclusive: false,
+          auto_delete: false,
+          arguments: {},
+        ),
+      ),
+      wire: "0032 000a 0000 05 7461736b73 02 00000000",
+    ),
+    Vector(
+      method: Types.Method.QueueDeclare(
+        Types.QueueSpec(queue: "", passive: true, durable: false, exclusive: true, auto_delete: true, arguments: {}),
+      ),
+      wire: "0032 000a 0000 00 0d 00000000",
+    ),
+    Vector(
+      method: Types.Method.QueueDeclareOk(Types.QueueState(name: "tasks", messages: 3, consumers: 1)),
+      wire: "0032 000b 05 7461736b73 00000003 00000001",
+    ),
+    Vector(
+      method: Types.Method.QueueBind(Types.Binding(queue: "q", exchange: "ex", routing_key: "k.*", arguments: {})),
+      wire: "0032 0014 0000 01 71 02 6578 03 6b2e2a 00 00000000",
+    ),
+    Vector(method: Types.Method.QueueBindOk, wire: "0032 0015"),
+    Vector(method: Types.Method.QueuePurge("q"), wire: "0032 001e 0000 01 71 00"),
+    Vector(method: Types.Method.QueuePurgeOk(7), wire: "0032 001f 00000007"),
+    Vector(
+      method: Types.Method.QueueDelete(Types.QueueRemoval(queue: "q", if_unused: true, if_empty: true)),
+      wire: "0032 0028 0000 01 71 03",
+    ),
+    Vector(method: Types.Method.QueueDeleteOk(4_294_967_295), wire: "0032 0029 ffffffff"),
+    Vector(
+      method: Types.Method.QueueUnbind(Types.Binding(queue: "q", exchange: "ex", routing_key: "k.*", arguments: {})),
+      wire: "0032 0032 0000 01 71 02 6578 03 6b2e2a 00000000",
+    ),
+    Vector(method: Types.Method.QueueUnbindOk, wire: "0032 0033"),
   ]
 end
 
@@ -111,6 +185,27 @@ def test_bits_share_an_octet_and_the_reserved_fields_are_dropped() -> Result[Voi
   try Test.eq(Methods.decode(Hex.bytes_of("0014 0015 fe")), ok(Types.Method.ChannelFlowOk(false)))
   try Test.eq(Methods.decode(Hex.bytes_of("0014 000b 00000003 616263")), ok(Types.Method.ChannelOpenOk))
   Test.eq(Methods.decode(Hex.bytes_of("000a 0029 06 6f7468657273")), ok(Types.Method.ConnectionOpenOk))
+end
+
+# exchange.declare has five bits (passive, durable, auto-delete, internal, no-wait), queue.declare five
+# (passive, durable,
+# exclusive, auto-delete, no-wait), queue.delete three: the no-wait bit and the padding are not read, and the reserved
+# ticket is dropped whatever it holds.
+def test_the_bits_of_exchange_and_queue_methods_are_read_from_one_octet() -> Result[Void]
+  declared = Methods.decode(Hex.bytes_of("0032 000a 0005 01 71 ff 00000000"))
+  try Test.eq(
+    declared,
+    ok(
+      Types.Method.QueueDeclare(
+        Types.QueueSpec(queue: "q", passive: true, durable: true, exclusive: true, auto_delete: true, arguments: {}),
+      ),
+    ),
+  )
+
+  deleted = Methods.decode(Hex.bytes_of("0032 0028 0000 01 71 ff"))
+  try Test.eq(deleted, ok(Types.Method.QueueDelete(Types.QueueRemoval(queue: "q", if_unused: true, if_empty: true))))
+  # Bind has a no-wait bit and unbind has not: the arguments of a bind are not an unbind.
+  Test.eq(kind_of_decode("0032 0032 0000 01 71 02 6578 03 6b2e2a 00 00000000"), "amqp.protocol")
 end
 
 def test_a_method_cut_at_any_byte_is_a_protocol_error() -> Result[Void]
@@ -195,6 +290,9 @@ def test_a_method_that_cannot_be_written_is_an_argument_error() -> Result[Void]
     Types.Method.ConnectionTune(tune),
     Types.Method.ConnectionTuneOk(tune.with(channel_max: 1, frame_max: 4294967296)),
     Types.Method.ConnectionTuneOk(tune.with(channel_max: 1, heartbeat: -1)),
+    Types.Method.QueuePurge(long_text),
+    Types.Method.QueueDeclareOk(Types.QueueState(name: "q", messages: 4_294_967_296, consumers: 0)),
+    Types.Method.QueueDeleteOk(-1),
     Types.Method.ConnectionStart(
       Types.Start(version_major: 256, version_minor: 0, properties: {}, mechanisms: "".bytes, locales: "".bytes),
     ),
