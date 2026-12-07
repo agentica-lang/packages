@@ -1,0 +1,53 @@
+name: AMQP on RabbitMQ
+
+# The tests of the amqp package on a real RabbitMQ in Docker (amqp/docs/testing.md), next to the fast tier that ci.yml
+# runs with no broker. It is not a required check: a required check that a path filter can skip blocks every pull
+# request that does not touch the package, so the reviewer of a change under amqp/ reads this run. Only a change of the
+# package, of this file or of main starts it.
+on:
+  pull_request:
+    paths:
+      - 'amqp/**'
+      - '.github/workflows/amqp-rabbitmq.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'amqp/**'
+      - '.github/workflows/amqp-rabbitmq.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rabbitmq:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Read the Agentica version of amqp
+        run: |
+          read -r version sha256 rest < amqp/AGENTICA_VERSION
+          echo "AGENTICA_VERSION=$version" >> "$GITHUB_ENV"
+          echo "AGENTICA_SHA256=$sha256" >> "$GITHUB_ENV"
+
+      - name: Install the Agentica release of amqp
+        uses: agentica-lang/setup-agentica@v1
+        with:
+          version: ${{ env.AGENTICA_VERSION }}
+          sha256: ${{ env.AGENTICA_SHA256 }}
+
+      # The tests with no broker, with the count check: it takes seconds.
+      - name: Fast tier
+        run: make -C amqp test
+
+      # The script starts the broker (a pinned image, a random port on 127.0.0.1, a user of its own), runs the smoke
+      # tests and then the others, checks how many tests ran, prints the log of the broker when one failed, and removes
+      # the container whatever the way it ends.
+      - name: Smoke and integration tests on RabbitMQ
+        run: make -C amqp it
