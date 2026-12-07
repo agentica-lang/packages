@@ -1,0 +1,190 @@
+import Hex from "hex"
+import Methods from "../src/methods"
+import Types from "../src/types"
+
+# The expected bytes are worked out from amqp0-9-1.xml (classes connection 10 and channel 20, the fields of
+# each method,
+# and the domains: shortstr is a size octet and the text, longstr a 4 byte size and the bytes, a bit is the lowest bit
+# of an octet) and, for blocked and unblocked, from amqp-rabbitmq-0.9.1.json (connection 60 and 61). Each line is the
+# class, the method, then the arguments.
+struct Vector
+  method: Types.Method
+  wire: String
+end
+
+private
+
+CONNECTION_START_TABLE = (
+  "00000027 07 70726f64756374 53 00000008 5261626269744d51 07 76657273696f6e 53 00000005 342e322e39"
+)
+CAPABILITIES = "46 00000015 12 7075626c69736865725f636f6e6669726d73 74 01"
+START_OK_TABLE = "00000035 07 70726f64756374 53 00000001 78 0c 6361706162696c6974696573 #{CAPABILITIES}"
+
+def product_table() -> Map[String, Types.Value]
+  {"product": Types.Value.Text("RabbitMQ"), "version": Types.Value.Text("4.2.9")}
+end
+
+def start_ok_properties() -> Map[String, Types.Value]
+  {"product": Types.Value.Text("x"), "capabilities": Types.Value.Table({"publisher_confirms": Types.Value.Flag(true)})}
+end
+
+def vectors() -> List[Vector]
+  [
+    Vector(
+      method: Types.Method.ConnectionStart(
+        Types.Start(
+          version_major: 0,
+          version_minor: 9,
+          properties: product_table(),
+          mechanisms: "PLAIN AMQPLAIN".bytes,
+          locales: "en_US".bytes,
+        ),
+      ),
+      wire: "000a 000a 00 09 #{CONNECTION_START_TABLE} 0000000e 504c41494e20414d51504c41494e 00000005 656e5f5553",
+    ),
+    Vector(
+      method: Types.Method.ConnectionStartOk(
+        Types.StartOk(
+          properties: start_ok_properties(),
+          mechanism: "PLAIN",
+          response: Hex.bytes_of("00 6775657374 00 6775657374"),
+          locale: "en_US",
+        ),
+      ),
+      wire: "000a 000b #{START_OK_TABLE} 05 504c41494e 0000000c 006775657374 00 6775657374 05 656e5f5553",
+    ),
+    Vector(method: Types.Method.ConnectionSecure("abc".bytes), wire: "000a 0014 00000003 616263"),
+    Vector(method: Types.Method.ConnectionSecureOk("xyz".bytes), wire: "000a 0015 00000003 78797a"),
+    Vector(
+      method: Types.Method.ConnectionTune(Types.Tune(channel_max: 2047, frame_max: 131072, heartbeat: 60)),
+      wire: "000a 001e 07ff 00020000 003c",
+    ),
+    Vector(
+      method: Types.Method.ConnectionTuneOk(Types.Tune(channel_max: 2047, frame_max: 131072, heartbeat: 30)),
+      wire: "000a 001f 07ff 00020000 001e",
+    ),
+    Vector(method: Types.Method.ConnectionOpen("/"), wire: "000a 0028 01 2f 00 00"),
+    Vector(method: Types.Method.ConnectionOpenOk, wire: "000a 0029 00"),
+    Vector(
+      method: Types.Method.ConnectionClose(
+        Types.Close(code: 320, text: "CONNECTION_FORCED", class_id: 0, method_id: 0),
+      ),
+      wire: "000a 0032 0140 11 434f4e4e454354494f4e5f464f52434544 0000 0000",
+    ),
+    Vector(
+      method: Types.Method.ConnectionClose(
+        Types.Close(code: 403, text: "ACCESS_REFUSED", class_id: 10, method_id: 40),
+      ),
+      wire: "000a 0032 0193 0e 4143434553535f52454655534544 000a 0028",
+    ),
+    Vector(method: Types.Method.ConnectionCloseOk, wire: "000a 0033"),
+    Vector(method: Types.Method.ConnectionBlocked("low on memory"), wire: "000a 003c 0d 6c6f77206f6e206d656d6f7279"),
+    Vector(method: Types.Method.ConnectionUnblocked, wire: "000a 003d"),
+    Vector(method: Types.Method.ChannelOpen, wire: "0014 000a 00"),
+    Vector(method: Types.Method.ChannelOpenOk, wire: "0014 000b 00000000"),
+    Vector(method: Types.Method.ChannelFlow(true), wire: "0014 0014 01"),
+    Vector(method: Types.Method.ChannelFlowOk(false), wire: "0014 0015 00"),
+    Vector(
+      method: Types.Method.ChannelClose(Types.Close(code: 404, text: "NOT_FOUND", class_id: 50, method_id: 10)),
+      wire: "0014 0028 0194 09 4e4f545f464f554e44 0032 000a",
+    ),
+    Vector(method: Types.Method.ChannelCloseOk, wire: "0014 0029"),
+  ]
+end
+
+def kind_of_decode(wire: String) -> String = Hex.outcome(Methods.decode(Hex.bytes_of(wire)))
+
+def test_each_method_has_its_exact_bytes_both_ways() -> Result[Void]
+  for vector in vectors()
+    try Test.eq(Hex.of(Methods.encode(vector.method).unwrap!), Hex.of(Hex.bytes_of(vector.wire)))
+    try Test.eq(Methods.decode(Hex.bytes_of(vector.wire)), ok(vector.method))
+  end
+
+  ok()
+end
+
+# connection.open is the vhost, the reserved capabilities string and the reserved insist bit; flow is one bit, and the
+# 7 bits of padding after it are not read.
+def test_bits_share_an_octet_and_the_reserved_fields_are_dropped() -> Result[Void]
+  try Test.eq(Methods.decode(Hex.bytes_of("000a 0028 02 7678 03 616263 01")), ok(Types.Method.ConnectionOpen("vx")))
+  try Test.eq(Methods.decode(Hex.bytes_of("0014 0014 03")), ok(Types.Method.ChannelFlow(true)))
+  try Test.eq(Methods.decode(Hex.bytes_of("0014 0015 fe")), ok(Types.Method.ChannelFlowOk(false)))
+  try Test.eq(Methods.decode(Hex.bytes_of("0014 000b 00000003 616263")), ok(Types.Method.ChannelOpenOk))
+  Test.eq(Methods.decode(Hex.bytes_of("000a 0029 06 6f7468657273")), ok(Types.Method.ConnectionOpenOk))
+end
+
+def test_a_method_cut_at_any_byte_is_a_protocol_error() -> Result[Void]
+  for vector in vectors()
+    wire = Hex.bytes_of(vector.wire)
+    for size in 0...wire.size
+      try Test.eq(Hex.outcome(Methods.decode(wire.take(size))), "amqp.protocol")
+    end
+  end
+
+  ok()
+end
+
+def test_bytes_after_the_last_argument_are_a_protocol_error() -> Result[Void]
+  for vector in vectors()
+    try Test.eq(Hex.outcome(Methods.decode(Hex.bytes_of(vector.wire) + Hex.bytes_of("00"))), "amqp.protocol")
+  end
+
+  ok()
+end
+
+def test_an_unknown_class_or_method_is_a_protocol_error() -> Result[Void]
+  for wire in ["0032 000a", "003c 0028", "000a 0046", "000a 0000", "0014 0016", "0014 0032", "ffff ffff"]
+    try Test.eq(kind_of_decode(wire), "amqp.protocol")
+  end
+
+  ok()
+end
+
+def test_lengths_that_point_past_the_data_are_protocol_errors() -> Result[Void]
+  hostile = [
+    "000a 0014 ffffffff 6162",
+    "000a 0014 00000003 6162",
+    "000a 0028 ff 2f",
+    "000a 0032 0140 ff 41",
+    "000a 000a 00 09 ffffffff",
+    "000a 000b 00000000 05 504c41494e ffffffff 00 05 656e5f5553",
+    "000a 000b 00000000 ff 41",
+  ]
+
+  for wire in hostile
+    try Test.eq(kind_of_decode(wire), "amqp.protocol")
+  end
+
+  ok()
+end
+
+def test_text_that_is_not_utf_8_is_a_protocol_error() -> Result[Void]
+  try Test.eq(kind_of_decode("000a 0028 01 ff 00 00"), "amqp.protocol")
+  try Test.eq(kind_of_decode("000a 0032 0140 02 c328 0000 0000"), "amqp.protocol")
+  # A key of the properties table that is not UTF-8.
+  Test.eq(kind_of_decode("000a 000a 00 09 00000004 01 ff 56 00 00000000 00000000"), "amqp.protocol")
+end
+
+def test_a_method_that_cannot_be_written_is_an_argument_error() -> Result[Void]
+  long_text = "x" * 256
+  tune = Types.Tune(channel_max: 65536, frame_max: 4096, heartbeat: 0)
+  bad = [
+    Types.Method.ConnectionOpen(long_text),
+    Types.Method.ConnectionBlocked(long_text),
+    Types.Method.ConnectionClose(Types.Close(code: 320, text: long_text, class_id: 0, method_id: 0)),
+    Types.Method.ConnectionClose(Types.Close(code: -1, text: "", class_id: 0, method_id: 0)),
+    Types.Method.ChannelClose(Types.Close(code: 200, text: "", class_id: 0, method_id: 65536)),
+    Types.Method.ConnectionTune(tune),
+    Types.Method.ConnectionTuneOk(tune.with(channel_max: 1, frame_max: 4294967296)),
+    Types.Method.ConnectionTuneOk(tune.with(channel_max: 1, heartbeat: -1)),
+    Types.Method.ConnectionStart(
+      Types.Start(version_major: 256, version_minor: 0, properties: {}, mechanisms: "".bytes, locales: "".bytes),
+    ),
+  ]
+
+  for method in bad
+    try Test.eq(Hex.outcome(Methods.encode(method)), "amqp.argument")
+  end
+
+  ok()
+end

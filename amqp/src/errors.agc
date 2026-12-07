@@ -17,3 +17,23 @@ def too_large[T](what: String, size: Int, max_bytes: Int) -> Result[T]
 end
 
 def argument[T](message: String) -> Result[T] = error("amqp: #{message}", kind: ARGUMENT)
+
+## A text from a peer as it may go into a message: printable ASCII only, anything else shown as `?`, cut at 100 bytes.
+def printable(text: String) -> String
+  octets = text.bytes.to_a
+  shown = String.from_bytes(Bytes.from_list(octets.take(MAX_SHOWN).map { |octet| visible(octet) }).unwrap!).unwrap!
+  return shown + "..." if octets.size > MAX_SHOWN
+
+  shown
+end
+
+private
+
+MAX_SHOWN = 100
+QUESTION_MARK = 63
+
+def visible(octet: Int) -> Int
+  return octet if octet >= 32 and octet < 127
+
+  QUESTION_MARK
+end
