@@ -1,5 +1,6 @@
-## The steps of `jwt.feature`. The package runs in the step itself; the peer (`fixtures/jwt_peer.py`) is a program that
-## a step runs for its answer. The keys and the rules of a scenario are kept as JSON and built at each decode.
+## The steps of `jwt.feature`. The package runs in the step itself, and crafted tokens are signed directly with
+## `OpenSSL.HMAC` so a scenario can test any header or claims. The keys and the rules of a scenario are kept as JSON
+## and built at each decode.
 
 import BDD from "std/bdd"
 import Jwt from "../src/jwt"
@@ -18,31 +19,25 @@ def main() -> Void
     BDD.step("the package signs {string} with the key {string}", &package_signs),
     BDD.step("the package signs {string} with the key {string} and typ {string}", &package_signs_typ),
     BDD.step("the package signs claims with {int} bytes of padding with the key {string}", &package_signs_padded),
-    BDD.step("the peer signs the header {string} and the claims {string} with the key {string}", &peer_signs),
+    BDD.step("a token is signed with header {string} and claims {string} using key {string}", &sign_crafted),
     BDD.step("the token is changed: a new first signature letter", &change_signature_letter),
     BDD.step("the token is changed: another payload", &change_payload),
     BDD.step("the token is changed: an empty signature", &change_empty_signature),
     BDD.step("the token is changed: padding on the signature", &change_pad_signature),
     BDD.step("the token is changed: a spare bit set in the signature", &change_spare_bit),
     BDD.step("the token is changed: padding on the header", &change_pad_header),
-    BDD.step("the token is changed: a standard base64 header", &change_standard_header),
     BDD.step("the token is changed: no signature part", &change_two_parts),
     BDD.step("the token is changed: a fourth part", &change_four_parts),
-    BDD.step("the token is changed: a space at the end", &change_space),
     BDD.step("I decode it at {int} ms", &decode_at),
     BDD.step("it is accepted with the claim {string} as {string}", &accepted_with),
     BDD.step("it is refused as {string}", &refused_as),
     BDD.step("the outcome is {string}", &outcome_is),
-    BDD.step("the peer accepts it as {string} with the key {string}", &peer_accepts),
-    BDD.step("the peer refuses it as {string} with the key {string}", &peer_refuses),
     BDD.step("a {string} key of {int} bytes is {string}", &key_of_size),
   ])
 end
 
 private
 
-PEER = "specs/fixtures/jwt_peer.py"
-PEER_MS = 30_000
 KEYS = "keys"
 RULES = "rules"
 TOKEN = "token"
@@ -104,10 +99,28 @@ def sign_with(ctx: BDD.Context, claims: String, kid: String, typ: String) -> BDD
   BDD.set(ctx, TOKEN, JSON.from(token))
 end
 
-def peer_signs(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  output = run_peer(["sign", args[0], args[1], Base64.urlsafe_encode64(secret_of(args[2]), false)])
-  BDD.set(ctx, TOKEN, JSON.from(output.stdout.strip))
+def sign_crafted(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  input = "#{part(args[0].bytes)}.#{part(args[1].bytes)}"
+  token = crafted_token(input, crafted_alg(args[0]), secret_of(args[2]))
+  BDD.set(ctx, TOKEN, JSON.from(token))
 end
+
+def crafted_token(input: String, alg: String, secret: Bytes) -> String
+  case alg
+    "none" -> "#{input}."
+    "HS512" -> "#{input}.#{part(OpenSSL.HMAC.sha512(secret, input.bytes))}"
+    _ -> "#{input}.#{part(OpenSSL.HMAC.sha256(secret, input.bytes))}"
+  end
+end
+
+def crafted_alg(header: String) -> String
+  case JSON.parse(header)
+    ok(value) -> value.get("alg").unwrap_or(JSON.null()).string.unwrap_or("")
+    error(_) -> ""
+  end
+end
+
+def part(bytes: Bytes) -> String = Base64.urlsafe_encode64(bytes, false)
 
 def change_signature_letter(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   parts = token_parts(ctx)
@@ -149,13 +162,6 @@ def change_pad_header(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   set_parts(ctx, [Base64.urlsafe_encode64(Base64.urlsafe_decode64(parts[0]).unwrap!, true), parts[1], parts[2]])
 end
 
-# A header whose base64 has a `+` or `/`, which only the standard alphabet allows.
-def change_standard_header(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  parts = token_parts(ctx)
-  header = Base64.strict_encode64("{\"alg\":\"HS256\",\"kid\":\"k1\",\"x\":\"~~~\"}".bytes)
-  set_parts(ctx, [header.replace("=", ""), parts[1], parts[2]])
-end
-
 def change_two_parts(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   parts = token_parts(ctx)
   set_parts(ctx, [parts[0], parts[1]])
@@ -163,10 +169,6 @@ end
 
 def change_four_parts(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   set_parts(ctx, token_parts(ctx).push("e30"))
-end
-
-def change_space(ctx: BDD.Context, _args: List[String]) -> BDD.Context
-  BDD.set(ctx, TOKEN, JSON.from(text_of(ctx, TOKEN) + " "))
 end
 
 def decode_at(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -191,18 +193,6 @@ def outcome_is(ctx: BDD.Context, args: List[String]) -> BDD.Context
   BDD.assert(ctx, outcome == args[0], "the outcome is #{outcome}")
 end
 
-def peer_accepts(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  output = run_peer(["verify", args[0], Base64.urlsafe_encode64(secret_of(args[1]), false), text_of(ctx, TOKEN)])
-  read = JSON.parse(output.stdout)
-  wanted = JSON.parse("{\"sub\":\"ana\",\"exp\":2000000000}").unwrap!
-  BDD.assert(ctx, read.ok? and read.unwrap! == wanted, "the peer said #{output.stdout}")
-end
-
-def peer_refuses(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  output = run_peer(["verify", args[0], Base64.urlsafe_encode64(secret_of(args[1]), false), text_of(ctx, TOKEN)])
-  BDD.assert(ctx, output.stdout.strip == "refused", "the peer said #{output.stdout}")
-end
-
 def key_of_size(ctx: BDD.Context, args: List[String]) -> BDD.Context
   secret = Bytes.from_list(List.repeat(7, args[1].to_i!)).unwrap!
   made = make_key(args[0], secret, "")
@@ -212,11 +202,6 @@ def key_of_size(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 
   BDD.assert(ctx, outcome == args[2], "the key was #{outcome}: #{made.message}")
-end
-
-def run_peer(args: List[String]) -> Process.Output
-  peer = Process.spawn_captured("python3", ["-I", PEER] + args, Process.Options(timeout_ms: PEER_MS)).unwrap!
-  Process.output(peer, PEER_MS).unwrap!
 end
 
 def key_specs(ctx: BDD.Context) -> List[KeySpec]

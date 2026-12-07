@@ -94,8 +94,8 @@ jobs/                jobs to produce and consume, with the backend swappable: sr
 jwt/                 JSON Web Tokens with HMAC: src/jwt.agc is the API (hs256, hs512, encode, decode, Key, Rules, Algorithm, the
                      error kinds), src/segments.agc the parts of a token (strict base64url, JSON objects with no repeated
                      member; pure); test/ has the unit test of the parts; specs/ has jwt.feature (the RFC 7515 A.1 token,
-                     forged and changed tokens, the claims and the rules), whose peer is fixtures/jwt_peer.py (a JWT on
-                     Python's standard library that signs any header and checks the tokens of the package)
+                     crafted and changed tokens signed directly in steps.agc with `OpenSSL.HMAC`, the claims and the
+                     rules)
 md2html/             Markdown to safe HTML: src/md2html.agc is the API (to_html, parse, render, Options, Block, Inline,
                      Align); src/blocks.agc the blocks (and GFM tables), line by line with a stack of open containers,
                      src/cursor.agc a position in a line in characters and columns (tabs), src/inlines.agc the inlines
@@ -178,8 +178,8 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      dual-era requests written by hand) and the client of the package
 password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
-                     has the round trip of the digest; specs/ has the features, whose peer is fixtures/scrypt_peer.py (Python's
-                     scrypt, standard library only: it makes fixtures/golden.json, and says whether a digest of the package matches)
+                     has the round trip, canonical field parsing, and bounds of the digest; specs/ has password.feature
+                     with fixed known-answer digests in fixtures/golden.json
 pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
                      side (the ticket, the body in the caller or in a task of its own); src/owner.agc the owner task
                      (the line, the workers' states, the health tick, the close), src/keeper.agc the task of one
