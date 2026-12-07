@@ -15,8 +15,11 @@ MECHANISM = "PLAIN"
 LOCALE = "en_US"
 MAX_VHOST_BYTES = 127
 MAX_CHANNEL_MAX = 65_535
+MAX_HEARTBEAT = 65_535
+MAX_SHORT_BYTES = 255
 
-## What the client asks for. For `channel_max` and `frame_max`, 0 means "no limit"; for `heartbeat_s`, 0 means off.
+## What the client asks for. For `channel_max` and `frame_max`, 0 means "no limit"; for `heartbeat_s`, 0 takes the
+## broker's value (off when it offers 0 too).
 struct Config
   user: String = "guest"
   password: String = "guest"
@@ -65,7 +68,7 @@ end
 ## `amqp.protocol`.
 def step(state: State, method: Types.Method) -> Result[Step]
   case method
-    Types.Method.ConnectionClose(close) -> Failure.of_close(close, Failure.Scope.Handshake)
+    Types.Method.ConnectionClose(close) -> Failure.of_close(close, scope_of(state))
     _ -> advance(state, method)
   end
 end
@@ -90,6 +93,16 @@ def negotiate(offer: Types.Tune, config: Config) -> Result[Types.Tune]
 end
 
 private
+
+# Once the connection is open, a close is the close of an open connection, and a 403 is not a refused login.
+def scope_of(state: State) -> Failure.Scope
+  case state
+    State.Ready(_) -> Failure.Scope.Connection
+    State.AwaitStart(_) -> Failure.Scope.Handshake
+    State.AwaitTune(_) -> Failure.Scope.Handshake
+    State.AwaitOpenOk(_) -> Failure.Scope.Handshake
+  end
+end
 
 def advance(state: State, method: Types.Method) -> Result[Step]
   case state
@@ -147,12 +160,13 @@ def check(config: Config) -> Result[Void]
     return Errors.argument("the user and the password may not hold a NUL octet")
   end
 
+  return Errors.argument("the vhost is empty") if config.vhost.empty?
   if config.vhost.bytesize > MAX_VHOST_BYTES
     return Errors.argument("the vhost has #{config.vhost.bytesize} bytes, over #{MAX_VHOST_BYTES}")
   end
 
-  if config.heartbeat_s < 0 or config.heartbeat_s > MAX_CHANNEL_MAX
-    return Errors.argument("the heartbeat #{config.heartbeat_s} is not in 0 to #{MAX_CHANNEL_MAX}")
+  if config.heartbeat_s < 0 or config.heartbeat_s > MAX_HEARTBEAT
+    return Errors.argument("the heartbeat #{config.heartbeat_s} is not in 0 to #{MAX_HEARTBEAT}")
   end
 
   if config.channel_max < 0 or config.channel_max > MAX_CHANNEL_MAX
@@ -181,10 +195,11 @@ def check_mechanism(start: Types.Start) -> Result[Void]
   error("amqp: the broker offers no PLAIN login: #{Errors.printable(offered.join(" "))}", kind: Errors.AUTH)
 end
 
-# The locale is one the broker offers: en_US when it does, else the first.
+# The locale is one the broker offers: en_US when it does, else the first. A locale is a short string on the wire, so a
+# longer word cannot be sent back and is skipped.
 def pick_locale(start: Types.Start) -> Result[String]
-  offered = try words(start.locales, "locales")
-  return Errors.protocol("the broker offers no locale") if offered.empty?
+  offered = (try words(start.locales, "locales")).select { |name| name.bytesize <= MAX_SHORT_BYTES }
+  return Errors.protocol("the broker offers no locale that can be sent back") if offered.empty?
   return ok(LOCALE) if offered.any? { |name| name == LOCALE }
 
   ok(offered[0])

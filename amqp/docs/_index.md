@@ -151,10 +151,10 @@ The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ e
 `src/handshake.agc` is the client side of `connection.start` to `open-ok` as a state machine with no I/O: `step(state, method)` gives the next state and the methods to send. The login is PLAIN (`\0user\0password`). The `start-ok` carries the product, the version, the platform, the optional `connection_name` and the capabilities `publisher_confirms`, `consumer_cancel_notify`, `connection.blocked`, `authentication_failure_close` and `basic.nack`. The limits are negotiated as the specification and RabbitMQ say:
 
 - `channel_max` and `frame_max`: 0 means "no limit", so a number beats 0 and the smaller number wins. If both sides say 0 the limit is 65535 channels and `MAX_FRAME_MAX`. A `frame_max` under 4096 from the broker is `amqp.protocol`.
-- the heartbeat: if either side gives 0, the greater value wins, else the smaller one. Both 0 is off.
+- the heartbeat: if either side gives 0, the greater value wins, else the smaller one. Both 0 is off, so a `heartbeat_s` of 0 in the config takes the broker's value.
 
 A `connection.close` at any step is the error of its reply code, and a method out of turn is `amqp.protocol`.
 
 ## The heartbeat
 
-`src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps.
+`src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps; pass `now_ms` from a monotonic clock, not the wall clock, which can be set back.

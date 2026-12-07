@@ -167,6 +167,36 @@ def test_a_close_at_any_step_is_the_error_of_its_reply_code() -> Result[Void]
   ok()
 end
 
+def test_a_close_when_the_connection_is_open_is_not_a_refused_login() -> Result[Void]
+  ready = step_ok(
+    step_ok(step_ok(state_of(config()), start()).state, Types.Method.ConnectionTune(OFFER)).state,
+    Types.Method.ConnectionOpenOk,
+  ).state
+
+  for code in [403, 320]
+    close = Types.Method.ConnectionClose(Types.Close(code: code, text: "", class_id: 0, method_id: 0))
+    case Handshake.step(ready, close)
+      error(e) ->
+        try Test.eq(e.kind, "amqp.closed.connection")
+        try Test.eq(e.code, some(code))
+      ok(_) -> return error("a close did not fail the connection")
+    end
+  end
+
+  ok()
+end
+
+# A heartbeat of 0 on both sides is off, and goes on the wire as two zero octets.
+def test_a_tune_ok_with_the_heartbeat_off_has_its_exact_bytes() -> Result[Void]
+  offer = Types.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 0)
+  step = step_ok(step_ok(state_of(config().with(heartbeat_s: 0)), start()).state, Types.Method.ConnectionTune(offer))
+  try Test.eq(Hex.of(Methods.encode(step.send[0]).unwrap!), Hex.of(Hex.bytes_of("000a 001f 07ff 00020000 0000")))
+  try Test.eq(Handshake.ready(step_ok(step.state, Types.Method.ConnectionOpenOk).state).unwrap!.heartbeat, 0)
+  # The config's 0 takes the broker's value.
+  taken = Types.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 45)
+  Test.eq(Handshake.negotiate(taken, config().with(heartbeat_s: 0)).unwrap!.heartbeat, 45)
+end
+
 def test_a_refused_opening_is_an_error() -> Result[Void]
   state = state_of(config())
   try Test.eq(Hex.outcome(Handshake.step(state, start(minor: 8))), "amqp.protocol")
@@ -175,6 +205,17 @@ def test_a_refused_opening_is_an_error() -> Result[Void]
   try Test.eq(Hex.outcome(Handshake.step(state, start(mechanisms: ""))), "amqp.auth")
   try Test.eq(Hex.outcome(Handshake.step(state, start(locales: ""))), "amqp.protocol")
   try Test.eq(Hex.outcome(Handshake.step(state, start(locales: "fr_FR de_DE"))), "ok")
+  # A locale is a short string: a word over 255 bytes is skipped, and with no other word the opening is refused.
+  long_word = "x" * 300
+  try Test.eq(Hex.outcome(Handshake.step(state, start(locales: "#{long_word} fr_FR"))), "ok")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(locales: long_word))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Handshake.step(state, start(locales: "#{"y" * 255} #{long_word}"))), "ok")
+  chosen = step_ok(state, start(locales: "#{long_word} fr_FR de_DE")).send[0]
+  case chosen
+    Types.Method.ConnectionStartOk(start_ok) -> try Test.eq(start_ok.locale, "fr_FR")
+    _ -> return error("the answer to connection.start is not start-ok")
+  end
+
   not_text = Types.Method.ConnectionStart(
     Types.Start(
       version_major: 0,
@@ -209,6 +250,7 @@ def test_a_config_that_cannot_be_sent_is_an_argument_error() -> Result[Void]
     config().with(user: "a#{nul}b"),
     config().with(password: "a#{nul}b"),
     config().with(vhost: "v" * 128),
+    config().with(vhost: ""),
     config().with(heartbeat_s: 65_536),
     config().with(heartbeat_s: -1),
     config().with(channel_max: 65_536),

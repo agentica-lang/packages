@@ -1,7 +1,8 @@
-## The heartbeat rules, as pure functions of the clock: the caller reads the time and passes it in as milliseconds, so
-## nothing here sleeps or reads a clock. A connection with a negotiated heartbeat of `timeout` seconds sends a
-## heartbeat frame when nothing was written for half of it, and takes the peer for dead when nothing at all was read
-## for two timeouts. Any frame counts, not only a heartbeat frame. A heartbeat of 0 is off.
+## The heartbeat rules, as pure functions of the clock: the caller reads a monotonic clock (one that never goes back
+## when the wall clock is set) and passes it in as milliseconds, so nothing here sleeps or reads a clock. A connection
+## with a negotiated heartbeat of `timeout` seconds sends a heartbeat frame when nothing was written for half of it,
+## and takes the peer for dead when nothing at all was read for two timeouts. Any frame counts, not only a heartbeat
+## frame. A heartbeat of 0 is off.
 
 MS_PER_SECOND = 1_000
 # The peer is dead after this many silent timeouts.
