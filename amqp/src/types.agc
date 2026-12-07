@@ -58,3 +58,63 @@ struct Read[T]
   value: T
   next: Int
 end
+
+## The arguments of `connection.start`: the version of the protocol, the properties of the server, and the mechanisms
+## and locales it offers (each a space-separated list, as bytes since the wire does not say they are text).
+struct Start
+  version_major: Int
+  version_minor: Int
+  properties: Map[String, Value]
+  mechanisms: Bytes
+  locales: Bytes
+end
+
+## The arguments of `connection.start-ok`: the properties of the client, the chosen mechanism with its response, and
+## the chosen locale.
+struct StartOk
+  properties: Map[String, Value]
+  mechanism: String
+  response: Bytes
+  locale: String
+end
+
+## The arguments of `connection.tune` and `connection.tune-ok`: the most channels, the most bytes of a frame and the
+## seconds of the heartbeat. In an offer 0 means "no limit" (for the heartbeat, "off").
+struct Tune
+  channel_max: Int
+  frame_max: Int
+  heartbeat: Int
+end
+
+## The arguments of `connection.close` and `channel.close`: a reply code, its text, and the class and method that
+## caused it (0 and 0 when none did). The text is read leniently: bytes that are not UTF-8 become replacement
+## characters.
+struct Close
+  code: Int
+  text: String
+  class_id: Int
+  method_id: Int
+end
+
+## A method of the `connection` or `channel` class, in both directions. The reserved fields of the specification are
+## not kept: they are written as empty and read and dropped.
+enum Method
+  ConnectionStart(Start)
+  ConnectionStartOk(StartOk)
+  ConnectionSecure(Bytes)
+  ConnectionSecureOk(Bytes)
+  ConnectionTune(Tune)
+  ConnectionTuneOk(Tune)
+  ConnectionOpen(String)
+  ConnectionOpenOk
+  ConnectionClose(Close)
+  ConnectionCloseOk
+  ConnectionBlocked(String)
+  ConnectionUnblocked
+  ChannelOpen
+  ChannelOpenOk
+  ChannelFlow(Bool)
+  ChannelFlowOk(Bool)
+  ChannelClose(Close)
+  ChannelCloseOk
+end

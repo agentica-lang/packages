@@ -1,0 +1,274 @@
+## The methods of the `connection` and `channel` classes as bytes: the payload of a method frame is the class (2
+## bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions
+## (`blocked` and `unblocked`, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks each length
+## against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and never halts.
+##
+## Consecutive `bit` fields share an octet, the first in the lowest bit; the padding bits are not read.
+
+import Binary from "std/binary"
+import Errors from "errors"
+import Table from "table"
+import Types from "types"
+
+## The payload of a method frame. A short string over 255 bytes, a number that does not fit its field and a table
+## nested too deep are `amqp.argument`.
+def encode(method: Types.Method) -> Result[Bytes]
+  case method
+    Types.Method.ConnectionStart(s) ->
+      payload(
+        10,
+        10,
+        [u8(s.version_major), u8(s.version_minor), table(s.properties), long(s.mechanisms), long(s.locales)],
+      )
+    Types.Method.ConnectionStartOk(s) ->
+      payload(10, 11, [table(s.properties), short(s.mechanism), long(s.response), short(s.locale)])
+    Types.Method.ConnectionSecure(challenge) -> payload(10, 20, [long(challenge)])
+    Types.Method.ConnectionSecureOk(response) -> payload(10, 21, [long(response)])
+    Types.Method.ConnectionTune(t) -> payload(10, 30, tune_parts(t))
+    Types.Method.ConnectionTuneOk(t) -> payload(10, 31, tune_parts(t))
+    Types.Method.ConnectionOpen(vhost) -> payload(10, 40, [short(vhost), short(""), bits([false])])
+    Types.Method.ConnectionOpenOk -> payload(10, 41, [short("")])
+    Types.Method.ConnectionClose(c) -> payload(10, 50, close_parts(c))
+    Types.Method.ConnectionCloseOk -> payload(10, 51, [])
+    Types.Method.ConnectionBlocked(reason) -> payload(10, 60, [short(reason)])
+    Types.Method.ConnectionUnblocked -> payload(10, 61, [])
+    Types.Method.ChannelOpen -> payload(20, 10, [short("")])
+    Types.Method.ChannelOpenOk -> payload(20, 11, [long("".bytes)])
+    Types.Method.ChannelFlow(active) -> payload(20, 20, [bits([active])])
+    Types.Method.ChannelFlowOk(active) -> payload(20, 21, [bits([active])])
+    Types.Method.ChannelClose(c) -> payload(20, 40, close_parts(c))
+    Types.Method.ChannelCloseOk -> payload(20, 41, [])
+  end
+end
+
+## The method in the payload of a method frame. An unknown class or method, a cut argument, a string that is not UTF-8
+## and bytes after the last argument are `amqp.protocol`.
+def decode(data: Bytes) -> Result[Types.Method]
+  class_id = try read_u16(data, 0)
+  method_id = try read_u16(data, class_id.next)
+  case class_id.value
+    10 -> read_connection(method_id.value, data, method_id.next)
+    20 -> read_channel(method_id.value, data, method_id.next)
+    _ -> unknown(class_id.value, method_id.value)
+  end
+end
+
+private
+
+def payload(class_id: Int, method_id: Int, arguments: List[Result[Bytes]]) -> Result[Bytes]
+  parts: List[Bytes] = [Binary.write_u16_be(class_id.to_uint16!), Binary.write_u16_be(method_id.to_uint16!)]
+  for argument in arguments
+    parts = parts.push(try argument)
+  end
+
+  ok(Bytes.concat(parts))
+end
+
+def u8(n: Int) -> Result[Bytes]
+  return Errors.argument("#{n} does not fit in 8 bits") if n < 0 or n > 255
+
+  ok(Binary.write_u8(n.to_uint8!))
+end
+
+def u16(n: Int) -> Result[Bytes]
+  return Errors.argument("#{n} does not fit in 16 bits") if n < 0 or n > 65_535
+
+  ok(Binary.write_u16_be(n.to_uint16!))
+end
+
+def u32(n: Int) -> Result[Bytes]
+  return Errors.argument("#{n} does not fit in 32 bits") if n < 0 or n > Types.MAX_FRAME_MAX
+
+  ok(Binary.write_u32_be(n.to_uint32!))
+end
+
+def short(text: String) -> Result[Bytes] = Table.encode_short(text)
+
+def long(data: Bytes) -> Result[Bytes] = Table.encode_long(data)
+
+def table(entries: Map[String, Types.Value]) -> Result[Bytes] = Table.encode(entries, Types.MAX_FRAME_MAX)
+
+def bits(flags: List[Bool]) -> Result[Bytes]
+  octet = 0
+  weight = 1
+  for flag in flags
+    if flag
+      octet = octet + weight
+    end
+
+    weight = weight * 2
+  end
+
+  u8(octet)
+end
+
+def tune_parts(tune: Types.Tune) -> List[Result[Bytes]]
+  [u16(tune.channel_max), u32(tune.frame_max), u16(tune.heartbeat)]
+end
+
+def close_parts(close: Types.Close) -> List[Result[Bytes]]
+  [u16(close.code), short(close.text), u16(close.class_id), u16(close.method_id)]
+end
+
+def read_connection(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
+  case method_id
+    10 -> read_start(data, at)
+    11 -> read_start_ok(data, at)
+    20 -> read_long_method(data, at, ->(challenge: Bytes) { Types.Method.ConnectionSecure(challenge) })
+    21 -> read_long_method(data, at, ->(response: Bytes) { Types.Method.ConnectionSecureOk(response) })
+    30 -> read_tune(data, at, ->(tune: Types.Tune) { Types.Method.ConnectionTune(tune) })
+    31 -> read_tune(data, at, ->(tune: Types.Tune) { Types.Method.ConnectionTuneOk(tune) })
+    40 -> read_open(data, at)
+    41 -> read_open_ok(data, at)
+    50 -> read_close(data, at, ->(close: Types.Close) { Types.Method.ConnectionClose(close) })
+    51 -> finish(data, at, Types.Method.ConnectionCloseOk)
+    60 -> read_blocked(data, at)
+    61 -> finish(data, at, Types.Method.ConnectionUnblocked)
+    _ -> unknown(10, method_id)
+  end
+end
+
+def read_channel(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
+  case method_id
+    10 -> read_channel_open(data, at)
+    11 -> read_channel_open_ok(data, at)
+    20 -> read_flag(data, at, ->(active: Bool) { Types.Method.ChannelFlow(active) })
+    21 -> read_flag(data, at, ->(active: Bool) { Types.Method.ChannelFlowOk(active) })
+    40 -> read_close(data, at, ->(close: Types.Close) { Types.Method.ChannelClose(close) })
+    41 -> finish(data, at, Types.Method.ChannelCloseOk)
+    _ -> unknown(20, method_id)
+  end
+end
+
+def read_start(data: Bytes, at: Int) -> Result[Types.Method]
+  major = try read_u8(data, at)
+  minor = try read_u8(data, major.next)
+  properties = try Table.read_table(data, minor.next, data.size, data.size)
+  mechanisms = try Table.read_long(data, properties.next, data.size)
+  locales = try Table.read_long(data, mechanisms.next, data.size)
+  start = Types.Start(
+    version_major: major.value,
+    version_minor: minor.value,
+    properties: properties.value,
+    mechanisms: mechanisms.value,
+    locales: locales.value,
+  )
+
+  finish(data, locales.next, Types.Method.ConnectionStart(start))
+end
+
+def read_start_ok(data: Bytes, at: Int) -> Result[Types.Method]
+  properties = try Table.read_table(data, at, data.size, data.size)
+  mechanism = try Table.read_short(data, properties.next, data.size)
+  response = try Table.read_long(data, mechanism.next, data.size)
+  locale = try Table.read_short(data, response.next, data.size)
+  start_ok = Types.StartOk(
+    properties: properties.value,
+    mechanism: mechanism.value,
+    response: response.value,
+    locale: locale.value,
+  )
+
+  finish(data, locale.next, Types.Method.ConnectionStartOk(start_ok))
+end
+
+def read_long_method(data: Bytes, at: Int, make: Fn[Bytes, Types.Method]) -> Result[Types.Method]
+  found = try Table.read_long(data, at, data.size)
+  finish(data, found.next, make.call(found.value))
+end
+
+def read_tune(data: Bytes, at: Int, make: Fn[Types.Tune, Types.Method]) -> Result[Types.Method]
+  channel_max = try read_u16(data, at)
+  frame_max = try read_u32(data, channel_max.next)
+  heartbeat = try read_u16(data, frame_max.next)
+  tune = Types.Tune(channel_max: channel_max.value, frame_max: frame_max.value, heartbeat: heartbeat.value)
+  finish(data, heartbeat.next, make.call(tune))
+end
+
+def read_open(data: Bytes, at: Int) -> Result[Types.Method]
+  vhost = try Table.read_short(data, at, data.size)
+  reserved = try Table.read_short(data, vhost.next, data.size)
+  insist = try read_bits(data, reserved.next, 1)
+  finish(data, insist.next, Types.Method.ConnectionOpen(vhost.value))
+end
+
+def read_open_ok(data: Bytes, at: Int) -> Result[Types.Method]
+  known_hosts = try Table.read_short(data, at, data.size)
+  finish(data, known_hosts.next, Types.Method.ConnectionOpenOk)
+end
+
+def read_close(data: Bytes, at: Int, make: Fn[Types.Close, Types.Method]) -> Result[Types.Method]
+  code = try read_u16(data, at)
+  text = try read_reply_text(data, code.next)
+  class_id = try read_u16(data, text.next)
+  method_id = try read_u16(data, class_id.next)
+  close = Types.Close(code: code.value, text: text.value, class_id: class_id.value, method_id: method_id.value)
+  finish(data, method_id.next, make.call(close))
+end
+
+# The reply text is for people and a broker may send any bytes in it: a text that is not UTF-8 reads with replacement
+# characters, so the reply code and its kind are not lost to a strict decoder.
+def read_reply_text(data: Bytes, at: Int) -> Result[Types.Read[String]]
+  size = try read_u8(data, at)
+  try need(data, size.next, size.value, "a reply text")
+  ok(Types.Read(value: data.slice(size.next, size.value).scrub(), next: size.next + size.value))
+end
+
+def read_blocked(data: Bytes, at: Int) -> Result[Types.Method]
+  reason = try Table.read_short(data, at, data.size)
+  finish(data, reason.next, Types.Method.ConnectionBlocked(reason.value))
+end
+
+def read_channel_open(data: Bytes, at: Int) -> Result[Types.Method]
+  reserved = try Table.read_short(data, at, data.size)
+  finish(data, reserved.next, Types.Method.ChannelOpen)
+end
+
+def read_channel_open_ok(data: Bytes, at: Int) -> Result[Types.Method]
+  reserved = try Table.read_long(data, at, data.size)
+  finish(data, reserved.next, Types.Method.ChannelOpenOk)
+end
+
+def read_flag(data: Bytes, at: Int, make: Fn[Bool, Types.Method]) -> Result[Types.Method]
+  flags = try read_bits(data, at, 1)
+  finish(data, flags.next, make.call(flags.value[0]))
+end
+
+def finish(data: Bytes, next: Int, method: Types.Method) -> Result[Types.Method]
+  return Errors.protocol("#{data.size - next} bytes follow the arguments of #{method.name}") if next != data.size
+
+  ok(method)
+end
+
+def unknown(class_id: Int, method_id: Int) -> Result[Types.Method]
+  Errors.protocol("the method #{method_id} of the class #{class_id} is not known")
+end
+
+def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]
+  if count > data.size - at
+    return Errors.protocol("#{what} needs #{count} bytes at #{at} and #{data.size - at} are left")
+  end
+
+  ok()
+end
+
+def read_u8(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+  try need(data, at, 1, "an octet")
+  ok(Types.Read(value: (try Binary.read_u8(data, at)).to_i, next: at + 1))
+end
+
+def read_u16(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+  try need(data, at, 2, "a short")
+  ok(Types.Read(value: (try Binary.read_u16_be(data, at)).to_i, next: at + 2))
+end
+
+def read_u32(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+  try need(data, at, 4, "a long")
+  ok(Types.Read(value: (try Binary.read_u32_be(data, at)).to_i, next: at + 4))
+end
+
+def read_bits(data: Bytes, at: Int, count: Int) -> Result[Types.Read[List[Bool]]]
+  octet = try read_u8(data, at)
+  flags = (0...count).map { |i| octet.value.shift_right(i).bit_and(1) == 1 }
+  ok(Types.Read(value: flags, next: octet.next))
+end

@@ -1,11 +1,11 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ. This release is the codec of the wire (frames and field tables), with no socket yet.
+description: An AMQP 0-9-1 client for RabbitMQ. This release has the codec of the wire (frames, field tables, methods) and the broker's reply codes, with no socket yet.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part is the codec of the wire: it turns frames and field tables into bytes and back, and has no socket, so connecting, channels, publishing and consuming come in later parts.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part has no socket, so connecting, channels, publishing and consuming come in later parts. It is the codec of the wire (frames, field tables and the methods of the connection and its channels).
 
 Every function is pure and returns a `Result`. Bytes from the network that break the format give an error and never stop the program.
 
@@ -20,8 +20,10 @@ A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, n
 - `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels.
 - `amqp.too_large`: a frame or a table over its limit, found before it is written.
 - `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too.
+- `amqp.auth`: the broker refused the login, which is reply code 403 while the connection opens. The same code 403 on a channel is `amqp.closed.access_refused`. It has the `code` too.
+- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
 
-A message never holds the bytes of a peer as they came: an unknown octet is shown as hex (`0xCF`), so the text is safe to log.
+A message never holds the bytes of a peer as they came: an unknown octet is shown as hex (`0xCF`), and a text of the broker (a reply text) as printable ASCII cut at 100 bytes, so the text is safe to log.
 
 ## Frames
 
@@ -137,3 +139,9 @@ The bytes of a table: its size (4 bytes) and its entries, in the order of the ma
 The table that fills `data`. A size over `max_bytes`, a length that points past the data (also in a nested table or array, which cannot use the bytes of its parent), an unknown type letter, a key that is not UTF-8, a timestamp past the greatest `Int`, too many levels and bytes after the table are `amqp.protocol`.
 
 `max_bytes` is the bound on the memory and the time of a read: a table of arrays of one-byte items takes about 90 times its size in memory. Pass the `frame_max` of the connection, never a large number for bytes you do not trust.
+
+## Methods and replies of the broker
+
+The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ extensions `blocked` and `unblocked`) and of the `channel` class (`open`, `flow` and `close`, with their replies) are encoded and decoded in `src/methods.agc`, in the layout of [`amqp0-9-1.xml`](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml) and the [RabbitMQ codegen JSON](https://github.com/rabbitmq/rabbitmq-codegen). Consecutive `bit` fields share an octet, and the reserved fields are written empty and dropped when read. These functions are internal: the part with the socket uses them, so they are not in `Amqp` yet. `Methods` and `Failure` can be imported but are not a stable API before 0.1.0. A payload that is cut, has bytes after the last argument, holds a string that is not UTF-8 (except the reply text of a close, see below) or has a length that points past the data is `amqp.protocol`; a value that does not fit its field is `amqp.argument`.
+
+`src/failure.agc` turns a `connection.close` or `channel.close` of the broker into an error: the kind is in the list above, the `code` is the reply code, and the message names the code and shows the reply text as printable ASCII. The reply text of a close that is not UTF-8 is read with replacement characters, so the close keeps its code and kind.
