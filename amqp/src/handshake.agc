@@ -1,0 +1,264 @@
+## The opening of a connection, seen from the client, as a pure state machine: `begin` gives the first state, and
+## `step` takes the state and a method from the broker and gives the next state and the methods to send. The
+## protocol header is the first thing the client writes (`Wire.protocol_header`), before the first `step`. The login
+## is PLAIN: `connection.start` is answered with `start-ok`, `connection.tune` with `tune-ok` and `open`, and
+## `open-ok` ends it. A `connection.close` at any step is an error with the reply code of the broker.
+
+import Errors from "errors"
+import Failure from "failure"
+import Types from "types"
+
+PRODUCT = "agentica-amqp"
+VERSION = "0.1.0"
+PLATFORM = "Agentica"
+MECHANISM = "PLAIN"
+LOCALE = "en_US"
+MAX_VHOST_BYTES = 127
+MAX_CHANNEL_MAX = 65_535
+MAX_HEARTBEAT = 65_535
+MAX_SHORT_BYTES = 255
+
+## What the client asks for. For `channel_max` and `frame_max`, 0 means "no limit"; for `heartbeat_s`, 0 takes the
+## broker's value (off when it offers 0 too).
+struct Config
+  user: String = "guest"
+  password: String = "guest"
+  vhost: String = "/"
+  heartbeat_s: Int = 60
+  frame_max: Int = 131_072
+  channel_max: Int = 2047
+  connection_name: Optional[String] = none
+end
+
+## Where the opening is, with what the next step needs: what the client asks for, and then what was agreed.
+enum State
+  AwaitStart(Config)
+  AwaitTune(Config)
+  AwaitOpenOk(Types.Tune)
+  Ready(Types.Tune)
+end
+
+## The next state and the methods to send, in order.
+struct Step
+  state: State
+  send: List[Types.Method]
+end
+
+## The first state. A `Config` that cannot be sent is `amqp.argument`: a NUL in the user or the password (PLAIN
+## separates them with it), a vhost over 127 bytes, a heartbeat or channel limit over 65535, and a `frame_max`
+## that is neither 0 nor in `MIN_FRAME_MAX` to `MAX_FRAME_MAX`.
+def begin(config: Config) -> Result[State]
+  try check(config)
+  ok(State.AwaitStart(config))
+end
+
+## The agreed limits once the broker has answered `open`, else none.
+def ready(state: State) -> Optional[Types.Tune]
+  case state
+    State.Ready(tune) -> some(tune)
+    State.AwaitStart(_) -> none
+    State.AwaitTune(_) -> none
+    State.AwaitOpenOk(_) -> none
+  end
+end
+
+## What the broker sent, applied to the state. `connection.close` is the error of its reply code (403 is
+## `amqp.auth`). A broker that offers no PLAIN, speaks another version, offers a `frame-max` under 4096, asks for
+## a challenge, or sends a method out of turn is an error: `amqp.auth` for the first and the challenge, else
+## `amqp.protocol`.
+def step(state: State, method: Types.Method) -> Result[Step]
+  case method
+    Types.Method.ConnectionClose(close) -> Failure.of_close(close, scope_of(state))
+    _ -> advance(state, method)
+  end
+end
+
+## The limits of the connection from what the broker offers and what the client asks for. For `channel_max` and
+## `frame_max`, 0 loses to a number and the smaller number wins, and 0 on both sides is "no limit": 65535 channels and
+## `MAX_FRAME_MAX`. For the heartbeat, if either side gives 0 the greater wins, else the smaller; both 0 is off. A
+## `frame_max` under `MIN_FRAME_MAX` is `amqp.protocol`.
+def negotiate(offer: Types.Tune, config: Config) -> Result[Types.Tune]
+  frame_max = smaller_limit(offer.frame_max, config.frame_max, Types.MAX_FRAME_MAX)
+  if frame_max < Types.MIN_FRAME_MAX
+    return Errors.protocol("the broker offers a frame-max of #{offer.frame_max}, under #{Types.MIN_FRAME_MAX}")
+  end
+
+  ok(
+    Types.Tune(
+      channel_max: smaller_limit(offer.channel_max, config.channel_max, MAX_CHANNEL_MAX),
+      frame_max: frame_max,
+      heartbeat: heartbeat_of(offer.heartbeat, config.heartbeat_s),
+    ),
+  )
+end
+
+private
+
+# Once the connection is open, a close is the close of an open connection, and a 403 is not a refused login.
+def scope_of(state: State) -> Failure.Scope
+  case state
+    State.Ready(_) -> Failure.Scope.Connection
+    State.AwaitStart(_) -> Failure.Scope.Handshake
+    State.AwaitTune(_) -> Failure.Scope.Handshake
+    State.AwaitOpenOk(_) -> Failure.Scope.Handshake
+  end
+end
+
+def advance(state: State, method: Types.Method) -> Result[Step]
+  case state
+    State.AwaitStart(config) -> on_start(config, method)
+    State.AwaitTune(config) -> on_tune(config, method)
+    State.AwaitOpenOk(tune) -> on_open_ok(tune, method)
+    State.Ready(_) -> out_of_turn(state, method)
+  end
+end
+
+def on_start(config: Config, method: Types.Method) -> Result[Step]
+  case method
+    Types.Method.ConnectionStart(start) ->
+      try check_version(start)
+      locale = try pick_locale(start)
+      try check_mechanism(start)
+      start_ok = Types.StartOk(
+        properties: properties(config),
+        mechanism: MECHANISM,
+        response: Bytes.concat([nul(), config.user.bytes, nul(), config.password.bytes]),
+        locale: locale,
+      )
+
+      ok(Step(state: State.AwaitTune(config), send: [Types.Method.ConnectionStartOk(start_ok)]))
+    _ -> out_of_turn(State.AwaitStart(config), method)
+  end
+end
+
+def on_tune(config: Config, method: Types.Method) -> Result[Step]
+  case method
+    Types.Method.ConnectionTune(offer) ->
+      tune = try negotiate(offer, config)
+      send = [Types.Method.ConnectionTuneOk(tune), Types.Method.ConnectionOpen(config.vhost)]
+      ok(Step(state: State.AwaitOpenOk(tune), send: send))
+    Types.Method.ConnectionSecure(_) ->
+      error("amqp: the broker asked for a challenge, which PLAIN does not have", kind: Errors.AUTH)
+    _ -> out_of_turn(State.AwaitTune(config), method)
+  end
+end
+
+def on_open_ok(tune: Types.Tune, method: Types.Method) -> Result[Step]
+  case method
+    Types.Method.ConnectionOpenOk -> ok(Step(state: State.Ready(tune), send: []))
+    _ -> out_of_turn(State.AwaitOpenOk(tune), method)
+  end
+end
+
+def out_of_turn(state: State, method: Types.Method) -> Result[Step]
+  Errors.protocol("#{method.name} arrives while the connection is in #{state.name}")
+end
+
+def check(config: Config) -> Result[Void]
+  nul_text = String.from_bytes(nul()).unwrap!
+  if config.user.include?(nul_text) or config.password.include?(nul_text)
+    return Errors.argument("the user and the password may not hold a NUL octet")
+  end
+
+  return Errors.argument("the vhost is empty") if config.vhost.empty?
+  if config.vhost.bytesize > MAX_VHOST_BYTES
+    return Errors.argument("the vhost has #{config.vhost.bytesize} bytes, over #{MAX_VHOST_BYTES}")
+  end
+
+  if config.heartbeat_s < 0 or config.heartbeat_s > MAX_HEARTBEAT
+    return Errors.argument("the heartbeat #{config.heartbeat_s} is not in 0 to #{MAX_HEARTBEAT}")
+  end
+
+  if config.channel_max < 0 or config.channel_max > MAX_CHANNEL_MAX
+    return Errors.argument("the channel_max #{config.channel_max} is not in 0 to #{MAX_CHANNEL_MAX}")
+  end
+
+  if config.frame_max != 0 and (config.frame_max < Types.MIN_FRAME_MAX or config.frame_max > Types.MAX_FRAME_MAX)
+    return Errors.argument(
+      "the frame_max #{config.frame_max} is not 0 or in #{Types.MIN_FRAME_MAX} to #{Types.MAX_FRAME_MAX}",
+    )
+  end
+
+  ok()
+end
+
+def check_version(start: Types.Start) -> Result[Void]
+  return ok() if start.version_major == 0 and start.version_minor == 9
+
+  Errors.protocol("the broker speaks AMQP #{start.version_major}-#{start.version_minor}, not 0-9")
+end
+
+def check_mechanism(start: Types.Start) -> Result[Void]
+  offered = try words(start.mechanisms, "mechanisms")
+  return ok() if offered.any? { |name| name == MECHANISM }
+
+  error("amqp: the broker offers no PLAIN login: #{Errors.printable(offered.join(" "))}", kind: Errors.AUTH)
+end
+
+# The locale is one the broker offers: en_US when it does, else the first. A locale is a short string on the wire, so a
+# longer word cannot be sent back and is skipped.
+def pick_locale(start: Types.Start) -> Result[String]
+  offered = (try words(start.locales, "locales")).select { |name| name.bytesize <= MAX_SHORT_BYTES }
+  return Errors.protocol("the broker offers no locale that can be sent back") if offered.empty?
+  return ok(LOCALE) if offered.any? { |name| name == LOCALE }
+
+  ok(offered[0])
+end
+
+def words(data: Bytes, what: String) -> Result[List[String]]
+  text = String.from_bytes(data)
+  case text
+    ok(value) -> ok(value.split(" ").select { |word| not word.empty? })
+    error(_) -> Errors.protocol("the #{what} of the broker are not UTF-8 text")
+  end
+end
+
+def properties(config: Config) -> Map[String, Types.Value]
+  capabilities = {
+    "publisher_confirms": Types.Value.Flag(true),
+    "consumer_cancel_notify": Types.Value.Flag(true),
+    "connection.blocked": Types.Value.Flag(true),
+    "authentication_failure_close": Types.Value.Flag(true),
+    "basic.nack": Types.Value.Flag(true),
+  }
+
+  base = {
+    "product": Types.Value.Text(PRODUCT),
+    "version": Types.Value.Text(VERSION),
+    "platform": Types.Value.Text(PLATFORM),
+    "capabilities": Types.Value.Table(capabilities),
+  }
+
+  case config.connection_name
+    some(name) -> base.put("connection_name", Types.Value.Text(name))
+    none -> base
+  end
+end
+
+def smaller_limit(offered: Int, asked: Int, unlimited: Int) -> Int
+  return unlimited if offered == 0 and asked == 0
+  return asked if offered == 0
+  return offered if asked == 0
+
+  lower(offered, asked)
+end
+
+def heartbeat_of(offered: Int, asked: Int) -> Int
+  return lower(offered, asked) if offered != 0 and asked != 0
+
+  higher(offered, asked)
+end
+
+def lower(a: Int, b: Int) -> Int
+  return a if a < b
+
+  b
+end
+
+def higher(a: Int, b: Int) -> Int
+  return a if a > b
+
+  b
+end
+
+def nul() -> Bytes = Bytes.from_list([0]).unwrap!

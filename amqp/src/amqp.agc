@@ -4,8 +4,8 @@
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.protocol")` and never by the message:
 ## `amqp.protocol` for bytes that break the format, `amqp.too_large` for a frame or a table over its limit, found
-## before it is written, and `amqp.argument` for a value that cannot be written. The kinds of a close from the broker
-## (`amqp.auth`, `amqp.closed.*`) come with the socket part.
+## before it is written, and `amqp.argument` for a value that cannot be written. The kinds of a close from the broker,
+## `amqp.auth` and `amqp.closed.*`, are made by code that is not public yet and reach a caller with the socket part.
 
 import Table from "table"
 import Types from "types"
