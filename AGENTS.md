@@ -103,9 +103,9 @@ md2html/             Markdown to safe HTML: src/md2html.agc is the API (to_html,
                      HTML entity names, src/url.agc the allowed schemes and percent-encoding, src/render.agc the HTML,
                      src/ast.agc the tree, the options and the depth limit (all pure); specs/ has the features:
                      commonmark.feature runs the CommonMark spec examples of fixtures/commonmark.json (with its list of
-                     skipped examples and why), and checks every example against fixtures/md2html-0.2.0.json, what 0.2.0
-                     wrote (fixtures/before.agc wrote it); tables.feature the GFM table examples and the other table
-                     rules; safety.feature the escaping, the schemes, rel, images and the depth limit, work.feature the
+                     skipped examples and why; with bare autolinks on, four of them write a link, which steps.agc
+                     lists); tables.feature the GFM table examples and the other table rules; safety.feature the
+                     escaping, the schemes, rel, images and the depth limit (at it and one past it), work.feature the
                      steps per character and per line, tree.feature the tree; fixtures/measure.agc renders the long
                      texts and counts their steps, as a step's budget is too small for them
 native-gen/          the C header of an `extern module` block: cli.agc is the command, src/native_gen.agc the API

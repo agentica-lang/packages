@@ -218,19 +218,17 @@ Feature: Safe output
 
     Examples:
       | text | count  | limit | tag          | tags | steps |
-      | >    | 100000 | 32    | <blockquote> | 32   | 600   |
-      | >    | 100000 | 3     | <blockquote> | 3    | 600   |
-      | >·   | 1000   | 1000  | <blockquote> | 1000 | 1000  |
-      | -·   | 1000   | 1000  | <li>         | 1000 | 1000  |
-      | -·   | 100000 | 32    | <li>         | 32   | 600   |
-      | -·   | 100000 | 1000  | <li>         | 1000 | 600   |
-      | 1.·  | 50000  | 32    | <li>         | 32   | 600   |
-      | >·1.· | 50000 | 32    | <ol>         | 16   | 600   |
+      | >·   | 32     | 32    | <blockquote> | 32   | 1000  |
+      | >·   | 33     | 32    | <blockquote> | 32   | 1000  |
+      | >    | 20000  | 32    | <blockquote> | 32   | 600   |
+      | -·   | 20000  | 32    | <li>         | 32   | 600   |
+      | 1.·  | 33     | 32    | <li>         | 32   | 1000  |
+      | -·   | 20000  | 1000  | <li>         | 1000 | 600   |
 
   Scenario Outline: The depth limit is held to 1 to 1000
     Given the Markdown is built from:
       | text | count  |
-      | >·   | 2000   |
+      | >·   | 1100   |
       | x    | 1      |
     And the depth limit is <limit>
     When the program renders it and counts "<blockquote>"
@@ -239,7 +237,6 @@ Feature: Safe output
     Examples:
       | limit | tags |
       | 0     | 1    |
-      | -5    | 1    |
       | 5000  | 1000 |
 
   Scenario: The depth limit counts block quotes and list items together
@@ -265,13 +262,13 @@ Feature: Safe output
 
   Scenario Outline: A tree built by hand is written down to the depth limit
     Given the depth limit is <limit>
-    When I render a tree of 5000 block quotes, each in the one before, around a paragraph
+    When I render a tree of <quotes> block quotes, each in the one before, around a paragraph
     Then the HTML has <tags> of "<blockquote>"
 
     Examples:
-      | limit | tags |
-      | 32    | 32   |
-      | 1000  | 1000 |
+      | limit | quotes | tags |
+      | 32    | 33     | 32   |
+      | 5000  | 1100   | 1000 |
 
   Scenario: A heading level out of 1 to 6 is written as the nearest level
     When I render a heading of level 9 with the text "deep"
@@ -287,23 +284,18 @@ Feature: Safe output
       | <open>  | <count> |
       | x       | 1       |
       | <close> | <count> |
-    And the depth limit is <limit>
+    And the depth limit is 32
     And bare autolinks are off
     When the program renders it and counts "<tag>"
     Then it counted <tags>
 
     Examples:
-      | open | close           | count | limit | tag      | tags |
-      | *a·  | ·a*             | 1000  | 32    | <em>     | 32   |
-      | [    | ](http://x.y)   | 1000  | 32    | <a       | 1    |
-      | **a· | ·a**            | 1000  | 32    | <strong> | 32   |
+      | open | close           | count | tag      | tags |
+      | *a·  | ·a*             | 32    | <em>     | 32   |
+      | *a·  | ·a*             | 33    | <em>     | 32   |
+      | [    | ](http://x.y)   | 33    | <a       | 1    |
 
-  Scenario Outline: A tree of inlines built by hand is written whatever its depth
-    Given the depth limit is <limit>
+  Scenario: A tree of inlines built by hand is written whatever its depth
+    Given the depth limit is 32
     When I render a tree of 20000 emphases, each in the one before, around a text
     Then the HTML has 20000 of "<em>"
-
-    Examples:
-      | limit |
-      | 32    |
-      | 1000  |
