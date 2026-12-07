@@ -1,7 +1,8 @@
-## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), and tells
-## the owner what the broker says about the connection; channels, publishing and consuming come next. It also has the
-## codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`, and
-## bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
+## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
+## heartbeat, and tells the owner what the broker says about the connection; channels, publishing and consuming come
+## next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call
+## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
+## halt a program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
 ## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the

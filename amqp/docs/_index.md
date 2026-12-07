@@ -1,6 +1,6 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ. This release connects, closes and reports the notices of the broker; channels, publishing and consuming come next.
+description: An AMQP 0-9-1 client for RabbitMQ. This release connects and closes, with the heartbeat and the notices of the broker; channels and messages come next.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
@@ -21,7 +21,7 @@ A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, n
 - `amqp.connect`: the socket could not be opened (the `cause` has the error of the system).
 - `amqp.timeout`: the connection did not open in `connect_timeout_ms`, or the broker did not answer `connection.close` in the time that `close` was given.
 - `amqp.auth`: the broker refused the login, which is reply code 403 while the connection opens. The same code 403 on a channel is `amqp.closed.access_refused`. It has the `code` too. The opening also gives it when the broker offers no PLAIN login or asks a challenge that PLAIN does not have.
-- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. A connection that is lost with no word from the broker (the socket ends or a write fails) is `amqp.closed.connection` with no `code`. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
+- `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. A connection that is lost with no word from the broker (the socket ends, a write fails, the broker is silent for two heartbeat intervals) is `amqp.closed.connection` with no `code`. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406).
 
 A message never holds the bytes of a peer as they came: an unknown octet is shown as hex (`0xCF`), and a text of the broker (a reply text) as printable ASCII cut at 100 bytes, so the text is safe to log.
 
@@ -61,7 +61,7 @@ The connection belongs to the task that calls `connect`: its session is a child 
 ### `Notice`
 
 - `Blocked(reason)` and `Unblocked`: the broker blocked the connection (a memory or disk alarm) and lifted the block. While it is blocked the broker stops reading the publishes of the connection.
-- `Closed(error)`: the connection ended without a call to `close`. The `error` is the reply code of a `connection.close` of the broker (`amqp.closed.connection` with its `code`, and the broker is answered with `close-ok`), `amqp.protocol` (the broker broke the protocol: the broker is told with a `connection.close` of the code, 501 for a bad frame, 502 for a method that cannot be read, 503 a method out of turn, 504 a frame of a channel that is not open, 505 a frame that is not expected), or `amqp.closed.connection` with no code (the socket ended or a write failed).
+- `Closed(error)`: the connection ended without a call to `close`. The `error` is the reply code of a `connection.close` of the broker (`amqp.closed.connection` with its `code`, and the broker is answered with `close-ok`), `amqp.protocol` (the broker broke the protocol: the broker is told with a `connection.close` of the code, 501 for a bad frame, 502 for a method that cannot be read, 503 a method out of turn, 504 a frame of a channel that is not open, 505 a frame that is not expected), or `amqp.closed.connection` with no code (the socket ended, a write failed, or the broker was silent for two heartbeat intervals).
 
 ### `close(connection, timeout_ms = 5000) -> Result[Void]`
 
@@ -70,9 +70,9 @@ Sends `connection.close` and waits at most `timeout_ms` for the broker's `close-
 ### The tasks of a connection
 
 - The **session** is an actor that holds the state and decides what each event means. It does no I/O: it puts frames in the channel of the writer and answers its callers. It never waits for the broker. The channel of the writer holds 64 frames; one that does not fit means the writer is stuck, and a stuck writer ends the connection by the time of its write.
-- The **link** task opens the socket (so it owns it), opens the connection with the pure rules above, then reads frames, decodes them and tells the session. A read has no time limit once the connection is open, because a read that times out closes the socket.
+- The **link** task opens the socket (so it owns it), opens the connection with the pure rules above, then reads frames, decodes them and tells the session. A read has no time limit once the connection is open, because a read that times out closes the socket; the session watches the time instead. Every chunk that arrives is stamped, so a big frame that comes slowly is not silence.
 - The **writer** task is the only one that writes after the opening: it takes finished frames from its channel and writes them in order, in pieces of at most 1 MiB, so the frames of two commands never mix, each piece with `write_timeout_ms`.
-- The session sends no heartbeat yet (the next part does). Until then RabbitMQ closes a connection that has nothing to read for two intervals, which is 2 minutes with the default of 60 seconds, and the owner gets `Notice.Closed`.
+- The heartbeat is the timeout of the session, and it is checked before each message too, so a busy connection still sends its heartbeats. A heartbeat goes after half of the negotiated interval with nothing written; the broker is dead after two intervals with nothing read. Any frame counts, not only a heartbeat frame.
 - When the broker or the protocol ends the connection, the last frame (`close-ok`, or the `connection.close` that tells the broker what it broke) is sent before the socket closes.
 
 ## Frames
