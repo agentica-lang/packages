@@ -87,3 +87,46 @@ def test_every_kind_of_a_close_is_under_amqp_closed() -> Result[Void]
 
   ok()
 end
+
+def shown(result: Result[Void]) -> String
+  case result
+    error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| "#{cause.kind} #{cause.code}" }}"
+    ok(_) -> "ok"
+  end
+end
+
+# The end of the connection with an error that is not a close of it (a timeout) is `amqp.closed.connection` with that
+# error as the cause; a close keeps its kind and code. A closed channel takes the code of its cause when it has one.
+def test_the_end_of_a_connection_and_a_closed_channel_name_their_cause() -> Result[Void]
+  silent: Result[Void] = error("silent", kind: "amqp.timeout")
+  forced: Result[Void] = error("forced", kind: "amqp.closed.connection", code: 320)
+  coded: Result[Void] = error("not found", kind: "amqp.closed.not_found", code: 404)
+  case silent
+    error(timeout) ->
+      try Test.eq(shown(Errors.ended(timeout)), "amqp.closed.connection none cause some(\"amqp.timeout none\")")
+    ok(_) -> return error("a failure was expected")
+  end
+
+  case forced
+    error(close) -> try Test.eq(shown(Errors.ended(close)), "amqp.closed.connection some(320) cause none")
+    ok(_) -> return error("a failure was expected")
+  end
+
+  case coded
+    error(close) ->
+      try Test.eq(
+        shown(Errors.closed_channel("the channel is closed", some(close))),
+        "amqp.closed.channel some(404) cause some(\"amqp.closed.not_found some(404)\")",
+      )
+    ok(_) -> return error("a failure was expected")
+  end
+
+  case silent
+    error(timeout) ->
+      Test.eq(
+        shown(Errors.closed_channel("the channel is closed", some(timeout))),
+        "amqp.closed.channel none cause some(\"amqp.timeout none\")",
+      )
+    ok(_) -> error("a failure was expected")
+  end
+end
