@@ -21,8 +21,9 @@ MAX_SHORT_BYTES = 255
 ## included: a frame is read into memory whole, so a broker must not be able to make the client read gigabytes.
 ## RabbitMQ and the usual clients stay far under it (131072 by default).
 MAX_AGREED_FRAME_MAX = 16_777_216
-# RabbitMQ reads the frames before the tune with `MIN_FRAME_MAX` as the limit (`initial_frame_max`), and the `start-ok`
-# is the biggest of them: its properties take about 300 bytes, so the user and the password have room for this much.
+# The specification makes a peer read `MIN_FRAME_MAX` bytes before the tune, and the `start-ok` is the biggest frame
+# before it: its properties take about 300 bytes, so the user and the password have room for this much. RabbitMQ 4.2.9
+# reads more (a payload of 8192 bytes; `initial_frame_max`), and the Docker tests send one of exactly 4096.
 MAX_LOGIN_BYTES = 2_048
 
 ## What the client asks for. For `channel_max` and `frame_max`, 0 means "no limit"; for `heartbeat_s`, 0 takes the

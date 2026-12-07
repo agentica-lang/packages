@@ -1,10 +1,11 @@
 ## A broker written for the tests: it listens on 127.0.0.1 with a port that the system picks, accepts one connection,
 ## reads the protocol header, and then plays a script of steps. The frames it reads are recorded, so a test checks what
-## the client sent. It sends the frames of an opening as RabbitMQ does (the `connection.start` has the properties and
-## capabilities of RabbitMQ 4.2, written by hand: a frame recorded from a real broker comes with the Docker tests).
+## the client sent. It sends the frames of an opening as RabbitMQ does (its `connection.start` is the one recorded from
+## a real broker).
 ## The script ends with the task of the broker, which closes the socket.
 
 import Methods from "../src/methods"
+import Recorded from "recorded"
 import Types from "../src/types"
 import Wire from "../src/wire"
 
@@ -74,40 +75,8 @@ def say(method: Types.Method, slow: Bool = false) -> Step
   Step.SendMethod(method)
 end
 
-## The `connection.start` of RabbitMQ 4.2.
-def start() -> Types.Method
-  capabilities = {
-    "publisher_confirms": Types.Value.Flag(true),
-    "exchange_exchange_bindings": Types.Value.Flag(true),
-    "basic.nack": Types.Value.Flag(true),
-    "consumer_cancel_notify": Types.Value.Flag(true),
-    "connection.blocked": Types.Value.Flag(true),
-    "consumer_priorities": Types.Value.Flag(true),
-    "authentication_failure_close": Types.Value.Flag(true),
-    "per_consumer_qos": Types.Value.Flag(true),
-    "direct_reply_to": Types.Value.Flag(true),
-  }
-
-  properties = {
-    "capabilities": Types.Value.Table(capabilities),
-    "cluster_name": Types.Value.Text("rabbit@broker"),
-    "copyright": Types.Value.Text("Copyright (c) 2007-2025 Broadcom Inc and/or its subsidiaries"),
-    "information": Types.Value.Text("Licensed under the MPL 2.0. Website: https://rabbitmq.com"),
-    "platform": Types.Value.Text("Erlang/OTP 27.3"),
-    "product": Types.Value.Text("RabbitMQ"),
-    "version": Types.Value.Text("4.2.9"),
-  }
-
-  Types.Method.ConnectionStart(
-    Types.Start(
-      version_major: 0,
-      version_minor: 9,
-      properties: properties,
-      mechanisms: "PLAIN AMQPLAIN".bytes,
-      locales: "en_US".bytes,
-    ),
-  )
-end
+## The `connection.start` that RabbitMQ 4.2.9 sent (recorded.agc).
+def start() -> Types.Method = Recorded.start()
 
 ## The bytes of a method frame on channel 0.
 def frame_of(method: Types.Method) -> Bytes = Methods.frame(0, method, Types.DEFAULT_FRAME_MAX).unwrap!
