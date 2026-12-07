@@ -85,9 +85,9 @@ def welcome_json(welcome: Welcome) -> JSON.Value
   JSON.object(fields.put("instructions", JSON.from(welcome.instructions)))
 end
 
-## The result of `initialize`. A version that is neither spoken nor older (`OLDER`) is an error: the client must not go on. A server that
-## leaves out `capabilities` or a part of `serverInfo` is still taken, with `{}` and `""` for them, as the client of
-## agc-agent took it.
+## The result of `initialize`. A version that is neither spoken nor in `OLDER` is an error: the client must not go on.
+## A server that leaves out `capabilities` or a part of `serverInfo` is still taken, with `{}` and `""` for them, as
+## the client of agc-agent took it.
 def read_welcome(result: JSON.Value) -> Result[Welcome]
   version = try text_at(result, "protocolVersion")
   if not accepted?(version)
