@@ -1,0 +1,13 @@
+---
+title: Testing
+description: How the amqp package is tested. It has no BDD specs; its tests are unit, integration and smoke tests written as agentica test files.
+weight: 2
+---
+
+`amqp` is the one package that has no BDD: there is no `specs/` folder and no `.feature` file. The owner approved this exception for a protocol client, whose cases are bytes and timings that read better as unit tests than as scenarios. All its tests are `agentica test` files (`*_test.agc`) of three kinds.
+
+- **Unit tests** of the pure code, in `test/`. They need no broker and no socket. They check each byte vector against the layout of the specification and its [errata](https://www.rabbitmq.com/amqp-0-9-1-errata), round trips, and every malformed input. This is the only tier of the codec release.
+- **Integration tests** against a real RabbitMQ in Docker, in `it/` (a later part). The broker is a container on `127.0.0.1` with a random port, which the run starts and always removes, so it is hermetic as the other packages are. It runs in a workflow of its own, and `make test` never needs Docker.
+- **A few smoke tests** against the same broker, in `it/smoke_test.agc` (a later part), which run first.
+
+Run the unit tests from the repository root with `make test PACKAGES=amqp`.
