@@ -17,6 +17,13 @@ MAX_VHOST_BYTES = 127
 MAX_CHANNEL_MAX = 65_535
 MAX_HEARTBEAT = 65_535
 MAX_SHORT_BYTES = 255
+## The most a connection agrees to read in one frame, whatever the broker offers and the config asks, "no limit"
+## included: a frame is read into memory whole, so a broker must not be able to make the client read gigabytes.
+## RabbitMQ and the usual clients stay far under it (131072 by default).
+MAX_AGREED_FRAME_MAX = 16_777_216
+# RabbitMQ reads the frames before the tune with `MIN_FRAME_MAX` as the limit (`initial_frame_max`), and the `start-ok`
+# is the biggest of them: its properties take about 300 bytes, so the user and the password have room for this much.
+MAX_LOGIN_BYTES = 2_048
 
 ## What the client asks for. For `channel_max` and `frame_max`, 0 means "no limit"; for `heartbeat_s`, 0 takes the
 ## broker's value (off when it offers 0 too).
@@ -45,8 +52,10 @@ struct Step
 end
 
 ## The first state. A `Config` that cannot be sent is `amqp.argument`: a NUL in the user or the password (PLAIN
-## separates them with it), a vhost over 127 bytes, a heartbeat or channel limit over 65535, and a `frame_max`
-## that is neither 0 nor in `MIN_FRAME_MAX` to `MAX_FRAME_MAX`.
+## separates them with it), a user and a password that together have over `MAX_LOGIN_BYTES`, a connection name over
+## 255 bytes, a vhost over 127 bytes, a heartbeat or channel limit over 65535, and a `frame_max` that is neither 0 nor
+## in `MIN_FRAME_MAX` to `MAX_FRAME_MAX`. The first frames of a connection have `MIN_FRAME_MAX` bytes, and the
+## `start-ok` of the biggest config that is allowed fits in them.
 def begin(config: Config) -> Result[State]
   try check(config)
   ok(State.AwaitStart(config))
@@ -75,10 +84,10 @@ end
 
 ## The limits of the connection from what the broker offers and what the client asks for. For `channel_max` and
 ## `frame_max`, 0 loses to a number and the smaller number wins, and 0 on both sides is "no limit": 65535 channels and
-## `MAX_FRAME_MAX`. For the heartbeat, if either side gives 0 the greater wins, else the smaller; both 0 is off. A
-## `frame_max` under `MIN_FRAME_MAX` is `amqp.protocol`.
+## `MAX_AGREED_FRAME_MAX`, which is also the most that the `frame_max` can be. For the heartbeat, if either side gives 0
+## the greater wins, else the smaller; both 0 is off. A `frame_max` under `MIN_FRAME_MAX` is `amqp.protocol`.
 def negotiate(offer: Types.Tune, config: Config) -> Result[Types.Tune]
-  frame_max = smaller_limit(offer.frame_max, config.frame_max, Types.MAX_FRAME_MAX)
+  frame_max = lower(smaller_limit(offer.frame_max, config.frame_max, MAX_AGREED_FRAME_MAX), MAX_AGREED_FRAME_MAX)
   if frame_max < Types.MIN_FRAME_MAX
     return Errors.protocol("the broker offers a frame-max of #{offer.frame_max}, under #{Types.MIN_FRAME_MAX}")
   end
@@ -158,6 +167,16 @@ def check(config: Config) -> Result[Void]
   nul_text = String.from_bytes(nul()).unwrap!
   if config.user.include?(nul_text) or config.password.include?(nul_text)
     return Errors.argument("the user and the password may not hold a NUL octet")
+  end
+
+  login = config.user.bytesize + config.password.bytesize
+  if login > MAX_LOGIN_BYTES
+    return Errors.argument("the user and the password have #{login} bytes, over #{MAX_LOGIN_BYTES}")
+  end
+
+  name_bytes = config.connection_name.map { |name| name.bytesize }.unwrap_or(0)
+  if name_bytes > MAX_SHORT_BYTES
+    return Errors.argument("the connection name has #{name_bytes} bytes, over #{MAX_SHORT_BYTES}")
   end
 
   return Errors.argument("the vhost is empty") if config.vhost.empty?

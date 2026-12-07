@@ -8,6 +8,10 @@ TOO_LARGE = "amqp.too_large"
 ARGUMENT = "amqp.argument"
 # The broker refused the login while the connection opened (reply code 403).
 AUTH = "amqp.auth"
+# The socket could not be opened.
+CONNECT = "amqp.connect"
+# The connection did not open, or a close was not answered, in the time given.
+TIMEOUT = "amqp.timeout"
 # The broker closed the connection or a channel: every kind below is under `amqp.closed`, and the error has the reply
 # code as its `code`.
 CLOSED_CONNECTION = "amqp.closed.connection"
@@ -27,6 +31,19 @@ def too_large[T](what: String, size: Int, max_bytes: Int) -> Result[T]
 end
 
 def argument[T](message: String) -> Result[T] = error("amqp: #{message}", kind: ARGUMENT)
+
+def timeout[T](message: String) -> Result[T] = error("amqp: #{message}", kind: TIMEOUT)
+
+def connect_failed[T](message: String, cause: Error) -> Result[T]
+  error("amqp: #{message}", kind: CONNECT, cause: cause)
+end
+
+## The connection is closed with no word from the broker: the socket ended, or the peer went silent.
+def closed[T](message: String) -> Result[T] = error("amqp: #{message}", kind: CLOSED_CONNECTION)
+
+def closed_by[T](message: String, cause: Error) -> Result[T]
+  error("amqp: #{message}", kind: CLOSED_CONNECTION, cause: cause)
+end
 
 ## A text from a peer as it may go into a message: printable ASCII only, anything else shown as `?`, cut at 100 bytes.
 def printable(text: String) -> String
