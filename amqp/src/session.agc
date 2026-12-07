@@ -4,7 +4,8 @@
 ##
 ## It never waits for the peer: a frame that does not fit in the channel of the writer, which holds 64, means the
 ## writer is stuck, and a stuck writer ends the connection by the time of its write. The heartbeat is the timeout of
-## the actor, and it is also checked before each message, so a busy session still sends its heartbeats.
+## the actor: it runs when no message waits, so a session that is never idle (a flood of messages with no pause) sees
+## its heartbeat and the time of a close late, which is a session that is the bottleneck of the connection anyway.
 ##
 ## A caller of `close` waits for its own time, on its own channel, and then leaves: what one caller gives up never stops
 ## the session or the others. The session waits for the most patient caller, and it answers all of them when it ends
@@ -190,15 +191,7 @@ def own(notices: Channel[Types.Notice]) -> Void
   end
 end
 
-# Every message is handled after a look at the heartbeat, so that a session that never idles still sends its own.
 def handle(state: State, msg: Msg) -> Actor.Step[State]
-  case watch(state)
-    ok(watched) -> dispatch(watched, msg)
-    error(e) -> lost(state, e)
-  end
-end
-
-def dispatch(state: State, msg: Msg) -> Actor.Step[State]
   case msg
     Msg.FromLink(event) -> on_event(state, event)
     Msg.LinkDown(down) -> link_down(state, down)
@@ -319,10 +312,10 @@ end
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.
 def closed_by_broker(state: State, wires: Wires, close: Types.Close) -> Actor.Step[State]
   why: Result[Void] = Failure.of_close(close, Failure.Scope.Connection)
-  _ = queue(wires, Types.Method.ConnectionCloseOk)
+  answered = queue(wires, Types.Method.ConnectionCloseOk)
   case why
     error(e) -> ended_flushed(state, wires, e)
-    ok(_) -> Actor.continue(state)
+    ok(_) -> Actor.continue(written(state, answered))
   end
 end
 
@@ -367,7 +360,7 @@ end
 def begin_close(state: State, wires: Wires, reply: Channel[Result[Void]], deadline: Int) -> Actor.Step[State]
   goodbye = Types.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
   case queue(wires, Types.Method.ConnectionClose(goodbye))
-    ok(_) -> Actor.continue(state.with(phase: Phase.Closing(wires, deadline, [reply])))
+    ok(written) -> Actor.continue(state.with(phase: Phase.Closing(written, deadline, [reply])))
     error(e) -> closed_with(state, [reply], error(e))
   end
 end
@@ -446,11 +439,29 @@ def notify(notices: Channel[Types.Notice], notice: Types.Notice) -> Void
 end
 
 # A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck.
-def queue(wires: Wires, method: Types.Method) -> Result[Void]
-  frame = try Methods.frame(0, method, wires.tune.frame_max)
+# Any frame
+# counts for the heartbeat, so the wires that come back have the time of this write.
+def queue(wires: Wires, method: Types.Method) -> Result[Wires]
+  write(wires, try Methods.frame(0, method, wires.tune.frame_max))
+end
+
+def write(wires: Wires, frame: Bytes) -> Result[Wires]
   case wires.outbox.send(frame, 0)
-    ok(_) -> ok()
+    ok(_) -> ok(wires.with(beat: Heartbeat.sent(wires.beat, Time.monotonic_ms())))
     error(e) -> Errors.closed_by("the connection cannot be written", e)
+  end
+end
+
+# The state after a frame that was queued while the connection is open: the time of the write is kept.
+def written(state: State, queued: Result[Wires]) -> State
+  case state.phase
+    Phase.Open(_) ->
+      case queued
+        ok(wires) -> state.with(phase: Phase.Open(wires))
+        error(_) -> state
+      end
+
+    _ -> state
   end
 end
 
@@ -477,14 +488,26 @@ def watch_open(state: State, wires: Wires) -> Result[State]
   case Heartbeat.step(beat, now)
     Heartbeat.Action.Dead ->
       Errors.closed("the broker sent nothing for #{Heartbeat.MISSED_TIMEOUTS} heartbeat intervals")
-    Heartbeat.Action.Send ->
-      case wires.outbox.send(heartbeat_frame(), 0)
-        ok(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: Heartbeat.sent(beat, now)))))
-        error(e) -> Errors.closed_by("the connection cannot be written", e)
-      end
-
+    Heartbeat.Action.Send -> heartbeat(state, wires.with(beat: beat), now)
     Heartbeat.Action.Wait(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: beat))))
     Heartbeat.Action.Off -> ok(state)
+  end
+end
+
+# A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because the
+# channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket to
+# its end,
+# so what the broker said just before it closed (a `connection.close`) is not lost to this error. The time of the
+# try is
+# kept, so that it is not tried again at once.
+def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
+  case write(wires, heartbeat_frame())
+    ok(written) -> ok(state.with(phase: Phase.Open(written)))
+    error(e) ->
+      return error(e) if not wires.outbox.closed?
+
+      tried = Heartbeat.sent(wires.beat, now)
+      ok(state.with(phase: Phase.Open(wires.with(beat: tried))))
   end
 end
 
