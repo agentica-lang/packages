@@ -23,7 +23,8 @@ enum Reply
 end
 
 ## A call on a channel: the request (to know its answer), its frame, where the answer goes, and the time (monotonic
-## ms) after which nobody waits for it.
+## ms) after which nobody waits for it: the caller stops waiting at `deadline`, and the call is dropped if it still
+## waits behind another one then. The session derives the caller's wait limit and this `deadline` from one value.
 struct Call
   request: Types.Method
   frame: Bytes
@@ -218,9 +219,8 @@ def place(state: State, id: Int, slot: Slot, call: Call, now: Int) -> Step
   end
 end
 
-# The calls that nobody waits for any more are dropped, so a caller that gives up again and again behind a call
-# that the
-# broker does not answer cannot make the queue grow.
+# The calls that nobody waits for any more are dropped, so a caller that gives up again and again behind a call that
+# the broker does not answer cannot make the queue grow.
 def queued(state: State, id: Int, slot: Slot, flight: Flight, call: Call, now: Int) -> Step
   waiting = flight.waiting.select { |waits| waits.deadline > now }
   case flight.current
@@ -243,6 +243,7 @@ def closing(state: State, id: Int, slot: Slot, waiter: Optional[Channel[Result[R
         answers: fail_calls(calls_of(flight), gone, gone),
       )
     Life.Opening(_) -> Step(state: state, frames: [], answers: closed_answer(waiter))
+    # Answered at once, though the id is not free until `close-ok` or the close of the broker.
     Life.Closing(_) -> Step(state: state, frames: [], answers: closed_answer(waiter))
     Life.Closed(_) -> Step(state: state, frames: [], answers: closed_answer(waiter))
   end
@@ -333,24 +334,23 @@ def started(flight: Flight) -> List[Bytes]
   end
 end
 
-# The broker closed the channel: `close-ok`, the error of its reply code for the call in flight,
-# and `amqp.closed.channel`
-# (with that error as the cause) for the ones behind it.
+# The broker closed the channel: `close-ok`, the error of its reply code (200 too) for the call in flight,
+# and `amqp.closed.channel` (with that error as the cause) for the ones behind it.
 def closed_by_broker(state: State, id: Int, slot: Slot, close: Types.Close, calls: List[Call]) -> Result[Step]
-  why: Result[Void] = Failure.of_close(close, Failure.Scope.Channel)
-  case why
-    error(e) ->
-      head: Result[Reply] = error(e)
-      rest: Result[Reply] = Errors.closed_channel("the channel was closed by the broker", some(e))
-      ok(
-        Step(
-          state: release(state, id, slot, some(e)),
-          frames: [method_frame(state, id, Types.Method.ChannelCloseOk)],
-          answers: fail_calls(calls, head, rest),
-        ),
-      )
-    ok(_) -> Errors.breach("channel #{id} is closed with the reply code #{close.code}", Errors.COMMAND_INVALID)
+  head: Result[Reply] = Failure.of_close(close, Failure.Scope.Channel)
+  cause: Optional[Error] = case head
+    error(e) -> some(e)
+    ok(_) -> none
   end
+
+  rest: Result[Reply] = Errors.closed_channel("the channel was closed by the broker", cause)
+  ok(
+    Step(
+      state: release(state, id, slot, cause),
+      frames: [method_frame(state, id, Types.Method.ChannelCloseOk)],
+      answers: fail_calls(calls, head, rest),
+    ),
+  )
 end
 
 # After `channel.close` only its answer, or the close of the broker that crosses it, matters: the answers to the calls

@@ -115,9 +115,6 @@ private
 NOTICES = 16
 OPEN_GRACE_MS = 2_000
 REPLY_SUCCESS = 200
-COMMAND_INVALID = 503
-UNEXPECTED_FRAME = 505
-CHANNEL_ERROR = 504
 
 # What the connection can send and read once it is open.
 struct Wires
@@ -295,7 +292,7 @@ def on_method(state: State, wires: Wires, method: Types.Method) -> Actor.Step[St
     Types.Method.ConnectionUnblocked ->
       notify(state.notices, Types.Notice.Unblocked)
       Actor.continue(state)
-    _ -> told_why(state, wires, COMMAND_INVALID, "#{method.name} is not expected on an open connection")
+    _ -> told_why(state, wires, Errors.COMMAND_INVALID, "#{method.name} is not expected on an open connection")
   end
 end
 
@@ -303,10 +300,10 @@ end
 # expected.
 def unexpected(state: State, wires: Wires, frame: Types.Frame) -> Actor.Step[State]
   if frame.channel == 0
-    return told_why(state, wires, UNEXPECTED_FRAME, "a #{frame.kind.name} frame arrives on channel 0")
+    return told_why(state, wires, Errors.UNEXPECTED_FRAME, "a #{frame.kind.name} frame arrives on channel 0")
   end
 
-  told_why(state, wires, CHANNEL_ERROR, "a frame arrives on channel #{frame.channel}, which is not open")
+  told_why(state, wires, Errors.CHANNEL_ERROR, "a frame arrives on channel #{frame.channel}, which is not open")
 end
 
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.

@@ -189,6 +189,31 @@ def test_the_broker_closing_a_channel_fails_its_calls_with_the_reply_code_and_fr
   Test.eq(answers(denied, who), ["0: amqp.closed.access_refused some(403) cause none"])
 end
 
+# The reply code 200 is a close like the others: `amqp.closed.channel` with the code, and a late answer for the
+# call that
+# was in flight finds no channel.
+def test_a_broker_close_with_the_code_200_is_a_closed_channel_and_a_late_answer_is_a_breach() -> Result[Void]
+  state = try opened(1)
+  one = caller()
+  two = caller()
+  who = [one, two]
+  first = Channels.call(state, 1, 1, call_on(1, one, request("q"), LATER), NOW)
+  second = Channels.call(first.state, 1, 1, call_on(1, two, request("q"), LATER), NOW)
+  closed = try Channels.on_method(second.state, 1, broker_close(200), NOW)
+  try Test.eq(written(closed), ["1 ChannelCloseOk"])
+  try Test.eq(
+    answers(closed, who),
+    [
+      "0: amqp.closed.channel some(200) cause none",
+      "1: amqp.closed.channel some(200) cause some(\"amqp.closed.channel\")",
+    ],
+  )
+
+  try Test.eq(Channels.open?(closed.state, 1), false)
+  late = Channels.on_method(closed.state, 1, Types.Method.QueuePurgeOk(0), NOW)
+  Test.eq(code_of(late), "amqp.protocol some(504)")
+end
+
 # After `channel.close` the answers that were in flight are dropped and only `close-ok`, or the close of the broker
 # that crosses ours, ends it.
 def test_a_channel_that_we_close_ignores_the_broker_until_close_ok_or_its_own_close() -> Result[Void]
