@@ -96,8 +96,58 @@ struct Close
   method_id: Int
 end
 
-## A method of the `connection` or `channel` class, in both directions. The reserved fields of the specification are
-## not kept: they are written as empty and read and dropped.
+## The arguments of `exchange.declare`. `kind` is the type of the exchange (`direct`, `fanout`, `topic`, `headers`).
+struct ExchangeSpec
+  exchange: String
+  kind: String
+  passive: Bool
+  durable: Bool
+  auto_delete: Bool
+  internal: Bool
+  arguments: Map[String, Value]
+end
+
+## The arguments of `exchange.delete`.
+struct ExchangeRemoval
+  exchange: String
+  if_unused: Bool
+end
+
+## The arguments of `queue.declare`.
+struct QueueSpec
+  queue: String
+  passive: Bool
+  durable: Bool
+  exclusive: Bool
+  auto_delete: Bool
+  arguments: Map[String, Value]
+end
+
+## The arguments of `queue.delete`.
+struct QueueRemoval
+  queue: String
+  if_unused: Bool
+  if_empty: Bool
+end
+
+## The arguments of `queue.bind` and `queue.unbind`.
+struct Binding
+  queue: String
+  exchange: String
+  routing_key: String
+  arguments: Map[String, Value]
+end
+
+## What `queue.declare-ok` says about a queue: its name (the broker's, when the declare gave none), the messages ready
+## in it and its consumers.
+struct QueueState
+  name: String
+  messages: Int
+  consumers: Int
+end
+
+## A method of the `connection`, `channel`, `exchange` or `queue` class, in both directions. The reserved fields of the
+## specification are not kept: they are written as empty and read and dropped.
 enum Method
   ConnectionStart(Start)
   ConnectionStartOk(StartOk)
@@ -117,6 +167,20 @@ enum Method
   ChannelFlowOk(Bool)
   ChannelClose(Close)
   ChannelCloseOk
+  ExchangeDeclare(ExchangeSpec)
+  ExchangeDeclareOk
+  ExchangeDelete(ExchangeRemoval)
+  ExchangeDeleteOk
+  QueueDeclare(QueueSpec)
+  QueueDeclareOk(QueueState)
+  QueueBind(Binding)
+  QueueBindOk
+  QueueUnbind(Binding)
+  QueueUnbindOk
+  QueuePurge(String)
+  QueuePurgeOk(Int)
+  QueueDelete(QueueRemoval)
+  QueueDeleteOk(Int)
 end
 
 ## What a connection tells its owner on `Connection.notices`: the broker blocked the connection (`Blocked`, with its

@@ -1,7 +1,8 @@
-## The methods of the `connection` and `channel` classes as bytes: the payload of a method frame is the class (2
-## bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions
-## (`blocked` and `unblocked`, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks each length
-## against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and never halts.
+## The methods of the `connection`, `channel`, `exchange` and `queue` classes as bytes: the payload of a method frame
+## is the class (2 bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ
+## extensions (`blocked` and `unblocked`, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks
+## each length against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and
+## never halts.
 ##
 ## Consecutive `bit` fields share an octet, the first in the lowest bit; the padding bits are not read.
 
@@ -39,6 +40,42 @@ def encode(method: Types.Method) -> Result[Bytes]
     Types.Method.ChannelFlowOk(active) -> payload(20, 21, [bits([active])])
     Types.Method.ChannelClose(c) -> payload(20, 40, close_parts(c))
     Types.Method.ChannelCloseOk -> payload(20, 41, [])
+    Types.Method.ExchangeDeclare(x) ->
+      payload(
+        40,
+        10,
+        [
+          u16(0),
+          short(x.exchange),
+          short(x.kind),
+          bits([x.passive, x.durable, x.auto_delete, x.internal, false]),
+          table(x.arguments),
+        ],
+      )
+    Types.Method.ExchangeDeclareOk -> payload(40, 11, [])
+    Types.Method.ExchangeDelete(x) -> payload(40, 20, [u16(0), short(x.exchange), bits([x.if_unused, false])])
+    Types.Method.ExchangeDeleteOk -> payload(40, 21, [])
+    Types.Method.QueueDeclare(q) ->
+      payload(
+        50,
+        10,
+        [u16(0), short(q.queue), bits([q.passive, q.durable, q.exclusive, q.auto_delete, false]), table(q.arguments)],
+      )
+    Types.Method.QueueDeclareOk(s) -> payload(50, 11, [short(s.name), u32(s.messages), u32(s.consumers)])
+    Types.Method.QueueBind(b) ->
+      payload(
+        50,
+        20,
+        [u16(0), short(b.queue), short(b.exchange), short(b.routing_key), bits([false]), table(b.arguments)],
+      )
+    Types.Method.QueueBindOk -> payload(50, 21, [])
+    Types.Method.QueuePurge(queue) -> payload(50, 30, [u16(0), short(queue), bits([false])])
+    Types.Method.QueuePurgeOk(messages) -> payload(50, 31, [u32(messages)])
+    Types.Method.QueueDelete(q) -> payload(50, 40, [u16(0), short(q.queue), bits([q.if_unused, q.if_empty, false])])
+    Types.Method.QueueDeleteOk(messages) -> payload(50, 41, [u32(messages)])
+    Types.Method.QueueUnbind(b) ->
+      payload(50, 50, [u16(0), short(b.queue), short(b.exchange), short(b.routing_key), table(b.arguments)])
+    Types.Method.QueueUnbindOk -> payload(50, 51, [])
   end
 end
 
@@ -49,13 +86,16 @@ def frame(channel: Int, method: Types.Method, frame_max: Int) -> Result[Bytes]
 end
 
 ## The method in the payload of a method frame. An unknown class or method, a cut argument, a string that is not UTF-8
-## and bytes after the last argument are `amqp.protocol`; an unknown class or method has the code 540 (not implemented).
+## and bytes after the last argument are `amqp.protocol`; an unknown class or method has the code 540 (not
+## implemented).
 def decode(data: Bytes) -> Result[Types.Method]
   class_id = try read_u16(data, 0)
   method_id = try read_u16(data, class_id.next)
   case class_id.value
     10 -> read_connection(method_id.value, data, method_id.next)
     20 -> read_channel(method_id.value, data, method_id.next)
+    40 -> read_exchange(method_id.value, data, method_id.next)
+    50 -> read_queue(method_id.value, data, method_id.next)
     _ -> unknown(class_id.value, method_id.value)
   end
 end
@@ -146,6 +186,32 @@ def read_channel(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
     40 -> read_close(data, at, ->(close: Types.Close) { Types.Method.ChannelClose(close) })
     41 -> finish(data, at, Types.Method.ChannelCloseOk)
     _ -> unknown(20, method_id)
+  end
+end
+
+def read_exchange(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
+  case method_id
+    10 -> read_exchange_declare(data, at)
+    11 -> finish(data, at, Types.Method.ExchangeDeclareOk)
+    20 -> read_exchange_delete(data, at)
+    21 -> finish(data, at, Types.Method.ExchangeDeleteOk)
+    _ -> unknown(40, method_id)
+  end
+end
+
+def read_queue(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
+  case method_id
+    10 -> read_queue_declare(data, at)
+    11 -> read_queue_declare_ok(data, at)
+    20 -> read_binding(data, at, true, ->(binding: Types.Binding) { Types.Method.QueueBind(binding) })
+    21 -> finish(data, at, Types.Method.QueueBindOk)
+    30 -> read_queue_purge(data, at)
+    31 -> read_count(data, at, ->(messages: Int) { Types.Method.QueuePurgeOk(messages) })
+    40 -> read_queue_delete(data, at)
+    41 -> read_count(data, at, ->(messages: Int) { Types.Method.QueueDeleteOk(messages) })
+    50 -> read_binding(data, at, false, ->(binding: Types.Binding) { Types.Method.QueueUnbind(binding) })
+    51 -> finish(data, at, Types.Method.QueueUnbindOk)
+    _ -> unknown(50, method_id)
   end
 end
 
@@ -241,6 +307,105 @@ end
 def read_flag(data: Bytes, at: Int, make: Fn[Bool, Types.Method]) -> Result[Types.Method]
   flags = try read_bits(data, at, 1)
   finish(data, flags.next, make.call(flags.value[0]))
+end
+
+def read_exchange_declare(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  exchange = try Table.read_short(data, ticket.next, data.size)
+  kind = try Table.read_short(data, exchange.next, data.size)
+  flags = try read_bits(data, kind.next, 5)
+  arguments = try Table.read_table(data, flags.next, data.size, data.size)
+  spec = Types.ExchangeSpec(
+    exchange: exchange.value,
+    kind: kind.value,
+    passive: flags.value[0],
+    durable: flags.value[1],
+    auto_delete: flags.value[2],
+    internal: flags.value[3],
+    arguments: arguments.value,
+  )
+
+  finish(data, arguments.next, Types.Method.ExchangeDeclare(spec))
+end
+
+def read_exchange_delete(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  exchange = try Table.read_short(data, ticket.next, data.size)
+  flags = try read_bits(data, exchange.next, 2)
+  removal = Types.ExchangeRemoval(exchange: exchange.value, if_unused: flags.value[0])
+  finish(data, flags.next, Types.Method.ExchangeDelete(removal))
+end
+
+def read_queue_declare(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  queue = try Table.read_short(data, ticket.next, data.size)
+  flags = try read_bits(data, queue.next, 5)
+  arguments = try Table.read_table(data, flags.next, data.size, data.size)
+  spec = Types.QueueSpec(
+    queue: queue.value,
+    passive: flags.value[0],
+    durable: flags.value[1],
+    exclusive: flags.value[2],
+    auto_delete: flags.value[3],
+    arguments: arguments.value,
+  )
+
+  finish(data, arguments.next, Types.Method.QueueDeclare(spec))
+end
+
+def read_queue_declare_ok(data: Bytes, at: Int) -> Result[Types.Method]
+  name = try Table.read_short(data, at, data.size)
+  messages = try read_u32(data, name.next)
+  consumers = try read_u32(data, messages.next)
+  state = Types.QueueState(name: name.value, messages: messages.value, consumers: consumers.value)
+  finish(data, consumers.next, Types.Method.QueueDeclareOk(state))
+end
+
+# `queue.bind` has a no-wait bit that `queue.unbind` has not.
+def read_binding(
+  data: Bytes,
+  at: Int,
+  with_no_wait: Bool,
+  make: Fn[Types.Binding, Types.Method],
+) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  queue = try Table.read_short(data, ticket.next, data.size)
+  exchange = try Table.read_short(data, queue.next, data.size)
+  routing_key = try Table.read_short(data, exchange.next, data.size)
+  next = routing_key.next
+  if with_no_wait
+    next = (try read_bits(data, next, 1)).next
+  end
+
+  arguments = try Table.read_table(data, next, data.size, data.size)
+  binding = Types.Binding(
+    queue: queue.value,
+    exchange: exchange.value,
+    routing_key: routing_key.value,
+    arguments: arguments.value,
+  )
+
+  finish(data, arguments.next, make.call(binding))
+end
+
+def read_queue_purge(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  queue = try Table.read_short(data, ticket.next, data.size)
+  flags = try read_bits(data, queue.next, 1)
+  finish(data, flags.next, Types.Method.QueuePurge(queue.value))
+end
+
+def read_queue_delete(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  queue = try Table.read_short(data, ticket.next, data.size)
+  flags = try read_bits(data, queue.next, 3)
+  removal = Types.QueueRemoval(queue: queue.value, if_unused: flags.value[0], if_empty: flags.value[1])
+  finish(data, flags.next, Types.Method.QueueDelete(removal))
+end
+
+def read_count(data: Bytes, at: Int, make: Fn[Int, Types.Method]) -> Result[Types.Method]
+  count = try read_u32(data, at)
+  finish(data, count.next, make.call(count.value))
 end
 
 def finish(data: Bytes, next: Int, method: Types.Method) -> Result[Types.Method]
