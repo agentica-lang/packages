@@ -227,6 +227,16 @@ A `connection.close` at any step is the error of its reply code, and a method ou
 
 `src/heartbeat.agc` says what to do at a time: `step(state, now_ms)` is `Send` (nothing was written for half of the negotiated timeout), `Dead` (nothing at all was read for two timeouts), `Wait(ms)` or `Off` (a heartbeat of 0). Any frame counts, not only a heartbeat frame: the caller tells the state with `sent` and `received`. The clock is an argument, so no function here reads the time or sleeps; pass `now_ms` from a monotonic clock, not the wall clock, which can be set back.
 
+## The channels
+
+`src/channels.agc` is the rules of the channels with no I/O and no clock: `open`, `call`, `close`, `on_method` and `fail_all` take the state and the time and give the next state, the frames to write and the answers to give. The connection (the next part) does the writing and the answering. These functions are internal.
+
+- The ids: the lowest free id, up to the limit. An id is free again when its channel is closed (after `close-ok`, or after the close of the broker is answered). A channel has a serial that is never used again, so a handle that is kept after a close cannot reach the channel that gets the same id.
+- The calls: a channel has one call in flight, since the broker answers the calls of a channel in order, and the others wait behind it. A call that nobody waits for any more stays in flight, so its late answer is taken, and the waiting calls that nobody waits for are dropped.
+- A `channel.close` of the broker fails the call in flight with the error of its reply code and the ones behind it with `amqp.closed.channel`, with that error as the `cause`; it is answered with `close-ok`. A close of ours drops what the broker answers until `close-ok`, or until its own close, which crosses ours and is answered. `channel.flow` is answered with `flow-ok`.
+- A method that has no place (an answer to nothing, the wrong answer, a method on a channel that is not open) is `amqp.protocol` with the reply code to tell the broker, 503 or 504. No free id is `amqp.limit`.
+- The end of the connection answers every caller that waits with the error of the end.
+
 ## URLs
 
 ### `parse_url(text) -> Result[Url]`

@@ -12,6 +12,8 @@ AUTH = "amqp.auth"
 CONNECT = "amqp.connect"
 # The connection did not open, or a close was not answered, in the time given.
 TIMEOUT = "amqp.timeout"
+# There is no free channel id: all of `channel_max` (or of the most that the client keeps) are in use.
+LIMIT = "amqp.limit"
 # The broker closed the connection or a channel: every kind below is under `amqp.closed`, and the error has the reply
 # code as its `code`.
 CLOSED_CONNECTION = "amqp.closed.connection"
@@ -21,10 +23,20 @@ CLOSED_NOT_FOUND = "amqp.closed.not_found"
 CLOSED_RESOURCE_LOCKED = "amqp.closed.resource_locked"
 CLOSED_PRECONDITION_FAILED = "amqp.closed.precondition_failed"
 
+# The reply codes that this client tells the broker when it breaks the protocol.
+COMMAND_INVALID = 503
+CHANNEL_ERROR = 504
+UNEXPECTED_FRAME = 505
+
 ## A byte for a message, in one form (`0xCE`): bytes from a peer never go into a message as they are.
 def hex(octet: Int) -> String = "0x" + OpenSSL.Digest.hexencode(Bytes.from_list([octet]).unwrap!).upcase
 
 def protocol[T](message: String) -> Result[T] = error("amqp: #{message}", kind: PROTOCOL)
+
+## The broker broke the protocol in a way that is told to it with a reply code.
+def breach[T](message: String, code: Int) -> Result[T] = error("amqp: #{message}", kind: PROTOCOL, code: code)
+
+def limit[T](message: String) -> Result[T] = error("amqp: #{message}", kind: LIMIT)
 
 def too_large[T](what: String, size: Int, max_bytes: Int) -> Result[T]
   error("amqp: #{what} of #{size} bytes is over the limit of #{max_bytes}", kind: TOO_LARGE)
@@ -43,6 +55,23 @@ def closed[T](message: String) -> Result[T] = error("amqp: #{message}", kind: CL
 
 def closed_by[T](message: String, cause: Error) -> Result[T]
   error("amqp: #{message}", kind: CLOSED_CONNECTION, cause: cause)
+end
+
+## A call on a channel that is closed, or that closes: the error that closed it, when there is one, is the `cause`, and
+## its reply code is the `code`.
+def closed_channel[T](message: String, cause: Optional[Error]) -> Result[T]
+  case cause
+    some(why) -> closed_channel_by(message, why)
+    none -> error("amqp: #{message}", kind: CLOSED_CHANNEL)
+  end
+end
+
+## The connection ended: `e` itself when it is a close of the connection (it has the reply code), else a close of the
+## connection with `e` as the cause.
+def ended[T](e: Error) -> Result[T]
+  return error(e) if e.is_a?(CLOSED_CONNECTION)
+
+  closed_by("the connection ended", e)
 end
 
 ## A text from a peer as it may go into a message: printable ASCII only, anything else shown as `?`, cut at
@@ -74,6 +103,13 @@ MAX_REPLY_BYTES = 255
 ELLIPSIS_BYTES = 3
 MESSAGE_PREFIX = "amqp: "
 QUESTION_MARK = 63
+
+def closed_channel_by[T](message: String, cause: Error) -> Result[T]
+  case cause.code
+    some(code) -> error("amqp: #{message}", kind: CLOSED_CHANNEL, code: code, cause: cause)
+    none -> error("amqp: #{message}", kind: CLOSED_CHANNEL, cause: cause)
+  end
+end
 
 def visible(octet: Int) -> Int
   return octet if octet >= 32 and octet < 127
