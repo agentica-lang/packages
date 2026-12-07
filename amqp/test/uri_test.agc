@@ -160,6 +160,9 @@ def test_a_bad_url_is_an_argument_error() -> Result[Void]
 end
 
 def test_a_url_over_the_size_limit_is_an_argument_error() -> Result[Void]
+  # "amqp://h/" has 9 bytes: 2048 is the limit.
+  try Test.ok?(Amqp.parse_url("amqp://h/" + "v" * 2_039))
+  try Test.eq(Hex.outcome(Amqp.parse_url("amqp://h/" + "v" * 2_040)), "amqp.argument")
   try Test.eq(Hex.outcome(Amqp.parse_url("amqp://h/" + "v" * 2_100)), "amqp.argument")
   try Test.eq(Hex.outcome(Amqp.parse_url("amqp://" + "u" * 2_100 + "@h")), "amqp.argument")
   Test.ok?(Amqp.parse_url("amqp://h/" + "v" * 2_000))
@@ -179,6 +182,9 @@ def test_no_message_shows_the_password_or_the_url() -> Result[Void]
     "amqp://app:s3cret@h:80:90",
     "gopher://app:s3cret@h",
     "amqp://app:s3cret@h q",
+    "app:s3cret@amqp://h",
+    "amqp://h?s3cret",
+    "amqp://h?s3cret=1",
   ]
 
   for text in bad
@@ -202,5 +208,8 @@ def test_a_parsed_url_is_one_that_the_opening_accepts() -> Result[Void]
   end
 
   try Test.eq(Amqp.parse_url("amqp://host/").unwrap!.vhost, "/")
-  Test.eq(Amqp.parse_url("amqp://host/%2F").unwrap!.vhost, "/")
+  try Test.eq(Amqp.parse_url("amqp://host/%2F").unwrap!.vhost, "/")
+  # The parser decodes a NUL, which PLAIN cannot carry, and the opening refuses it.
+  nul = Amqp.parse_url("amqp://a%00b:p@h").unwrap!
+  Test.eq(Hex.outcome(Handshake.begin(Handshake.Config(user: nul.user, password: nul.password))), "amqp.argument")
 end

@@ -113,7 +113,7 @@ def tls_of(scheme: String) -> Result[Bool]
   return ok(false) if scheme == "amqp"
   return ok(true) if scheme == "amqps"
 
-  Errors.argument("the scheme #{Errors.printable(scheme)} is not amqp or amqps")
+  Errors.argument("the scheme is not amqp or amqps")
 end
 
 def decode(text: String, what: String) -> Result[String]
@@ -197,9 +197,7 @@ def options_of(query: Optional[String]) -> Result[Map[String, Int]]
   case query
     some(text) ->
       for pair in try pairs_of(text)
-        if not OPTIONS.include?(pair.name)
-          return Errors.argument("the option #{Errors.printable(pair.name)} is not known")
-        end
+        return Errors.argument("an option is not known") if not OPTIONS.include?(pair.name)
 
         return Errors.argument("the option #{pair.name} is given twice") if options.key?(pair.name)
 

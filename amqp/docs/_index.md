@@ -163,7 +163,7 @@ A `connection.close` at any step is the error of its reply code, and a method ou
 
 ### `parse_url(text) -> Result[Url]`
 
-The parts of an `amqp://` or `amqps://` URL, as the [RabbitMQ URI specification](https://www.rabbitmq.com/docs/uri-spec) says: `amqp://user:password@host:port/vhost?heartbeat=30`. `amqps` is TLS and has the default port 5671; `amqp` has 5672. A part that is left out has its default: host `localhost`, user and password `guest`, vhost `/`. A user with no password has an empty password. An empty path (`host/`) is the vhost `/` too: the specification gives it the empty vhost, but a connection cannot open that, so `parse_url` keeps the result usable. The vhost is one segment, so `/` is written `%2F`. The user, password, host and vhost are percent-decoded and must be UTF-8. An IPv6 host is written in brackets and kept without them. A password may hold a bare `@` before the host.
+The parts of an `amqp://` or `amqps://` URL, as the [RabbitMQ URI specification](https://www.rabbitmq.com/docs/uri-spec) says: `amqp://user:password@host:port/vhost?heartbeat=30`. `amqps` is TLS and has the default port 5671; `amqp` has 5672. A part that is left out has its default: host `localhost`, user and password `guest`, vhost `/`. A user with no password has an empty password. An empty path (`host/`) is the vhost `/` too: the specification gives it the empty vhost, but a connection cannot open that, so `parse_url` keeps the result usable. The vhost is one segment, so `/` is written `%2F`. The user, password, host and vhost are percent-decoded and must be UTF-8. An IPv6 host is written in brackets and kept without them; it is checked only for its characters (hexadecimal digits, `:` and `.`), not as an address. A password may hold a bare `@` before the host.
 
 The query may have `heartbeat` (seconds), `channel_max`, `frame_max` and `connection_timeout` (milliseconds), each at most once and a number. Their range is checked when the connection opens.
 
@@ -175,7 +175,7 @@ import Amqp from "pkg/amqp/amqp"
 def main() -> Void
   url = Amqp.parse_url("amqps://app:p%40ss@mq.example.com/%2Fprod?heartbeat=30").unwrap!
   puts("#{url.user} #{url.host} #{url.port} #{url.vhost} #{url.tls} #{url.heartbeat_s}")
-  end
+end
 ```
 
 ```output
