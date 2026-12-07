@@ -229,6 +229,7 @@ Feature: Safe output
       | text | count  | limit | tag          | tags | steps |
       | >·   | 32     | 32    | <blockquote> | 32   | 1000  |
       | >·   | 33     | 32    | <blockquote> | 32   | 1000  |
+      | >·   | 1000   | 1000  | <blockquote> | 1000 | 1000  |
       | >    | 20000  | 32    | <blockquote> | 32   | 600   |
       | -·   | 20000  | 32    | <li>         | 32   | 600   |
       | 1.·  | 33     | 32    | <li>         | 32   | 1000  |

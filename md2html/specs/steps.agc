@@ -211,17 +211,21 @@ end
 def render_deep_tree(ctx: BDD.Context, args: List[String]) -> BDD.Context
   tree = Md2html.Block.Paragraph([Md2html.Inline.Text("deep")])
   for _ in 0...args[0].to_i!
-    tree = nest(args[1], tree)
+    case nest(args[1], tree)
+      some(outer) -> tree = outer
+      none -> return BDD.assert(ctx, false, "unknown kind of block: #{args[1]}")
+    end
   end
 
   BDD.set(ctx, HTML, JSON.from(Md2html.render([tree], options(ctx))))
 end
 
-def nest(kind: String, inner: Md2html.Block) -> Md2html.Block
+def nest(kind: String, inner: Md2html.Block) -> Optional[Md2html.Block]
   case kind
-    "ul" -> Md2html.Block.BulletList(true, [[inner]])
-    "ol" -> Md2html.Block.OrderedList(1, true, [[inner]])
-    _ -> Md2html.Block.Quote([inner])
+    "blockquote" -> some(Md2html.Block.Quote([inner]))
+    "ul" -> some(Md2html.Block.BulletList(true, [[inner]]))
+    "ol" -> some(Md2html.Block.OrderedList(1, true, [[inner]]))
+    _ -> none
   end
 end
 
