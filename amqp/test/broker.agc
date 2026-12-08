@@ -217,6 +217,7 @@ def answer_for(method: Types.Method) -> Optional[Types.Method]
     Types.Method.QueueUnbind(_) -> some(Types.Method.QueueUnbindOk)
     Types.Method.QueuePurge(_) -> some(Types.Method.QueuePurgeOk(3))
     Types.Method.QueueDelete(_) -> some(Types.Method.QueueDeleteOk(2))
+    Types.Method.ConfirmSelect -> some(Types.Method.ConfirmSelectOk)
     _ -> none
   end
 end

@@ -138,13 +138,18 @@ def body_frames(channel: Int, body: Bytes, frame_max: Int) -> Result[List[Bytes]
   ok(frames)
 end
 
+## The content header frame of a message of `body_size` bytes with `properties`: one over `frame_max` is `amqp.too_large`.
+def header_frame(channel: Int, body_size: Int, properties: Properties, frame_max: Int) -> Result[Bytes]
+  header = try encode_header(Header(body_size: body_size, properties: properties))
+  Wire.encode(Types.Frame(kind: Types.FrameKind.Header, channel: channel, payload: header), frame_max)
+end
+
 ## The frames of a command on `channel`, in the order they are written: the method, the content header and the
 ## bodies. The frame of the method and the one of the header cannot be split, so one over `frame_max` is
 ## `amqp.too_large`.
 def command_frames(channel: Int, method: Types.Method, content: Content, frame_max: Int) -> Result[List[Bytes]]
   first = try Methods.frame(channel, method, frame_max)
-  header = try encode_header(Header(body_size: content.body.size, properties: content.properties))
-  second = try Wire.encode(Types.Frame(kind: Types.FrameKind.Header, channel: channel, payload: header), frame_max)
+  second = try header_frame(channel, content.body.size, content.properties, frame_max)
   bodies = try body_frames(channel, content.body, frame_max)
   ok([first, second] + bodies)
 end
