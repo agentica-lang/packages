@@ -84,7 +84,7 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
     Types.Msg.Closed(name, id) -> Actor.continue(unlink(state, name, id, false))
     Types.Msg.Left(name, id) -> Actor.continue(unlink(state, name, id, true))
     Types.Msg.Depart(reply) -> answer(departing(state), reply, true)
-    Types.Msg.Dial(endpoint, reply) -> Actor.continue(dial(state, endpoint, reply))
+    Types.Msg.Dial(endpoint, reply) -> Actor.continue(dial(state, endpoint, some(reply)))
     Types.Msg.Dialed(key, result) -> Actor.continue(retried(dialed(state, key, result), key, result))
     Types.Msg.Keep(endpoints) -> Actor.continue(keep_all(state, endpoints))
     Types.Msg.Remember(endpoints) -> Actor.continue(remember(state, endpoints))
@@ -114,7 +114,7 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
   end
 end
 
-def answer[T](state: Types.State, reply: Channel[T], value: T) -> Actor.Step[Types.State]
+def answer[T](state: Types.State, reply: Actor.Reply[T], value: T) -> Actor.Step[Types.State]
   _ = Actor.reply(reply, value)
   Actor.continue(state)
 end
@@ -183,7 +183,7 @@ def terminate(state: Types.State) -> Void
   end
 end
 
-def link(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Channel[Bool]) -> Types.State
+def link(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Actor.Reply[Bool]) -> Types.State
   if state.leaving
     _ = Actor.reply(reply, false)
     return state
@@ -216,7 +216,7 @@ end
 # A link that this node dialed answers the callers that wait for it here, not through its task: a link from a smaller
 # name may replace it, and that cancels the task before it tells. The link was told the groups of its first frame, so
 # its writer says them again only when they changed since.
-def keep(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Channel[Bool]) -> Types.State
+def keep(state: Types.State, peer: Types.Peer, opened: Types.Opened, reply: Actor.Reply[Bool]) -> Types.State
   _ = Actor.reply(reply, true)
   fresh = state.with(peers: state.peers.put(peer.name, peer), remote: remote_of(state, peer.name, opened.groups))
   written = told_address(with_sender(fresh, peer), [peer.name])
@@ -353,9 +353,9 @@ end
 
 # An address that is linked, or a name that is linked (even if the peer dialed this node), answers at once; one that is
 # being dialed adds the caller to those that wait; any other starts a task that dials.
-def dial(state: Types.State, endpoint: Types.Endpoint, reply: Channel[Result[String]]) -> Types.State
+def dial(state: Types.State, endpoint: Types.Endpoint, reply: Optional[Actor.Reply[Result[String]]]) -> Types.State
   if state.leaving
-    _ = reply.send(error("cluster: the node leaves", kind: Types.CLOSED), 0)
+    tell(reply, error("cluster: the node leaves", kind: Types.CLOSED))
     return state
   end
 
@@ -374,9 +374,21 @@ def linked(state: Types.State, key: String, name: String) -> Result[Types.Peer]
   end
 end
 
-def answered(state: Types.State, reply: Channel[Result[String]], peer: Types.Peer, name: String) -> Types.State
-  _ = reply.send(verdict(ok(peer.name), name), 0)
+def answered(
+  state: Types.State,
+  reply: Optional[Actor.Reply[Result[String]]],
+  peer: Types.Peer,
+  name: String,
+) -> Types.State
+  tell(reply, verdict(ok(peer.name), name))
   state
+end
+
+def tell(reply: Optional[Actor.Reply[Result[String]]], result: Result[String]) -> Void
+  case reply
+    some(to) -> _ = Actor.reply(to, result)
+    none -> nil
+  end
 end
 
 # The answer for a caller that said the name that the address must have.
@@ -388,7 +400,12 @@ def verdict(result: Result[String], name: String) -> Result[String]
   end
 end
 
-def dial_new(state: Types.State, key: String, endpoint: Types.Endpoint, reply: Channel[Result[String]]) -> Types.State
+def dial_new(
+  state: Types.State,
+  key: String,
+  endpoint: Types.Endpoint,
+  reply: Optional[Actor.Reply[Result[String]]],
+) -> Types.State
   waiter = Types.Waiter(reply: reply, name: endpoint.node)
   case state.dialing.get(key)
     some(dialing) -> state.with(dialing: state.dialing.put(key, dialing.with(waiters: dialing.waiters.push(waiter))))
@@ -410,7 +427,7 @@ end
 
 def answer_waiters(waiters: List[Types.Waiter], result: Result[String]) -> Void
   for waiter in waiters
-    _ = waiter.reply.send(verdict(result, waiter.name), 0)
+    tell(waiter.reply, verdict(result, waiter.name))
   end
 end
 
@@ -422,7 +439,7 @@ def keep_all(state: Types.State, endpoints: List[Types.Endpoint]) -> Types.State
   for endpoint in endpoints
     key = Endpoint.key(endpoint)
     listed = current.with(kept: current.kept.put(key, endpoint), joined: current.joined.delete(key))
-    current = dial(named(listed, key, endpoint.node), endpoint, quiet_reply())
+    current = dial(named(listed, key, endpoint.node), endpoint, none)
   end
 
   current
@@ -552,14 +569,10 @@ def redial(state: Types.State, key: String) -> Types.State
   case state.kept.get(key)
     some(_) if state.leaving -> waited
     some(_) if own?(state, key) -> retry(waited, key)
-    some(endpoint) if not state.peers.has_key?(state.names.get(key).unwrap_or("")) ->
-      dial(waited, endpoint, quiet_reply())
+    some(endpoint) if not state.peers.has_key?(state.names.get(key).unwrap_or("")) -> dial(waited, endpoint, none)
     _ -> waited
   end
 end
-
-# Nobody waits for the answer of a dial that the node makes by itself.
-def quiet_reply() -> Channel[Result[String]] = Channel.new(1)
 
 # The name of the cluster is looked up from now on. The lookup of a name that is not an address of this machine is
 # bounded by the time that a dial has.
@@ -621,7 +634,7 @@ end
 
 # A node says all its memberships, with the number of the change: a frame that arrives late or twice is harmless, since
 # the peer keeps the highest number.
-def join(state: Types.State, entry: Types.Membership, reply: Channel[Result[Void]]) -> Actor.Step[Types.State]
+def join(state: Types.State, entry: Types.Membership, reply: Actor.Reply[Result[Void]]) -> Actor.Step[Types.State]
   if not state.mailboxes.has_key?(entry.mailbox)
     return answer(state, reply, error("cluster: the mailbox is not registered", kind: Types.ARGUMENT))
   end
@@ -635,7 +648,7 @@ def join(state: Types.State, entry: Types.Membership, reply: Channel[Result[Void
   end
 end
 
-def leave(state: Types.State, entry: Types.Membership, reply: Channel[Bool]) -> Actor.Step[Types.State]
+def leave(state: Types.State, entry: Types.Membership, reply: Actor.Reply[Bool]) -> Actor.Step[Types.State]
   return answer(state, reply, true) if not state.groups.include?(entry)
 
   changed = state.with(groups: state.groups.select { |held| held != entry }, version: state.version + 1)
@@ -724,7 +737,7 @@ def found_one(state: Types.State, endpoint: Types.Endpoint) -> Types.State
   listed = state.with(found: state.found.put(key, endpoint))
   return listed if state.peers.has_key?(state.names.get(key).unwrap_or(""))
 
-  dial(listed, state.kept.get(key).unwrap_or(endpoint), quiet_reply())
+  dial(listed, state.kept.get(key).unwrap_or(endpoint), none)
 end
 
 # What the name gave and nothing links is forgotten, so that the addresses of nodes that come and go (a new one at each
@@ -799,7 +812,7 @@ def awaited(
   state: Types.State,
   name: String,
   members: Channel[List[Types.Contact]],
-  reply: Channel[Bool],
+  reply: Actor.Reply[Bool],
 ) -> Actor.Step[Types.State]
   return answer(state, reply, false) if not state.peers.has_key?(name)
 

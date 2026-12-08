@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** needs Agentica 0.42.0-beta.2 (Bond stays at 0.16.0), where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`. The hub's messages carry no reply and it sends to its inbox channel itself, so its code does not change and its behaviour is the same.
+
 ## [0.7.0] - 2026-11-30
 
 Needs Agentica 0.40.0 and Bond 0.16.0.

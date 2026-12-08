@@ -125,11 +125,7 @@ end
 ## A node already connected to that peer keeps its link.
 def connect(node: Types.Node, address: String) -> Result[String]
   endpoint = try Check.endpoint(address, node.insecure_plaintext)
-  reply: Channel[Result[String]] = Channel.new(1)
-  case Actor.cast(node.actor.address, Types.Msg.Dial(endpoint, reply))
-    error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
-    ok(_) -> answer_of(reply, node.connect_ms)
-  end
+  ask_dial(node.actor.address, endpoint, ASK_MS, -> { node.connect_ms + ASK_MS })
 end
 
 ## Joins the cluster through `seed`, a member (`host:port` or `name@host:port`): it connects to the seed, asks it for
@@ -175,7 +171,7 @@ def register[M](node: Types.Node, name: String, address: Address[M], wrap: Fn[Ty
   end
 
   take = ->(delivery: Types.Delivery) { address.send(wrap.call(delivery), 0).ok? }
-  _ = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Register(name, take, reply) })
+  _ = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Register(name, take, reply) })
   ok()
 end
 
@@ -190,7 +186,7 @@ def send(node: Types.Node, peer: String, mailbox: String, body: Bytes, timeout_m
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
   frame = try Wire.encode(Types.Message.Mail(mailbox, body), node.max_frame_bytes)
-  asked = try ask(node, ->(reply: Channel[Optional[TCP.Socket]]) { Types.Msg.Route(peer, reply) })
+  asked = try ask(node, ->(reply: Actor.Reply[Optional[TCP.Socket]]) { Types.Msg.Route(peer, reply) })
   case asked
     some(socket) -> write(socket, frame, timeout_ms)
     none -> error("cluster: that peer is not connected", kind: Types.NOT_CONNECTED)
@@ -204,7 +200,7 @@ end
 ## if the mailbox is registered again; a message for a mailbox that is gone is dropped and counted.
 def group_join(node: Types.Node, group: String, mailbox: String) -> Result[Void]
   try named_group(group, mailbox)
-  joined = try ask(node, ->(reply: Channel[Result[Void]]) { Types.Msg.Join(group, mailbox, reply) })
+  joined = try ask(node, ->(reply: Actor.Reply[Result[Void]]) { Types.Msg.Join(group, mailbox, reply) })
   joined
 end
 
@@ -212,14 +208,14 @@ end
 ## group is not an error.
 def group_leave(node: Types.Node, group: String, mailbox: String) -> Result[Void]
   try named_group(group, mailbox)
-  _ = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Leave(group, mailbox, reply) })
+  _ = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Leave(group, mailbox, reply) })
   ok()
 end
 
 ## The members of the group `group`, this node's and the peers' that are connected now, ordered by node and mailbox. A
 ## peer that is down is not there: its memberships end with its link, and come back when it connects again.
 def group_members(node: Types.Node, group: String) -> Result[List[Types.Member]]
-  ask(node, ->(reply: Channel[List[Types.Member]]) { Types.Msg.Members(group, reply) })
+  ask(node, ->(reply: Actor.Reply[List[Types.Member]]) { Types.Msg.Members(group, reply) })
 end
 
 ## Sends `body` (the bytes of `Term.encode(value)`, as for `send`) to the mailbox of each member of the group `group`.
@@ -269,7 +265,7 @@ end
 ## that is already connected is not told.
 def watch[M](node: Types.Node, address: Address[M], wrap: Fn[Types.Event, M]) -> Result[Void]
   tell = ->(event: Types.Event) { address.send(wrap.call(event), 0).ok? }
-  _ = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Watch(tell, reply) })
+  _ = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Watch(tell, reply) })
   ok()
 end
 
@@ -287,7 +283,7 @@ def leave(node: Types.Node, timeout_ms: Int = ASK_MS) -> Result[Void]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
   deadline = Time.monotonic_ms() + timeout_ms
-  departed = ask(node, ->(reply: Channel[Bool]) { Types.Msg.Depart(reply) }, [ASK_MS, timeout_ms].min.unwrap!)
+  departed = ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Depart(reply) }, [ASK_MS, timeout_ms].min.unwrap!)
   if departed.ok?
     say_goodbye_to_all(node, deadline)
   end
@@ -339,7 +335,7 @@ struct Job
   timeout_ms: Int
 end
 
-def ask[R](node: Types.Node, make: Fn[Channel[R], Types.Msg], wait_ms: Int = ASK_MS) -> Result[R]
+def ask[R](node: Types.Node, make: Fn[Actor.Reply[R], Types.Msg], wait_ms: Int = ASK_MS) -> Result[R]
   case Actor.call(node.actor.address, wait_ms, make)
     ok(answer) -> ok(answer)
     error(_) -> error("cluster: the node is stopped or too busy", kind: Types.CLOSED)
@@ -374,12 +370,12 @@ end
 # The members that the linked seed `seed` hands: the wait starts before the ask, so the answer cannot pass it by.
 def members_of(node: Types.Node, seed: String, deadline: Int) -> Result[List[Types.Contact]]
   members: Channel[List[Types.Contact]] = Channel.new(1)
-  waiting = try ask(node, ->(reply: Channel[Bool]) { Types.Msg.Await(seed, members, reply) }, left_until(deadline))
+  waiting = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Await(seed, members, reply) }, left_until(deadline))
   return error("cluster: the seed is not connected", kind: Types.CLOSED) if not waiting
 
   socket = try ask(
     node,
-    ->(reply: Channel[Optional[TCP.Socket]]) { Types.Msg.Route(seed, reply) },
+    ->(reply: Actor.Reply[Optional[TCP.Socket]]) { Types.Msg.Route(seed, reply) },
     left_until(deadline),
   )
 
@@ -418,18 +414,12 @@ end
 def dial(job: Dialing) -> Result[String]
   return error("cluster: the time of the join is up", kind: Types.CLOSED) if Time.monotonic_ms() >= job.deadline
 
-  reply: Channel[Result[String]] = Channel.new(1)
-  case Actor.cast(job.actor, Types.Msg.Dial(job.endpoint, reply), left_until(job.deadline))
-    error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
-    ok(_) -> waited_answer(reply, job)
-  end
-end
-
-def waited_answer(reply: Channel[Result[String]], job: Dialing) -> Result[String]
-  case reply.recv([job.connect_ms + ASK_MS, left_until(job.deadline)].min.unwrap!)
-    ok(answer) -> answer
-    error(_) -> error("cluster: no answer in the time of the join", kind: Types.UNREACHABLE)
-  end
+  ask_dial(
+    job.actor,
+    job.endpoint,
+    left_until(job.deadline),
+    -> { [job.connect_ms + ASK_MS, left_until(job.deadline)].min.unwrap! },
+  )
 end
 
 # Tells each peer, and waits for the links to end, until the deadline. A node that cannot be asked, because it is
@@ -508,11 +498,18 @@ def write(socket: TCP.Socket, frame: Bytes, timeout_ms: Int) -> Result[Void]
   end
 end
 
-# The dial always answers (an error too) within `connect_ms`; the wait is a little longer, for the actor to pass it on.
-def answer_of(reply: Channel[Result[String]], connect_ms: Int) -> Result[String]
-  case reply.recv(connect_ms + ASK_MS)
-    ok(answer) -> answer
-    error(_) -> error("cluster: no answer in time", kind: Types.UNREACHABLE)
+# Asks the node to dial: a node that takes no message in `send_ms` is stopped, and one that does not answer in the
+# `wait_ms` that is asked after the send is unreachable, so a slow send takes from a wait that a deadline bounds. The
+# dial answers (an error too) within `connect_ms`; the wait is a little longer, for the actor to pass it on. A wait
+# that ends gives the request up, so a late answer is not kept.
+def ask_dial(actor: Address[Types.Msg], endpoint: Types.Endpoint, send_ms: Int, wait_ms: Fn[Int]) -> Result[String]
+  case Actor.send(actor, ->(reply) { Types.Msg.Dial(endpoint, reply) }, send_ms)
+    error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
+    ok(request) ->
+      case Actor.await(request, wait_ms.call())
+        ok(answer) -> answer
+        error(_) -> error("cluster: no answer in time", kind: Types.UNREACHABLE)
+      end
   end
 end
 

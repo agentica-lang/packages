@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`.
+
 ## [0.4.0] - 2026-12-02
 
 - Fix: a `groups` frame that the reader of a replaced link still held could be taken for the new link, so a node that restarted with the same name kept the memberships of its last run until it changed its groups often enough. Only the kept link of a peer speaks for its groups and its address now.

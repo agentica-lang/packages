@@ -44,6 +44,10 @@ end
 
 private
 
+enum Probe
+  Holds(Actor.Reply[Result[Connection.Response]])
+end
+
 struct Gate
   blocked: Channel[Bool]
   release: Channel[Bool]
@@ -397,7 +401,7 @@ def eof_state(
     ),
     connect_ms: 1_000,
     caller: Task.current,
-    reply: Channel.new(1),
+    reply: unanswered_reply(),
     admission_deadline: Time.monotonic_ms() + 5_000,
   )
 
@@ -414,6 +418,15 @@ def eof_state(
       order: Session.State(config: config).order.push(1),
     ),
   )
+end
+
+# A `Reply` cannot be made by hand: `Actor.send` makes one into the message of a channel that no actor serves.
+def unanswered_reply() -> Actor.Reply[Result[Connection.Response]]
+  inbox: Channel[Probe] = Channel.new(1)
+  _ = Actor.send(inbox.address) do |reply| Probe.Holds(reply) end
+  case inbox.recv(0).unwrap!
+    Probe.Holds(reply) -> reply
+  end
 end
 
 def eof_socket() -> Result[TCP.Socket]

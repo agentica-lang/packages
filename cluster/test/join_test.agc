@@ -233,6 +233,16 @@ def test_a_join_with_no_time_is_an_argument_error() -> Result[Void]
   finished(before, [alpha], Test.eq(kind_of(Cluster.join(alpha, "127.0.0.1:1", 0)), Types.ARGUMENT))
 end
 
+# The dial cannot be sent to a node that ended: `connect` and `join` say that it is stopped, not that it
+# is unreachable.
+def test_connect_and_join_on_a_stopped_node_give_closed() -> Result[Void]
+  before = Task.pending_count()
+  alpha = node()
+  try Cluster.stop(alpha, 1000)
+  try Test.eq(kind_of(Cluster.connect(alpha, "127.0.0.1:1")), Types.CLOSED)
+  finished(before, [alpha], Test.eq(kind_of(Cluster.join(alpha, "127.0.0.1:1", JOIN_MS)), Types.CLOSED))
+end
+
 # A node that dials again fast, so that what it dials shows within the time of a test.
 def quick(name: String, port: Int = 0, max_ms: Int = 40) -> Result[Cluster.Node]
   options = Cluster.Options(

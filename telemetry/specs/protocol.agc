@@ -111,6 +111,9 @@ enum Request
   Claims
   ForgetUnderClaim
   FlushBudget
+  FlushLate
+  FlushEnded
+  FlushOrphan
   SecondHub
   Span(SpanRun)
   SpanStress(Load)

@@ -200,6 +200,8 @@ password/            password hashing: src/password.agc is the API (hash, verify
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip, canonical field parsing, and bounds of the digest; specs/ has password.feature
                      with fixed known-answer digests in fixtures/golden.json
+stream/              a bounded concurrent map over a list: src/stream.agc is the API (async_map: a task per item,
+                     `max_concurrency`, ordered or in completion order, a Lazy of Results); test/ has its tests
 pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
                      side (the ticket, the body in the caller or in a task of its own); src/owner.agc the owner task
                      (the line, the workers' states, the health tick, the close), src/keeper.agc the task of one

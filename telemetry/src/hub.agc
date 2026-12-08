@@ -141,7 +141,7 @@ def boot() -> State
   State(inbox: inbox, handlers: {}, ids: {})
 end
 
-def ask(make: Fn[Channel[Result[Void]], Types.HubMsg]) -> Result[Void]
+def ask(make: Fn[Actor.Reply[Result[Void]], Types.HubMsg]) -> Result[Void]
   case Routes.hub()
     some(address) ->
       case Actor.call(address, CALL_MS, make)
@@ -177,7 +177,7 @@ def handle(state: State, message: Types.HubMsg) -> Actor.Step[State]
   end
 end
 
-def attached(state: State, attachment: Types.Attachment, reply: Channel[Result[Void]]) -> Actor.Step[State]
+def attached(state: State, attachment: Types.Attachment, reply: Actor.Reply[Result[Void]]) -> Actor.Step[State]
   # Checked again: a start of a handler that crashed the hub would end every handler.
   checked = Names.check_attach(attachment.id, attachment.patterns, Types.Options(capacity: attachment.capacity))
   if not checked.ok?
@@ -201,7 +201,7 @@ def attached(state: State, attachment: Types.Attachment, reply: Channel[Result[V
   )
 end
 
-def detached(state: State, id: String, reply: Channel[Result[Void]]) -> Actor.Step[State]
+def detached(state: State, id: String, reply: Actor.Reply[Result[Void]]) -> Actor.Step[State]
   if not state.handlers.has_key?(id)
     _ = Actor.reply(reply, error("telemetry error: no handler has the id #{id}", kind: "telemetry.unknown"))
     return Actor.continue(state)
@@ -236,7 +236,7 @@ def down(state: State, notice: TaskDown) -> Actor.Step[State]
   end
 end
 
-def stopped(state: State, reply: Channel[Result[Void]]) -> Actor.Step[State]
+def stopped(state: State, reply: Actor.Reply[Result[Void]]) -> Actor.Step[State]
   for id in state.handlers.keys()
     _ = forget(state, id)
   end
