@@ -3,6 +3,7 @@
 
 import Content from "protocol/content"
 import Errors from "errors"
+import Uri from "connection/uri"
 
 ## The defaults of `Options` that `Handshake.Config` shares.
 HEARTBEAT_S = 60
@@ -37,6 +38,17 @@ struct Options
   rpc_timeout_ms: Int = 30_000
   max_body: Int = 536_870_912
   connection_name: Optional[String] = none
+end
+
+## The options with those of the query of a URL (`heartbeat`, `channel_max`, `frame_max`, `connection_timeout`), which
+## replace the same fields. Check the result with `validate`.
+def with_url(options: Options, url: Uri.Url) -> Options
+  options.with(
+    heartbeat_s: url.heartbeat_s.unwrap_or(options.heartbeat_s),
+    channel_max: url.channel_max.unwrap_or(options.channel_max),
+    frame_max: url.frame_max.unwrap_or(options.frame_max),
+    connect_timeout_ms: url.connect_timeout_ms.unwrap_or(options.connect_timeout_ms),
+  )
 end
 
 ## The options that cannot be used are `amqp.argument`: a time outside 1 to `MAX_TIMEOUT_MS`, and a `max_body` outside

@@ -50,19 +50,20 @@ def connect(url: String, options: Connect.Options = Connect.Options()) -> Result
   parsed = try Uri.parse(url)
   return Errors.argument("amqps:// needs TLS, which this version does not have") if parsed.tls
 
-  config = Handshake.config_of(parsed, options)
+  merged = Connect.with_url(options, parsed)
+  config = Handshake.config_of(parsed, merged)
   _ = try Handshake.begin(config)
-  try Connect.validate(options)
+  try Connect.validate(merged)
 
   Session.open(
     Session.Start(
       host: parsed.host,
       port: parsed.port,
       config: config,
-      connect_timeout_ms: parsed.connect_timeout_ms.unwrap_or(options.connect_timeout_ms),
-      write_timeout_ms: options.write_timeout_ms,
-      rpc_timeout_ms: options.rpc_timeout_ms,
-      max_body: options.max_body,
+      connect_timeout_ms: merged.connect_timeout_ms,
+      write_timeout_ms: merged.write_timeout_ms,
+      rpc_timeout_ms: merged.rpc_timeout_ms,
+      max_body: merged.max_body,
     ),
   )
 end

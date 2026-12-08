@@ -55,16 +55,17 @@ struct Step
 end
 
 ## What the client asks for, from a URL and the options: a `heartbeat`, `channel_max` or `frame_max` in the query of
-## the URL replaces the same option.
+## the URL replaces the same option (`Connect.with_url`).
 def config_of(url: Uri.Url, options: Connect.Options) -> Config
+  merged = Connect.with_url(options, url)
   Config(
     user: url.user,
     password: url.password,
     vhost: url.vhost,
-    heartbeat_s: url.heartbeat_s.unwrap_or(options.heartbeat_s),
-    frame_max: url.frame_max.unwrap_or(options.frame_max),
-    channel_max: url.channel_max.unwrap_or(options.channel_max),
-    connection_name: options.connection_name,
+    heartbeat_s: merged.heartbeat_s,
+    frame_max: merged.frame_max,
+    channel_max: merged.channel_max,
+    connection_name: merged.connection_name,
   )
 end
 

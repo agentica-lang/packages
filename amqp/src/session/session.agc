@@ -127,7 +127,8 @@ enum Msg
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
-## the error of the opening: the session is stopped before it returns.
+## the error of the opening: the session is stopped before it returns. The caller checks the times and `max_body` of
+## `start` (`Connect.validate`, on the options with the URL); a room under 1 is `amqp.argument` here.
 def open(start: Start) -> Result[Connection]
   try check_room("room_bytes", start.room_bytes)
   try check_room("room_items", start.room_items)
