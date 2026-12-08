@@ -1,8 +1,8 @@
 ## The owner of a connection: an actor that holds its state and decides what every event means. It does no I/O: it
 ## puts frames in the channel of the writer and answers its callers. It is the child of the task that opened the
 ## connection, and the link task (which owns the socket) is its child, so the end of one is the end of the other.
-## The callers' side (`open`, `close`, `call`, `publish` and the rest) is `client.agc`: it sends this actor the messages of
-## `Msg` and waits for the answers.
+## The callers' side (`open`, `close`, `call`, `publish` and the rest) is `client.agc`: it sends this actor the
+## messages of `Msg` and waits for the answers.
 ##
 ## It never waits for the peer: a frame that does not fit in the channel of the writer (the room is a budget of two
 ## frames for each channel and 64 of its own) means the writer is stuck, and a stuck writer ends the connection by the
@@ -10,7 +10,7 @@
 ## whatever the messages that wait, so a flood of messages with no pause does not hide them.
 ##
 ## It also holds the channels (`Channels`, pure rules): a caller of `open_channel`, `call`, `close_channel` or `close`
-## sends a request with `Actor.send`, and waits for the answer for its time. The session writes what the rules say and
+## (the functions of `client.agc`) sends it a request and waits for the answer for its time. The session writes what the rules say and
 ## answers who they say with `Actor.reply`, which is false for a caller that gave up or ended: a channel that opened
 ## for such a caller is closed at once, so its id is free again. (A caller that ends in the moment between the answer
 ## and its read leaves the channel open until the connection ends.) Every caller that waits is answered when the
@@ -115,8 +115,8 @@ struct State
   room_items: Int
 end
 
-## The actor of a connection: what `Actor.start` needs. `ready` gets the `Tune` when the connection is open, or the error
-## of its opening; `notices` and `ended` are where the end is told.
+## The actor of a connection: what `Actor.start` needs. `ready` gets the `Tune` when the connection is open, or the
+## error of its opening; `notices` and `ended` are where the end is told.
 def behaviour(
   start: Start,
   ready: Channel[Result[Frames.Tune]],
