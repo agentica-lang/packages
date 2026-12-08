@@ -44,8 +44,6 @@ import Frames from "../protocol/frames"
 import Connect from "../connect"
 import Wire from "../protocol/wire"
 
-# The most a time given by the caller may be: it is added to a clock.
-MAX_TIMEOUT_MS = 3_600_000
 ## The time that a wait for a confirm takes when the caller gives none: a confirm is not an RPC of the connection, so
 ## it has a time of its own and not the `rpc_timeout_ms`.
 CONFIRM_WAIT_MS = 30_000
@@ -131,9 +129,6 @@ end
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
 ## the error of the opening: the session is stopped before it returns.
 def open(start: Start) -> Result[Connection]
-  try check_timeout("connect_timeout_ms", start.connect_timeout_ms)
-  try check_timeout("write_timeout_ms", start.write_timeout_ms)
-  try check_timeout("rpc_timeout_ms", start.rpc_timeout_ms)
   try check_room("room_bytes", start.room_bytes)
   try check_room("room_items", start.room_items)
   ready: Channel[Result[Frames.Tune]] = Channel.new(1)
@@ -181,7 +176,7 @@ end
 ## time, and then closes the connection all the same. A session that does not take the message in `timeout_ms` (its
 ## inbox is full) is `amqp.timeout` too, and nothing was closed.
 def close(connection: Connection, timeout_ms: Int) -> Result[Void]
-  try check_timeout("timeout_ms", timeout_ms)
+  try Connect.check_timeout("timeout_ms", timeout_ms)
   deadline = Time.monotonic_ms() + timeout_ms
   case Request.ask(connection.callee, deadline, ->(reply: Actor.Reply[Result[Void]]) { Msg.Close(reply, deadline) })
     ok(answer) ->
@@ -296,7 +291,7 @@ end
 ## came after them) are a loss that the map would not show: the call is `amqp.limit` and reads nothing, once, and the
 ## next call gives the kept ones.
 def await_confirms(chan: Chan, timeout_ms: Int = CONFIRM_WAIT_MS) -> Result[Map[Int, Confirms.Outcome]]
-  try check_timeout("timeout_ms", timeout_ms)
+  try Connect.check_timeout("timeout_ms", timeout_ms)
   deadline = Time.monotonic_ms() + timeout_ms
   make = ->(reply: Who) { Msg.ConfirmAll(chan.id, chan.serial, reply, deadline) }
   case try await(chan.connection, deadline, make)
@@ -317,7 +312,7 @@ end
 ## publishes came after it, the confirm limit) is `amqp.limit`: read the outcomes as you go. A number that still waits
 ## can be awaited however old it is.
 def await_confirm(chan: Chan, number: Int, timeout_ms: Int = CONFIRM_WAIT_MS) -> Result[Confirms.Outcome]
-  try check_timeout("timeout_ms", timeout_ms)
+  try Connect.check_timeout("timeout_ms", timeout_ms)
   deadline = Time.monotonic_ms() + timeout_ms
   make = ->(reply: Who) { Msg.Confirm(chan.id, chan.serial, number, reply, deadline) }
   case try await(chan.connection, deadline, make)
@@ -407,12 +402,6 @@ def check_room(name: String, value: Int) -> Result[Void]
   Errors.argument("#{name} #{value} is not 1 or more")
 end
 
-def check_timeout(name: String, value: Int) -> Result[Void]
-  return ok() if value > 0 and value <= MAX_TIMEOUT_MS
-
-  Errors.argument("#{name} #{value} is not in 1 to #{MAX_TIMEOUT_MS}")
-end
-
 def begin(
   start: Start,
   ready: Channel[Result[Frames.Tune]],
@@ -456,7 +445,7 @@ end
 # any way (a cancel, a crash or its own end), and the reader of the notices is never left waiting.
 def own(notices: Channel[Connect.Notice]) -> Void
   while true
-    Task.sleep(MAX_TIMEOUT_MS)
+    Task.sleep(Connect.MAX_TIMEOUT_MS)
   end
 end
 
@@ -532,7 +521,7 @@ def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
     Link.Event.Opened(tune, outbox) ->
       beat = Heartbeat.start(tune.heartbeat, Time.monotonic_ms())
       _ = state.ready.send(ok(tune), 0)
-      made: Result[Channels.State[Who]] = Channels.new(Link.channel_limit(tune), tune.frame_max)
+      made: Result[Channels.State[Who]] = Channels.new(Channels.limit_of(tune), tune.frame_max)
       case made
         ok(channels) ->
           wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, queued: 0, items: 0)

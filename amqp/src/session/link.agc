@@ -14,6 +14,7 @@
 ## nothing else, so the reader goes on to the end of what the broker sent (a `connection.close` that crossed the
 ## failed write is not lost) and tells the end once, with the write failure as its cause.
 
+import Channels from "../channels/channels"
 import Content from "../protocol/content"
 import Errors from "../errors"
 import Handshake from "../connection/handshake"
@@ -21,8 +22,6 @@ import Methods from "../protocol/methods"
 import Frames from "../protocol/frames"
 import Wire from "../protocol/wire"
 
-# The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
-MAX_CHANNELS = 4_096
 ## The publishes that may wait for the writer at once (`Session.Start` sets the room of a connection).
 PUBLISH_ITEMS = 256
 # The frames that the opening reads may be this big: the broker has not told its frame-max yet (a `connection.start` of
@@ -84,9 +83,6 @@ def written(seen: ATS[String, Int]) -> Int = seen.get(WRITTEN).unwrap_or(0)
 
 ## The items (frames or blocks of frames) that the writer has written, counted in the same way.
 def written_items(seen: ATS[String, Int]) -> Int = seen.get(ITEMS).unwrap_or(0)
-
-## The channels that the connection uses: the `channel_max` that was agreed, and at most `MAX_CHANNELS`.
-def channel_limit(tune: Frames.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
 
 ## The task of the link: connects, opens the connection (`connect_timeout_ms` for both), and reads until the socket
 ## ends, and the writer sends what is queued. It closes the socket when it returns.
@@ -223,9 +219,10 @@ end
 def read_method(reader: Reader, state: Handshake.State) -> Result[Frames.Method]
   while true
     case try read_frame(reader, OPENING_FRAME_MAX)
-      some(frame) -> return method_of(frame) if not (frame.kind == Frames.FrameKind.Heartbeat and tuned(state))
+      some(frame) ->
+        return method_of(frame) if not (frame.kind == Frames.FrameKind.Heartbeat and Handshake.tuned?(state))
       none ->
-        if refused_after(state)
+        if Handshake.refused_after?(state)
           return error("amqp: the broker closed the connection after the login", kind: Errors.AUTH)
         end
 
@@ -234,24 +231,6 @@ def read_method(reader: Reader, state: Handshake.State) -> Result[Frames.Method]
   end
 
   Errors.closed("the broker closed the connection while it opened")
-end
-
-def tuned(state: Handshake.State) -> Bool
-  case state
-    Handshake.State.AwaitOpenOk(_) -> true
-    Handshake.State.Ready(_) -> true
-    Handshake.State.AwaitStart(_) -> false
-    Handshake.State.AwaitTune(_) -> false
-  end
-end
-
-def refused_after(state: Handshake.State) -> Bool
-  case state
-    Handshake.State.AwaitTune(_) -> true
-    Handshake.State.AwaitStart(_) -> false
-    Handshake.State.AwaitOpenOk(_) -> false
-    Handshake.State.Ready(_) -> false
-  end
 end
 
 def method_of(frame: Frames.Frame) -> Result[Frames.Method]
@@ -327,7 +306,7 @@ end
 # are read until the socket ends. The end is told once.
 def serve(dial: Dial, open: Open) -> Void
   outbox: Channel[Bytes] = Channel.new(
-    FRAMES_PER_CHANNEL * channel_limit(open.tune) + SESSION_FRAMES + dial.publish_items,
+    FRAMES_PER_CHANNEL * Channels.limit_of(open.tune) + SESSION_FRAMES + dial.publish_items,
   )
 
   failed: Channel[Error] = Channel.new(1)
@@ -395,7 +374,7 @@ end
 # Reads and reports frames until one cannot be read or the session does not take it: always an error, the reason. The
 # methods that wait for their message are kept by channel until it is whole.
 def read_until_end(dial: Dial, reader: Reader, tune: Frames.Tune) -> Result[Void]
-  bounds = Bounds(max_body: dial.max_body, channels: channel_limit(tune))
+  bounds = Bounds(max_body: dial.max_body, channels: Channels.limit_of(tune))
   holding: Result[Holding] = ok(Holding(pending: {}, held: 0))
   while holding.ok?
     holding = read_one(dial, reader, tune.frame_max, bounds, holding.unwrap!)

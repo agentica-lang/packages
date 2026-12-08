@@ -15,7 +15,6 @@
 ## under `amqp.closed`, the end of a connection or a channel by the broker or by a lost socket.
 
 import Confirms from "channels/confirms"
-import Content from "protocol/content"
 import Errors from "errors"
 import Handshake from "connection/handshake"
 import Session from "session/session"
@@ -51,20 +50,9 @@ def connect(url: String, options: Connect.Options = Connect.Options()) -> Result
   parsed = try Uri.parse(url)
   return Errors.argument("amqps:// needs TLS, which this version does not have") if parsed.tls
 
-  config = Handshake.Config(
-    user: parsed.user,
-    password: parsed.password,
-    vhost: parsed.vhost,
-    heartbeat_s: parsed.heartbeat_s.unwrap_or(options.heartbeat_s),
-    frame_max: parsed.frame_max.unwrap_or(options.frame_max),
-    channel_max: parsed.channel_max.unwrap_or(options.channel_max),
-    connection_name: options.connection_name,
-  )
-
+  config = Handshake.config_of(parsed, options)
   _ = try Handshake.begin(config)
-  if options.max_body < 1 or options.max_body > Content.MAX_BODY
-    return Errors.argument("max_body #{options.max_body} is not in 1 to #{Content.MAX_BODY}")
-  end
+  try Connect.validate(options)
 
   Session.open(
     Session.Start(
