@@ -18,25 +18,20 @@
 ##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
+import Calls from "calls"
 import Confirms from "confirms"
 import Content from "../protocol/content"
 import Errors from "../errors"
 import Failure from "../protocol/failure"
 import Methods from "../protocol/methods"
 import Frames from "../protocol/frames"
+import Replies from "replies"
+
+export Replies.Reply
+export Replies.Answer
 
 ## The most publishes of a channel that wait for the broker at once, and the number of publishes an outcome is kept for.
 CONFIRM_LIMIT = 10_000
-
-## What a caller gets back: the channel it opened (its id and its serial), the method that answered, or the method that
-## answered with its message (`get-ok`), or what the broker said of a publish.
-enum Reply
-  Opened(Int, Int)
-  Answered(Frames.Method)
-  Got(Content.Command)
-  Settled(Confirms.Outcome)
-  SettledAll(Int, Map[Int, Confirms.Outcome])
-end
 
 ## A call on a channel: the request (to know its answer), its frame, where the answer goes, and the time (monotonic
 ## ms) after which nobody waits for it: the caller stops waiting at `deadline`, and the call is dropped if it still
@@ -48,17 +43,11 @@ struct Call[W]
   deadline: Int
 end
 
-## An outcome for a caller.
-struct Answer[W]
-  to: W
-  outcome: Result[Reply]
-end
-
 ## What a rule decided: the next state, the frames to write (in order) and the answers to give.
 struct Step[W]
   state: State[W]
   frames: List[Bytes]
-  answers: List[Answer[W]]
+  answers: List[Replies.Answer[W]]
 end
 
 ## What a publish gets from its channel: the state with the number registered (a channel in confirm mode), the number,
@@ -93,8 +82,8 @@ end
 def open[W](state: State[W], reply: W) -> Step[W]
   id = free_id(state)
   if id > state.limit
-    refused: Result[Reply] = Errors.limit("all #{state.limit} channels are in use")
-    return Step(state: state, frames: [], answers: [Answer(to: reply, outcome: refused)])
+    refused: Result[Replies.Reply] = Errors.limit("all #{state.limit} channels are in use")
+    return Step(state: state, frames: [], answers: [Replies.Answer(to: reply, outcome: refused)])
   end
 
   serial = state.serial + 1
@@ -147,13 +136,8 @@ end
 def writable[W](state: State[W], id: Int, serial: Int) -> Result[Void]
   case named(state, id, serial)
     some(slot) ->
-      case slot.life
-        Life.Open(_) -> ok()
-        Life.Opening(_) -> Errors.closed_channel("the channel is not open yet", none)
-        Life.Closing(_) -> Errors.closed_channel("the channel is closing", none)
-        Life.Closed(cause) -> Errors.closed_channel("the channel is closed", cause)
-      end
-
+      _ = try usable(slot)
+      ok()
     none -> Errors.closed_channel("the channel is closed", none)
   end
 end
@@ -222,7 +206,7 @@ end
 
 ## The outcomes of a wait for all the confirms that the caller did not take (it gave up as it was answered) are unread
 ## again on the channel `id`, as they were before the read.
-def give_back[W](state: State[W], id: Int, outcomes: Map[Int, Confirms.Outcome]) -> State[W]
+def give_back[W](state: State[W], id: Int, outcomes: Map[Int, Replies.Outcome]) -> State[W]
   case state.slots.get(id)
     some(slot) ->
       case slot.confirms
@@ -236,14 +220,14 @@ end
 
 ## The callers whose time is over are answered with `amqp.timeout`.
 def expire[W](state: State[W], now: Int) -> Step[W]
-  answers: List[Answer[W]] = []
+  answers: List[Replies.Answer[W]] = []
   slots = state.slots
   for id in state.slots.keys
     slot = state.slots.get(id).unwrap!
     case slot.confirms
       some(tracker) ->
         expired = Confirms.expire(tracker, now)
-        answers = answers + confirm_replies(id, expired)
+        answers = answers + expired.answers
         slots = slots.put(id, slot.with(confirms: some(expired.state)))
       none -> nil
     end
@@ -267,7 +251,7 @@ end
 
 ## The connection ended with the error `e`: every channel is closed and every call that waits fails with it.
 def fail_all[W](state: State[W], e: Error) -> Step[W]
-  answers: List[Answer[W]] = []
+  answers: List[Replies.Answer[W]] = []
   slots = state.slots
   for id in state.slots.keys
     slot = state.slots.get(id).unwrap!
@@ -284,6 +268,17 @@ def open?[W](state: State[W], id: Int) -> Bool
   case state.slots.get(id)
     some(slot) -> open_life?(slot.life)
     none -> false
+  end
+end
+
+## What an answer that its caller did not take (it gave up as it was answered) leaves to do: a channel opened for
+## nobody is closed at once, or its id would be lost, and the outcomes read for a wait for all the confirms are unread
+## again (`give_back`). Any other answer is dropped.
+def untaken[W](state: State[W], answer: Replies.Answer[W]) -> Step[W]
+  case answer.outcome
+    ok(Replies.Reply.Opened(id, serial)) -> close(state, id, serial, none)
+    ok(Replies.Reply.SettledAll(id, found)) -> Step(state: give_back(state, id, found), frames: [], answers: [])
+    _ -> Step(state: state, frames: [], answers: [])
   end
 end
 
@@ -362,23 +357,31 @@ def release[W](state: State[W], id: Int, slot: Slot[W], cause: Optional[Error]) 
   put(state, id, slot.with(life: Life.Closed(cause), confirms: none)).with(lowest: [state.lowest, id].min.unwrap!)
 end
 
-def refuse[W](state: State[W], call: Call[W], outcome: Result[Reply]) -> Step[W]
-  Step(state: state, frames: [], answers: [Answer(to: call.reply, outcome: outcome)])
+def refuse[W](state: State[W], call: Call[W], outcome: Result[Replies.Reply]) -> Step[W]
+  Step(state: state, frames: [], answers: [Replies.Answer(to: call.reply, outcome: outcome)])
 end
 
-def closed_answer[W](waiter: Optional[W]) -> List[Answer[W]]
+def closed_answer[W](waiter: Optional[W]) -> List[Replies.Answer[W]]
   case waiter
-    some(reply) -> [Answer(to: reply, outcome: ok(Reply.Answered(Frames.Method.ChannelCloseOk)))]
+    some(reply) -> [Replies.Answer(to: reply, outcome: ok(Replies.Reply.Answered(Frames.Method.ChannelCloseOk)))]
     none -> []
   end
 end
 
-def place[W](state: State[W], id: Int, slot: Slot[W], call: Call[W], now: Int) -> Step[W]
+# A call can be made on a channel that is open: one that is closed, closing or not open yet is `amqp.closed.channel`.
+def usable[W](slot: Slot[W]) -> Result[Flight[W]]
   case slot.life
-    Life.Open(flight) -> queued(state, id, slot, flight, call, now)
-    Life.Opening(_) -> refuse(state, call, Errors.closed_channel("the channel is not open yet", none))
-    Life.Closing(_) -> refuse(state, call, Errors.closed_channel("the channel is closing", none))
-    Life.Closed(cause) -> refuse(state, call, Errors.closed_channel("the channel is closed", cause))
+    Life.Open(flight) -> ok(flight)
+    Life.Opening(_) -> Errors.closed_channel("the channel is not open yet", none)
+    Life.Closing(_) -> Errors.closed_channel("the channel is closing", none)
+    Life.Closed(cause) -> Errors.closed_channel("the channel is closed", cause)
+  end
+end
+
+def place[W](state: State[W], id: Int, slot: Slot[W], call: Call[W], now: Int) -> Step[W]
+  case usable(slot)
+    ok(flight) -> queued(state, id, slot, flight, call, now)
+    error(e) -> refuse(state, call, error(e))
   end
 end
 
@@ -399,7 +402,7 @@ end
 def closing[W](state: State[W], id: Int, slot: Slot[W], waiter: Optional[W]) -> Step[W]
   case slot.life
     Life.Open(flight) ->
-      gone: Result[Reply] = Errors.closed_channel("the channel was closed", none)
+      gone: Result[Replies.Reply] = Errors.closed_channel("the channel was closed", none)
       Step(
         state: put(state, id, slot.with(life: Life.Closing(waiter), confirms: none)),
         frames: [method_frame(state, id, Frames.Method.ChannelClose(GOODBYE))],
@@ -420,16 +423,20 @@ def calls_of[W](flight: Flight[W]) -> List[Call[W]]
 end
 
 # The call in flight gets `head` and the ones behind it `rest`.
-def fail_calls[W](calls: List[Call[W]], head: Result[Reply], rest: Result[Reply]) -> List[Answer[W]]
-  first = calls.take(1).map { |call| Answer(to: call.reply, outcome: head) }
-  others = calls.drop(1).map { |call| Answer(to: call.reply, outcome: rest) }
+def fail_calls[W](
+  calls: List[Call[W]],
+  head: Result[Replies.Reply],
+  rest: Result[Replies.Reply],
+) -> List[Replies.Answer[W]]
+  first = calls.take(1).map { |call| Replies.Answer(to: call.reply, outcome: head) }
+  others = calls.drop(1).map { |call| Replies.Answer(to: call.reply, outcome: rest) }
   first + others
 end
 
-def ended_answers[W](life: Life[W], e: Error) -> List[Answer[W]]
-  failed: Result[Reply] = Errors.ended(e)
+def ended_answers[W](life: Life[W], e: Error) -> List[Replies.Answer[W]]
+  failed: Result[Replies.Reply] = Errors.ended(e)
   case life
-    Life.Opening(reply) -> [Answer(to: reply, outcome: failed)]
+    Life.Opening(reply) -> [Replies.Answer(to: reply, outcome: failed)]
     Life.Open(flight) -> fail_calls(calls_of(flight), failed, failed)
     Life.Closing(waiter) -> closed_answer(waiter)
     Life.Closed(_) -> []
@@ -449,7 +456,7 @@ def on_opening[W](state: State[W], id: Int, slot: Slot[W], reply: W, method: Fra
   case method
     Frames.Method.ChannelOpenOk ->
       open_slot = slot.with(life: Life.Open(Flight(current: none, waiting: [])))
-      opened = Answer(to: reply, outcome: ok(Reply.Opened(id, slot.serial)))
+      opened = Replies.Answer(to: reply, outcome: ok(Replies.Reply.Opened(id, slot.serial)))
       ok(Step(state: put(state, id, open_slot), frames: [], answers: [opened]))
     Frames.Method.ChannelClose(close) -> closed_by_broker(state, id, slot, close, [opener_call(reply)])
     _ -> Errors.breach("#{method.name} is not expected while channel #{id} opens", Errors.COMMAND_INVALID)
@@ -487,12 +494,12 @@ def on_confirm[W](state: State[W], id: Int, slot: Slot[W], method: Frames.Method
       expired = Confirms.expire(tracker, now)
       step = try Confirms.on_method(expired.state, method)
       kept = put(state, id, slot.with(confirms: some(step.state)))
-      ok(Step(state: kept, frames: [], answers: confirm_replies(id, expired) + confirm_replies(id, step)))
+      ok(Step(state: kept, frames: [], answers: expired.answers + step.answers))
     none -> Errors.breach("#{method.name} arrives on channel #{id}, which has no confirms", Errors.COMMAND_INVALID)
   end
 end
 
-# The answer to the call in flight, by the table `answers_of`.
+# The answer to the call in flight, by the table of `Calls`.
 def answered[W](
   state: State[W],
   id: Int,
@@ -502,8 +509,8 @@ def answered[W](
   now: Int,
 ) -> Result[Step[W]]
   case flight.current
-    some(call) if answers?(call.request, method) ->
-      ok(given(state, id, selected(state, slot, call.request), flight, call, Reply.Answered(method), now))
+    some(call) if Calls.answers?(call.request, method) ->
+      ok(given(state, id, selected(state, id, slot, call.request), flight, call, Replies.Reply.Answered(method), now))
     _ -> Errors.breach("#{method.name} is not expected on channel #{id}", Errors.COMMAND_INVALID)
   end
 end
@@ -515,42 +522,20 @@ def given[W](
   slot: Slot[W],
   flight: Flight[W],
   call: Call[W],
-  reply: Reply,
+  reply: Replies.Reply,
   now: Int,
 ) -> Step[W]
   next = advance(flight.waiting, now)
-  answer = Answer(to: call.reply, outcome: ok(reply))
+  answer = Replies.Answer(to: call.reply, outcome: ok(reply))
   Step(state: put(state, id, slot.with(life: Life.Open(next))), frames: started(next), answers: [answer])
 end
 
-# The methods that answer a request, by name: the calls of a channel and their answers. A request that is not here has
-# no answer, so what arrives for it is a breach. `get-ok` comes with its message, so it is not an answer as a
-# method alone.
-def answers_of(request: Frames.Method) -> List[String]
-  case request
-    Frames.Method.ExchangeDeclare(_) -> ["ExchangeDeclareOk"]
-    Frames.Method.ExchangeDelete(_) -> ["ExchangeDeleteOk"]
-    Frames.Method.QueueDeclare(_) -> ["QueueDeclareOk"]
-    Frames.Method.QueueBind(_) -> ["QueueBindOk"]
-    Frames.Method.QueueUnbind(_) -> ["QueueUnbindOk"]
-    Frames.Method.QueuePurge(_) -> ["QueuePurgeOk"]
-    Frames.Method.QueueDelete(_) -> ["QueueDeleteOk"]
-    Frames.Method.BasicGet(_) -> ["BasicGetOk", "BasicGetEmpty"]
-    Frames.Method.ConfirmSelect -> ["ConfirmSelectOk"]
-    _ -> []
-  end
-end
-
-def answers?(request: Frames.Method, method: Frames.Method) -> Bool
-  not Content.carries?(method) and answers_of(request).include?(method.name)
-end
-
 # `confirm.select-ok` puts the channel in confirm mode, and one more changes nothing.
-def selected[W](state: State[W], slot: Slot[W], request: Frames.Method) -> Slot[W]
-  return slot if slot.confirms.some? or request.name != "ConfirmSelect"
+def selected[W](state: State[W], id: Int, slot: Slot[W], request: Frames.Method) -> Slot[W]
+  return slot if slot.confirms.some? or request != Frames.Method.ConfirmSelect
 
   # `new` checked the limit, so the tracker begins.
-  begun: Result[Confirms.State[W]] = Confirms.begin(state.confirm_limit)
+  begun: Result[Confirms.State[W]] = Confirms.begin(state.confirm_limit, id)
   slot.with(confirms: some(begun.unwrap!))
 end
 
@@ -560,7 +545,7 @@ def selecting?[W](slot: Slot[W]) -> Bool
   case slot.life
     Life.Open(flight) ->
       case flight.current
-        some(call) -> call.request.name == "ConfirmSelect" and slot.confirms.none?
+        some(call) -> call.request == Frames.Method.ConfirmSelect and slot.confirms.none?
         none -> false
       end
 
@@ -569,11 +554,9 @@ def selecting?[W](slot: Slot[W]) -> Bool
 end
 
 def awaiting[W](state: State[W], id: Int, slot: Slot[W], number: Int, who: W, deadline: Int) -> Step[W]
-  case slot.life
-    Life.Open(_) -> awaiting_open(state, id, slot, number, who, deadline)
-    Life.Opening(_) -> answer_with(state, who, Errors.closed_channel("the channel is not open yet", none))
-    Life.Closing(_) -> answer_with(state, who, Errors.closed_channel("the channel is closing", none))
-    Life.Closed(cause) -> answer_with(state, who, Errors.closed_channel("the channel is closed", cause))
+  case usable(slot)
+    ok(_) -> awaiting_open(state, id, slot, number, who, deadline)
+    error(e) -> answer_with(state, who, error(e))
   end
 end
 
@@ -583,7 +566,7 @@ def awaiting_open[W](state: State[W], id: Int, slot: Slot[W], number: Int, who: 
       case Confirms.await(tracker, number, who, deadline)
         ok(step) ->
           kept = put(state, id, slot.with(confirms: some(step.state)))
-          Step(state: kept, frames: [], answers: confirm_replies(id, step))
+          Step(state: kept, frames: [], answers: step.answers)
         error(e) -> answer_with(state, who, error(e))
       end
 
@@ -591,16 +574,14 @@ def awaiting_open[W](state: State[W], id: Int, slot: Slot[W], number: Int, who: 
   end
 end
 
-def answer_with[W](state: State[W], who: W, outcome: Result[Reply]) -> Step[W]
-  Step(state: state, frames: [], answers: [Answer(to: who, outcome: outcome)])
+def answer_with[W](state: State[W], who: W, outcome: Result[Replies.Reply]) -> Step[W]
+  Step(state: state, frames: [], answers: [Replies.Answer(to: who, outcome: outcome)])
 end
 
 def gathering[W](state: State[W], id: Int, slot: Slot[W], who: W, deadline: Int) -> Step[W]
-  case slot.life
-    Life.Open(_) -> gathering_open(state, id, slot, who, deadline)
-    Life.Opening(_) -> answer_with(state, who, Errors.closed_channel("the channel is not open yet", none))
-    Life.Closing(_) -> answer_with(state, who, Errors.closed_channel("the channel is closing", none))
-    Life.Closed(cause) -> answer_with(state, who, Errors.closed_channel("the channel is closed", cause))
+  case usable(slot)
+    ok(_) -> gathering_open(state, id, slot, who, deadline)
+    error(e) -> answer_with(state, who, error(e))
   end
 end
 
@@ -609,42 +590,18 @@ def gathering_open[W](state: State[W], id: Int, slot: Slot[W], who: W, deadline:
     some(tracker) ->
       step = Confirms.await_all(tracker, who, deadline)
       kept = put(state, id, slot.with(confirms: some(step.state)))
-      Step(state: kept, frames: [], answers: confirm_replies(id, step))
+      Step(state: kept, frames: [], answers: step.answers)
     none -> answer_with(state, who, Errors.argument("the channel is not in confirm mode"))
   end
 end
 
-# What the callers of a tracker step are told, as the answers of the channel `id`.
-def confirm_replies[W](id: Int, step: Confirms.Step[W]) -> List[Answer[W]]
-  gathered = step.gathered.map { |told| gathered_answer(id, told) }
-  step.answers.map { |told| settled_answer(told) } + gathered
-end
-
-def gathered_answer[W](id: Int, told: Confirms.Gathered[W]) -> Answer[W]
-  outcome: Result[Reply] = case told.outcomes
-    ok(found) -> ok(Reply.SettledAll(id, found))
-    error(e) -> error(e)
-  end
-
-  Answer(to: told.to, outcome: outcome)
-end
-
-def settled_answer[W](told: Confirms.Answer[W]) -> Answer[W]
-  outcome: Result[Reply] = case told.outcome
-    ok(found) -> ok(Reply.Settled(found))
-    error(e) -> error(e)
-  end
-
-  Answer(to: told.to, outcome: outcome)
-end
-
 # What the callers that wait for a confirm are told when the channel ends with the error of `failed`: all errors, so no
 # outcome is read and the channel id is not needed.
-def confirm_answers[W](slot: Slot[W], failed: Result[Reply]) -> List[Answer[W]]
+def confirm_answers[W](slot: Slot[W], failed: Result[Replies.Reply]) -> List[Replies.Answer[W]]
   case slot.confirms
     some(tracker) ->
       case failed
-        error(e) -> confirm_replies(0, Confirms.close(tracker, e))
+        error(e) -> Confirms.close(tracker, e).answers
         ok(_) -> []
       end
 
@@ -700,10 +657,16 @@ def command_answered[W](
   now: Int,
 ) -> Result[Step[W]]
   case flight.current
-    some(call) if answers_of(call.request).include?(command.method.name) ->
-      ok(given(state, id, slot, flight, call, Reply.Got(command), now))
+    some(call) if Calls.answers_command?(call.request, command.method) ->
+      ok(given(state, id, slot, flight, call, Replies.Reply.Got(stripped(command)), now))
     _ -> Errors.breach("#{command.method.name} is not expected on channel #{id}", Errors.COMMAND_INVALID)
   end
+end
+
+# The message is for the application, without the header that numbers a publish (`Confirms.without_number`).
+def stripped(command: Content.Command) -> Content.Command
+  content = command.content
+  command.with(content: content.with(properties: Confirms.without_number(content.properties)))
 end
 
 # The first call that is still waited for goes next.
@@ -730,13 +693,13 @@ def closed_by_broker[W](
   close: Frames.Close,
   calls: List[Call[W]],
 ) -> Result[Step[W]]
-  head: Result[Reply] = Failure.of_close(close, Failure.Scope.Channel)
+  head: Result[Replies.Reply] = Failure.of_close(close, Failure.Scope.Channel)
   cause: Optional[Error] = case head
     error(e) -> some(e)
     ok(_) -> none
   end
 
-  rest: Result[Reply] = Errors.closed_channel("the channel was closed by the broker", cause)
+  rest: Result[Replies.Reply] = Errors.closed_channel("the channel was closed by the broker", cause)
   ok(
     Step(
       state: release(state, id, slot, cause),

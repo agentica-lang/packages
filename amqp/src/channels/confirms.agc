@@ -21,19 +21,15 @@
 import Content from "../protocol/content"
 import Errors from "../errors"
 import Frames from "../protocol/frames"
+import Replies from "replies"
+
+export Replies.Outcome
 
 ## The largest number of a publish: the delivery tag is a 64-bit unsigned field and an `Int` here.
 MAX_NUMBER = 9_223_372_036_854_775_807
 ## The header of a `mandatory` publish that has its number, in the namespace of this package. A consumer of the message
 ## sees it.
 PUBLISH_NUMBER_HEADER = "x-amqp-publish-number"
-
-## What the broker said of a publish: it took the message, it refused it, or it could not route it (`mandatory`).
-enum Outcome
-  Acked
-  Nacked
-  Returned(Frames.Return)
-end
 
 ## A publish that waits for its confirm.
 struct Entry
@@ -59,24 +55,12 @@ struct Batch[W]
   deadline: Int
 end
 
-## What a caller of a batch is told: the outcomes of the numbers that it waited for, by number, or the error that ended
-## the wait. A number that somebody else read meanwhile, or whose outcome was dropped, is not in the map.
-struct Gathered[W]
-  to: W
-  outcomes: Result[Map[Int, Outcome]]
-end
-
-## What a caller is told: the outcome of its number, or the error that ended the wait.
-struct Answer[W]
-  to: W
-  outcome: Result[Outcome]
-end
-
-## The next state and the answers to give.
+## The next state and the answers to give: `Settled` to a caller of one number, `SettledAll` to a caller of a batch
+## (the outcomes of the numbers that it waited for; a number that somebody else read meanwhile, or whose outcome was
+## dropped, is not in the map), or the error that ended the wait.
 struct Step[W]
   state: State[W]
-  answers: List[Answer[W]]
-  gathered: List[Gathered[W]] = []
+  answers: List[Replies.Answer[W]]
 end
 
 ## The state after a publish, the number it was given, and the properties to publish with: those of the caller, and
@@ -90,25 +74,27 @@ end
 struct State[W]
   private
 
+  channel: Int
   last: Int
   limit: Int
   outstanding: Map[Int, Entry]
-  settled: Map[Int, Outcome]
+  settled: Map[Int, Replies.Outcome]
   waiters: List[Waiter[W]]
   batches: List[Batch[W]]
   dropped: Int
-  closed: Optional[Error]
 end
 
 ## A channel in confirm mode with nothing published. `limit` is the most numbers that wait for the broker, and how many
-## numbers an outcome is kept for. `first` is the number of the first publish (only a test starts anywhere but 1).
-def begin[W](limit: Int, first: Int = 1) -> Result[State[W]]
+## numbers an outcome is kept for. `channel` is the id that a `SettledAll` names, and `first` the number of the first
+## publish (only a test starts anywhere but 1).
+def begin[W](limit: Int, channel: Int, first: Int = 1) -> Result[State[W]]
   return Errors.argument("the limit of confirms is #{limit}, and it must be over 0") if limit <= 0
 
   return Errors.argument("the first number of a publish is #{first}, and it must be at least 1") if first < 1
 
   ok(
     State(
+      channel: channel,
       last: first - 1,
       limit: limit,
       outstanding: {},
@@ -116,14 +102,13 @@ def begin[W](limit: Int, first: Int = 1) -> Result[State[W]]
       waiters: [],
       batches: [],
       dropped: 0,
-      closed: none,
     ),
   )
 end
 
-## The next number, given to a publish. A channel that is closed is `amqp.closed.channel`, `limit` numbers that wait
-## for the broker is `amqp.limit`, and so is a channel that has used the last number. The outcome of the number
-## `limit` before it is dropped, read or not (when nobody read it, `await_all` tells).
+## The next number, given to a publish. `limit` numbers that wait for the broker is `amqp.limit`, and so is a channel
+## that has used the last number. The outcome of the number `limit` before it is dropped, read or not (when nobody read
+## it, `await_all` tells).
 def publish[W](
   state: State[W],
   exchange: String,
@@ -131,8 +116,6 @@ def publish[W](
   mandatory: Bool,
   properties: Content.Properties = Content.Properties(),
 ) -> Result[Published[W]]
-  return Errors.closed_channel("the channel is closed", state.closed) if state.closed.some?
-
   return Errors.limit("the channel has used the last number of a publish") if state.last == MAX_NUMBER
 
   return Errors.limit("#{state.limit} confirms are waiting for the broker") if state.outstanding.size >= state.limit
@@ -167,8 +150,8 @@ end
 ## What `ack` and `nack` of the broker do. A return comes with its message: it is `on_return`.
 def on_method[W](state: State[W], method: Frames.Method) -> Result[Step[W]]
   case method
-    Frames.Method.BasicAck(ack) -> settle(state, ack.tag, ack.multiple, Outcome.Acked)
-    Frames.Method.BasicNack(nack) -> settle(state, nack.tag, nack.multiple, Outcome.Nacked)
+    Frames.Method.BasicAck(ack) -> settle(state, ack.tag, ack.multiple, Replies.Outcome.Acked)
+    Frames.Method.BasicNack(nack) -> settle(state, nack.tag, nack.multiple, Replies.Outcome.Nacked)
     _ -> Errors.breach("#{method.name} is not an ack or a nack", Errors.COMMAND_INVALID)
   end
 end
@@ -187,15 +170,14 @@ end
 ## that has not comes with the ack, also for a number older than `limit` that still waits. A number that was never
 ## published, or one among the last `limit` whose outcome was read, is `amqp.argument`; an older one that has no
 ## outcome to read (it was read, or it was dropped because `limit` more publishes came after it) is `amqp.limit`: read
-## the outcomes as you go, the last `limit` are kept. On a channel that is closed an outstanding number is answered at
-## once with the error that closed it.
+## the outcomes as you go, the last `limit` are kept.
 def await[W](state: State[W], number: Int, who: W, deadline: Int) -> Result[Step[W]]
   settled = state.settled.get(number)
   return ok(read(state, number, who, settled.unwrap!)) if settled.some?
 
   return not_kept(state, number) if not state.outstanding.has_key?(number)
 
-  waiting(state, number, who, deadline)
+  ok(waiting(state, number, who, deadline))
 end
 
 ## The earliest time (monotonic ms) at which a caller that waits is to be answered with a timeout, when one waits.
@@ -205,20 +187,14 @@ end
 
 ## A caller waits for the outcome of every number that has one to wait for or to read, until `deadline`: it is answered
 ## when all of them are settled, with all their outcomes read in that one step, and with `amqp.timeout` or the error
-## that closed the channel when they are not (then nothing was read: a later call gets them all). A number that
-## somebody else reads before the last one settles is left out of the map. A channel with nothing to wait for gives an
-## empty map. An outcome that was dropped unread (see `publish`) is a loss that the map would not show: the call is
+## that closed the channel (`close`) when they are not (then nothing was read: a later call gets them all). A number
+## that somebody else reads before the last one settles is left out of the map. A channel with nothing to wait for
+## gives an empty map. An outcome that was dropped unread (see `publish`) is a loss that the map would not show: the call is
 ## answered with `amqp.limit` and reads nothing, once for all the outcomes dropped so far, and the next call gets the
 ## map.
 def await_all[W](state: State[W], who: W, deadline: Int) -> Step[W]
-  case state.closed
-    some(e) -> return Step(state: state, answers: [], gathered: [Gathered(to: who, outcomes: error(e))])
-    none -> nil
-  end
-
   if state.dropped > 0
-    told = [Gathered(to: who, outcomes: lost_all(state))]
-    return Step(state: state.with(dropped: 0), answers: [], gathered: told)
+    return Step(state: state.with(dropped: 0), answers: [Replies.Answer(to: who, outcome: lost_all(state))])
   end
 
   wait = Batch(numbers: numbers(state), pending: pending_of(state), who: who, deadline: deadline)
@@ -227,7 +203,7 @@ end
 
 ## The outcomes that were read for a caller who was gone: they are unread again, as before the read (the same step, so
 ## the window has not moved).
-def give_back[W](state: State[W], outcomes: Map[Int, Outcome]) -> State[W]
+def give_back[W](state: State[W], outcomes: Map[Int, Replies.Outcome]) -> State[W]
   settled = state.settled
   for number in outcomes.keys
     settled = settled.put(number, outcomes.get(number).unwrap!)
@@ -245,26 +221,24 @@ def expire[W](state: State[W], now: Int) -> Step[W]
   keep = state.waiters.select { |waiter| waiter.deadline > now }
   slow = state.batches.select { |batch| batch.deadline <= now }
   quick = state.batches.select { |batch| batch.deadline > now }
-  answers = late.map { |waiter| Answer(to: waiter.who, outcome: timed_out(waiter.number)) }
-  told = slow.map { |batch| Gathered(to: batch.who, outcomes: timed_out_all()) }
-  Step(state: state.with(waiters: keep, batches: quick), answers: answers, gathered: told)
+  answers = late.map { |waiter| Replies.Answer(to: waiter.who, outcome: timed_out(waiter.number)) }
+  told = slow.map { |batch| Replies.Answer(to: batch.who, outcome: timed_out_all()) }
+  Step(state: state.with(waiters: keep, batches: quick), answers: answers + told)
 end
 
-## The channel or the connection ended with the error `e`: every caller that waits is answered with it, once, and
-## every outstanding number is answered the same way at its next `await`. A publish is refused from now on.
+## The channel or the connection ended with the error `e`: every caller that waits is answered with it, once. The
+## channels drop the tracker then, so it is never used again.
 def close[W](state: State[W], e: Error) -> Step[W]
-  return Step(state: state, answers: []) if state.closed.some?
-
-  answers = state.waiters.map { |waiter| Answer(to: waiter.who, outcome: failed(e)) }
-  told = state.batches.map { |batch| Gathered(to: batch.who, outcomes: error(e)) }
+  answers = state.waiters.map { |waiter| Replies.Answer(to: waiter.who, outcome: failed(e)) }
+  told = state.batches.map { |batch| Replies.Answer(to: batch.who, outcome: failed(e)) }
   forgotten = state.waiters.map { |waiter| waiter.number }
   outstanding = state.outstanding
   for number in forgotten
     outstanding = outstanding.delete(number)
   end
 
-  closed = state.with(waiters: [], batches: [], outstanding: outstanding, closed: some(e))
-  Step(state: closed, answers: answers, gathered: told)
+  closed = state.with(waiters: [], batches: [], outstanding: outstanding)
+  Step(state: closed, answers: answers + told)
 end
 
 ## The numbers that are outstanding or settled and not read, lowest first: what `await_confirms` waits for.
@@ -277,8 +251,8 @@ private
 
 # What a batch reads: the outcomes of its numbers that are still there, taken out of `settled`.
 struct Taken
-  outcomes: Map[Int, Outcome]
-  settled: Map[Int, Outcome]
+  outcomes: Map[Int, Replies.Outcome]
+  settled: Map[Int, Replies.Outcome]
 end
 
 def choose(usual: Bool, first: Content.Properties, second: Content.Properties) -> Content.Properties
@@ -295,7 +269,7 @@ def with_number(properties: Content.Properties, number: Int) -> Content.Properti
   properties.with(headers: some(headers.put(PUBLISH_NUMBER_HEADER, Frames.Value.Int64(number))))
 end
 
-def failed(e: Error) -> Result[Outcome] = error(e)
+def failed(e: Error) -> Result[Replies.Reply] = error(e)
 
 def not_kept[T](state: State[T], number: Int) -> Result[Step[T]]
   return Errors.argument("no publish with the number #{number} was made") if number < 1 or number > state.last
@@ -305,11 +279,9 @@ def not_kept[T](state: State[T], number: Int) -> Result[Step[T]]
   Errors.limit("the outcome of the publish #{number} was read or dropped: the last #{state.limit} outcomes are kept")
 end
 
-def timed_out_all() -> Result[Map[Int, Outcome]]
-  Errors.timeout("the confirms of the publishes did not all come in time")
-end
+def timed_out_all() -> Result[Replies.Reply] = Errors.timeout("the confirms of the publishes did not all come in time")
 
-def lost_all[W](state: State[W]) -> Result[Map[Int, Outcome]]
+def lost_all[W](state: State[W]) -> Result[Replies.Reply]
   Errors.limit(
     "#{state.dropped} outcomes were dropped unread, as more than #{state.limit} publishes came after them: " +
     "read the outcomes as you go",
@@ -344,8 +316,8 @@ def without(pending: Map[Int, Bool], numbers: List[Int]) -> Map[Int, Bool]
   pending
 end
 
-def take[W](batch: Batch[W], settled: Map[Int, Outcome]) -> Taken
-  outcomes: Map[Int, Outcome] = {}
+def take[W](batch: Batch[W], settled: Map[Int, Replies.Outcome]) -> Taken
+  outcomes: Map[Int, Replies.Outcome] = {}
   for number in batch.numbers
     case settled.get(number)
       some(outcome) ->
@@ -362,41 +334,43 @@ end
 # meanwhile: then the first of them is answered with that loss and reads nothing.
 def finished[W](step: Step[W]) -> Step[W]
   state = step.state
-  told = step.gathered
+  told = step.answers
   waiting: List[Batch[W]] = []
   for batch in state.batches
     if batch.pending.size > 0
       waiting = waiting.push(batch)
     elsif state.dropped > 0
-      told = told.push(Gathered(to: batch.who, outcomes: lost_all(state)))
+      told = told.push(Replies.Answer(to: batch.who, outcome: lost_all(state)))
       state = state.with(dropped: 0)
     else
       taken = take(batch, state.settled)
       state = state.with(settled: taken.settled)
-      told = told.push(Gathered(to: batch.who, outcomes: ok(taken.outcomes)))
+      told = told.push(settled_all(state, batch.who, taken.outcomes))
     end
   end
 
-  Step(state: state.with(batches: waiting), answers: step.answers, gathered: told)
+  Step(state: state.with(batches: waiting), answers: told)
 end
 
-def timed_out(number: Int) -> Result[Outcome]
+def settled_all[W](state: State[W], who: W, outcomes: Map[Int, Replies.Outcome]) -> Replies.Answer[W]
+  Replies.Answer(to: who, outcome: ok(Replies.Reply.SettledAll(state.channel, outcomes)))
+end
+
+def settled[W](who: W, outcome: Replies.Outcome) -> Replies.Answer[W]
+  Replies.Answer(to: who, outcome: ok(Replies.Reply.Settled(outcome)))
+end
+
+def timed_out(number: Int) -> Result[Replies.Reply]
   Errors.timeout("the confirm of the publish #{number} did not come in time")
 end
 
-def read[W](state: State[W], number: Int, who: W, outcome: Outcome) -> Step[W]
-  Step(state: state.with(settled: state.settled.delete(number)), answers: [Answer(to: who, outcome: ok(outcome))])
+def read[W](state: State[W], number: Int, who: W, outcome: Replies.Outcome) -> Step[W]
+  Step(state: state.with(settled: state.settled.delete(number)), answers: [settled(who, outcome)])
 end
 
-def waiting[W](state: State[W], number: Int, who: W, deadline: Int) -> Result[Step[W]]
-  case state.closed
-    some(e) ->
-      gone = state.with(outstanding: state.outstanding.delete(number))
-      ok(Step(state: gone, answers: [Answer(to: who, outcome: failed(e))]))
-    none ->
-      waiter = Waiter(number: number, who: who, deadline: deadline)
-      ok(Step(state: state.with(waiters: state.waiters.push(waiter)), answers: []))
-  end
+def waiting[W](state: State[W], number: Int, who: W, deadline: Int) -> Step[W]
+  waiter = Waiter(number: number, who: who, deadline: deadline)
+  Step(state: state.with(waiters: state.waiters.push(waiter)), answers: [])
 end
 
 def number_of(properties: Content.Properties) -> Result[Int]
@@ -431,9 +405,9 @@ def covered[W](state: State[W], tag: Int, multiple: Bool) -> Result[List[Int]]
   ok([tag])
 end
 
-def settle[W](state: State[W], tag: Int, multiple: Bool, outcome: Outcome) -> Result[Step[W]]
+def settle[W](state: State[W], tag: Int, multiple: Bool, outcome: Replies.Outcome) -> Result[Step[W]]
   numbers = try covered(state, tag, multiple)
-  told: Map[Int, Outcome] = {}
+  told: Map[Int, Replies.Outcome] = {}
   outstanding = state.outstanding
   for number in numbers
     told = told.put(number, outcome_of(outstanding.get(number).unwrap!, outcome))
@@ -441,13 +415,13 @@ def settle[W](state: State[W], tag: Int, multiple: Bool, outcome: Outcome) -> Re
   end
 
   # One pass over the callers: those that wait for a settled number are answered, the others keep waiting.
-  answers: List[Answer[W]] = []
+  answers: List[Replies.Answer[W]] = []
   waiters: List[Waiter[W]] = []
   waited: Map[Int, Bool] = {}
   for waiter in state.waiters
     case told.get(waiter.number)
       some(found) ->
-        answers = answers.push(Answer(to: waiter.who, outcome: ok(found)))
+        answers = answers.push(settled(waiter.who, found))
         waited = waited.put(waiter.number, true)
       none -> waiters = waiters.push(waiter)
     end
@@ -472,9 +446,9 @@ def settle[W](state: State[W], tag: Int, multiple: Bool, outcome: Outcome) -> Re
 end
 
 # A message that was returned is `Returned` when it is acked; a nack is a nack.
-def outcome_of(entry: Entry, outcome: Outcome) -> Outcome
+def outcome_of(entry: Entry, outcome: Replies.Outcome) -> Replies.Outcome
   case entry.returned
-    some(returned) if outcome == Outcome.Acked -> Outcome.Returned(returned)
+    some(returned) if outcome == Replies.Outcome.Acked -> Replies.Outcome.Returned(returned)
     _ -> outcome
   end
 end
