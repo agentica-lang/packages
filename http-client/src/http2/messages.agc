@@ -1,10 +1,11 @@
+import Actor from "std/actor"
 import Connection from "connection"
 
 struct Call
   request: Connection.Request
   connect_ms: Int
   caller: TaskRef
-  reply: Channel[Result[Connection.Response]]
+  reply: Actor.Reply[Result[Connection.Response]]
   admission_deadline: Int
   retried: Bool = false
 end
