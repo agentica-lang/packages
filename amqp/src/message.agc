@@ -1,4 +1,11 @@
+import Content from "protocol/content"
+import Errors from "errors"
 import Frames from "protocol/frames"
+
+## The most milliseconds of an `expiration` that RabbitMQ 4.2.9 takes: 315360000000, ten years of 365 days (found with
+## the broker in it/publish_test.agc). Above it the broker closes the channel with 406. An older RabbitMQ stopped at
+## 2^32 - 1.
+MAX_EXPIRATION_MS = 315_360_000_000
 
 ## A message to publish. `persistent` asks the broker to keep it on disk when the queue is durable (the property
 ## `delivery_mode` 2), and a `headers` table with no entries is not sent. `expiration_ms` is the time to live of the
@@ -15,4 +22,78 @@ struct Message
   reply_to: Optional[String] = none
   message_id: Optional[String] = none
   expiration_ms: Optional[Int] = none
+end
+
+## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
+## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
+## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.
+def of_message(message: Message) -> Result[Content.Content]
+  expiration: Optional[String] = none
+  case message.expiration_ms
+    some(ms) ->
+      return Errors.argument("the expiration of a message is #{ms} ms, and it must not be negative") if ms < 0
+
+      if ms > MAX_EXPIRATION_MS
+        return Errors.argument("the expiration of a message is #{ms} ms, and it is at most #{MAX_EXPIRATION_MS}")
+      end
+
+      expiration = some("#{ms}")
+    none -> nil
+  end
+
+  headers: Optional[Map[String, Frames.Value]] = none
+  if message.headers.size > 0
+    headers = some(message.headers)
+  end
+
+  delivery_mode: Optional[Int] = none
+  if message.persistent
+    delivery_mode = some(2)
+  end
+
+  properties = Content.Properties(
+    content_type: message.content_type,
+    headers: headers,
+    delivery_mode: delivery_mode,
+    correlation_id: message.correlation_id,
+    reply_to: message.reply_to,
+    expiration: expiration,
+    message_id: message.message_id,
+  )
+
+  ok(Content.Content(body: message.body, properties: properties))
+end
+
+## The message of a content: the inverse of `of_message` for what a `Message` has. A `delivery_mode` of 2 is persistent
+## and anything else is not; the properties that a `Message` does not have are dropped. An `expiration` that is not
+## digits that fit an `Int` (another client may send any text) is none.
+def message_of(content: Content.Content) -> Message
+  properties = content.properties
+  Message(
+    body: content.body,
+    content_type: properties.content_type,
+    persistent: properties.delivery_mode == some(2),
+    headers: properties.headers.unwrap_or({}),
+    correlation_id: properties.correlation_id,
+    reply_to: properties.reply_to,
+    message_id: properties.message_id,
+    expiration_ms: milliseconds(properties.expiration),
+  )
+end
+
+private
+
+DIGITS = "0123456789"
+
+# The milliseconds of an `expiration`: digits only (no sign, no space), and a number that fits an `Int`.
+def milliseconds(expiration: Optional[String]) -> Optional[Int]
+  case expiration
+    some(text) if not text.empty? and text.chars.all? { |letter| DIGITS.include?(letter) } ->
+      case text.to_i
+        ok(ms) -> some(ms)
+        error(_) -> none
+      end
+
+    _ -> none
+  end
 end

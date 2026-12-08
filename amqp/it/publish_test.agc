@@ -1,3 +1,4 @@
+import Messages from "../src/message"
 import Amqp from "../src/amqp"
 import Content from "../src/protocol/content"
 import Env from "env"
@@ -63,7 +64,7 @@ def test_a_published_message_is_read_back_with_its_properties_and_without_the_nu
   number = (try Amqp.publish(on.chan, "", on.queue, message, mandatory: true)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   got = (try Session.get(on.chan, on.queue)).unwrap!
-  try Test.eq(Content.message_of(got.content), message)
+  try Test.eq(Messages.message_of(got.content), message)
   try finish(on)
   ok()
 end
@@ -132,7 +133,7 @@ def round_trip(on: Setup, size: Int) -> Result[Void]
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   got = (try Session.get(on.chan, on.queue)).unwrap!
   try Test.eq(got.content.body.size, size)
-  Test.eq(Content.message_of(got.content), message)
+  Test.eq(Messages.message_of(got.content), message)
 end
 
 # A body of no bytes sends no body frame, one of a frame with the header (`frame_max - 8`) is one frame and one byte
@@ -275,15 +276,15 @@ end
 # older brokers.
 def test_the_expiration_that_rabbitmq_takes_ends_at_ten_years_of_milliseconds() -> Result[Void]
   on = try setup()
-  most = Amqp.Message(body: "last".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS))
+  most = Amqp.Message(body: "last".bytes, expiration_ms: some(Messages.MAX_EXPIRATION_MS))
   number = (try Amqp.publish(on.chan, "", on.queue, most)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   got = (try Session.get(on.chan, on.queue)).unwrap!
-  try Test.eq(Content.message_of(got.content).expiration_ms, some(Content.MAX_EXPIRATION_MS))
+  try Test.eq(Messages.message_of(got.content).expiration_ms, some(Messages.MAX_EXPIRATION_MS))
   older = Amqp.Message(body: "old".bytes, expiration_ms: some(4_294_967_296))
   number = (try Amqp.publish(on.chan, "", on.queue, older)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
-  over = Amqp.Message(body: "late".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS + 1))
+  over = Amqp.Message(body: "late".bytes, expiration_ms: some(Messages.MAX_EXPIRATION_MS + 1))
   try Test.eq(Env.outcome(Amqp.publish(on.chan, "", on.queue, over)), "amqp.argument none")
 
   by_hand = Content.Content(body: "late".bytes, properties: Content.Properties(expiration: some("315360000001")))

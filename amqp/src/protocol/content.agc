@@ -12,17 +12,12 @@ import Errors from "../errors"
 import Methods from "methods"
 import Table from "table"
 import Frames from "../protocol/frames"
-import Messages from "../message"
 import Wire from "wire"
 
 BASIC_CLASS = 60
 ## The most bytes of a body that a header may announce: the cap that RabbitMQ puts on a message.
 MAX_BODY = 536_870_912
 PROPERTY_COUNT = 14
-## The most milliseconds of an `expiration` that RabbitMQ 4.2.9 takes: 315360000000, ten years of 365 days (found with
-## the broker in it/publish_test.agc). Above it the broker closes the channel with 406. An older RabbitMQ stopped at
-## 2^32 - 1.
-MAX_EXPIRATION_MS = 315_360_000_000
 ## The most empty body frames that follow one header: a body frame with no bytes adds nothing, so a peer could send them
 ## for ever. No client sends one, and RabbitMQ does not.
 MAX_EMPTY_BODIES = 16
@@ -84,63 +79,6 @@ end
 enum Progress
   Waiting(Pending)
   Complete(Command)
-end
-
-## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
-## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
-## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.
-def of_message(message: Messages.Message) -> Result[Content]
-  expiration: Optional[String] = none
-  case message.expiration_ms
-    some(ms) ->
-      return Errors.argument("the expiration of a message is #{ms} ms, and it must not be negative") if ms < 0
-
-      if ms > MAX_EXPIRATION_MS
-        return Errors.argument("the expiration of a message is #{ms} ms, and it is at most #{MAX_EXPIRATION_MS}")
-      end
-
-      expiration = some("#{ms}")
-    none -> nil
-  end
-
-  headers: Optional[Map[String, Frames.Value]] = none
-  if message.headers.size > 0
-    headers = some(message.headers)
-  end
-
-  delivery_mode: Optional[Int] = none
-  if message.persistent
-    delivery_mode = some(2)
-  end
-
-  properties = Properties(
-    content_type: message.content_type,
-    headers: headers,
-    delivery_mode: delivery_mode,
-    correlation_id: message.correlation_id,
-    reply_to: message.reply_to,
-    expiration: expiration,
-    message_id: message.message_id,
-  )
-
-  ok(Content(body: message.body, properties: properties))
-end
-
-## The message of a content: the inverse of `of_message` for what a `Message` has. A `delivery_mode` of 2 is persistent
-## and anything else is not; the properties that a `Message` does not have are dropped. An `expiration` that is not
-## digits that fit an `Int` (another client may send any text) is none.
-def message_of(content: Content) -> Messages.Message
-  properties = content.properties
-  Messages.Message(
-    body: content.body,
-    content_type: properties.content_type,
-    persistent: properties.delivery_mode == some(2),
-    headers: properties.headers.unwrap_or({}),
-    correlation_id: properties.correlation_id,
-    reply_to: properties.reply_to,
-    message_id: properties.message_id,
-    expiration_ms: milliseconds(properties.expiration),
-  )
 end
 
 ## The payload of a content header frame. A size or a priority that does not fit its field, a short string over 255
@@ -261,21 +199,6 @@ def feed(pending: Pending, frame: Frames.Frame, max_body: Int = MAX_BODY) -> Res
 end
 
 private
-
-DIGITS = "0123456789"
-
-# The milliseconds of an `expiration`: digits only (no sign, no space), and a number that fits an `Int`.
-def milliseconds(expiration: Optional[String]) -> Optional[Int]
-  case expiration
-    some(text) if not text.empty? and text.chars.all? { |letter| DIGITS.include?(letter) } ->
-      case text.to_i
-        ok(ms) -> some(ms)
-        error(_) -> none
-      end
-
-    _ -> none
-  end
-end
 
 def out_of_turn[T](message: String) -> Result[T] = Errors.breach(message, Errors.UNEXPECTED_FRAME)
 
