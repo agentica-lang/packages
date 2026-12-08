@@ -25,6 +25,7 @@ def transport(net: Net, me: String) -> Ports.Transport
     max_bytes: net.max_bytes,
     send: ->(to: String, bytes: Bytes) { deliver(net, to, bytes) },
     listen: ->(inbox: Fn[Bytes, Result[Void]]) { claim(net, me, inbox) },
+    watch: ->(_up: Fn[String, Void]) { nil },
     close: -> { Registry.delete(net.inboxes, me) },
   )
 end

@@ -227,7 +227,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      the follower waits for in its own state), src/ports.agc the records of the ports (Machine, Transport,
                      Storage) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
                      when no message is left on its way), src/memnet.agc the network of members in one program,
-                     src/memstore.agc the disk in memory, src/registry.agc a table of functions that tasks share. The
+                     src/net.agc the transport on `cluster` (one mailbox for all the groups of a node, a task that routes a
+                     delivery to the member of its group, a writer task for each peer on src/outbox.agc, a bounded queue that
+                     drops its oldest message and counts it; a `NodeUp` makes a leader send that peer its heartbeat at once; the peers of `Net.start` are fixed until the membership changes of P3), src/memstore.agc the disk in memory, src/registry.agc a table of functions that tasks share. The
                      core, all pure: src/types.agc the
                      entries and the error kinds, src/log.agc the log of a member (indexes from 1; append, the consistency
                      check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2 and the forwarded
@@ -263,7 +265,12 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      member sends against its storage and counts the forwarded calls), test/slow.agc a disk that holds
                      its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the integration tests,
                      group_prop_test.agc a property of commands, stops and restarts against a model, ports_test.agc the
-                     memory network, disk and ticks alone
+                     memory network, disk and ticks alone; the transport on `cluster` is tested on real sockets on 127.0.0.1
+                     (port 0): outbox_test.agc a property of the outbox against a list, net_test.agc the routing, the
+                     frame limit, `close`, the count of what is lost, the announce of a link, and net_cluster_test.agc
+                     three nodes of `cluster` in one program (elect, write, forward, read, stop the leader and its node,
+                     bring it back, no task left), with test/sites.agc the nodes and `eventually`, which waits for a
+                     condition with a deadline where a message crosses a socket
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
