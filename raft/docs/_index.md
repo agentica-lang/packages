@@ -5,7 +5,21 @@ category: Infrastructure
 keywords: [raft, consensus, replication, state machine]
 ---
 
-`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362) and has no release yet: nothing in it is a stable API. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and they keep their log in memory: **a group is not durable**, since a member that stops loses its log, and the group does not survive the stop of a majority of its members.
+`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362); this is the first release, `raft-0.1.0`, and the API may still change. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and they keep their log in memory: **a group is not durable**, since a member that stops loses its log, and the group does not survive the stop of a majority of its members.
+
+
+This version needs Agentica 0.42.0 or later. Add it in a project with an `agentica.toml`:
+
+```sh
+agentica add raft https://github.com/agentica-lang/packages --tag raft-0.1.0 --subdir raft
+```
+
+That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
+
+```toml
+[dependencies]
+raft = { git = "https://github.com/agentica-lang/packages", tag = "raft-0.1.0", subdir = "raft" }
+```
 
 ## A group in one program
 
