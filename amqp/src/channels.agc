@@ -162,8 +162,10 @@ end
 ## mode is `amqp.argument` (a return could not be joined to its publish), and `limit` publishes that wait for the broker
 ## are `amqp.limit`. While a `confirm.select` is in flight the answer is none, for the publish to come later: the broker
 ## numbers what it reads after that call, so a message that is written then must have a number. The number is given
-## and the message queued in one step of the caller: whoever fails after this (a write, a header over `frame_max`)
-## must drop the returned state, or the number would be used and never published.
+## and the message queued in one step of the caller: whoever fails before the caller has been told the number (a header
+## over `frame_max`, a caller that left) must drop the returned state, or the number would be used and never
+## published; once the caller holds the number, a failed write keeps the state and ends the connection, which fails the
+## confirm of that number.
 def publish[W](
   state: State[W],
   id: Int,

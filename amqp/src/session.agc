@@ -87,6 +87,26 @@ end
 ## Who a caller of a channel waits for: the answer is a channel that opened or a method, or the error of a call.
 type Who = Actor.Reply[Result[Channels.Reply]]
 
+## A publish for the session to write: the frames of its command (made by the caller; the header frame is made again
+## here for a `mandatory` message, which has its number in the properties), the publication and properties that the
+## number and the header need, the size in bytes (for the room of the writer) and the time after which nobody waits.
+struct Job
+  id: Int
+  serial: Int
+  frames: List[Bytes]
+  publication: Types.Publication
+  content: Content.Content
+  bytes: Int
+  deadline: Int
+end
+
+## What a publish got: no room yet or a confirm.select still in flight (`Later`), or it is queued for the writer, with
+## its number when the channel is in confirm mode.
+enum Sent
+  Later
+  Queued(Optional[Int])
+end
+
 ## What the session is told. Internal.
 enum Msg
   FromLink(Link.Event)
@@ -95,9 +115,11 @@ enum Msg
   OpenChannel(Who)
   Call(Int, Int, Channels.Call[Who]) # the id and the serial of the channel
   CloseChannel(Int, Int, Who)
-  # The frames of a command, as one block, for the channel with the id and the serial, and the time after which nobody
-  # waits for it: queued (`true`), or not yet for lack of room (`false`).
-  Publish(Int, Int, Bytes, Int, Actor.Reply[Result[Bool]])
+  # A publish, for the channel that its job names: queued, or not yet.
+  Publish(Job, Actor.Reply[Result[Sent]])
+  # A caller that waits for the confirm of a number: the id and the serial of the channel, the number and the time
+  # (monotonic ms) until which it waits.
+  Confirm(Int, Int, Int, Who, Int)
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
@@ -190,29 +212,55 @@ def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
   end
 end
 
+## Puts the channel in confirm mode (`confirm.select`): from then on each publish has a number, and the broker confirms
+## it. A channel stays in it until it closes, and a second call changes nothing.
+def confirm_select(chan: Chan) -> Result[Void]
+  _ = try call(chan, Types.Method.ConfirmSelect)
+  ok()
+end
+
 ## Publishes a message: `basic.publish`, the content header and the body frames go out as one block, so the frames of
-## another command of the connection never come between them, and the call returns when they are queued for the writer
-## (the broker has not answered anything: a publish has no answer, and its confirm is another call). The frames are
-## made here, so a message that cannot be written (a header over `frame_max`) is `amqp.too_large` or `amqp.argument`
-## with nothing sent. A channel that is closed is `amqp.closed.channel`. The writer holds at most `room_bytes` of
-## commands that it has not written and `room_items` of them (a command of any size goes when nothing waits): a call
-## that finds no room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and is `amqp.timeout` when
-## the `timeout_ms` of the call (the `rpc_timeout_ms` of the connection when none) runs out. `amqp.timeout` means that
-## nothing was queued: the session writes a message only for a caller that still waits for its answer, so the call can
-## be made again.
+## another command of the connection never come between them, and the call returns when they are queued for the
+## writer (the broker has not answered anything: its confirm is `await_confirm`). It returns the number of the
+## publish when the channel is in confirm mode, and none when it is not. The frames are made here, so a message that
+## cannot be written (a header over `frame_max`) is `amqp.too_large` or `amqp.argument` with nothing sent. A channel
+## that is closed is `amqp.closed.channel`; a `mandatory` message on a channel that is not in confirm mode is
+## `amqp.argument` (a return could not be told from the publish that it is for); 10 000 publishes of a channel that
+## wait for the broker (the confirm limit) are `amqp.limit`. The writer holds at most `room_bytes` of commands that
+## it has not written and `room_items` of them (a command of any size goes when nothing waits): a call that finds no
+## room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and so does one on a channel whose
+## `confirm.select` has no answer yet. It is `amqp.timeout` when the `timeout_ms` of the call (the `rpc_timeout_ms`
+## of the connection when none) runs out, and that means that nothing was queued and no number was used: the session
+## writes a message only for a caller that still waits for its answer, so the call can be made again. Once the call
+## has its number the number is registered: a write that fails then ends the connection, and the confirm of the
+## number is the error of its end (`amqp.closed.connection`). A writer that has ended is seen before the number is
+## given, and the call is the error of the end.
 def publish(
   chan: Chan,
   publication: Types.Publication,
   content: Content.Content,
   timeout_ms: Optional[Int] = none,
-) -> Result[Void]
+) -> Result[Optional[Int]]
   method = Types.Method.BasicPublish(publication)
   frames = try Content.command_frames(chan.id, method, content, chan.connection.frame_max)
-  block = Bytes.concat(frames)
   deadline = Time.monotonic_ms() + timeout_ms.unwrap_or(chan.connection.rpc_timeout_ms)
+  size = frames.map { |frame| frame.size }.sum
+  job = Job(
+    id: chan.id,
+    serial: chan.serial,
+    frames: frames,
+    publication: publication,
+    content: content,
+    bytes: size,
+    deadline: deadline,
+  )
+
   pause = ROOM_WAIT_MS
   while true
-    return ok() if try queued(chan, block, deadline)
+    case try queued(chan, job)
+      Sent.Queued(number) -> return ok(number)
+      Sent.Later -> nil
+    end
 
     return Errors.timeout("the connection did not write the message in time") if Time.monotonic_ms() >= deadline
 
@@ -220,7 +268,26 @@ def publish(
     pause = [pause * 2, ROOM_WAIT_MAX_MS].min.unwrap!
   end
 
-  ok()
+  ok(none)
+end
+
+## The outcome of the publish with `number`: acked, nacked, or returned (`mandatory`, with what the broker said). It
+## waits for the broker at most `timeout_ms` (the `rpc_timeout_ms` of the connection when none), and `amqp.timeout`
+## leaves the number as it was: the confirm that comes later is kept for another wait. A channel that closes, or a
+## connection that ends, fails the wait with the error of its end, once. A channel that is not in confirm mode, a
+## number that was never published and one whose outcome was read just now are `amqp.argument`; a number that was
+## published and whose outcome is gone (it was read, or dropped because 10 000 more publishes came after it, the
+## confirm limit) is `amqp.limit`: read the outcomes as you go. A number that still waits can be awaited however old
+## it is.
+def await_confirm(chan: Chan, number: Int, timeout_ms: Optional[Int] = none) -> Result[Confirms.Outcome]
+  deadline = Time.monotonic_ms() + timeout_ms.unwrap_or(chan.connection.rpc_timeout_ms)
+  make = ->(reply: Who) { Msg.Confirm(chan.id, chan.serial, number, reply, deadline) }
+  case try await(chan.connection, deadline, make)
+    Channels.Reply.Settled(outcome) -> ok(outcome)
+    Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a wait for a confirm")
+    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a wait for a confirm")
+    Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a wait for a confirm")
+  end
 end
 
 ## One message of a queue, or none when it is empty (`basic.get`). The properties come without the header that
@@ -372,7 +439,13 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         reply,
         ->(channels: Channels.State[Who]) { Channels.close(channels, id, serial, some(reply)) },
       )
-    Msg.Publish(id, serial, block, deadline, reply) -> on_publish(state, id, serial, block, deadline, reply)
+    Msg.Publish(job, reply) -> on_publish(state, job, reply)
+    Msg.Confirm(id, serial, number, reply, deadline) ->
+      with_channels(
+        state,
+        reply,
+        ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
+      )
   end
 end
 
@@ -520,63 +593,100 @@ def on_channel_command(state: State, wires: Wires, id: Int, command: Content.Com
   end
 end
 
-# A publish is written when the channel is open, the writer has room and its caller still waits: the frames of the
-# command are one item of the outbox, so nothing comes between them. The caller is told before the write, and a caller
-# that gave up (`Actor.reply` is false) or whose time is over has nothing written for it, so an `amqp.timeout` of the
-# call means that nothing was queued. The room is for publishes only: the session's own frames are never held back, and
-# the outbox has the items for them besides `room_items`.
-def on_publish(
-  state: State,
-  id: Int,
-  serial: Int,
-  block: Bytes,
-  deadline: Int,
-  reply: Actor.Reply[Result[Bool]],
-) -> Actor.Step[State]
+# A publish is written when the channel is open, the writer has room, the channel gives it a number and its caller
+# still waits: the frames of the command are one item of the outbox, so nothing comes between them. The number is
+# given and the block queued in this one step. A header that no longer fits `frame_max` with its number in it, and a
+# caller that gave up, leave the state as it was, so no number is used by a message that nobody was told about. Once
+# the caller has been answered with its number, a write that fails keeps the numbered state and ends the connection,
+# which fails the confirm of that number (a writer that has ended is seen before the number is given, and the call is
+# the error of the end). The caller is told before the write, and a caller that gave up (`Actor.reply` is false) or
+# whose time is over has nothing written and no number used, so an `amqp.timeout` of the call means that nothing was
+# queued. The room is for publishes only: the session's own frames are never held back, and the outbox has the items
+# for them besides `room_items`.
+def on_publish(state: State, job: Job, reply: Actor.Reply[Result[Sent]]) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) -> publish_open(state, wires, id, serial, block, deadline, reply)
+    Phase.Open(wires) -> publish_open(state, wires, job, reply)
     _ ->
-      refused: Result[Bool] = Request.ending(state.ended, "the connection is closing")
+      refused: Result[Sent] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(reply, refused)
       Actor.continue(state)
   end
 end
 
-def publish_open(
-  state: State,
-  wires: Wires,
-  id: Int,
-  serial: Int,
-  block: Bytes,
-  deadline: Int,
-  reply: Actor.Reply[Result[Bool]],
-) -> Actor.Step[State]
-  case Channels.writable(wires.channels, id, serial)
+def publish_open(state: State, wires: Wires, job: Job, reply: Actor.Reply[Result[Sent]]) -> Actor.Step[State]
+  case Channels.writable(wires.channels, job.id, job.serial)
     error(e) ->
       _ = Actor.reply(reply, error(e))
       Actor.continue(state)
     ok(_) ->
-      if Time.monotonic_ms() >= deadline or not room_for(state, wires, block)
-        _ = Actor.reply(reply, ok(false))
+      if wires.outbox.closed?
+        refused: Result[Sent] = Request.ending(state.ended, "the connection cannot be written")
+        _ = Actor.reply(reply, refused)
         return Actor.continue(state)
       end
 
-      return Actor.continue(state) if not Actor.reply(reply, ok(true))
+      if Time.monotonic_ms() >= job.deadline or not room_for(state, wires, job.bytes)
+        _ = Actor.reply(reply, ok(Sent.Later))
+        return Actor.continue(state)
+      end
 
-      case write(wires, block)
-        ok(written) -> Actor.continue(state.with(phase: Phase.Open(written)))
-        error(e) -> lost_if_open(state, wires, e)
+      publish_numbered(state, wires, job, reply)
+  end
+end
+
+def publish_numbered(state: State, wires: Wires, job: Job, reply: Actor.Reply[Result[Sent]]) -> Actor.Step[State]
+  case Channels.publish(wires.channels, job.id, job.serial, job.publication, job.content.properties)
+    error(e) ->
+      _ = Actor.reply(reply, error(e))
+      Actor.continue(state)
+    ok(none) ->
+      _ = Actor.reply(reply, ok(Sent.Later))
+      Actor.continue(state)
+    ok(some(numbered)) ->
+      case publish_block(wires, job, numbered)
+        error(e) ->
+          _ = Actor.reply(reply, error(e))
+          Actor.continue(state)
+        ok(block) -> publish_write(state, wires, numbered, block, reply)
       end
   end
 end
 
+# The state with the new number is kept when the caller has been told: a caller that gave up has no number, so
+# the state
+# stays as it was. A write that fails after that (the writer ended) keeps the numbered state and ends the connection,
+# which fails the confirm of the number that the caller holds.
+def publish_write(
+  state: State,
+  wires: Wires,
+  numbered: Channels.Numbered[Who],
+  block: Bytes,
+  reply: Actor.Reply[Result[Sent]],
+) -> Actor.Step[State]
+  return Actor.continue(state) if not Actor.reply(reply, ok(Sent.Queued(numbered.number)))
+
+  case write(wires.with(channels: numbered.state), block)
+    ok(written) -> Actor.continue(state.with(phase: Phase.Open(written)))
+    error(e) -> lost_if_open(state.with(phase: Phase.Open(wires.with(channels: numbered.state))), wires, e)
+  end
+end
+
+# The command as one block. A `mandatory` message has its number in the header, so its content header frame is made
+# again with the properties that the number is in.
+def publish_block(wires: Wires, job: Job, numbered: Channels.Numbered[Who]) -> Result[Bytes]
+  return ok(Bytes.concat(job.frames)) if not job.publication.mandatory
+
+  header = try Content.header_frame(job.id, job.content.body.size, numbered.properties, wires.tune.frame_max)
+  ok(Bytes.concat([job.frames[0], header] + job.frames.drop(2)))
+end
+
 # Room for a publish: nothing waits, or what waits and the block are within both budgets.
-def room_for(state: State, wires: Wires, block: Bytes) -> Bool
+def room_for(state: State, wires: Wires, size: Int) -> Bool
   items = wires.items - Link.written_items(state.seen)
   return false if items >= state.room_items
 
   bytes = wires.queued - Link.written(state.seen)
-  bytes == 0 or bytes + block.size <= state.room_bytes
+  bytes == 0 or bytes + size <= state.room_bytes
 end
 
 # A write that fails because the writer ended is not the end yet: the link tells it when it has read what the broker
@@ -887,9 +997,22 @@ def wait_ms(state: State) -> Optional[Int]
   now = Time.monotonic_ms()
   case state.phase
     Phase.Opening -> none
-    Phase.Open(wires) -> beat_wait(Heartbeat.step(refreshed(wires.beat, state.seen), now))
+    Phase.Open(wires) ->
+      sooner(beat_wait(Heartbeat.step(refreshed(wires.beat, state.seen), now)), confirm_wait(wires, now))
     Phase.Closing(_, deadline, _) -> some([deadline - now, 0].max.unwrap!)
     Phase.Draining(deadline, _) -> some([deadline - now, 0].max.unwrap!)
+  end
+end
+
+# The time until the first caller that waits for a confirm is to be answered with a timeout.
+def confirm_wait(wires: Wires, now: Int) -> Optional[Int]
+  Channels.next_deadline(wires.channels).map { |deadline| [deadline - now, 0].max.unwrap! }
+end
+
+def sooner(first: Optional[Int], second: Optional[Int]) -> Optional[Int]
+  case first
+    some(a) -> some([a, second.unwrap_or(a)].min.unwrap!)
+    none -> second
   end
 end
 
@@ -903,9 +1026,23 @@ def beat_wait(action: Heartbeat.Action) -> Optional[Int]
 end
 
 def tick(state: State) -> Actor.Step[State]
-  case watch(state)
+  case watch(expired(state))
     ok(watched) -> Actor.continue(watched)
     error(e) -> lost(state, e)
+  end
+end
+
+# The callers of a confirm whose time is over are answered with `amqp.timeout`.
+def expired(state: State) -> State
+  case state.phase
+    Phase.Open(wires) ->
+      step = Channels.expire(wires.channels, Time.monotonic_ms())
+      for answer in step.answers
+        _ = Actor.reply(answer.to, answer.outcome)
+      end
+
+      state.with(phase: Phase.Open(wires.with(channels: step.state)))
+    _ -> state
   end
 end
 
@@ -937,10 +1074,10 @@ def call_reply(chan: Chan, request: Types.Method) -> Result[Channels.Reply]
   await(chan.connection, deadline, make)
 end
 
-# Whether the session queued the block (it may have no room yet).
-def queued(chan: Chan, block: Bytes, deadline: Int) -> Result[Bool]
-  make = ->(reply: Actor.Reply[Result[Bool]]) { Msg.Publish(chan.id, chan.serial, block, deadline, reply) }
-  outcome = try Request.ask(chan.connection.callee, deadline, make)
+# Whether the session queued the message (it may have no room yet).
+def queued(chan: Chan, job: Job) -> Result[Sent]
+  make = ->(reply: Actor.Reply[Result[Sent]]) { Msg.Publish(job, reply) }
+  outcome = try Request.ask(chan.connection.callee, job.deadline, make)
   outcome
 end
 
