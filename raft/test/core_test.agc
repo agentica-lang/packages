@@ -49,9 +49,15 @@ def op_of(p: Prop.Pair[Int, Prop.Pair[Int, Int]], size: Int) -> Cluster.Op
   end
 end
 
-# Five logs of up to three entries, in terms 1 to 3, for the nodes to take their own.
 def logs() -> Prop.Gen[List[List[Int]]]
-  Prop.map(Prop.list(Prop.list(Prop.int(1, 3), 3), 5), ->(list) { list + List.repeat([], 5 - list.size) })
+  shape = Prop.list(Prop.int(0, 3), 5)
+  holds = Prop.list(Prop.pair(Prop.int(0, 2), Prop.int(0, 6)), 5)
+  Prop.map(
+    Prop.pair(shape, holds),
+    ->(p) {
+      Cluster.branch_logs(p.first + List.repeat(0, 5 - p.first.size), p.second.map(->(h) { [h.first, h.second] }))
+    },
+  )
 end
 
 def cases() -> Prop.Gen[Case]
@@ -187,7 +193,7 @@ def test_a_single_node_elects_itself() -> Result[Void]
   stepped = Core.step(node, Core.Input.Tick(node.deadline))
   try Test.eq(stepped.node.role, Core.Role.Leader)
   try Test.eq(stepped.node.term, 1)
-  Test.eq(stepped.effects, [Core.Effect.SaveVote(1, some("a"))])
+  Test.eq(stepped.effects[0], Core.Effect.SaveVote(1, some("a")))
 end
 
 def test_a_split_vote_ends_in_a_new_election_in_a_later_term() -> Result[Void]
@@ -255,7 +261,8 @@ def test_a_leader_that_hears_a_later_term_saves_its_vote_before_it_replies() -> 
   index = (0...3).find_index(->(k) { settled.nodes[k].role == Core.Role.Leader }).unwrap!
   leader = settled.nodes[index]
   other = settled.names[(index + 1) % 3]
-  stepped = Core.step(leader, Core.Input.Received(other, Cluster.request(leader.term + 9, other, 0, 0)))
+  up_to_date = Cluster.request(leader.term + 9, other, Log.last_index(leader.log), Log.last_term(leader.log))
+  stepped = Core.step(leader, Core.Input.Received(other, up_to_date))
   try Test.eq(stepped.node.role, Core.Role.Follower(none))
   try Test.eq(stepped.effects[0], Core.Effect.SaveVote(leader.term + 9, some(other)))
   Test.eq(stepped.effects.size, 2)
@@ -304,7 +311,11 @@ def test_a_candidate_that_hears_the_leader_of_its_term_follows_it() -> Result[Vo
   late = Core.step(candidate, Core.Input.Tick(candidate.deadline - 1)).node
   try Test.eq(late.role, Core.Role.Candidate(["v"]))
   heard = Core.step(late, Core.Input.Received("a", append(1, "a")))
-  try Test.eq(heard.effects, [])
+  try Test.eq(
+    heard.effects,
+    [Core.Effect.Send("a", Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 0)))],
+  )
+
   try Test.eq(heard.node.role, Core.Role.Follower(some("a")))
   try Test.eq(heard.node.voted_for, some("v"))
   Test.assert(heard.node.deadline > candidate.deadline, "the leader did not move the timer")
