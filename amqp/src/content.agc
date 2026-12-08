@@ -1,0 +1,359 @@
+## The content of a message, as bytes and as frames: the content header of the `basic` class, the split of a body into
+## body frames, and the assembly of a method, a header and the bodies that follow it into one command. Everything here
+## is pure. A reader checks each length against the bytes that are left, so a header from the network gives an
+## `amqp.protocol` error and never halts, and the assembly keeps only the bytes it was sent, so a header that lies about
+## the size of its body costs nothing until the bytes come.
+##
+## The flags of the properties are one 16-bit word, the first property in the highest bit (the order of
+## `amqp0-9-1.xml`). The lowest bit says that another word follows and the next one is unassigned: neither is read.
+
+import Binary from "std/binary"
+import Errors from "errors"
+import Methods from "methods"
+import Table from "table"
+import Types from "types"
+import Wire from "wire"
+
+BASIC_CLASS = 60
+## The most bytes of a body that a header may announce: the cap that RabbitMQ puts on a message.
+MAX_BODY = 536_870_912
+PROPERTY_COUNT = 14
+
+## The properties of a message. A property that is `none` is not written, so what is read can be written again as it
+## came: an empty `headers` table is not the same as none. `delivery_mode` is 1 (transient) or 2 (persistent) for
+## RabbitMQ and is kept as the octet it is, like `priority`. `timestamp` is seconds since the epoch, and `kind` is the
+## property that the specification calls `type`.
+struct Properties
+  content_type: Optional[String] = none
+  content_encoding: Optional[String] = none
+  headers: Optional[Map[String, Types.Value]] = none
+  delivery_mode: Optional[Int] = none
+  priority: Optional[Int] = none
+  correlation_id: Optional[String] = none
+  reply_to: Optional[String] = none
+  expiration: Optional[String] = none
+  message_id: Optional[String] = none
+  timestamp: Optional[Int] = none
+  kind: Optional[String] = none
+  user_id: Optional[String] = none
+  app_id: Optional[String] = none
+  cluster_id: Optional[String] = none
+end
+
+## What a content header says: how many bytes of body follow, and the properties.
+struct Header
+  body_size: Int
+  properties: Properties
+end
+
+## A message: its body and its properties.
+struct Content
+  body: Bytes
+  properties: Properties
+end
+
+## A method that carries a message, with the message.
+struct Command
+  method: Types.Method
+  content: Content
+end
+
+## A method that waits for its header and its bodies, with what came of them so far.
+struct Pending
+  method: Types.Method
+  header: Optional[Header]
+  parts: List[Bytes]
+  have: Int
+end
+
+## What a frame did to a `Pending`: it waits for more, or the command is whole.
+enum Progress
+  Waiting(Pending)
+  Complete(Command)
+end
+
+## The payload of a content header frame. A size or a priority that does not fit its field, a short string over 255
+## bytes and a table nested too deep are `amqp.argument`.
+def encode_header(header: Header) -> Result[Bytes]
+  return Errors.argument("a body size of #{header.body_size} is not an unsigned 63-bit number") if header.body_size < 0
+
+  properties = try encode_properties(header.properties)
+  ok(
+    Bytes.concat([
+      Binary.write_u16_be(BASIC_CLASS.to_uint16!),
+      Binary.write_u16_be(0),
+      Binary.write_u64_be(header.body_size.to_uint64!),
+      properties,
+    ]),
+  )
+end
+
+## The content header in a payload. Another class, a weight that is not 0, a body size that is not an `Int`, the flag
+## that says that another flags word follows, a flag that no property has, a cut property, bytes after the last one
+## and a short string that is not UTF-8 are `amqp.protocol`.
+def decode_header(data: Bytes) -> Result[Header]
+  class_id = try read_u16(data, 0)
+  return Errors.protocol("a content header of the class #{class_id.value}, not #{BASIC_CLASS}") if class_id.value != 60
+
+  weight = try read_u16(data, class_id.next)
+  return Errors.protocol("a content header with the weight #{weight.value}, not 0") if weight.value != 0
+
+  size = try read_size(data, weight.next)
+  flags = try read_u16(data, size.next)
+  properties = try read_properties(data, flags.next, flags.value)
+  return Errors.protocol("#{data.size - properties.next} bytes follow the properties") if properties.next != data.size
+
+  ok(Header(body_size: size.value, properties: properties.value))
+end
+
+## The frames of a body on `channel`, each with at most `frame_max - 8` bytes of it, in order. A body of 0 bytes has no
+## frame. A `frame_max` that cannot be negotiated, or a channel outside 0 to 65535, is `amqp.argument`.
+def body_frames(channel: Int, body: Bytes, frame_max: Int) -> Result[List[Bytes]]
+  try Wire.check_frame_max(frame_max)
+  room = frame_max - Wire.OVERHEAD
+  frames: List[Bytes] = []
+  at = 0
+  while at < body.size
+    size = lower(room, body.size - at)
+    frames = frames.push(
+      try Wire.encode(
+        Types.Frame(kind: Types.FrameKind.Body, channel: channel, payload: body.slice(at, size)),
+        frame_max,
+      ),
+    )
+
+    at = at + size
+  end
+
+  ok(frames)
+end
+
+## The frames of a command on `channel`, in the order they are written: the method, the content header and the
+## bodies. The frame of the method and the one of the header cannot be split, so one over `frame_max` is
+## `amqp.too_large`.
+def command_frames(channel: Int, method: Types.Method, content: Content, frame_max: Int) -> Result[List[Bytes]]
+  first = try Methods.frame(channel, method, frame_max)
+  header = try encode_header(Header(body_size: content.body.size, properties: content.properties))
+  second = try Wire.encode(Types.Frame(kind: Types.FrameKind.Header, channel: channel, payload: header), frame_max)
+  bodies = try body_frames(channel, content.body, frame_max)
+  ok([first, second] + bodies)
+end
+
+## The first state of a command: the method has come, and the header is next.
+def begin(method: Types.Method) -> Pending = Pending(method: method, header: none, parts: [], have: 0)
+
+## What the next frame of the channel does to a command that waits. A header that has a body size of 0 makes the
+## command whole at once, else it is whole with the last byte of the body. A header or a body out of turn (a second
+## header, a body before the header, more body than the header said), a method or a heartbeat in the middle are
+## `amqp.protocol` with the reply code 505, which a connection tells the broker. A header over `max_body` is
+## `amqp.protocol`.
+def feed(pending: Pending, frame: Types.Frame, max_body: Int = MAX_BODY) -> Result[Progress]
+  case frame.kind
+    Types.FrameKind.Header -> take_header(pending, frame.payload, max_body)
+    Types.FrameKind.Body -> take_body(pending, frame.payload)
+    Types.FrameKind.Method -> out_of_turn("a method arrives while the content of #{pending.method.name} waits")
+    Types.FrameKind.Heartbeat ->
+      out_of_turn("a heartbeat arrives on a channel while the content of #{pending.method.name} waits")
+  end
+end
+
+private
+
+def out_of_turn[T](message: String) -> Result[T] = Errors.breach(message, Errors.UNEXPECTED_FRAME)
+
+def lower(a: Int, b: Int) -> Int
+  return a if a < b
+
+  b
+end
+
+def take_header(pending: Pending, payload: Bytes, max_body: Int) -> Result[Progress]
+  return out_of_turn("a second content header arrives for #{pending.method.name}") if pending.header.some?
+
+  header = try decode_header(payload)
+  if header.body_size > max_body
+    return Errors.protocol("a body of #{header.body_size} bytes is over the limit of #{max_body}")
+  end
+
+  waiting = pending.with(header: some(header))
+  return ok(Progress.Complete(whole(waiting))) if header.body_size == 0
+
+  ok(Progress.Waiting(waiting))
+end
+
+def take_body(pending: Pending, payload: Bytes) -> Result[Progress]
+  case pending.header
+    none -> out_of_turn("a body arrives before the content header of #{pending.method.name}")
+    some(header) -> add_body(pending, header, payload)
+  end
+end
+
+def add_body(pending: Pending, header: Header, payload: Bytes) -> Result[Progress]
+  have = pending.have + payload.size
+  if have > header.body_size
+    return out_of_turn("a body of #{have} bytes arrives where the header said #{header.body_size}")
+  end
+
+  parts = pending.parts
+  if payload.size > 0
+    parts = parts.push(payload)
+  end
+
+  next = pending.with(parts: parts, have: have)
+  return ok(Progress.Complete(whole(next))) if have == header.body_size
+
+  ok(Progress.Waiting(next))
+end
+
+# The command of a header and the bodies that it asked for, which have all come.
+def whole(pending: Pending) -> Command
+  properties = pending.header.map { |header| header.properties }.unwrap_or(Properties())
+  Command(method: pending.method, content: Content(body: Bytes.concat(pending.parts), properties: properties))
+end
+
+def encode_properties(p: Properties) -> Result[Bytes]
+  slots = [
+    text(p.content_type),
+    text(p.content_encoding),
+    p.headers.map { |table| Table.encode(table, Types.MAX_FRAME_MAX) },
+    octet(p.delivery_mode, "a delivery mode"),
+    octet(p.priority, "a priority"),
+    text(p.correlation_id),
+    text(p.reply_to),
+    text(p.expiration),
+    text(p.message_id),
+    p.timestamp.map { |seconds| stamp(seconds) },
+    text(p.kind),
+    text(p.user_id),
+    text(p.app_id),
+    text(p.cluster_id),
+  ]
+
+  flags = 0
+  parts: List[Bytes] = []
+  for index in 0...PROPERTY_COUNT
+    slot = slots[index]
+    if slot.some?
+      flags = flags + 1.shift_left(15 - index)
+      parts = parts.push(try slot.unwrap!)
+    end
+  end
+
+  ok(Binary.write_u16_be(flags.to_uint16!) + Bytes.concat(parts))
+end
+
+def text(value: Optional[String]) -> Optional[Result[Bytes]] = value.map { |found| Table.encode_short(found) }
+
+def octet(value: Optional[Int], what: String) -> Optional[Result[Bytes]] = value.map { |n| octet_of(n, what) }
+
+def octet_of(n: Int, what: String) -> Result[Bytes]
+  return Errors.argument("#{what} of #{n} does not fit in 8 bits") if n < 0 or n > 255
+
+  ok(Binary.write_u8(n.to_uint8!))
+end
+
+def stamp(seconds: Int) -> Result[Bytes]
+  return Errors.argument("a timestamp of #{seconds} seconds is negative") if seconds < 0
+
+  ok(Binary.write_u64_be(seconds.to_uint64!))
+end
+
+def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Properties]]
+  return Errors.protocol("the flags of the properties say that another word of flags follows") if flags.bit_and(1) == 1
+
+  return Errors.protocol("the flags of the properties set a bit that no property has") if flags.bit_and(2) == 2
+
+  content_type = try read_text(data, at, flags, 15)
+  content_encoding = try read_text(data, content_type.next, flags, 14)
+  headers = try read_headers(data, content_encoding.next, flags)
+  delivery_mode = try read_octet(data, headers.next, flags, 12)
+  priority = try read_octet(data, delivery_mode.next, flags, 11)
+  correlation_id = try read_text(data, priority.next, flags, 10)
+  reply_to = try read_text(data, correlation_id.next, flags, 9)
+  expiration = try read_text(data, reply_to.next, flags, 8)
+  message_id = try read_text(data, expiration.next, flags, 7)
+  timestamp = try read_stamp(data, message_id.next, flags)
+  kind = try read_text(data, timestamp.next, flags, 5)
+  user_id = try read_text(data, kind.next, flags, 4)
+  app_id = try read_text(data, user_id.next, flags, 3)
+  cluster_id = try read_text(data, app_id.next, flags, 2)
+  properties = Properties(
+    content_type: content_type.value,
+    content_encoding: content_encoding.value,
+    headers: headers.value,
+    delivery_mode: delivery_mode.value,
+    priority: priority.value,
+    correlation_id: correlation_id.value,
+    reply_to: reply_to.value,
+    expiration: expiration.value,
+    message_id: message_id.value,
+    timestamp: timestamp.value,
+    kind: kind.value,
+    user_id: user_id.value,
+    app_id: app_id.value,
+    cluster_id: cluster_id.value,
+  )
+
+  ok(Types.Read(value: properties, next: cluster_id.next))
+end
+
+def present?(flags: Int, bit: Int) -> Bool = flags.shift_right(bit).bit_and(1) == 1
+
+def absent[T](at: Int) -> Result[Types.Read[Optional[T]]] = ok(Types.Read(value: none, next: at))
+
+def read_text(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Types.Read[Optional[String]]]
+  return absent(at) if not present?(flags, bit)
+
+  found = try Table.read_short(data, at, data.size)
+  ok(Types.Read(value: some(found.value), next: found.next))
+end
+
+def read_headers(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Optional[Map[String, Types.Value]]]]
+  return absent(at) if not present?(flags, 13)
+
+  found = try Table.read_table(data, at, data.size, data.size)
+  ok(Types.Read(value: some(found.value), next: found.next))
+end
+
+def read_octet(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Types.Read[Optional[Int]]]
+  return absent(at) if not present?(flags, bit)
+
+  found = try read_u8(data, at)
+  ok(Types.Read(value: some(found.value), next: found.next))
+end
+
+def read_stamp(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Optional[Int]]]
+  return absent(at) if not present?(flags, 6)
+
+  found = try read_u64(data, at, "a timestamp")
+  ok(Types.Read(value: some(found.value), next: found.next))
+end
+
+def read_size(data: Bytes, at: Int) -> Result[Types.Read[Int]] = read_u64(data, at, "a body size")
+
+def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]
+  if count > data.size - at
+    return Errors.protocol("#{what} needs #{count} bytes at #{at} and #{data.size - at} are left")
+  end
+
+  ok()
+end
+
+def read_u8(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+  try need(data, at, 1, "an octet")
+  ok(Types.Read(value: (try Binary.read_u8(data, at)).to_i, next: at + 1))
+end
+
+def read_u16(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+  try need(data, at, 2, "a short")
+  ok(Types.Read(value: (try Binary.read_u16_be(data, at)).to_i, next: at + 2))
+end
+
+def read_u64(data: Bytes, at: Int, what: String) -> Result[Types.Read[Int]]
+  try need(data, at, 8, what)
+  number = try Binary.read_u64_be(data, at)
+  case number.to_i
+    ok(n) -> ok(Types.Read(value: n, next: at + 8))
+    error(_) -> Errors.protocol("#{what} of #{number} does not fit an Int")
+  end
+end

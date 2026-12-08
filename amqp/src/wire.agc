@@ -79,6 +79,15 @@ def decode(buffer: Bytes, frame_max: Int) -> Result[Types.Frame]
   ok(Types.Frame(kind: kind, channel: channel, payload: payload))
 end
 
+## `ok` for a `frame_max` that a connection can agree on (4096 to 2^32 - 1), else `amqp.argument`.
+def check_frame_max(frame_max: Int) -> Result[Void]
+  if frame_max < Types.MIN_FRAME_MAX or frame_max > Types.MAX_FRAME_MAX
+    return Errors.argument("the frame-max #{frame_max} is not in #{Types.MIN_FRAME_MAX} to #{Types.MAX_FRAME_MAX}")
+  end
+
+  ok()
+end
+
 private
 
 TYPE_METHOD = 1
@@ -103,12 +112,4 @@ def kind_of(octet: Int) -> Result[Types.FrameKind]
     _ if octet == TYPE_HEARTBEAT -> ok(Types.FrameKind.Heartbeat)
     _ -> Errors.protocol("unknown frame type #{Errors.hex(octet)}")
   end
-end
-
-def check_frame_max(frame_max: Int) -> Result[Void]
-  if frame_max < Types.MIN_FRAME_MAX or frame_max > Types.MAX_FRAME_MAX
-    return Errors.argument("the frame-max #{frame_max} is not in #{Types.MIN_FRAME_MAX} to #{Types.MAX_FRAME_MAX}")
-  end
-
-  ok()
 end
