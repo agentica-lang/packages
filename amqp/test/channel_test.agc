@@ -60,7 +60,7 @@ def declared() -> Types.QueueSpec
 end
 
 def test_every_call_sends_its_method_and_gives_the_answer_of_the_broker() -> Result[Void]
-  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(6), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(10), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
   connection = try connect(setup)
   chan = try Amqp.open(connection)
   try Amqp.declare_exchange(
@@ -76,6 +76,10 @@ def test_every_call_sends_its_method_and_gives_the_answer_of_the_broker() -> Res
   checked = try Amqp.declare_queue(chan, "q", passive: true)
   try Test.eq(checked.name, "q")
   try Test.eq(try Amqp.purge(chan, "q"), 3)
+  try Amqp.bind(chan, "q", "ex", "key", arguments: {"x-match": Types.Value.Text("all")})
+  try Amqp.unbind(chan, "q", "ex", "key")
+  try Test.eq(try Amqp.delete_queue(chan, "q", if_unused: true), 2)
+  try Amqp.delete_exchange(chan, "ex", if_unused: true)
   try Amqp.close_channel(chan)
   try Amqp.close(connection)
   played = try Broker.finish(setup)
@@ -105,7 +109,12 @@ def test_every_call_sends_its_method_and_gives_the_answer_of_the_broker() -> Res
 
   try Test.eq(methods[3], Types.Method.QueueDeclare(declared().with(passive: true, durable: false)))
   try Test.eq(methods[4], Types.Method.QueuePurge("q"))
-  Test.eq(methods[5], Types.Method.ChannelClose(Types.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)))
+  binding = Types.Binding(queue: "q", exchange: "ex", routing_key: "key", arguments: {})
+  try Test.eq(methods[5], Types.Method.QueueBind(binding.with(arguments: {"x-match": Types.Value.Text("all")})))
+  try Test.eq(methods[6], Types.Method.QueueUnbind(binding))
+  try Test.eq(methods[7], Types.Method.QueueDelete(Types.QueueRemoval(queue: "q", if_unused: true, if_empty: false)))
+  try Test.eq(methods[8], Types.Method.ExchangeDelete(Types.ExchangeRemoval(exchange: "ex", if_unused: true)))
+  Test.eq(methods[9], Types.Method.ChannelClose(Types.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)))
 end
 
 def test_a_request_that_cannot_be_written_fails_before_anything_is_sent() -> Result[Void]

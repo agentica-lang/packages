@@ -158,6 +158,10 @@ def vectors() -> List[Vector]
       method: Types.Method.QueueDelete(Types.QueueRemoval(queue: "q", if_unused: true, if_empty: true)),
       wire: "0032 0028 0000 01 71 03",
     ),
+    Vector(
+      method: Types.Method.QueueDelete(Types.QueueRemoval(queue: "q", if_unused: false, if_empty: true)),
+      wire: "0032 0028 0000 01 71 02",
+    ),
     Vector(method: Types.Method.QueueDeleteOk(4_294_967_295), wire: "0032 0029 ffffffff"),
     Vector(
       method: Types.Method.QueueUnbind(Types.Binding(queue: "q", exchange: "ex", routing_key: "k.*", arguments: {})),

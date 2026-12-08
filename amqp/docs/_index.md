@@ -5,7 +5,7 @@ category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels and declares exchanges and queues on them; publishing and consuming come in later parts. It also has the codec of the wire (frames, field tables and the methods of the connection, its channels, exchanges and queues), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs. The codec functions are pure and return a `Result`: bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, and declares, binds and deletes exchanges and queues on them; publishing and consuming come in later parts. It also has the codec of the wire (frames, field tables and the methods of the connection, its channels, exchanges and queues), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs. The codec functions are pure and return a `Result`: bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
@@ -108,6 +108,9 @@ def main() -> Void
   arguments = {"x-message-ttl": Amqp.Value.Int32(60_000), "x-queue-type": Amqp.Value.Text("quorum")}
   queue = Amqp.declare_queue(chan, "emails", durable: true, arguments: arguments).unwrap!
   puts("#{queue.messages} messages, #{queue.consumers} consumers")
+  Amqp.bind(chan, "emails", "jobs", "email").unwrap!
+  Amqp.unbind(chan, "emails", "jobs", "email").unwrap!
+  puts("#{Amqp.delete_queue(chan, "emails", if_unused: true).unwrap!} messages deleted")
   _ = Amqp.close_channel(chan)
   _ = Amqp.close(connection)
 end
@@ -138,6 +141,22 @@ Declares a queue and returns what the broker says of it: `QueueState(name, messa
 ### `purge(chan, queue) -> Result[Int]`
 
 Removes the messages ready in a queue and returns how many.
+
+### `bind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
+
+Binds a queue to an exchange: the messages that the exchange routes with the routing key go to the queue. For a `headers` exchange the `arguments` are what the headers are matched with. Binding again is `ok`. A queue or an exchange that does not exist is `amqp.closed.not_found` (404) and closes the channel. A name or a routing key is at most 255 bytes (`amqp.argument` past that, with nothing sent).
+
+### `unbind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
+
+Removes the binding made with the same queue, exchange, routing key and `arguments`.
+
+### `delete_queue(chan, name, if_unused = false, if_empty = false) -> Result[Int]`
+
+Deletes a queue and returns how many messages it had. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel.
+
+### `delete_exchange(chan, name, if_unused = false) -> Result[Void]`
+
+Deletes an exchange and the bindings that it has. With `if_unused` the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes the channel.
 
 ### `Chan` and `QueueState`
 
