@@ -317,6 +317,7 @@ def decode(body: Channel[Bytes], first: Bytes, coding: String, deadline: Int, ou
 end
 
 def close_undecoded(out: Channel[Bytes], coding: String, e: Error) -> Void
+  # An `Error` is made only by `error(...)`, which gives a `Result`: the `ok` arm is never taken.
   failed: Result[Void] = error("the #{coding} body does not decode: #{e.message}", kind: "web_fetch.encoding")
   case failed
     error(reason) -> out.close(reason)

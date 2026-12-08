@@ -458,22 +458,24 @@ def test_redirects_are_followed_only_when_asked() -> Result[Void]
   stop_peer(peer)
 end
 
-# A redirect to another origin (another port here) keeps only the headers that name no one: `X-Token` stays with the
-# first origin, and the other one gets only what is not the caller's.
+# A redirect to another origin (another port here) keeps only the headers that name no one: `X-Token` goes to the same
+# origin and not to the other one.
 def test_a_redirect_to_another_origin_drops_the_callers_own_headers() -> Result[Void]
   first = try start_peer()
   second = try start_peer()
   following = local().with(follow_redirects: true)
-  target = "http://127.0.0.1:#{second.port}/echo-headers"
-  call = args("http://127.0.0.1:#{first.port}/to?#{target}").with(headers: some({"X-Token": "secret"}))
-  page = try WebFetch.fetch(following, call)
-  try Test.eq(page.body, "")
-  same = try WebFetch.fetch(
+  headers = some({"X-Token": "secret"})
+  home = "http://127.0.0.1:#{first.port}"
+  across = try WebFetch.fetch(
     following,
-    args("http://127.0.0.1:#{first.port}/echo-headers").with(headers: some({"X-Token": "secret"})),
+    args("#{home}/to?http://127.0.0.1:#{second.port}/echo-headers").with(headers: headers),
   )
 
-  try Test.eq(same.body, "x-token")
+  within = try WebFetch.fetch(following, args("#{home}/to?#{home}/echo-headers").with(headers: headers))
+  try Test.eq(across.body, "")
+  try Test.eq(within.body, "x-token")
+  try Test.eq(seen(first), ["/to", "/to", "/echo-headers"])
+  try Test.eq(seen(second), ["/echo-headers"])
   try stop_peer(first)
   stop_peer(second)
 end
@@ -487,6 +489,8 @@ def test_a_redirect_that_would_send_a_body_to_another_origin_fails() -> Result[V
   call = args("http://127.0.0.1:#{first.port}/to307?#{target}").with(method: some("POST"), body: some("payload"))
   failed = try failure(following, call)
   try Test.eq(failed.error_code, WebFetch.FAILED)
+  try Test.assert(failed.error.include?("would send the body to another origin"), failed.error)
+  try Test.eq(seen(first), ["/to307"])
   try Test.eq(seen(second), [])
   try stop_peer(first)
   stop_peer(second)
