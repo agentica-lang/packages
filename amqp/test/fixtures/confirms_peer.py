@@ -1,4 +1,4 @@
-"""A model of the rule of the tracker (src/confirms.agc), for test/confirms_test.agc: standard library only. It is written
+"""A model of the rule of the tracker (src/channels/confirms.agc), for test/confirms_test.agc: standard library only. It is written
 apart from the tracker, with plain dicts, to see that both settle the same numbers the same way. It is a model of the
 tracker's rule, not a check against RabbitMQ.
 

@@ -1,5 +1,5 @@
 import Errors from "../src/errors"
-import Failure from "../src/failure"
+import Failure from "../src/protocol/failure"
 import Types from "../src/types"
 
 # The reply codes and their kinds are the constants of amqp0-9-1.xml (and 312 of RabbitMQ); the kinds are the table of

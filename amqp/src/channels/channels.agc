@@ -19,11 +19,11 @@
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
 import Confirms from "confirms"
-import Content from "content"
-import Errors from "errors"
-import Failure from "failure"
-import Methods from "methods"
-import Types from "types"
+import Content from "../protocol/content"
+import Errors from "../errors"
+import Failure from "../protocol/failure"
+import Methods from "../protocol/methods"
+import Types from "../types"
 
 ## The most publishes of a channel that wait for the broker at once, and the number of publishes an outcome is kept for.
 CONFIRM_LIMIT = 10_000

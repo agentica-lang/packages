@@ -3,8 +3,8 @@
 ## later answer (its `Actor.reply` is false) and an answer that landed as the wait ended is returned, never lost.
 
 import Actor from "std/actor"
-import Errors from "errors"
-import Types from "types"
+import Errors from "../errors"
+import Types from "../types"
 
 ## The actor that is asked, and how a caller knows that it ended: `watch` closes when the actor ends in any way (it
 ## cannot be answered then), and `ended` holds the error of its end, when it had one.

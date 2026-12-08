@@ -1,7 +1,7 @@
 import Amqp from "../src/amqp"
-import Content from "../src/content"
+import Content from "../src/protocol/content"
 import Env from "env"
-import Session from "../src/session"
+import Session from "../src/session/session"
 
 # The five things that a broken broker, a broken image or a broken `connect` shows first. They run before the others,
 # so a run fails in seconds when the broker is the problem.

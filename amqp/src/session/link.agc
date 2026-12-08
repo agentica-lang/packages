@@ -14,12 +14,12 @@
 ## nothing else, so the reader goes on to the end of what the broker sent (a `connection.close` that crossed the
 ## failed write is not lost) and tells the end once, with the write failure as its cause.
 
-import Content from "content"
-import Errors from "errors"
-import Handshake from "handshake"
-import Methods from "methods"
-import Types from "types"
-import Wire from "wire"
+import Content from "../protocol/content"
+import Errors from "../errors"
+import Handshake from "../connection/handshake"
+import Methods from "../protocol/methods"
+import Types from "../types"
+import Wire from "../protocol/wire"
 
 # The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
 MAX_CHANNELS = 4_096

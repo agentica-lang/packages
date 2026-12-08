@@ -1,6 +1,6 @@
-import Confirms from "../src/confirms"
-import Content from "../src/content"
-import Methods from "../src/methods"
+import Confirms from "../src/channels/confirms"
+import Content from "../src/protocol/content"
+import Methods from "../src/protocol/methods"
 import Types from "../src/types"
 
 # The tracker with a number as the name of a caller. A broker method goes through the codec first (written by

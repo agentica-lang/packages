@@ -4,8 +4,8 @@
 ## the `frame_max` of the connection, which counts the whole frame, head and frame-end included.
 
 import Binary from "std/binary"
-import Errors from "errors"
-import Types from "types"
+import Errors from "../errors"
+import Types from "../types"
 
 ## The bytes of the head of a frame: type, channel and payload size.
 HEAD_BYTES = 7

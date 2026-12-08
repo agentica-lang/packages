@@ -1,7 +1,7 @@
 import Amqp from "../src/amqp"
-import Content from "../src/content"
+import Content from "../src/protocol/content"
 import Env from "env"
-import Session from "../src/session"
+import Session from "../src/session/session"
 import Types from "../src/types"
 
 # `publish` and its confirms on a real RabbitMQ, for what the scripted broker of the fast tier cannot show: that the

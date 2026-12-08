@@ -8,9 +8,9 @@
 ## Consecutive `bit` fields share an octet, the first in the lowest bit; the padding bits are not read.
 
 import Binary from "std/binary"
-import Errors from "errors"
+import Errors from "../errors"
 import Table from "table"
-import Types from "types"
+import Types from "../types"
 import Wire from "wire"
 
 ## The payload of a method frame. A short string over 255 bytes, a number that does not fit its field and a table

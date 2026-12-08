@@ -1,10 +1,10 @@
 import Amqp from "../src/amqp"
 import Broker from "broker"
-import Confirms from "../src/confirms"
-import Content from "../src/content"
-import Session from "../src/session"
+import Confirms from "../src/channels/confirms"
+import Content from "../src/protocol/content"
+import Session from "../src/session/session"
 import Types from "../src/types"
-import Wire from "../src/wire"
+import Wire from "../src/protocol/wire"
 
 # The confirms of the session against the broker of the tests (broker.agc): a channel in confirm mode numbers its
 # publishes, the `ack`, `nack` and `basic.return` of the broker settle them, and a caller that waits is told. The rules

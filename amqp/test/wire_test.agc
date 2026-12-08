@@ -1,7 +1,7 @@
 import Amqp from "../src/amqp"
 import Hex from "hex"
-import Table from "../src/table"
-import Wire from "../src/wire"
+import Table from "../src/protocol/table"
+import Wire from "../src/protocol/wire"
 
 # A frame worked out by hand from amqp0-9-1.xml (connection is class 10, channel is class 20, `close-ok` is method 51,
 # `open` is method 10 with one short string). The heartbeat is the 8 bytes of the errata of RabbitMQ, item 12.

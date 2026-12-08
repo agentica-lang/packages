@@ -3,8 +3,8 @@
 ## `e.code`, never the message. The reply text is the broker's and may hold any character, so the message shows it as
 ## printable ASCII, cut short.
 
-import Errors from "errors"
-import Types from "types"
+import Errors from "../errors"
+import Types from "../types"
 
 ACCESS_REFUSED = 403
 # The channel errors that have a kind of their own: the reply codes of the specification and the kind of each.

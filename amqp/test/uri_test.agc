@@ -1,5 +1,5 @@
 import Amqp from "../src/amqp"
-import Handshake from "../src/handshake"
+import Handshake from "../src/connection/handshake"
 import Hex from "hex"
 
 # The first rows are the table of examples of https://www.rabbitmq.com/docs/uri-spec (Appendix A); an empty cell is a

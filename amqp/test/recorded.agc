@@ -7,9 +7,9 @@
 ## the frames of an opening and printed each frame that came back (`cluster_name` has the id of that container).
 
 import Hex from "hex"
-import Methods from "../src/methods"
+import Methods from "../src/protocol/methods"
 import Types from "../src/types"
-import Wire from "../src/wire"
+import Wire from "../src/protocol/wire"
 
 # After the protocol header.
 START = [

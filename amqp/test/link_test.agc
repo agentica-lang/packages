@@ -1,10 +1,10 @@
 import Broker from "broker"
-import Content from "../src/content"
-import Handshake from "../src/handshake"
+import Content from "../src/protocol/content"
+import Handshake from "../src/connection/handshake"
 import Hex from "hex"
-import Link from "../src/link"
+import Link from "../src/session/link"
 import Types from "../src/types"
-import Wire from "../src/wire"
+import Wire from "../src/protocol/wire"
 
 # The link runs against the broker of the tests (broker.agc). The rules of the opening are proven in
 # handshake_test.agc; these tests prove the wiring: the socket, the tasks, the time and the end of the link. Two things

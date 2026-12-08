@@ -1,7 +1,7 @@
-import Channels from "../src/channels"
-import Confirms from "../src/confirms"
-import Content from "../src/content"
-import Methods from "../src/methods"
+import Channels from "../src/channels/channels"
+import Confirms from "../src/channels/confirms"
+import Content from "../src/protocol/content"
+import Methods from "../src/protocol/methods"
 import Types from "../src/types"
 
 # The confirms of a channel inside the rules of the channels, with no socket and no clock: the time is an

@@ -1,6 +1,6 @@
-import Handshake from "../src/handshake"
+import Handshake from "../src/connection/handshake"
 import Hex from "hex"
-import Methods from "../src/methods"
+import Methods from "../src/protocol/methods"
 import Types from "../src/types"
 
 # The rules are the ones of amqp0-9-1.xml (connection.start to open-ok) and of https://www.rabbitmq.com/docs/heartbeats
