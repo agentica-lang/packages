@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **Breaking:** needs Agentica 0.42.0, the release of the 0.42.0-beta.2 this package ran on, and still http-client 0.9.0. No behaviour change.
+
 ## [0.5.0] - 2026-12-08
 
 - **Breaking:** needs Agentica 0.42.0-beta.2 and http-client 0.9.0.
