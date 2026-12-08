@@ -1,0 +1,148 @@
+## The messages of Figure 2 of the Raft paper and their bytes. Pure: no socket, no clock.
+##
+## Every message travels in an `Envelope` that names the group and the sender, so one mailbox of a node can serve many
+## groups. The bytes are `Term` (CBOR); a message that does not decode is a `raft.corrupt` error.
+
+import Types from "types"
+
+# The most bytes that CBOR spends on the length of a list of entries (a 64-bit length: 1 + 8), reserved in every frame.
+LIST_HEADER_BYTES = 9
+# The largest Int, which `Term` writes in 9 bytes: a later frame chains to the last entry of the one before, so its
+# `prev_index` and `prev_term` may be longer than the ones of the first.
+WIDEST_INT = 9_223_372_036_854_775_807
+
+## RequestVote RPC, arguments.
+struct RequestVote
+  term: Int
+  candidate: String
+  last_log_index: Int
+  last_log_term: Int
+end
+
+## RequestVote RPC, results.
+struct VoteReply
+  term: Int
+  granted: Bool
+end
+
+## AppendEntries RPC, arguments. A heartbeat has no entries.
+struct AppendEntries
+  term: Int
+  leader: String
+  prev_index: Int
+  prev_term: Int
+  entries: List[Types.Entry]
+  leader_commit: Int
+end
+
+## AppendEntries RPC, results. `match_index` is `prev_index` plus the entries that the message carried, when it
+## succeeded: the last index known to match the leader, which is not always the last index of the follower's log.
+struct AppendReply
+  term: Int
+  success: Bool
+  match_index: Int
+end
+
+enum Message
+  Request(RequestVote)
+  Voted(VoteReply)
+  Append(AppendEntries)
+  Appended(AppendReply)
+end
+
+struct Envelope
+  group: String
+  from: String
+  message: Message
+end
+
+def encode(envelope: Envelope) -> Result[Bytes] = Term.encode(envelope)
+
+def decode(bytes: Bytes) -> Result[Envelope]
+  case Term.decode(bytes, Envelope)
+    ok(envelope) -> ok(envelope)
+    error(e) -> error("raft: undecodable message: #{e.message}", kind: Types.CORRUPT)
+  end
+end
+
+## The frames of one AppendEntries, each at most `max_bytes` long, as the leader sends them: the entries are cut in
+## order, and each frame after the first starts where the one before it ended (its `prev_index` and `prev_term` are the
+## last entry of that one), so the follower accepts them one after another. No entries gives one frame, a heartbeat.
+## An entry that cannot fit a frame alone is a `raft.too_large` error: the caller must refuse such a command when it
+## takes it, and never cut an entry. A `max_bytes` too small for the message with no entries is `raft.too_large` as
+## well, and so is any frame found over it, so the bound holds whatever the numbers in the message.
+def append_frames(group: String, from: String, append: AppendEntries, max_bytes: Int) -> Result[List[Bytes]]
+  widest = AppendEntries(
+    term: append.term,
+    leader: append.leader,
+    prev_index: WIDEST_INT,
+    prev_term: WIDEST_INT,
+    entries: [],
+    leader_commit: append.leader_commit,
+  )
+
+  budget = max_bytes - try frame_size(group, from, widest, []) - LIST_HEADER_BYTES
+  if budget < 0
+    return error("raft: the frame limit of #{max_bytes} bytes cannot hold a message", kind: Types.TOO_LARGE)
+  end
+
+  frames: List[Bytes] = []
+  batch: List[Types.Entry] = []
+  used = 0
+  head = append
+  for entry in append.entries
+    size = (try Term.encode(entry)).size
+    if size > budget
+      return error("raft: an entry is over the frame limit of #{max_bytes} bytes", kind: Types.TOO_LARGE)
+    end
+
+    if used + size > budget
+      frames = frames.push(try frame(group, from, head, batch))
+      head = after(head, batch)
+      batch = []
+      used = 0
+    end
+
+    batch = batch.push(entry)
+    used = used + size
+  end
+
+  frames = frames.push(try frame(group, from, head, batch))
+  if frames.any?(->(bytes) { bytes.size > max_bytes })
+    return error("raft: a frame is over the limit of #{max_bytes} bytes", kind: Types.TOO_LARGE)
+  end
+
+  ok(frames)
+end
+
+def frame(group: String, from: String, append: AppendEntries, entries: List[Types.Entry]) -> Result[Bytes]
+  encode(Envelope(group: group, from: from, message: Message.Append(with_entries(append, entries))))
+end
+
+def frame_size(group: String, from: String, append: AppendEntries, entries: List[Types.Entry]) -> Result[Int]
+  ok((try frame(group, from, append, entries)).size)
+end
+
+def with_entries(append: AppendEntries, entries: List[Types.Entry]) -> AppendEntries
+  AppendEntries(
+    term: append.term,
+    leader: append.leader,
+    prev_index: append.prev_index,
+    prev_term: append.prev_term,
+    entries: entries,
+    leader_commit: append.leader_commit,
+  )
+end
+
+# The message that follows `append` once `sent` has gone: it starts at the last entry of `sent`.
+def after(append: AppendEntries, sent: List[Types.Entry]) -> AppendEntries
+  last = sent[sent.size - 1]
+  AppendEntries(
+    term: append.term,
+    leader: append.leader,
+    prev_index: last.index,
+    prev_term: last.term,
+    entries: [],
+    leader_commit: append.leader_commit,
+  )
+end

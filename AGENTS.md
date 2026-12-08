@@ -214,6 +214,13 @@ pool/                a generic pool of resources: src/pool.agc is the API (start
                      fake resources with counters that a step program drives by JSON lines (specs/protocol.agc,
                      specs/steps.agc); test/pool_test.agc has the unit test of `Pool.timeout?`; bench/checkout.agc
                      the checkouts per second
+raft/                replicated state machines on Raft (packages#362), built in phases, with no BDD: owner-approved exception to "BDD
+                     first", so there is no specs/ folder and no .feature file; its tests are `agentica test` files in test/,
+                     `prop` properties first, then unit and integration tests. So far (all pure): src/types.agc the
+                     entries and the error kinds, src/log.agc the log of a member (indexes from 1; append, the consistency
+                     check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2, their `Term` bytes
+                     and the frames of an AppendEntries cut under `max_bytes`; test/ has the properties of the log
+                     against a model and of the messages
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
