@@ -24,6 +24,11 @@ struct Timed
   ended_at: Int
 end
 
+struct Staggered
+  chan: Amqp.Chan
+  delay_ms: Int
+end
+
 def connect(setup: Broker.Setup, options: Amqp.Options = Amqp.Options()) -> Result[Amqp.Connection]
   Amqp.connect(setup.url, options)
 end
@@ -530,10 +535,11 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
   ok()
 end
 
-# The time of a close is looked at whatever the load. A broker does not answer `connection.close`, and 6 tasks open
-# channels again and again (all refused, with no I/O), so the session always has a message waiting; the close still
-# ends the connection when its time is up, while the load goes on. (The heartbeat is looked at the same way, but a load
-# that lasts the half second that it needs spends more steps than a test has.)
+# The time of a close is looked at whatever the load. A broker does not answer `connection.close`, and 60 tasks open
+# channels again and again (all refused, with no I/O), so the inbox of the session is never empty; the close still ends
+# the connection when its time is up, while the load goes on. It is the deadline of the actor (the heartbeat has
+# the same
+# one, but a flood that lasts its half second spends more steps than a test has).
 def test_a_flood_of_calls_does_not_hide_the_time_of_a_close() -> Result[Void]
   steps = Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Read(CLOSE_ANSWER_MS), Broker.Step.Eof(2_000)]
   setup = Broker.begin(steps)
@@ -592,7 +598,7 @@ def test_a_channel_that_opens_for_a_cancelled_caller_is_closed_and_its_id_is_fre
   opener = Task.spawn do Amqp.open(connection) end
   Task.sleep(100)
   Task.cancel(opener)
-  Task.sleep(1_400)
+  Task.sleep(500)
   _ = try Amqp.open(connection)
   try Amqp.close(connection)
   played = try Broker.finish(setup)
@@ -645,6 +651,75 @@ def test_a_close_of_a_channel_that_the_broker_does_not_answer_is_a_timeout() -> 
   chan = try Amqp.open(connection)
   try Test.eq(outcome(Amqp.close_channel(chan)), "amqp.timeout none")
   try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+# A close of the broker that meets calls on a channel is the error of every one of them, before it, as it comes and
+# after it (the calls begin every 3 ms around the close): a write that fails because the socket is gone is not the end
+# that the caller is told, the close of the broker that the link reads next is. (How a write that fails meets a call
+# that waits is a race of microseconds that no script holds still, so this test runs the calls through it.)
+def test_a_close_of_the_broker_that_meets_calls_is_the_error_of_each_of_them() -> Result[Void]
+  refused = Types.Close(code: 320, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0)
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Sleep(40),
+      Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)),
+      Broker.Step.Close,
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  callers = (0...30).map { |index| Task.spawn(&purge_after, Staggered(chan: chan, delay_ms: index * 3)) }
+  for task in callers
+    timed = try settled(task, QUICK_MS * 3)
+    try Test.eq(timed.outcome, "amqp.closed.connection some(320)")
+  end
+
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+def purge_after(call: Staggered) -> Timed
+  Task.sleep(call.delay_ms)
+  began = Time.monotonic_ms()
+  result = Amqp.purge(call.chan, "q")
+  Timed(outcome: outcome(result), ms: Time.monotonic_ms() - began, ended_at: Time.monotonic_ms())
+end
+
+# A connection that drains (the broker closed it, and the writer is stuck behind frames that the broker does not read)
+# refuses the calls at once with the error of its end, and does not make them wait for the end of the drain.
+def test_a_call_while_the_connection_drains_is_refused_at_once() -> Result[Void]
+  count = 300
+  refused = Types.Close(code: 320, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0)
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(count),
+      Broker.Step.Sleep(800),
+      Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)),
+      Broker.Step.Sleep(3_000),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  channels = (1..count).map { |_| Amqp.open(connection).unwrap! }
+  jam = Task.spawn do Task.map(channels, count, 20_000, &declare_big) end
+  case try connection.notices.recv(5_000)
+    Amqp.Notice.Closed(e) -> try Test.eq(e.code, some(320))
+    _ -> return error("the first notice is not Closed")
+  end
+
+  began = Time.monotonic_ms()
+  try Test.eq(outcome(Amqp.purge(channels[0], "q")), "amqp.closed.connection some(320)")
+  try Test.eq(outcome(Amqp.open(connection)), "amqp.closed.connection some(320)")
+  try Test.assert(Time.monotonic_ms() - began < ANSWERED_MS, "the calls waited for the end of the drain")
+  _ = Task.await(jam, 20_000)
   _ = try Broker.finish(setup)
   ok()
 end

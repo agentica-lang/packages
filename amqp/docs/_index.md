@@ -9,7 +9,7 @@ keywords: [amqp, rabbitmq, queue]
 
 ## Install
 
-There is no release yet, so there is no tag to add.
+There is no release yet, so there is no tag to add. It needs Agentica 0.42.0-beta.2 or later.
 
 ## Errors
 

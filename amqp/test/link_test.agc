@@ -503,6 +503,8 @@ def test_a_session_that_is_gone_ends_the_link_at_once() -> Result[Void]
   ok()
 end
 
+# The outbox is small (one channel, so 66 frames), so that a writer that stops taking frames shows in a send
+# that fails.
 def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() -> Result[Void]
   refused = Types.Close(code: 406, text: "PRECONDITION_FAILED", class_id: 0, method_id: 0)
   blocked = Types.Method.ConnectionBlocked("low on memory")
@@ -521,24 +523,27 @@ def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() ->
   listener = Broker.listen().unwrap!
   events: Channel[Link.Event] = Channel.new(1)
   seen = Link.new_seen()
-  link = dial(TCP.local_port(listener), config(), 2_000, 2_000, seen, ->(event) { events.send(event, 5_000) })
+  link = dial(
+    TCP.local_port(listener),
+    config().with(channel_max: 1),
+    2_000,
+    2_000,
+    seen,
+    ->(event) { events.send(event, 5_000) },
+  )
+
   peer = Broker.spawn(listener, steps)
   run = Run(idle: idle, peer: peer, link: link, events: events, seen: seen)
   outbox = try opened(run)
   piece = kilobyte()
   chunk = Bytes.concat((1..1024).map { |_| piece })
   sent = 0
-  while sent < 256 and not outbox.closed? and outbox.send(chunk, 1_000).ok?
+  while sent < 256 and outbox.send(chunk, 1_000).ok?
     sent += 1
   end
 
-  # The outbox holds more than what is sent here, so the failed write is waited for.
-  deadline = Time.monotonic_ms() + 3_000
-  while not outbox.closed? and Time.monotonic_ms() < deadline
-    Task.sleep(10)
-  end
-
   try Test.assert(outbox.closed?, "the writer did not fail")
+  try Test.assert(sent < 256, "the writer took every frame")
   try Test.eq(try command(run), blocked)
   try Test.eq(try command(run), blocked)
   try Test.eq(try command(run), blocked)
