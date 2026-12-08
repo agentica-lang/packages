@@ -1,7 +1,8 @@
 import Amqp from "../src/amqp"
 import Env from "env"
 
-# What `connect` does with the replies of a real broker, which the broker of the tests (test/broker.agc) plays from a
+# What `connect` does with the replies of a real broker, which the broker of the tests (test/support/broker.agc) plays
+# from a
 # recording.
 private
 

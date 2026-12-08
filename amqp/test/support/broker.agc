@@ -4,11 +4,11 @@
 ## a real broker).
 ## The script ends with the task of the broker, which closes the socket.
 
-import Content from "../src/protocol/content"
-import Methods from "../src/protocol/methods"
+import Content from "../../src/protocol/content"
+import Methods from "../../src/protocol/methods"
 import Recorded from "recorded"
-import Frames from "../src/protocol/frames"
-import Wire from "../src/protocol/wire"
+import Frames from "../../src/protocol/frames"
+import Wire from "../../src/protocol/wire"
 
 SETTLE_MS = 2_000
 SETTLE_POLL_MS = 10

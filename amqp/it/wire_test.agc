@@ -1,11 +1,12 @@
 import Env from "env"
 import Methods from "../src/protocol/methods"
-import Recorded from "../test/recorded"
+import Recorded from "../test/support/recorded"
 import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 # The bytes of the broker, read from a plain socket with the codec and nothing else: what the recordings of the fast
-# tier (test/recorded.agc) are made of, and what the broker does before the tune, which the opening of the client
+# tier (test/support/recorded.agc) are made of, and what the broker does before the tune, which the opening of
+# the client
 # relies on.
 private
 

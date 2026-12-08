@@ -1,8 +1,8 @@
-import Handshake from "../src/connection/handshake"
-import Hex from "hex"
-import Methods from "../src/protocol/methods"
-import Recorded from "recorded"
-import Frames from "../src/protocol/frames"
+import Handshake from "../../src/connection/handshake"
+import Hex from "../support/hex"
+import Methods from "../../src/protocol/methods"
+import Recorded from "../support/recorded"
+import Frames from "../../src/protocol/frames"
 
 # The frames that RabbitMQ 4.2.9 sent (recorded.agc) through the pure code. They are the proof that the layouts of the
 # specification and the broker agree; the Docker tests check that a broker still sends them.

@@ -1,7 +1,7 @@
-import Handshake from "../src/connection/handshake"
-import Hex from "hex"
-import Methods from "../src/protocol/methods"
-import Frames from "../src/protocol/frames"
+import Handshake from "../../src/connection/handshake"
+import Hex from "../support/hex"
+import Methods from "../../src/protocol/methods"
+import Frames from "../../src/protocol/frames"
 
 # The rules are the ones of amqp0-9-1.xml (connection.start to open-ok) and of https://www.rabbitmq.com/docs/heartbeats
 # (the heartbeat is the greater value when one side gives 0, else the smaller) and the errata of RabbitMQ, items on

@@ -1,8 +1,8 @@
-import Channels from "../src/channels/channels"
-import Confirms from "../src/channels/confirms"
-import Content from "../src/protocol/content"
-import Methods from "../src/protocol/methods"
-import Frames from "../src/protocol/frames"
+import Channels from "../../src/channels/channels"
+import Confirms from "../../src/channels/confirms"
+import Content from "../../src/protocol/content"
+import Methods from "../../src/protocol/methods"
+import Frames from "../../src/protocol/frames"
 
 # The confirms of a channel inside the rules of the channels, with no socket and no clock: the time is an
 # argument. A caller is a number. The tracker itself is proven in confirms_test.agc; these tests prove how

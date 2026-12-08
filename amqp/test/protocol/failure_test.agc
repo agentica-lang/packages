@@ -1,6 +1,6 @@
-import Errors from "../src/errors"
-import Failure from "../src/protocol/failure"
-import Frames from "../src/protocol/frames"
+import Errors from "../../src/errors"
+import Failure from "../../src/protocol/failure"
+import Frames from "../../src/protocol/frames"
 
 # The reply codes and their kinds are the constants of amqp0-9-1.xml (and 312 of RabbitMQ); the kinds are the table of
 # errors of the package.
