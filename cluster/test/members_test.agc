@@ -86,11 +86,13 @@ def peer(fix: Fixture, name: String, dialer: String, endpoint: String) -> Result
   back.recv(1000)
 end
 
-def dial(fix: Fixture, node: String) -> Channel[Result[String]]
-  reply: Channel[Result[String]] = Channel.new(1)
+def dial(fix: Fixture, node: String) -> Result[Actor.Request[Result[String]]]
   endpoint = Types.Endpoint(host: "127.0.0.1", port: fix.port, node: node)
-  _ = Actor.cast(fix.actor.address, Types.Msg.Dial(endpoint, reply))
-  reply
+  Actor.send(fix.actor.address, ->(reply) { Types.Msg.Dial(endpoint, reply) })
+end
+
+def dialed(fix: Fixture, node: String, wait_ms: Int) -> Result[Result[String]]
+  Actor.await(try dial(fix, node), wait_ms)
 end
 
 # A link whose peer said no groups first.
@@ -119,37 +121,37 @@ end
 
 def test_a_link_that_replaces_the_dialed_one_still_answers_the_callers() -> Result[Void]
   fix = fixture()
-  waiting = dial(fix, "")
+  waiting = try dial(fix, "")
   try Test.eq(try link(fix, "beta", "zeta", fix.address), true)
   try Test.eq(try link(fix, "beta", "beta", ""), true)
-  try Test.eq(try waiting.recv(1000), ok("beta"))
+  try Test.eq(try Actor.await(waiting, 1000), ok("beta"))
   # The address is not being dialed any more: a new connect is answered by the link that stayed.
-  try Test.eq(try dial(fix, "beta").recv(500), ok("beta"))
+  try Test.eq(try dialed(fix, "beta", 500), ok("beta"))
   finish(fix)
 end
 
 def test_a_peer_that_dialed_us_gets_no_second_socket() -> Result[Void]
   fix = fixture()
   try Test.eq(try link(fix, "beta", "beta", ""), true)
-  try Test.eq(try dial(fix, "beta").recv(500), ok("beta"))
+  try Test.eq(try dialed(fix, "beta", 500), ok("beta"))
   finish(fix)
 end
 
 def test_each_caller_gets_the_answer_for_the_name_that_it_gave() -> Result[Void]
   fix = fixture()
-  right = dial(fix, "beta")
-  wrong = dial(fix, "gamma")
+  right = try dial(fix, "beta")
+  wrong = try dial(fix, "gamma")
   try Test.eq(try link(fix, "beta", "zeta", fix.address), true)
-  try Test.eq(try right.recv(1000), ok("beta"))
-  try Test.eq(kind_of(try wrong.recv(1000)), Types.REFUSED)
+  try Test.eq(try Actor.await(right, 1000), ok("beta"))
+  try Test.eq(kind_of(try Actor.await(wrong, 1000)), Types.REFUSED)
   finish(fix)
 end
 
 def test_stopping_the_node_answers_the_callers_that_wait() -> Result[Void]
   fix = fixture()
-  waiting = dial(fix, "")
+  waiting = try dial(fix, "")
   try finish(fix)
-  Test.eq(kind_of(try waiting.recv(1000)), Types.CLOSED)
+  Test.eq(kind_of(try Actor.await(waiting, 1000)), Types.CLOSED)
 end
 
 def kind_of(result: Result[String]) -> String
@@ -523,17 +525,17 @@ end
 # A node that leaves answers the dial that waits, refuses a link that comes in, and dials nobody.
 def test_a_node_that_leaves_takes_no_link_and_dials_nobody() -> Result[Void]
   fix = fixture()
-  waiting = dial(fix, "")
+  waiting = try dial(fix, "")
   held = accepted(fix.listener, 300)
   try Test.eq(held.size, 1)
   try Test.eq(try depart(fix), true)
-  try Test.eq(kind_of(try waiting.recv(1000)), Types.CLOSED)
+  try Test.eq(kind_of(try Actor.await(waiting, 1000)), Types.CLOSED)
   linked = try peer(fix, "beta", "beta", "")
   refused = Actor.call(fix.actor.address, 1000, ->(reply) { Types.Msg.Linked(linked, unsaid(), reply) })
 
   Task.cancel(linked.link)
   try Test.eq(refused, ok(false))
-  try Test.eq(kind_of(try dial(fix, "beta").recv(500)), Types.CLOSED)
+  try Test.eq(kind_of(try dialed(fix, "beta", 500)), Types.CLOSED)
   # The link of this test opened a connection of its own.
   try Test.eq(connections(fix.listener, 300), 1)
   try Actor.cast(fix.actor.address, Types.Msg.Keep([Types.Endpoint(host: "127.0.0.1", port: fix.port)]))

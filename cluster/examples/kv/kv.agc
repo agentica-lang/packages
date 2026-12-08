@@ -51,9 +51,9 @@ end
 enum Msg
   Mail(Cluster.Delivery)
   Event(Cluster.Event)
-  Write(String, String, Bool, Channel[Entry])
-  Read(String, Channel[Optional[String]])
-  Keys(Channel[List[String]])
+  Write(String, String, Bool, Actor.Reply[Entry])
+  Read(String, Actor.Reply[Optional[String]])
+  Keys(Actor.Reply[List[String]])
 end
 
 struct Kv

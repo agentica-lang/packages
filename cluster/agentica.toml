@@ -1,5 +1,5 @@
 name = "cluster"
-agentica = "0.40.0"
+agentica = "0.42.0-beta.1"
 
 # Every bare `end` is followed by an empty line (AGENTS.md).
 [style]
