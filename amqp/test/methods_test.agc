@@ -210,6 +210,79 @@ def vectors() -> List[Vector]
       wire: "003c 0047 7fffffffffffffff 00 00 00 00000000",
     ),
     Vector(method: Types.Method.BasicGetEmpty, wire: "003c 0048 00"),
+    Vector(
+      method: Types.Method.BasicQos(Types.Qos(prefetch_size: 0, prefetch_count: 10, global: false)),
+      wire: "003c 000a 00000000 000a 00",
+    ),
+    Vector(
+      method: Types.Method.BasicQos(Types.Qos(prefetch_size: 4096, prefetch_count: 65_535, global: true)),
+      wire: "003c 000a 00001000 ffff 01",
+    ),
+    Vector(method: Types.Method.BasicQosOk, wire: "003c 000b"),
+    Vector(
+      method: Types.Method.BasicConsume(
+        Types.Consume(
+          queue: "q",
+          consumer_tag: "c1",
+          no_local: false,
+          no_ack: true,
+          exclusive: false,
+          nowait: false,
+          arguments: {},
+        ),
+      ),
+      wire: "003c 0014 0000 01 71 02 6331 02 00000000",
+    ),
+    Vector(
+      method: Types.Method.BasicConsume(
+        Types.Consume(
+          queue: "",
+          consumer_tag: "",
+          no_local: true,
+          no_ack: true,
+          exclusive: true,
+          nowait: true,
+          arguments: {"k": Types.Value.Text("v")},
+        ),
+      ),
+      wire: "003c 0014 0000 00 00 0f 00000008 01 6b 53 00000001 76",
+    ),
+    Vector(method: Types.Method.BasicConsumeOk("c1"), wire: "003c 0015 02 6331"),
+    Vector(
+      method: Types.Method.BasicCancel(Types.Cancel(consumer_tag: "c1", nowait: false)),
+      wire: "003c 001e 02 6331 00",
+    ),
+    Vector(
+      method: Types.Method.BasicCancel(Types.Cancel(consumer_tag: "c1", nowait: true)),
+      wire: "003c 001e 02 6331 01",
+    ),
+    Vector(method: Types.Method.BasicCancelOk("c1"), wire: "003c 001f 02 6331"),
+    Vector(
+      method: Types.Method.BasicDeliver(
+        Types.Deliver(consumer_tag: "c1", tag: 7, redelivered: true, exchange: "ex", routing_key: "k"),
+      ),
+      wire: "003c 003c 02 6331 0000000000000007 01 02 6578 01 6b",
+    ),
+    Vector(
+      method: Types.Method.BasicDeliver(
+        Types.Deliver(
+          consumer_tag: "",
+          tag: 9_223_372_036_854_775_807,
+          redelivered: false,
+          exchange: "",
+          routing_key: "",
+        ),
+      ),
+      wire: "003c 003c 00 7fffffffffffffff 00 00 00",
+    ),
+    Vector(
+      method: Types.Method.BasicReject(Types.Reject(tag: 5, requeue: true)),
+      wire: "003c 005a 0000000000000005 01",
+    ),
+    Vector(
+      method: Types.Method.BasicReject(Types.Reject(tag: 5, requeue: false)),
+      wire: "003c 005a 0000000000000005 00",
+    ),
     Vector(method: Types.Method.ConfirmSelect, wire: "0055 000a 00"),
     Vector(method: Types.Method.ConfirmSelectOk, wire: "0055 000b"),
   ]
@@ -361,6 +434,28 @@ def test_the_bits_and_the_tag_of_the_basic_methods() -> Result[Void]
   try Test.eq(kind_of_decode("003c 0050 8000000000000000 00"), "amqp.protocol")
   try Test.eq(kind_of_decode("003c 0078 ffffffffffffffff 00"), "amqp.protocol")
   try Test.eq(kind_of_decode("003c 0047 8000000000000000 00 00 00 00000000"), "amqp.protocol")
+  try Test.eq(kind_of_decode("003c 003c 00 8000000000000000 00 00 00"), "amqp.protocol")
+  try Test.eq(kind_of_decode("003c 005a ffffffffffffffff 00"), "amqp.protocol")
+  # Consume has no-local, no-ack, exclusive and no-wait in one octet, and reject has requeue alone: the bits above are
+  # not read. The ticket of consume is reserved, and read and dropped.
+  consume = Methods.decode(Hex.bytes_of("003c 0014 0007 01 71 00 f0 00000000"))
+  try Test.eq(
+    consume,
+    ok(
+      Types.Method.BasicConsume(
+        Types.Consume(
+          queue: "q",
+          consumer_tag: "",
+          no_local: false,
+          no_ack: false,
+          exclusive: false,
+          nowait: false,
+          arguments: {},
+        ),
+      ),
+    ),
+  )
+
   # The reply text of a return is for people, as the one of a close.
   Test.eq(kind_of_decode("003c 0032 0138 02 c328 00 00"), "ok")
 end
@@ -405,6 +500,27 @@ def test_a_method_that_cannot_be_written_is_an_argument_error() -> Result[Void]
       Types.GetOk(tag: 1, redelivered: false, exchange: long_text, routing_key: "", messages: 0),
     ),
     Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "", routing_key: "", messages: -1)),
+    Types.Method.BasicQos(Types.Qos(prefetch_size: 0, prefetch_count: 65_536, global: false)),
+    Types.Method.BasicQos(Types.Qos(prefetch_size: -1, prefetch_count: 1, global: false)),
+    Types.Method.BasicReject(Types.Reject(tag: -1, requeue: true)),
+    Types.Method.BasicDeliver(
+      Types.Deliver(consumer_tag: long_text, tag: 1, redelivered: false, exchange: "", routing_key: ""),
+    ),
+    Types.Method.BasicDeliver(
+      Types.Deliver(consumer_tag: "", tag: -1, redelivered: false, exchange: "", routing_key: ""),
+    ),
+    Types.Method.BasicConsume(
+      Types.Consume(
+        queue: long_text,
+        consumer_tag: "",
+        no_local: false,
+        no_ack: false,
+        exclusive: false,
+        nowait: false,
+        arguments: {},
+      ),
+    ),
+    Types.Method.BasicCancel(Types.Cancel(consumer_tag: long_text, nowait: false)),
     Types.Method.BasicReturn(Types.Return(code: 65_536, text: "", exchange: "", routing_key: "")),
     Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: long_text, mandatory: false)),
     Types.Method.ConnectionStart(

@@ -18,6 +18,10 @@ BASIC_CLASS = 60
 ## The most bytes of a body that a header may announce: the cap that RabbitMQ puts on a message.
 MAX_BODY = 536_870_912
 PROPERTY_COUNT = 14
+## The most milliseconds of an `expiration` that RabbitMQ 4.2.9 takes: 315360000000, ten years of 365 days (found with
+## the broker in it/publish_test.agc). Above it the broker closes the channel with 406. An older RabbitMQ stopped at
+## 2^32 - 1.
+MAX_EXPIRATION_MS = 315_360_000_000
 ## The most empty body frames that follow one header: a body frame with no bytes adds nothing, so a peer could send them
 ## for ever. No client sends one, and RabbitMQ does not.
 MAX_EMPTY_BODIES = 16
@@ -82,8 +86,22 @@ enum Progress
 end
 
 ## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
-## as the broker takes it as transient), and a `headers` table with no entries is none.
-def of_message(message: Types.Message) -> Content
+## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
+## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.
+def of_message(message: Types.Message) -> Result[Content]
+  expiration: Optional[String] = none
+  case message.expiration_ms
+    some(ms) ->
+      return Errors.argument("the expiration of a message is #{ms} ms, and it must not be negative") if ms < 0
+
+      if ms > MAX_EXPIRATION_MS
+        return Errors.argument("the expiration of a message is #{ms} ms, and it is at most #{MAX_EXPIRATION_MS}")
+      end
+
+      expiration = some("#{ms}")
+    none -> nil
+  end
+
   headers: Optional[Map[String, Types.Value]] = none
   if message.headers.size > 0
     headers = some(message.headers)
@@ -100,15 +118,16 @@ def of_message(message: Types.Message) -> Content
     delivery_mode: delivery_mode,
     correlation_id: message.correlation_id,
     reply_to: message.reply_to,
-    expiration: message.expiration,
+    expiration: expiration,
     message_id: message.message_id,
   )
 
-  Content(body: message.body, properties: properties)
+  ok(Content(body: message.body, properties: properties))
 end
 
 ## The message of a content: the inverse of `of_message` for what a `Message` has. A `delivery_mode` of 2 is persistent
-## and anything else is not; the properties that a `Message` does not have are dropped.
+## and anything else is not; the properties that a `Message` does not have are dropped. An `expiration` that is not
+## digits that fit an `Int` (another client may send any text) is none.
 def message_of(content: Content) -> Types.Message
   properties = content.properties
   Types.Message(
@@ -119,7 +138,7 @@ def message_of(content: Content) -> Types.Message
     correlation_id: properties.correlation_id,
     reply_to: properties.reply_to,
     message_id: properties.message_id,
-    expiration: properties.expiration,
+    expiration_ms: milliseconds(properties.expiration),
   )
 end
 
@@ -209,12 +228,13 @@ def part_cost(payload: Bytes) -> Int
   [payload.size, PART_COST].max.unwrap!
 end
 
-## True for the methods that a content header and bodies follow: `publish`, `return` and `get-ok`.
+## True for the methods that a content header and bodies follow: `publish`, `return`, `get-ok` and `deliver`.
 def carries?(method: Types.Method) -> Bool
   case method
     Types.Method.BasicPublish(_) -> true
     Types.Method.BasicReturn(_) -> true
     Types.Method.BasicGetOk(_) -> true
+    Types.Method.BasicDeliver(_) -> true
     _ -> false
   end
 end
@@ -240,6 +260,21 @@ def feed(pending: Pending, frame: Types.Frame, max_body: Int = MAX_BODY) -> Resu
 end
 
 private
+
+DIGITS = "0123456789"
+
+# The milliseconds of an `expiration`: digits only (no sign, no space), and a number that fits an `Int`.
+def milliseconds(expiration: Optional[String]) -> Optional[Int]
+  case expiration
+    some(text) if not text.empty? and text.chars.all? { |letter| DIGITS.include?(letter) } ->
+      case text.to_i
+        ok(ms) -> some(ms)
+        error(_) -> none
+      end
+
+    _ -> none
+  end
+end
 
 def out_of_turn[T](message: String) -> Result[T] = Errors.breach(message, Errors.UNEXPECTED_FRAME)
 

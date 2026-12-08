@@ -9,7 +9,7 @@ keywords: [amqp, rabbitmq, queue]
 
 ## Install
 
-There is no release yet, so there is no tag to add. It needs Agentica 0.42.0-beta.2 or later.
+There is no release yet, so there is no tag to add. It needs Agentica 0.42.0 or later.
 
 ## Errors
 
@@ -198,7 +198,7 @@ A publish waits for room when the connection has 8 MiB or 256 messages that it h
 
 ### `Message`
 
-`Message(body: Bytes, content_type = none, persistent = false, headers = {}, correlation_id = none, reply_to = none, message_id = none, expiration = none)`. `expiration` is the time to live of the message in milliseconds, as a string of digits (`"60000"`): RabbitMQ closes the channel for a value that is not a number, which fails every confirm that waits on it. `persistent: true` is `delivery_mode` 2 (the broker writes it to disk when the queue is durable); `headers` is a table of `Value`s that is not sent when it has no entries. The other properties of the specification are not here yet. The client checks the 512 MiB cap of a body; a broker has its own limit on the size of a message and closes the channel for one over it, which is the error of that close.
+`Message(body: Bytes, content_type = none, persistent = false, headers = {}, correlation_id = none, reply_to = none, message_id = none, expiration_ms = none)`. `expiration_ms` is the time to live of the message in milliseconds (the property `expiration`, which the client sends as digits): a negative one, or one over 315360000000 (ten years of 365 days, the most that RabbitMQ 4.2.9 takes; an older RabbitMQ stopped at 4294967295), is `amqp.argument` and nothing is sent, since RabbitMQ closes the channel for an `expiration` that is not a number or is over its limit, which fails every confirm that waits on it. `persistent: true` is `delivery_mode` 2 (the broker writes it to disk when the queue is durable); `headers` is a table of `Value`s that is not sent when it has no entries. The other properties of the specification are not here yet. The client checks the 512 MiB cap of a body; a broker has its own limit on the size of a message and closes the channel for one over it, which is the error of that close.
 
 ### `await_confirm(chan, number, timeout_ms = 30000) -> Result[Outcome]`
 
@@ -364,7 +364,7 @@ The table that fills `data`. A size over `max_bytes`, a length that points past 
 
 ## Methods and replies of the broker
 
-The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ extensions `blocked` and `unblocked`) and of the `channel` class (`open`, `flow` and `close`), the `exchange` class (`declare` and `delete`), the `queue` class (`declare`, `bind`, `unbind`, `purge` and `delete`), the `basic` class (`publish`, `return`, `get`, `get-ok`, `get-empty`, `ack` and `nack`) and the RabbitMQ `confirm` class (`select` and `select-ok`), each with its reply, are encoded and decoded in `src/methods.agc`, in the layout of [`amqp0-9-1.xml`](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml) and the [RabbitMQ codegen JSON](https://github.com/rabbitmq/rabbitmq-codegen). Consecutive `bit` fields share an octet, and the reserved fields are written empty and dropped when read. These functions are internal: the connection uses them, so they are not in `Amqp`. `Methods` and `Failure` can be imported but are not a stable API before 0.1.0. A payload that is cut, has bytes after the last argument, holds a string that is not UTF-8 (except the reply text of a close, see below) or has a length that points past the data is `amqp.protocol`; a value that does not fit its field is `amqp.argument`.
+The methods of the `connection` class (`start` to `close-ok`, and the RabbitMQ extensions `blocked` and `unblocked`) and of the `channel` class (`open`, `flow` and `close`), the `exchange` class (`declare` and `delete`), the `queue` class (`declare`, `bind`, `unbind`, `purge` and `delete`), the `basic` class (`qos`, `consume`, `cancel` in both directions, `deliver`, `publish`, `return`, `get`, `get-ok`, `get-empty`, `ack`, `reject` and `nack`) and the RabbitMQ `confirm` class (`select` and `select-ok`), each with its reply, are encoded and decoded in `src/methods.agc`, in the layout of [`amqp0-9-1.xml`](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml) and the [RabbitMQ codegen JSON](https://github.com/rabbitmq/rabbitmq-codegen). Consecutive `bit` fields share an octet, and the reserved fields are written empty and dropped when read. These functions are internal: the connection uses them, so they are not in `Amqp`. `Methods` and `Failure` can be imported but are not a stable API before 0.1.0. A payload that is cut, has bytes after the last argument, holds a string that is not UTF-8 (except the reply text of a close, see below) or has a length that points past the data is `amqp.protocol`; a value that does not fit its field is `amqp.argument`.
 
 A delivery tag is 64 bits unsigned on the wire and an `Int` here: one over 2^63 - 1 is `amqp.protocol`. The `immediate` bit of `publish` and the no-wait bit of `confirm.select` are not kept (RabbitMQ does not support the first, and the client never sets the second).
 

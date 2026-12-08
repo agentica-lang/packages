@@ -155,9 +155,11 @@ struct Publication
 end
 
 ## A message to publish. `persistent` asks the broker to keep it on disk when the queue is durable (the property
-## `delivery_mode` 2), and a `headers` table with no entries is not sent. `expiration` is the time to live in
-## milliseconds as a string of digits: a value that is not a number closes the channel on RabbitMQ, which fails every
-## confirm that waits on it. The other properties of the specification are not here yet.
+## `delivery_mode` 2), and a `headers` table with no entries is not sent. `expiration_ms` is the time to live of the
+## message in milliseconds (the property `expiration`, sent as digits): a negative one, or one over 315360000000 (ten
+## years, the most that RabbitMQ 4.2.9 takes), is `amqp.argument` at `publish`, since RabbitMQ closes the channel for
+## such a value and fails every confirm that waits on it. The other
+## properties of the specification are not here yet.
 struct Message
   body: Bytes
   content_type: Optional[String] = none
@@ -166,7 +168,7 @@ struct Message
   correlation_id: Optional[String] = none
   reply_to: Optional[String] = none
   message_id: Optional[String] = none
-  expiration: Optional[String] = none
+  expiration_ms: Optional[Int] = none
 end
 
 ## The arguments of `basic.return`: a message that `mandatory` could not route, with the reason of the broker and where
@@ -207,6 +209,49 @@ struct GetOk
   exchange: String
   routing_key: String
   messages: Int
+end
+
+## The arguments of `basic.qos`: the prefetch window of the consumers (`prefetch_size` in bytes, `prefetch_count` in
+## messages; 0 is no limit), and whether it is for the whole channel (`global`) or for each consumer started after it.
+struct Qos
+  prefetch_size: Int
+  prefetch_count: Int
+  global: Bool
+end
+
+## The arguments of `basic.consume`: the queue, the tag that names the consumer (empty: the broker makes one), and the
+## flags. `nowait` asks the broker not to answer with `consume-ok`.
+struct Consume
+  queue: String
+  consumer_tag: String
+  no_local: Bool
+  no_ack: Bool
+  exclusive: Bool
+  nowait: Bool
+  arguments: Map[String, Value]
+end
+
+## The arguments of `basic.cancel`, in both directions: the broker cancels a consumer (its queue was deleted) as a
+## client does.
+struct Cancel
+  consumer_tag: String
+  nowait: Bool
+end
+
+## The arguments of `basic.deliver`: the consumer, the delivery tag (per channel), whether the message was delivered
+## before, and where it was published. The message follows in a content header and bodies.
+struct Deliver
+  consumer_tag: String
+  tag: Int
+  redelivered: Bool
+  exchange: String
+  routing_key: String
+end
+
+## The arguments of `basic.reject`: the delivery tag, and whether the message goes back to its queue.
+struct Reject
+  tag: Int
+  requeue: Bool
 end
 
 ## A method of the `connection`, `channel`, `exchange`, `queue`, `basic` or `confirm` class, in both directions. The
@@ -251,6 +296,14 @@ enum Method
   BasicGet(Get)
   BasicGetOk(GetOk)
   BasicGetEmpty
+  BasicQos(Qos)
+  BasicQosOk
+  BasicConsume(Consume)
+  BasicConsumeOk(String)
+  BasicCancel(Cancel)
+  BasicCancelOk(String)
+  BasicDeliver(Deliver)
+  BasicReject(Reject)
   ConfirmSelect
   ConfirmSelectOk
 end
