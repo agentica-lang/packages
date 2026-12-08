@@ -24,6 +24,7 @@ CLOSED_RESOURCE_LOCKED = "amqp.closed.resource_locked"
 CLOSED_PRECONDITION_FAILED = "amqp.closed.precondition_failed"
 
 # The reply codes that this client tells the broker when it breaks the protocol.
+PRECONDITION_FAILED = 406
 COMMAND_INVALID = 503
 CHANNEL_ERROR = 504
 UNEXPECTED_FRAME = 505

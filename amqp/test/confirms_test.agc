@@ -1,0 +1,393 @@
+import Confirms from "../src/confirms"
+import Methods from "../src/methods"
+import Types from "../src/types"
+
+# The tracker with a number as the name of a caller. A broker method goes through the codec first (written by
+# `Methods.encode`, read by `Methods.decode`), as it reaches the tracker.
+private
+
+LIMIT = 100
+PEER_MS = 20_000
+FIXTURES = "test/fixtures"
+MAX_NUMBER = 9_223_372_036_854_775_807
+
+struct Ran
+  state: Confirms.State[Int]
+  line: String
+end
+
+def fresh() -> Confirms.State[Int] = Confirms.begin(LIMIT)
+
+def published(state: Confirms.State[Int], mandatory: Bool = false, key: String = "k1") -> Confirms.State[Int]
+  Confirms.publish(state, "x", key, mandatory).unwrap!.state
+end
+
+def publishes(count: Int, mandatory: Bool = false) -> Confirms.State[Int]
+  state = fresh()
+  for _ in 1..count
+    state = published(state, mandatory)
+  end
+
+  state
+end
+
+def text(outcome: Result[Confirms.Outcome]) -> String
+  case outcome
+    ok(Confirms.Outcome.Acked) -> "A"
+    ok(Confirms.Outcome.Nacked) -> "N"
+    ok(Confirms.Outcome.Returned(_)) -> "R"
+    error(e) -> "#{e.kind} #{e.code}"
+  end
+end
+
+def told(step: Confirms.Step[Int]) -> List[String]
+  step.answers.map { |answer| "#{answer.to}: #{text(answer.outcome)}" }
+end
+
+# What the broker sends, through the codec.
+def wire(method: Types.Method) -> Types.Method = Methods.decode(Methods.encode(method).unwrap!).unwrap!
+
+def ack(state: Confirms.State[Int], tag: Int, multiple: Bool = false) -> Result[Confirms.Step[Int]]
+  Confirms.on_method(state, wire(Types.Method.BasicAck(Types.Ack(tag: tag, multiple: multiple))))
+end
+
+def nack(state: Confirms.State[Int], tag: Int, multiple: Bool = false) -> Result[Confirms.Step[Int]]
+  Confirms.on_method(state, wire(Types.Method.BasicNack(Types.Nack(tag: tag, multiple: multiple, requeue: false))))
+end
+
+def returned(state: Confirms.State[Int], key: String = "k1", exchange: String = "x") -> Result[Confirms.Step[Int]]
+  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: exchange, routing_key: key)
+  Confirms.on_method(state, wire(Types.Method.BasicReturn(unroutable)))
+end
+
+def kind_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> "#{e.kind} #{e.code}"
+  end
+end
+
+# The outcome of a number, read at once, and the state without it.
+def read(state: Confirms.State[Int], number: Int) -> Result[Confirms.Step[Int]] = Confirms.await(state, number, 0, 0)
+
+# What the numbers say, read one after the other: `1:A 2:N`.
+def outcomes(state: Confirms.State[Int], numbers: List[Int]) -> Result[String]
+  found: List[String] = []
+  current = state
+  for number in numbers
+    step = try read(current, number)
+    found = found.push("#{number}:#{text(step.answers[0].outcome)}")
+    current = step.state
+  end
+
+  ok(found.join(" "))
+end
+
+def test_an_ack_or_a_nack_settles_one_number_and_the_others_wait() -> Result[Void]
+  state = publishes(3)
+  settled = (try ack(state, 2)).state
+  try Test.eq(Confirms.outstanding(settled), [1, 3])
+  try Test.eq(try outcomes(settled, [2]), "2:A")
+
+  refused = (try nack(settled, 3)).state
+  try Test.eq(try outcomes(refused, [3]), "3:N")
+  Test.eq(Confirms.numbers(refused), [1, 2, 3])
+end
+
+# `multiple` is every number up to the tag that is still outstanding: the ones settled before are not told again.
+def test_a_multiple_ack_settles_every_outstanding_number_up_to_its_tag() -> Result[Void]
+  state = publishes(5)
+  state = (try ack(state, 2)).state
+  state = (try ack(state, 4, true)).state
+  try Test.eq(Confirms.outstanding(state), [5])
+  try Test.eq(Confirms.numbers(state), [1, 2, 3, 4, 5])
+
+  # It covers nothing here, and that is not an error: the tag 0, and a tag whose numbers are all settled.
+  try Test.eq((try ack(state, 0, true)).state, state)
+  try Test.eq((try ack(state, 3, true)).state, state)
+  try Test.eq((try nack(state, 1, true)).state, state)
+
+  nacked = (try nack(state, 5, true)).state
+  try Test.eq(Confirms.outstanding(nacked), [])
+  Test.eq(try outcomes(nacked, [1, 2, 3, 4, 5]), "1:A 2:A 3:A 4:A 5:N")
+end
+
+# The callers that wait are answered by the ack that settles their number, and the others are not told.
+def test_a_caller_that_waits_is_answered_when_its_number_is_settled() -> Result[Void]
+  state = publishes(3)
+  state = (try Confirms.await(state, 2, 20, 1_000)).state
+  state = (try Confirms.await(state, 3, 30, 1_000)).state
+  state = (try Confirms.await(state, 3, 31, 1_000)).state
+  step = try ack(state, 2, true)
+  try Test.eq(told(step), ["20: A"])
+  try Test.eq(told(try nack(step.state, 3)), ["30: N", "31: N"])
+  # What was told is not kept: the number is read, so it is not there to read again.
+  Test.eq(kind_of(read(step.state, 2)), "amqp.argument none")
+end
+
+def test_an_outcome_that_came_before_the_wait_is_read_once() -> Result[Void]
+  state = (try ack(publishes(2), 1)).state
+  step = try read(state, 1)
+  try Test.eq(told(step), ["0: A"])
+  try Test.eq(Confirms.numbers(step.state), [2])
+  # A number that was read, one that was never published and the number 0 are not there.
+  for number in [1, 3, 0, -1]
+    try Test.eq("#{number}: #{kind_of(read(step.state, number))}", "#{number}: amqp.argument none")
+  end
+
+  ok()
+end
+
+# An ack that no publish asked for is the broker's breach: the reply code 406, and nothing changes.
+def test_a_confirm_for_a_number_that_cannot_be_confirmed_is_a_precondition_failure() -> Result[Void]
+  state = (try ack(publishes(3), 2)).state
+  state = (try nack(state, 3)).state
+  bad = [
+    ack(state, 4),
+    ack(state, 0),
+    ack(state, 2),
+    nack(state, 2),
+    nack(state, 3),
+    ack(state, 9, true),
+    nack(state, 4, true),
+    ack(state, MAX_NUMBER),
+    ack(state, MAX_NUMBER, true),
+  ]
+
+  try Test.eq(bad.map { |result| kind_of(result) }, (1..9).map { |_| "amqp.protocol some(406)" })
+  try Test.eq(Confirms.outstanding(state), [1])
+  Test.eq(Confirms.numbers(state), [1, 2, 3])
+end
+
+def test_a_return_is_joined_to_the_message_that_it_is_about_and_its_ack() -> Result[Void]
+  state = published(published(published(fresh()), true, "k2"), true, "k1")
+  # The return of k1 is the number 3, the only mandatory publish with that key; k2 is the number 2.
+  state = (try returned(state, "k1")).state
+  try Test.eq(Confirms.outstanding(state), [1, 2, 3])
+  state = (try ack(state, 3, true)).state
+  try Test.eq(try outcomes(state, [1, 2, 3]), "1:A 2:A 3:R")
+
+  # A message that was returned and then nacked is a nack.
+  both = (try returned(published(fresh(), true))).state
+  Test.eq(try outcomes((try nack(both, 1)).state, [1]), "1:N")
+end
+
+def test_a_return_that_no_publish_waits_for_is_a_breach() -> Result[Void]
+  state = published(published(fresh()), true, "k1")
+  once = (try returned(state)).state
+  bad = [
+    returned(fresh()),
+    returned(published(fresh())),
+    returned(state, "k2"),
+    returned(state, "k1", "other"),
+    returned(once),
+    returned((try ack(once, 2)).state),
+  ]
+
+  try Test.eq(bad.map { |result| kind_of(result) }, (1..6).map { |_| "amqp.protocol some(503)" })
+  # Returns go to the lowest message that was not returned yet.
+  twice = published(once, true)
+  Test.eq(told(try returned(twice)), [])
+end
+
+# A return that no ack follows leaves the number outstanding, and the end of the channel fails it.
+def test_a_return_with_no_ack_after_it_is_outstanding_until_the_channel_closes() -> Result[Void]
+  state = (try returned(published(fresh(), true))).state
+  state = (try Confirms.await(state, 1, 7, 1_000)).state
+  try Test.eq(Confirms.outstanding(state), [1])
+  step = closing(state, "the channel was closed")
+  Test.eq(told(step), ["7: amqp.closed.channel some(320)"])
+end
+
+# The end of the channel with the reply code 320, as the broker sends it.
+def closing(state: Confirms.State[Int], message: String) -> Confirms.Step[Int]
+  lost: Result[Void] = error(message, kind: "amqp.closed.channel", code: 320)
+  case lost
+    error(e) -> Confirms.close(state, e)
+    ok(_) -> Confirms.Step(state: state, answers: [])
+  end
+end
+
+def test_a_wait_that_runs_out_of_time_leaves_the_number_to_the_late_ack() -> Result[Void]
+  state = (try Confirms.await(publishes(2), 1, 5, 100)).state
+  state = (try Confirms.await(state, 2, 6, 300)).state
+  try Test.eq(told(Confirms.expire(state, 99)), [])
+  step = Confirms.expire(state, 100)
+  try Test.eq(told(step), ["5: amqp.timeout none"])
+  try Test.eq(Confirms.outstanding(step.state), [1, 2])
+
+  # The ack comes late: only the caller that still waits is told, and the number can be read again.
+  late = try ack(step.state, 2, true)
+  try Test.eq(told(late), ["6: A"])
+  Test.eq(try outcomes(late.state, [1]), "1:A")
+end
+
+# After the end every caller that waits is told once, the numbers that nobody waited for fail at their next wait, and
+# what the broker had settled can still be read.
+def test_the_end_of_the_channel_fails_every_pending_number_once() -> Result[Void]
+  state = (try ack(publishes(4), 1)).state
+  state = (try Confirms.await(state, 2, 20, 1_000)).state
+  state = (try Confirms.await(state, 3, 30, 1_000)).state
+  step = closing(state, "gone")
+  try Test.eq(told(step), ["20: amqp.closed.channel some(320)", "30: amqp.closed.channel some(320)"])
+  try Test.eq(told(closing(step.state, "again")), [])
+  try Test.eq(Confirms.expire(step.state, 5_000).answers.size, 0)
+
+  failed = try read(step.state, 4)
+  try Test.eq(told(failed), ["0: amqp.closed.channel some(320)"])
+  try Test.eq(try outcomes(step.state, [1]), "1:A")
+  try Test.eq(kind_of(read(failed.state, 4)), "amqp.argument none")
+  try Test.eq(kind_of(Confirms.publish(step.state, "x", "k1", false)), "amqp.closed.channel some(320)")
+  # Nothing waits for 2 and 3 any more.
+  Test.eq(Confirms.outstanding(step.state), [4])
+end
+
+def test_a_channel_holds_as_many_confirms_as_its_limit_and_reading_frees_one() -> Result[Void]
+  state: Confirms.State[Int] = Confirms.begin(2)
+  state = published(published(state))
+  try Test.eq(kind_of(Confirms.publish(state, "x", "k1", false)), "amqp.limit none")
+  settled = (try ack(state, 1)).state
+  try Test.eq(kind_of(Confirms.publish(settled, "x", "k1", false)), "amqp.limit none")
+  freed = (try read(settled, 1)).state
+  Test.eq(kind_of(Confirms.publish(freed, "x", "k1", false)), "ok")
+end
+
+# The tag is a 64-bit field, and the largest number that an Int holds is the last one a channel can give.
+def test_the_numbers_near_the_largest_int_are_numbers_and_the_one_after_is_the_limit() -> Result[Void]
+  state: Confirms.State[Int] = Confirms.begin(LIMIT, MAX_NUMBER - 1)
+  first = try Confirms.publish(state, "x", "k1", false)
+  second = try Confirms.publish(first.state, "x", "k1", false)
+  try Test.eq([first.number, second.number], [MAX_NUMBER - 1, MAX_NUMBER])
+  try Test.eq(kind_of(Confirms.publish(second.state, "x", "k1", false)), "amqp.limit none")
+
+  settled = try ack(second.state, MAX_NUMBER, true)
+  try Test.eq(try outcomes(settled.state, [MAX_NUMBER - 1, MAX_NUMBER]), "#{MAX_NUMBER - 1}:A #{MAX_NUMBER}:A")
+  # A tag that is not a published number is still the breach, at the edge too.
+  Test.eq(kind_of(ack(second.state, MAX_NUMBER - 2)), "amqp.protocol some(406)")
+end
+
+# A method that is not a confirm is not the tracker's.
+def test_a_method_that_is_not_a_confirm_is_a_breach() -> Result[Void]
+  Test.eq(kind_of(Confirms.on_method(fresh(), Types.Method.ConfirmSelectOk)), "amqp.protocol some(503)")
+end
+
+# The events of a sequence, as the peer reads them (test/fixtures/confirms_peer.py). The numbers of an ack are those
+# around the last publish, so most are real and some are not published yet or are settled already.
+def events(seed: Int, length: Int) -> List[String]
+  found: List[String] = []
+  count = 0
+  for _ in 0...length
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    pick = (seed / 65_536) % 100
+    number = [count - 5 + (seed / 256) % 8, 0].max.unwrap!
+    found = found.push(event_of(pick, number))
+    if pick < 45
+      count += 1
+    end
+  end
+
+  found
+end
+
+def event_of(pick: Int, number: Int) -> String
+  case pick
+    _ if pick < 25 -> "P"
+    _ if pick < 35 -> "M1"
+    _ if pick < 45 -> "M2"
+    _ if pick < 60 -> "A#{number}"
+    _ if pick < 70 -> "AM#{number}"
+    _ if pick < 75 -> "N#{number}"
+    _ if pick < 80 -> "NM#{number}"
+    _ if pick < 90 -> "R1"
+    _ -> "R2"
+  end
+end
+
+def settled_text(state: Confirms.State[Int]) -> Result[Ran]
+  unread = Confirms.numbers(state).select { |number| not Confirms.outstanding(state).include?(number) }
+  found: List[String] = []
+  current = state
+  for number in unread
+    step = try read(current, number)
+    found = found.push("#{number}:#{text(step.answers[0].outcome)}")
+    current = step.state
+  end
+
+  ok(Ran(state: current, line: found.join(" ")))
+end
+
+# The effect of an event, as the line that the peer prints for it: `ok` or `err`, and what it settled.
+def run_event(state: Confirms.State[Int], event: String) -> Result[Ran]
+  stepped: Result[Confirms.Step[Int]] = ok(Confirms.Step(state: state, answers: []))
+  case event
+    "P" -> stepped = ok(Confirms.Step(state: published(state), answers: []))
+    "M1" -> stepped = ok(Confirms.Step(state: published(state, true, "k1"), answers: []))
+    "M2" -> stepped = ok(Confirms.Step(state: published(state, true, "k2"), answers: []))
+    "R1" -> stepped = returned(state, "k1")
+    "R2" -> stepped = returned(state, "k2")
+    _ -> stepped = settle_event(state, event)
+  end
+
+  case stepped
+    ok(step) ->
+      ran = try settled_text(step.state)
+      ok(Ran(state: ran.state, line: "ok #{ran.line}".strip()))
+    error(_) -> ok(Ran(state: state, line: "err"))
+  end
+end
+
+def settle_event(state: Confirms.State[Int], event: String) -> Result[Confirms.Step[Int]]
+  multiple = event.start_with?("AM") or event.start_with?("NM")
+  number = event.replace("M", "").replace("A", "").replace("N", "").to_i.unwrap!
+  return ack(state, number, multiple) if event.start_with?("A")
+
+  nack(state, number, multiple)
+end
+
+def run_sequence(events: List[String]) -> Result[List[String]]
+  state = fresh()
+  lines: List[String] = []
+  for event in events
+    ran = try run_event(state, event)
+    state = ran.state
+    lines = lines.push(ran.line)
+  end
+
+  lines = lines.push("end #{Confirms.outstanding(state).map { |number| "#{number}" }.join(",")}".strip())
+  ok(lines)
+end
+
+def peer_lines(sequences: List[List[String]]) -> Result[List[List[String]]]
+  options = Process.Options(timeout_ms: PEER_MS)
+  arguments = sequences.map { |events| events.join(",") }
+  process = try Process.spawn_captured("python3", ["-I", "#{FIXTURES}/confirms_peer.py"] + arguments, options)
+  output = try Process.output(process, PEER_MS)
+  _ = Process.wait(process, PEER_MS)
+  blocks: List[List[String]] = []
+  block: List[String] = []
+  for line in output.stdout.split("\n")
+    if line == "--"
+      blocks = blocks.push(block)
+      block = []
+    elsif line != ""
+      block = block.push(line)
+    end
+  end
+
+  ok(blocks)
+end
+
+# A model with a dict (Python: test/fixtures/confirms_peer.py) plays the same sequences of publishes, returns, acks and
+# nacks, `multiple` or not, with numbers that are not published, settled already or zero: each event settles the same
+# numbers with the same outcomes, or is refused by both, and the same numbers are left at the end. The tracker gets
+# each method from the codec.
+def test_the_tracker_and_an_independent_model_agree_on_generated_sequences() -> Result[Void]
+  sequences = [events(1, 90), events(7, 90), events(42, 90), events(2_024, 90), events(99_991, 90)]
+  expected = try peer_lines(sequences)
+  try Test.eq(expected.size, sequences.size)
+  for index in 0...sequences.size
+    try Test.eq(try run_sequence(sequences[index]), expected[index])
+  end
+
+  ok()
+end
