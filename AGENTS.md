@@ -239,8 +239,15 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      only writers are `append` and `truncate_after`; the consistency check, the deletion of
                      conflicting entries), src/rpc.agc the messages of Figure 2 and the forwarded
                      calls and their answers, their `Term` bytes and the frames of an AppendEntries cut under
-                     `max_bytes`, src/core.agc the elections, the replication, the commit and the read-index reads of the
-                     node (`Read` in, `ReadReady` or `ReadFailed` out; a round number in AppendEntries and its reply;
+                     `max_bytes` (`Rpc.entry_size`, the one measure of the bytes of an entry, for the core and
+                     the frames), and the node, in parts that import each other in one direction, node <- reads <- replication <- election
+                     <- core: src/node.agc the state (Config, Role, Progress, Ack, Read, Node, Effect, Stepped) and what
+                     every part shares (`idle`, `advance`, `arm`, `quorum`, `progress_of`; `Core` re-exports the types),
+                     src/reads.agc the read-index reads of the leader (a leaf: it never sends, it returns `start_round`
+                     for a round of heartbeats), src/replication.agc the sending of a leader, the commit, the follower's
+                     AppendEntries with the durability of its reply, and `settle`, which sends the round that the reads
+                     asked for, src/election.agc the votes and the terms, src/core.agc the front of them (`Read` in,
+                     `ReadReady` or `ReadFailed` out; a round number in AppendEntries and its reply;
                      `Core.step`: ticks, messages, commands and `Persisted`
                      reports in, the next node and the effects out: `SaveVote` first, then `Persist`, `Send`,
                      `Apply` (it carries the committed entries), so a slow state machine never delays a reply; the

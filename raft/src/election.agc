@@ -1,0 +1,111 @@
+## The elections of sections 5.2 and 5.4.1: a timeout makes a candidate, a majority of votes a leader, and a term ahead
+## of the node's own makes it a follower. A new leader appends an entry of its term, a no-op, so that it can commit the
+## entries of the terms before it (thesis 6.4).
+
+import Log from "log"
+import Replication from "replication"
+import Rpc from "rpc"
+import Types from "types"
+import {Effect, Node, Progress, Role, Stepped, arm, idle, quorum} from "node"
+
+## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
+## and `catch_up` is the only way out of leading, so there is none to clear.
+def campaign(node: Node) -> Stepped
+  candidate = arm(
+    node.with(term: node.term + 1, voted_for: some(node.config.me), role: Role.Candidate([node.config.me]), ack: none),
+  )
+
+  if quorum(candidate) <= 1
+    lead(candidate)
+  else
+    request = Rpc.RequestVote(
+      term: candidate.term,
+      candidate: candidate.config.me,
+      last_log_index: Log.last_index(candidate.log),
+      last_log_term: Log.last_term(candidate.log),
+    )
+
+    Stepped(
+      node: candidate,
+      effects: candidate.peers.map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
+    )
+  end
+end
+
+## Figure 2, all servers: a term ahead of ours makes us a follower in it, with no vote there yet. The timer re-arms on
+## any higher term on purpose, as etcd and LogCabin do; the pre-vote of P3.3 stops a disruptive server.
+def catch_up(node: Node, term: Int) -> Node
+  if term > node.term
+    arm(
+      node.with(
+        term: term,
+        voted_for: none,
+        role: Role.Follower(none),
+        progress: {},
+        ack: none,
+        round: 0,
+        queued: [],
+        reads: [],
+      ),
+    )
+  else
+    node
+  end
+end
+
+## RequestVote receiver (Figure 2, with the election restriction of 5.4.1).
+def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
+  free = node.voted_for == none or node.voted_for == some(candidate)
+  granted = request.term == node.term and free and up_to_date?(node.log, request)
+  # Granting a vote restarts the timer: the candidate may win, and we should give it time.
+  voter = grant(node, candidate, granted)
+
+  reply = Rpc.VoteReply(term: voter.term, granted: granted)
+  Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
+end
+
+def counted(node: Node, voter: String, reply: Rpc.VoteReply) -> Stepped
+  case node.role
+    Role.Candidate(votes) if reply.term == node.term and reply.granted and not votes.include?(voter) ->
+      won = votes.push(voter)
+      candidate = node.with(role: Role.Candidate(won))
+      if won.size >= quorum(candidate)
+        lead(candidate)
+      else
+        idle(candidate)
+      end
+
+    _ -> idle(node)
+  end
+end
+
+private
+
+# The leader starts with a no-op of its term (thesis 6.4): it cannot commit an entry of an earlier term by counting
+# (5.4.2), and this entry of its own, once committed, commits them all.
+def lead(node: Node) -> Stepped
+  start = Log.last_index(node.log) + 1
+  progress: Map[String, Progress] = {}
+  for peer in node.peers
+    progress = progress.put(peer, Progress(next_index: start, match_index: 0))
+  end
+
+  leader = node.with(role: Role.Leader, progress: progress)
+  Replication.own_entry(leader, Replication.next_entry(leader, Types.EntryKind.Noop, Bytes.from_list([]).unwrap!))
+end
+
+def grant(node: Node, candidate: String, granted: Bool) -> Node
+  if granted
+    arm(node.with(voted_for: some(candidate)))
+  else
+    node
+  end
+end
+
+# The candidate's log is at least as up to date as ours: the later last term wins, and with the same one the
+# longer log.
+def up_to_date?(log: Log.Log, request: Rpc.RequestVote) -> Bool
+  later = request.last_log_term > Log.last_term(log)
+  longer = request.last_log_term == Log.last_term(log) and request.last_log_index >= Log.last_index(log)
+  later or longer
+end

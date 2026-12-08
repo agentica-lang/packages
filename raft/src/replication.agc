@@ -1,0 +1,305 @@
+## The replication of the log (5.3) and the commit rule (5.4.2): what a leader sends and counts, and what a follower
+## accepts. The disk is the shell's and it is slow: `Persist` tells the shell to write entries, and the shell tells the
+## core with `Persisted(index, term)` when they are durable, in the order it wrote them. A follower sends its reply to
+## an AppendEntries only once the entries it vouches for are durable; a leader sends at once (its disk and the network
+## work in parallel, thesis 10.2.1) but counts itself in a majority only up to what is durable.
+
+import Log from "log"
+import Reads from "reads"
+import Rpc from "rpc"
+import Types from "types"
+import {Ack, Effect, Node, Role, Stepped, arm, idle, progress_of, quorum} from "node"
+
+## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
+## the disk.
+def own_entry(node: Node, entry: Types.Entry) -> Stepped
+  leader = node.with(log: Log.append(node.log, [entry]), heartbeat_at: node.now + node.config.heartbeat)
+
+  sent = broadcast(leader, false)
+  Stepped(node: sent.node, effects: [Effect.Persist(none, [entry])] + sent.effects)
+end
+
+def next_entry(node: Node, kind: Types.EntryKind, data: Bytes) -> Types.Entry
+  Types.Entry(index: Log.last_index(node.log) + 1, term: node.term, kind: kind, data: data)
+end
+
+## The heartbeat is the retry: it goes to every peer, whether it answered the last message or not.
+def heartbeat(node: Node) -> Stepped
+  beat = node.with(heartbeat_at: node.now + node.config.heartbeat)
+  broadcast(beat, true)
+end
+
+## What the leader sends a peer: the entries from its next index, after the one before it, and the commit index. The
+## peer has a message in flight until it replies.
+def send_to(node: Node, peer: String) -> Stepped
+  before = progress_of(node, peer)
+  prev = before.next_index - 1
+  append = Rpc.AppendEntries(
+    term: node.term,
+    leader: node.config.me,
+    prev_index: prev,
+    prev_term: Log.term_at(node.log, prev).unwrap_or(0),
+    entries: batch(node, before.next_index),
+    leader_commit: node.commit_index,
+    round: node.round,
+  )
+
+  Stepped(
+    node: node.with(progress: node.progress.put(peer, before.with(inflight: true))),
+    effects: [Effect.Send(peer, Rpc.Message.Append(append))],
+  )
+end
+
+def propose(node: Node, data: Bytes) -> Stepped
+  case node.role
+    Role.Leader ->
+      entry = next_entry(node, Types.EntryKind.Command, data)
+      case Rpc.entry_size(entry)
+        ok(size) if size <= node.config.max_bytes ->
+          own = own_entry(node, entry)
+          Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
+
+        _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
+      end
+
+    Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
+    Role.Candidate(_) -> Stepped(node: node, effects: [Effect.NotLeader(none)])
+  end
+end
+
+## AppendEntries receiver (Figure 2). A message of an older term is refused, and the reply carries ours so that the
+## sender steps down.
+def heard(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
+  if append.term < node.term
+    reply = Rpc.AppendReply(term: node.term, success: false, match_index: 0)
+    Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
+  else
+    case node.role
+      # Two leaders in one term cannot be: the votes of a term go to one candidate.
+      Role.Leader -> idle(node)
+      _ -> replicate(arm(node.with(role: Role.Follower(some(leader)))), leader, append)
+    end
+  end
+end
+
+## The disk has the log up to `index`, unless the entry there was replaced since it was written. A follower sends the
+## reply that waited for it; a leader may have a majority now.
+def written(node: Node, index: Int, term: Int) -> Stepped
+  if index <= node.persisted or Log.term_at(node.log, index) != some(term)
+    idle(node)
+  else
+    durable = node.with(persisted: index)
+    case durable.ack
+      some(ack) if ack.match_index <= index ->
+        Stepped(node: durable.with(ack: none), effects: [success(durable, ack.leader, ack.match_index, ack.round)])
+      _ -> committing(durable)
+    end
+  end
+end
+
+## The reply of a follower to our AppendEntries, in our term (a later term has made us a follower, and an older one is
+## late).
+def acked(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
+  if node.role != Role.Leader or reply.term != node.term
+    idle(node)
+  else
+    # Any reply in our term, a refusal too, shows that the peer took us for the leader when it got the round.
+    known = progress_of(node, from)
+    noted = node.with(progress: node.progress.put(from, known.with(acked_round: max(known.acked_round, reply.round))))
+    if reply.success
+      matched(noted, from, reply.match_index)
+    else
+      settle(Reads.serving(backed_off(noted, from, reply.match_index)))
+    end
+  end
+end
+
+## What the reads asked for goes with the effects of the step: the heartbeats of a round they start go first.
+def settle(served: Reads.Served) -> Stepped
+  if served.start_round
+    sent = broadcast(served.node, true)
+    Stepped(node: sent.node, effects: sent.effects + served.effects)
+  else
+    Stepped(node: served.node, effects: served.effects)
+  end
+end
+
+private
+
+def broadcast(node: Node, all: Bool) -> Stepped
+  current = node
+  effects: List[Effect] = []
+  for peer in node.peers
+    if all or not progress_of(current, peer).inflight
+      sent = send_to(current, peer)
+      current = sent.node
+      effects = effects + sent.effects
+    end
+  end
+
+  Stepped(node: current, effects: effects)
+end
+
+# The entries from `start` that fit the options: the first always goes, so that an entry over `max_bytes` is not stuck.
+# Encoding an entry of the log cannot fail unless the log is corrupt: `propose` refuses a command that would, and
+# `recover` a saved log that holds one. If it happens, the entry counts as over the limit and goes alone, and
+# `Rpc.append_frames` fails the send.
+def batch(node: Node, start: Int) -> List[Types.Entry]
+  taken: List[Types.Entry] = []
+  used = 0
+  for entry in Log.from(node.log, start).take(node.config.max_entries)
+    used = used + Rpc.entry_size(entry).unwrap_or(node.config.max_bytes + 1)
+    break if used > node.config.max_bytes and not taken.empty?
+
+    taken = taken.push(entry)
+  end
+
+  taken
+end
+
+def replicate(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
+  case Log.accept(node.log, append.prev_index, append.prev_term, append.entries)
+    some(merge) if cuts_above_commit?(node, merge) -> accepted(node, leader, append, merge)
+    # A leader that asks us to delete a committed entry is wrong: it is refused like a log that does not match, and
+    # the log is kept. Raft cannot make it happen.
+    _ ->
+      # Where the leader should look next: nothing of ours past its prev_index can match, nor past our last entry.
+      # It goes
+      # back one entry for each reply when our log is longer and differs; the term of the entry at its prev_index
+      # in the
+      # reply (etcd's conflict term) would let it skip that term at once. Later, if a log is ever long and divergent.
+      hint = max(0, min(Log.last_index(node.log), append.prev_index - 1))
+      reply = Rpc.AppendReply(term: node.term, success: false, match_index: hint, round: append.round)
+      Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
+  end
+end
+
+def cuts_above_commit?(node: Node, merge: Log.Merge) -> Bool
+  merge.truncated_after.unwrap_or(node.commit_index) >= node.commit_index
+end
+
+# The log takes the entries, the commit index follows the leader's (up to the last entry of this message, which is the
+# last that we know is the leader's), and the entries go to the disk. The reply waits for the disk when it vouches for
+# entries that are not on it yet.
+def accepted(node: Node, leader: String, append: Rpc.AppendEntries, merge: Log.Merge) -> Stepped
+  match = append.prev_index + append.entries.size
+  committed = max(node.commit_index, min(append.leader_commit, match))
+  durable = min(node.persisted, merge.truncated_after.unwrap_or(node.persisted))
+  follower = node.with(
+    log: merge.log,
+    commit_index: committed,
+    persisted: durable,
+    ack: waiting(node, leader, match, durable, append.round),
+  )
+
+  Stepped(
+    node: follower,
+    effects: (
+      writes(merge) +
+      replies(follower, leader, match, append.round) +
+      applies(follower.log, node.commit_index, committed)
+    ),
+  )
+end
+
+def applies(log: Log.Log, before: Int, after: Int) -> List[Effect]
+  if after > before
+    [Effect.Apply(Log.from(log, before + 1).take(after - before))]
+  else
+    []
+  end
+end
+
+def writes(merge: Log.Merge) -> List[Effect]
+  if merge.added.empty?
+    []
+  else
+    [Effect.Persist(merge.truncated_after, merge.added)]
+  end
+end
+
+def replies(node: Node, leader: String, match: Int, round: Int) -> List[Effect]
+  if match <= node.persisted
+    [success(node, leader, match, round)]
+  else
+    []
+  end
+end
+
+# The reply that waits for the disk: the one for the highest index, with the latest round of the messages it covers.
+def waiting(node: Node, leader: String, match: Int, durable: Int, round: Int) -> Optional[Ack]
+  older = node.ack.map(->(ack) { ack.round }).unwrap_or(0)
+  if match <= durable
+    node.ack
+  elsif node.ack.some? and node.ack.unwrap!.match_index >= match
+    some(node.ack.unwrap!.with(round: max(older, round)))
+  else
+    some(Ack(leader: leader, match_index: match, round: max(older, round)))
+  end
+end
+
+def success(node: Node, leader: String, match: Int, round: Int) -> Effect
+  reply = Rpc.AppendReply(term: node.term, success: true, match_index: match, round: round)
+  Effect.Send(leader, Rpc.Message.Appended(reply))
+end
+
+def matched(node: Node, peer: String, index: Int) -> Stepped
+  before = progress_of(node, peer)
+  match = max(before.match_index, min(index, Log.last_index(node.log)))
+  progress = before.with(next_index: max(before.next_index, match + 1), match_index: match, inflight: false)
+  leader = node.with(progress: node.progress.put(peer, progress))
+  counted = committing(leader)
+  # A peer that moved and is still behind gets the next entries at once; a repeated reply is not an answer to resend.
+  behind = match > before.match_index and match < Log.last_index(leader.log)
+  # A round of heartbeats that the commit started has sent the entries to the peer already.
+  more = behind and not progress_of(counted.node, peer).inflight
+  if more
+    sent = send_to(counted.node, peer)
+    Stepped(node: sent.node, effects: sent.effects + counted.effects)
+  else
+    counted
+  end
+end
+
+# The follower's log does not match at our `prev_index`: go back to where it says to look, and one at least, but never
+# to or below what we know matches.
+def backed_off(node: Node, peer: String, hint: Int) -> Stepped
+  before = progress_of(node, peer)
+  start = max(before.match_index + 1, min(before.next_index - 1, hint + 1))
+  if start < before.next_index
+    send_to(node.with(progress: node.progress.put(peer, before.with(next_index: start))), peer)
+  else
+    idle(node.with(progress: node.progress.put(peer, before.with(inflight: false))))
+  end
+end
+
+# Figure 2, leaders: commit the highest index that a majority holds, if it is an entry of this term (5.4.2). The leader
+# counts itself up to what is on its disk.
+def committing(node: Node) -> Stepped
+  return idle(node) if node.role != Role.Leader
+
+  held = node.peers.map(->(peer) { progress_of(node, peer).match_index }) + [node.persisted]
+  agreed = held.sort[held.size - quorum(node)]
+  if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
+    applied = applies(node.log, node.commit_index, agreed)
+    settle(Reads.serving(Stepped(node: node.with(commit_index: agreed), effects: applied)))
+  else
+    settle(Reads.serving(idle(node)))
+  end
+end
+
+def max(a: Int, b: Int) -> Int
+  if a > b
+    a
+  else
+    b
+  end
+end
+
+def min(a: Int, b: Int) -> Int
+  if a < b
+    a
+  else
+    b
+  end
+end
