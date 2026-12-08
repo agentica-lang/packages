@@ -1,0 +1,154 @@
+## The consumers of one channel and the deliveries that wait for an ack, as pure rules. A consumer is `Active` from its
+## `consume-ok` until the broker cancels it, or until we send `basic.cancel`; then it is `Cancelling`, and what the
+## broker had already sent for it is not given to anybody: a message that needs an ack goes back to its queue
+## (`Route.Reject`, and the channel writes `basic.reject` with `requeue`), and one that does not is lost
+## (`Route.Drop`: the broker took it as delivered, so it cannot be saved). A delivery for a tag that is not a consumer
+## is a breach: the error is `amqp.protocol` with the reply code to tell the broker.
+##
+## The delivery tags that wait for an ack, per channel, are kept here too: a tag is acked, nacked or rejected once, and
+## the broker closes the channel (406) for one that it does not know, so a second ack is `amqp.argument` and nothing is
+## sent. A consumer with `no_ack` has no tags to settle.
+
+import Errors from "../errors"
+import Failure from "../protocol/failure"
+import Frames from "../protocol/frames"
+
+## Where a consumer is: it gets its deliveries, or we asked the broker to cancel it and wait for the answer.
+enum Phase
+  Active
+  Cancelling
+end
+
+struct Consumer
+  no_ack: Bool
+  phase: Phase
+end
+
+struct State
+  private
+
+  consumers: Map[String, Consumer]
+  outstanding: Map[Int, Bool]
+  counter: Int
+end
+
+## What to do with a delivery: give it to its consumer, put it back in its queue, or let it go.
+enum Route
+  Accept(State)
+  Reject
+  Drop
+end
+
+## A consumer tag, and the state that has used it.
+struct Named
+  state: State
+  tag: String
+end
+
+## The state without a consumer, and whether it was one.
+struct Finished
+  state: State
+  existed: Bool
+end
+
+## No consumer and no tag that waits for an ack.
+def new() -> State = State(consumers: {}, outstanding: {}, counter: 0)
+
+## The tags of the consumers, in no order.
+def tags(state: State) -> List[String] = state.consumers.keys
+
+def active?(state: State, tag: String) -> Bool = state.consumers.has_key?(tag)
+
+## The delivery tags that wait for an ack, lowest first.
+def outstanding(state: State) -> List[Int] = state.outstanding.keys.sort()
+
+## A tag for a consumer that none of `taken` (the tags of the consumers that are about to start) and no consumer has.
+def generate(state: State, taken: List[String]) -> Named
+  counter = state.counter
+  tag = "agentica.#{counter + 1}"
+  while state.consumers.has_key?(tag) or taken.include?(tag)
+    counter += 1
+    tag = "agentica.#{counter + 1}"
+  end
+
+  Named(state: state.with(counter: counter + 1), tag: tag)
+end
+
+## The consumer of `consume-ok`. A tag that is a consumer already is a breach.
+def begin(state: State, tag: String, no_ack: Bool) -> Result[State]
+  if state.consumers.has_key?(tag)
+    return Errors.breach("consume-ok names the consumer #{tag}, which exists", Failure.COMMAND_INVALID)
+  end
+
+  ok(state.with(consumers: state.consumers.put(tag, Consumer(no_ack: no_ack, phase: Phase.Active))))
+end
+
+## `basic.cancel` was written for the consumer: what comes for it is not given to anybody from now on.
+def cancelling(state: State, tag: String) -> State
+  case state.consumers.get(tag)
+    some(consumer) -> state.with(consumers: state.consumers.put(tag, consumer.with(phase: Phase.Cancelling)))
+    none -> state
+  end
+end
+
+## The consumer is over (the broker cancelled it or answered our cancel): the state without it, and whether it was one.
+def finish(state: State, tag: String) -> Finished
+  Finished(state: state.with(consumers: state.consumers.delete(tag)), existed: state.consumers.has_key?(tag))
+end
+
+## What a delivery is for. The tag of a message that needs an ack waits for it from now on.
+def route(state: State, deliver: Frames.Deliver) -> Result[Route]
+  case state.consumers.get(deliver.consumer_tag)
+    some(consumer) ->
+      case consumer.phase
+        Phase.Cancelling -> ok(refusal(consumer))
+        Phase.Active -> ok(Route.Accept(track(state, deliver.tag, consumer.no_ack)))
+      end
+
+    none ->
+      Errors.breach(
+        "a message arrives for the consumer #{Failure.printable(deliver.consumer_tag)}, which does not exist",
+        Failure.COMMAND_INVALID,
+      )
+  end
+end
+
+## The tag of a message that a caller got (`basic.get`) waits for its ack, unless the get had `no_ack`.
+def track(state: State, tag: Int, no_ack: Bool) -> State
+  return state if no_ack
+
+  state.with(outstanding: state.outstanding.put(tag, true))
+end
+
+## `ack`, `nack` or `reject` of a tag, or of all up to it (`multiple`; the tag 0 is all of them): the state without
+## the tags that it settles. A tag that does not wait for an ack (settled, no_ack, never delivered) is `amqp.argument`.
+def settle(state: State, tag: Int, multiple: Bool) -> Result[State]
+  return ok(state.with(outstanding: {})) if multiple and tag == 0
+
+  if not state.outstanding.has_key?(tag)
+    return Errors.argument("the delivery tag #{tag} does not wait for an ack on this channel")
+  end
+
+  return ok(state.with(outstanding: state.outstanding.delete(tag))) if not multiple
+
+  remaining = state.outstanding
+  for waiting in state.outstanding.keys
+    if waiting <= tag
+      remaining = remaining.delete(waiting)
+    end
+  end
+
+  ok(state.with(outstanding: remaining))
+end
+
+## The channel ended: no consumer, no tag.
+def clear(state: State) -> State = state.with(consumers: {}, outstanding: {})
+
+private
+
+# A message for a consumer that is being cancelled: lost when the broker took it as delivered, else put back.
+def refusal(consumer: Consumer) -> Route
+  return Route.Drop if consumer.no_ack
+
+  Route.Reject
+end

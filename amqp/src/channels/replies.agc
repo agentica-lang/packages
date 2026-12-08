@@ -27,3 +27,18 @@ struct Answer[W]
   to: W
   outcome: Result[Reply]
 end
+
+## A message for the consumer of the channel `id`: its `basic.deliver` and its content.
+struct Delivered
+  id: Int
+  deliver: Frames.Deliver
+  content: Content.Content
+end
+
+## A consumer of the channel `id` that is over: `cause` is none when the broker cancelled it, or answered our cancel,
+## and the error of the end of the channel or of the connection when that ended it.
+struct Ended
+  id: Int
+  tag: String
+  cause: Optional[Error]
+end

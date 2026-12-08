@@ -16,10 +16,18 @@
 ## told with the outcome. When the channel closes, or the connection ends, the callers that wait are told with the error,
 ## and a number that nobody waits for fails at its next wait.
 ##
+## `basic.consume` starts a consumer (`Consumers`): after its `consume-ok` the `basic.deliver` of the broker, with its
+## message, comes out of a step as a `Delivered`, and the end of a consumer (the broker cancelled it, our `basic.cancel`
+## was answered, or the channel or the connection ended) as an `Ended`. What the broker sent for a consumer that we
+## cancelled is not delivered: a message that needs an ack goes back to its queue with `basic.reject`, and so does the
+## `get-ok` that comes after its `get` timed out. A message that needs an ack has its delivery tag kept until
+## `acknowledge` settles it.
+##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
 import Calls from "calls"
 import Confirms from "confirms"
+import Consumers from "consumers"
 import Content from "../protocol/content"
 import Errors from "../errors"
 import Failure from "../protocol/failure"
@@ -50,6 +58,15 @@ struct Step[W]
   state: State[W]
   frames: List[Bytes]
   answers: List[Replies.Answer[W]]
+  deliveries: List[Replies.Delivered] = []
+  ended: List[Replies.Ended] = []
+end
+
+## A consumer that is starting: the step of its `basic.consume` (written now or queued behind the call in flight) and
+## the tag that names it.
+struct Consuming[W]
+  step: Step[W]
+  tag: String
 end
 
 ## What a publish gets from its channel: the state with the number registered (a channel in confirm mode), the number,
@@ -92,7 +109,7 @@ def open[W](state: State[W], reply: W) -> Step[W]
   end
 
   serial = state.serial + 1
-  slot = Slot(serial: serial, life: Life.Opening(reply))
+  slot = Slot(serial: serial, life: Life.Opening(reply), consumers: Consumers.new())
   opened = state.with(slots: state.slots.put(id, slot), serial: serial, lowest: id + 1)
   Step(state: opened, frames: [method_frame(state, id, Frames.Method.ChannelOpen)], answers: [])
 end
@@ -116,6 +133,64 @@ def close[W](state: State[W], id: Int, serial: Int, waiter: Optional[W]) -> Step
   end
 end
 
+## Starts a consumer: `basic.consume` is a call of the channel, answered with `consume-ok`, from which the consumer gets
+## its deliveries. The tag is the one of `request`, or one that this makes when it is empty; one that a consumer (or a
+## consume that is waiting) has already is `amqp.argument`, and so is `nowait`, which has no answer to start the
+## consumer from. The frame is made here, so one over `frame_max` is `amqp.too_large` with nothing sent, and a channel
+## that is not open is `amqp.closed.channel`.
+def consume[W](
+  state: State[W],
+  id: Int,
+  serial: Int,
+  request: Frames.Consume,
+  reply: W,
+  deadline: Int,
+  now: Int,
+) -> Result[Consuming[W]]
+  return Errors.argument("a consume with nowait has no answer to start the consumer from") if request.nowait
+
+  slot = try usable_slot(state, id, serial)
+  chosen = try choose_tag(slot, request.consumer_tag)
+  method = Frames.Method.BasicConsume(request.with(consumer_tag: chosen.tag))
+  frame = try Methods.frame(id, method, state.frame_max)
+  call = Call(request: method, frame: frame, reply: reply, deadline: deadline)
+  step = place(state, id, slot.with(consumers: chosen.state), call, now)
+  ok(Consuming(step: step, tag: chosen.tag))
+end
+
+## Cancels a consumer: `basic.cancel` is a call of the channel, answered with `cancel-ok`. From the time it is written
+## what comes for the consumer is not delivered. A tag that is not a consumer of the channel (it never was, or the
+## broker cancelled it) is `amqp.argument`, and a channel that is not open `amqp.closed.channel`.
+def cancel[W](state: State[W], id: Int, serial: Int, tag: String, reply: W, deadline: Int, now: Int) -> Step[W]
+  case usable_slot(state, id, serial)
+    error(e) -> answer_with(state, reply, error(e))
+    ok(slot) ->
+      if not Consumers.active?(slot.consumers, tag)
+        return answer_with(
+          state,
+          reply,
+          Errors.argument("the channel has no consumer named #{Failure.printable(tag)}"),
+        )
+      end
+
+      method = Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: tag, nowait: false))
+      call = Call(request: method, frame: method_frame(state, id, method), reply: reply, deadline: deadline)
+      place(state, id, slot, call, now)
+  end
+end
+
+## `basic.ack`, `basic.nack` or `basic.reject` (the `method`): its frame, written now, and the delivery tags that it
+## settles are no longer kept. A tag that does not wait for an ack on the channel (settled, a consumer with `no_ack`,
+## never delivered) is `amqp.argument` with nothing sent, since the broker closes the channel for it. A channel that
+## is not open is `amqp.closed.channel`, and any other method `amqp.argument`.
+def acknowledge[W](state: State[W], id: Int, serial: Int, method: Frames.Method) -> Result[Step[W]]
+  slot = try usable_slot(state, id, serial)
+  settled = try settling(slot.consumers, method)
+  ok(
+    Step(state: put(state, id, slot.with(consumers: settled)), frames: [method_frame(state, id, method)], answers: []),
+  )
+end
+
 ## What a method of the broker on a channel means. A method that has no place there (an answer to nothing, a method on
 ## a channel that is not open) is a breach: the error is `amqp.protocol` with the reply code to tell the broker.
 def on_method[W](state: State[W], id: Int, method: Frames.Method, now: Int) -> Result[Step[W]]
@@ -126,8 +201,10 @@ def on_method[W](state: State[W], id: Int, method: Frames.Method, now: Int) -> R
 end
 
 ## A method of the broker that comes with a message, once the message is whole: the answer of a `basic.get` that is in
-## flight, or a `basic.return` on a channel in confirm mode (the message itself is not kept: the caller has it). Any
-## other is a breach, with the same codes as a method with no place there.
+## flight, a `basic.deliver` for a consumer, or a `basic.return` on a channel in confirm mode (the message itself is not
+## kept: the caller has it). Any other is a breach, with the same codes as a method with no place there. A `get-ok` that
+## comes at or after the `deadline` of its call is not given to the caller (who is answered with `amqp.timeout`): it is
+## rejected with `requeue`, unless the get had `no_ack`, and then it is lost.
 def on_command[W](state: State[W], id: Int, command: Content.Command, now: Int) -> Result[Step[W]]
   case state.slots.get(id)
     some(slot) -> on_command_slot(state, id, slot, command, now)
@@ -257,14 +334,17 @@ end
 ## The connection ended with the error `e`: every channel is closed and every call that waits fails with it.
 def fail_all[W](state: State[W], e: Error) -> Step[W]
   answers: List[Replies.Answer[W]] = []
+  ended: List[Replies.Ended] = []
+  failed: Result[Replies.Reply] = Errors.ended(e)
   slots = state.slots
   for id in state.slots.keys
     slot = state.slots.get(id).unwrap!
-    answers = answers + ended_answers(slot.life, e) + confirm_answers(slot, Errors.ended(e))
-    slots = slots.put(id, slot.with(life: Life.Closed(some(e)), confirms: none))
+    ended = ended + ended_consumers(id, slot, failed)
+    answers = answers + ended_answers(slot.life, e) + confirm_answers(slot, failed)
+    slots = slots.put(id, slot.with(life: Life.Closed(some(e)), confirms: none, consumers: Consumers.new()))
   end
 
-  Step(state: state.with(slots: slots), frames: [], answers: answers)
+  Step(state: state.with(slots: slots), frames: [], answers: answers, ended: ended)
 end
 
 ## True when the id is an open channel, for the session to tell a content frame that is out of turn from one on a
@@ -307,6 +387,13 @@ struct Slot[W]
   serial: Int
   life: Life[W]
   confirms: Optional[Confirms.State[W]] = none
+  consumers: Consumers.State
+end
+
+# The slot after an answer, and the consumers that the answer ended.
+struct Applied[W]
+  slot: Slot[W]
+  ended: List[String]
 end
 
 # A method without a long argument fits in any frame the broker can have agreed to.
@@ -359,7 +446,8 @@ def put[W](state: State[W], id: Int, slot: Slot[W]) -> State[W] = state.with(slo
 
 # The id is free again.
 def release[W](state: State[W], id: Int, slot: Slot[W], cause: Optional[Error]) -> State[W]
-  put(state, id, slot.with(life: Life.Closed(cause), confirms: none)).with(lowest: [state.lowest, id].min.unwrap!)
+  closed = slot.with(life: Life.Closed(cause), confirms: none, consumers: Consumers.new())
+  put(state, id, closed).with(lowest: [state.lowest, id].min.unwrap!)
 end
 
 def refuse[W](state: State[W], call: Call[W], outcome: Result[Replies.Reply]) -> Step[W]
@@ -383,6 +471,55 @@ def usable[W](slot: Slot[W]) -> Result[Flight[W]]
   end
 end
 
+# The slot of a handle that can take a call or a frame now: the channel is open.
+def usable_slot[W](state: State[W], id: Int, serial: Int) -> Result[Slot[W]]
+  case named(state, id, serial)
+    some(slot) ->
+      _ = try usable(slot)
+      ok(slot)
+    none -> Errors.closed_channel("the channel is closed", none)
+  end
+end
+
+# The tag of a consumer to start: the one asked for when no consumer and no consume that waits has it, else one made.
+def choose_tag[W](slot: Slot[W], requested: String) -> Result[Consumers.Named]
+  taken = starting_tags(slot)
+  return ok(Consumers.generate(slot.consumers, taken)) if requested.empty?
+
+  if Consumers.active?(slot.consumers, requested) or taken.include?(requested)
+    return Errors.argument("the channel has a consumer named #{Failure.printable(requested)} already")
+  end
+
+  ok(Consumers.Named(state: slot.consumers, tag: requested))
+end
+
+# The tags of the `basic.consume` calls that are in flight or wait.
+def starting_tags[W](slot: Slot[W]) -> List[String]
+  tags: List[String] = []
+  case slot.life
+    Life.Open(flight) ->
+      for call in calls_of(flight)
+        case call.request
+          Frames.Method.BasicConsume(consume) -> tags = tags.push(consume.consumer_tag)
+          _ -> nil
+        end
+      end
+
+    _ -> nil
+  end
+
+  tags
+end
+
+def settling(consumers: Consumers.State, method: Frames.Method) -> Result[Consumers.State]
+  case method
+    Frames.Method.BasicAck(ack) -> Consumers.settle(consumers, ack.tag, ack.multiple)
+    Frames.Method.BasicNack(nack) -> Consumers.settle(consumers, nack.tag, nack.multiple)
+    Frames.Method.BasicReject(reject) -> Consumers.settle(consumers, reject.tag, false)
+    _ -> Errors.argument("#{method.name} does not settle a delivery")
+  end
+end
+
 def place[W](state: State[W], id: Int, slot: Slot[W], call: Call[W], now: Int) -> Step[W]
   case usable(slot)
     ok(flight) -> queued(state, id, slot, flight, call, now)
@@ -399,7 +536,7 @@ def queued[W](state: State[W], id: Int, slot: Slot[W], flight: Flight[W], call: 
       later = slot.with(life: Life.Open(Flight(current: flight.current, waiting: waiting.push(call))))
       Step(state: put(state, id, later), frames: [], answers: [])
     none ->
-      first = slot.with(life: Life.Open(Flight(current: some(call), waiting: [])))
+      first = in_flight(slot, Flight(current: some(call), waiting: []))
       Step(state: put(state, id, first), frames: [call.frame], answers: [])
   end
 end
@@ -409,9 +546,10 @@ def closing[W](state: State[W], id: Int, slot: Slot[W], waiter: Optional[W]) -> 
     Life.Open(flight) ->
       gone: Result[Replies.Reply] = Errors.closed_channel("the channel was closed", none)
       Step(
-        state: put(state, id, slot.with(life: Life.Closing(waiter), confirms: none)),
+        state: put(state, id, slot.with(life: Life.Closing(waiter), confirms: none, consumers: Consumers.new())),
         frames: [method_frame(state, id, Frames.Method.ChannelClose(GOODBYE))],
         answers: fail_calls(calls_of(flight), gone, gone) + confirm_answers(slot, gone),
+        ended: ended_consumers(id, slot, gone),
       )
     Life.Opening(_) -> Step(state: state, frames: [], answers: closed_answer(waiter))
     # Answered at once, though the id is not free until `close-ok` or the close of the broker.
@@ -487,6 +625,7 @@ def on_open[W](
       ok(Step(state: state, frames: [method_frame(state, id, Frames.Method.ChannelFlowOk(active))], answers: []))
     Frames.Method.BasicAck(_) -> on_confirm(state, id, slot, method, now)
     Frames.Method.BasicNack(_) -> on_confirm(state, id, slot, method, now)
+    Frames.Method.BasicCancel(cancel) -> ok(cancelled_by_broker(state, id, slot, cancel))
     _ -> answered(state, id, slot, flight, method, now)
   end
 end
@@ -515,7 +654,9 @@ def answered[W](
 ) -> Result[Step[W]]
   case flight.current
     some(call) if Calls.answers?(call.request, method) ->
-      ok(given(state, id, selected(state, id, slot, call.request), flight, call, Replies.Reply.Answered(method), now))
+      applied = try applying(state, id, slot, call.request, method)
+      step = given(state, id, applied.slot, flight, call, ok(Replies.Reply.Answered(method)), now)
+      ok(step.with(ended: applied.ended.map { |tag| Replies.Ended(id: id, tag: tag, cause: none) }))
     _ -> Errors.breach("#{method.name} is not expected on channel #{id}", Failure.COMMAND_INVALID)
   end
 end
@@ -527,12 +668,82 @@ def given[W](
   slot: Slot[W],
   flight: Flight[W],
   call: Call[W],
-  reply: Replies.Reply,
+  outcome: Result[Replies.Reply],
   now: Int,
 ) -> Step[W]
   next = advance(flight.waiting, now)
-  answer = Replies.Answer(to: call.reply, outcome: ok(reply))
-  Step(state: put(state, id, slot.with(life: Life.Open(next))), frames: started(next), answers: [answer])
+  answer = Replies.Answer(to: call.reply, outcome: outcome)
+  Step(state: put(state, id, in_flight(slot, next)), frames: started(next), answers: [answer])
+end
+
+# The slot with `next` in flight: a `basic.cancel` that is written stops the deliveries to its consumer.
+def in_flight[W](slot: Slot[W], next: Flight[W]) -> Slot[W]
+  moved = slot.with(life: Life.Open(next))
+  case next.current
+    some(call) ->
+      case call.request
+        Frames.Method.BasicCancel(cancel) ->
+          moved.with(consumers: Consumers.cancelling(slot.consumers, cancel.consumer_tag))
+        _ -> moved
+      end
+
+    none -> moved
+  end
+end
+
+# What an answer does to the channel besides telling its caller: `confirm.select-ok` puts it in confirm mode,
+# `consume-ok` starts the consumer and `cancel-ok` ends it, when the broker did not.
+def applying[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  request: Frames.Method,
+  method: Frames.Method,
+) -> Result[Applied[W]]
+  case method
+    Frames.Method.ConfirmSelectOk -> ok(Applied(slot: selected(state, id, slot, request), ended: []))
+    Frames.Method.BasicConsumeOk(tag) -> starting_consumer(slot, request, tag)
+    Frames.Method.BasicCancelOk(tag) -> ending_consumer(slot, request, tag)
+    _ -> ok(Applied(slot: slot, ended: []))
+  end
+end
+
+def starting_consumer[W](slot: Slot[W], request: Frames.Method, tag: String) -> Result[Applied[W]]
+  case request
+    Frames.Method.BasicConsume(consume) ->
+      if consume.consumer_tag != tag
+        return Errors.breach(
+          "consume-ok names another consumer than #{Failure.printable(consume.consumer_tag)}",
+          Failure.COMMAND_INVALID,
+        )
+      end
+
+      consumers = try Consumers.begin(slot.consumers, tag, consume.no_ack)
+      ok(Applied(slot: slot.with(consumers: consumers), ended: []))
+    _ -> ok(Applied(slot: slot, ended: []))
+  end
+end
+
+# The broker may have cancelled the consumer first: its cancel and ours cross, and the answer is for ours.
+def ending_consumer[W](slot: Slot[W], request: Frames.Method, tag: String) -> Result[Applied[W]]
+  case request
+    Frames.Method.BasicCancel(cancel) ->
+      if cancel.consumer_tag != tag
+        return Errors.breach(
+          "cancel-ok names another consumer than #{Failure.printable(cancel.consumer_tag)}",
+          Failure.COMMAND_INVALID,
+        )
+      end
+
+      finished = Consumers.finish(slot.consumers, tag)
+      ended: List[String] = []
+      if finished.existed
+        ended = [tag]
+      end
+
+      ok(Applied(slot: slot.with(consumers: finished.state), ended: ended))
+    _ -> ok(Applied(slot: slot, ended: []))
+  end
 end
 
 # `confirm.select-ok` puts the channel in confirm mode, and one more changes nothing.
@@ -633,6 +844,7 @@ def command_in_open[W](
 ) -> Result[Step[W]]
   case command.method
     Frames.Method.BasicReturn(returned) -> on_return(state, id, slot, returned, command.content.properties)
+    Frames.Method.BasicDeliver(deliver) -> on_delivery(state, id, slot, deliver, command.content)
     _ -> command_answered(state, id, slot, flight, command, now)
   end
 end
@@ -663,15 +875,98 @@ def command_answered[W](
 ) -> Result[Step[W]]
   case flight.current
     some(call) if Calls.answers_command?(call.request, command.method) ->
-      ok(given(state, id, slot, flight, call, Replies.Reply.Got(stripped(command)), now))
+      ok(got(state, id, slot, flight, call, command, now))
     _ -> Errors.breach("#{command.method.name} is not expected on channel #{id}", Failure.COMMAND_INVALID)
   end
 end
 
+# The `get-ok` of the call in flight. One that comes after the caller stopped waiting is not given to it (the caller is
+# told `amqp.timeout`): the message goes back to its queue, unless the get had `no_ack` and the broker took it as
+# delivered. One in time waits for its ack, unless the get had `no_ack`.
+def got[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  flight: Flight[W],
+  call: Call[W],
+  command: Content.Command,
+  now: Int,
+) -> Step[W]
+  needs_ack = wants_ack?(call.request)
+  case command.method
+    Frames.Method.BasicGetOk(found) if now >= call.deadline ->
+      lost: Result[Replies.Reply] = Errors.timeout("the message came after the get timed out")
+      step = given(state, id, slot, flight, call, lost, now)
+      return step if not needs_ack
+
+      back = Frames.Method.BasicReject(Frames.Reject(tag: found.tag, requeue: true))
+      step.with(frames: [method_frame(state, id, back)] + step.frames)
+    Frames.Method.BasicGetOk(found) ->
+      tracked = slot.with(consumers: Consumers.track(slot.consumers, found.tag, not needs_ack))
+      given(state, id, tracked, flight, call, ok(Replies.Reply.Got(stripped(command))), now)
+    _ -> given(state, id, slot, flight, call, ok(Replies.Reply.Got(stripped(command))), now)
+  end
+end
+
+def wants_ack?(request: Frames.Method) -> Bool
+  case request
+    Frames.Method.BasicGet(get) -> not get.no_ack
+    _ -> false
+  end
+end
+
+# A message for a consumer: given to it, put back in its queue (the consumer is being cancelled) or lost.
+def on_delivery[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  deliver: Frames.Deliver,
+  content: Content.Content,
+) -> Result[Step[W]]
+  case try Consumers.route(slot.consumers, deliver)
+    Consumers.Route.Accept(consumers) ->
+      delivered = Replies.Delivered(id: id, deliver: deliver, content: stripped_content(content))
+      ok(
+        Step(state: put(state, id, slot.with(consumers: consumers)), frames: [], answers: [], deliveries: [delivered]),
+      )
+    Consumers.Route.Reject ->
+      back = Frames.Method.BasicReject(Frames.Reject(tag: deliver.tag, requeue: true))
+      ok(Step(state: state, frames: [method_frame(state, id, back)], answers: []))
+    Consumers.Route.Drop -> ok(Step(state: state, frames: [], answers: []))
+  end
+end
+
+# The broker cancelled a consumer (its queue was deleted, a failover): it is over, and `cancel-ok` answers a
+# cancel that
+# does not say `nowait`. A tag that is not a consumer is the crossing of our own cancel, and is answered the same.
+def cancelled_by_broker[W](state: State[W], id: Int, slot: Slot[W], cancel: Frames.Cancel) -> Step[W]
+  finished = Consumers.finish(slot.consumers, cancel.consumer_tag)
+  frames: List[Bytes] = []
+  if not cancel.nowait
+    frames = [method_frame(state, id, Frames.Method.BasicCancelOk(cancel.consumer_tag))]
+  end
+
+  ended: List[Replies.Ended] = []
+  if finished.existed
+    ended = [Replies.Ended(id: id, tag: cancel.consumer_tag, cause: none)]
+  end
+
+  Step(state: put(state, id, slot.with(consumers: finished.state)), frames: frames, answers: [], ended: ended)
+end
+
+# The consumers of a channel that ends with `failed` (always an error): each is over with it.
+def ended_consumers[W](id: Int, slot: Slot[W], failed: Result[Replies.Reply]) -> List[Replies.Ended]
+  case failed
+    error(e) -> Consumers.tags(slot.consumers).sort().map { |tag| Replies.Ended(id: id, tag: tag, cause: some(e)) }
+    ok(_) -> []
+  end
+end
+
 # The message is for the application, without the header that numbers a publish (`Confirms.without_number`).
-def stripped(command: Content.Command) -> Content.Command
-  content = command.content
-  command.with(content: content.with(properties: Confirms.without_number(content.properties)))
+def stripped(command: Content.Command) -> Content.Command = command.with(content: stripped_content(command.content))
+
+def stripped_content(content: Content.Content) -> Content.Content
+  content.with(properties: Confirms.without_number(content.properties))
 end
 
 # The first call that is still waited for goes next.
@@ -710,6 +1005,7 @@ def closed_by_broker[W](
       state: release(state, id, slot, cause),
       frames: [method_frame(state, id, Frames.Method.ChannelCloseOk)],
       answers: fail_calls(calls, head, rest) + confirm_answers(slot, rest),
+      ended: ended_consumers(id, slot, rest),
     ),
   )
 end
