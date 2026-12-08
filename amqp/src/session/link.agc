@@ -16,6 +16,7 @@
 
 import Content from "../protocol/content"
 import Errors from "../errors"
+import Failure from "../protocol/failure"
 import Handshake from "../connection/handshake"
 import Methods from "../protocol/methods"
 import Frames from "../protocol/frames"
@@ -29,10 +30,6 @@ PUBLISH_ITEMS = 256
 # RabbitMQ has about 600 bytes). The frames that it writes are at most `Frames.MIN_FRAME_MAX`, since the specification
 # makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
 OPENING_FRAME_MAX = 131_072
-# The reply codes that the session sends when the broker breaks the protocol. A class or a method that is not known has
-# its own, 540 (`Methods.decode`).
-FRAME_ERROR = 501
-SYNTAX_ERROR = 502
 
 ## What the link tells the session, in order: the opening ended (`Opened` with the limits and the channel that the
 ## writer reads) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
@@ -423,7 +420,7 @@ end
 # A heartbeat is no event: its chunk was stamped. What breaks the protocol carries the code to tell the broker. The
 # broker that closes the socket between two frames ends the link.
 def read_event(reader: Reader, frame_max: Int, bounds: Bounds, holding: Holding) -> Result[Heard]
-  case try with_code(read_frame(reader, frame_max), FRAME_ERROR)
+  case try with_code(read_frame(reader, frame_max), Failure.FRAME_ERROR)
     some(frame) -> frame_event(frame, bounds, holding)
     none -> Errors.closed("the broker closed the connection")
   end
@@ -442,12 +439,12 @@ def frame_event(frame: Frames.Frame, bounds: Bounds, holding: Holding) -> Result
     Frames.FrameKind.Method if frame.channel == 0 ->
       ok(
         Heard(
-          event: some(Event.Command(try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))),
+          event: some(Event.Command(try with_code(Methods.decode(frame.payload), Failure.SYNTAX_ERROR))),
           holding: holding,
         ),
       )
     Frames.FrameKind.Method ->
-      begun(frame, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR), bounds, holding)
+      begun(frame, try with_code(Methods.decode(frame.payload), Failure.SYNTAX_ERROR), bounds, holding)
     _ -> ok(Heard(event: some(Event.Other(frame)), holding: holding))
   end
 end
@@ -462,12 +459,12 @@ def begun(frame: Frames.Frame, method: Frames.Method, bounds: Bounds, holding: H
 
   case method
     Frames.Method.BasicPublish(_) ->
-      return Errors.breach("the broker sent a basic.publish, which only a client sends", Errors.COMMAND_INVALID)
+      return Errors.breach("the broker sent a basic.publish, which only a client sends", Failure.COMMAND_INVALID)
     _ -> nil
   end
 
   if frame.channel > bounds.channels
-    return Errors.breach("a message arrives on channel #{frame.channel}, which cannot be open", Errors.CHANNEL_ERROR)
+    return Errors.breach("a message arrives on channel #{frame.channel}, which cannot be open", Failure.CHANNEL_ERROR)
   end
 
   waiting = holding.pending.put(frame.channel, Content.begin(method))
@@ -480,7 +477,7 @@ end
 # that completes a message costs its payload only, since the parts are joined at once and given back: a message within
 # `max_body` is not refused for the shape of its last frame.
 def continued(frame: Frames.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
-  case try with_code(Content.feed(pending, frame, bounds.max_body), SYNTAX_ERROR)
+  case try with_code(Content.feed(pending, frame, bounds.max_body), Failure.SYNTAX_ERROR)
     Content.Progress.Waiting(next) -> held(frame, next.cost, some(next), none, bounds, holding)
     Content.Progress.Complete(command) ->
       event = Event.ChannelCommand(frame.channel, command)
@@ -507,7 +504,7 @@ def held(
   if total > bounds.max_body
     return Errors.breach(
       "the messages of the broker hold #{total} bytes, over the limit of #{bounds.max_body}",
-      SYNTAX_ERROR,
+      Failure.SYNTAX_ERROR,
     )
   end
 

@@ -127,7 +127,7 @@ end
 def on_method[W](state: State[W], id: Int, method: Frames.Method, now: Int) -> Result[Step[W]]
   case state.slots.get(id)
     some(slot) -> on_slot(state, id, slot, method, now)
-    none -> Errors.breach("a method arrives on channel #{id}, which is not open", Errors.CHANNEL_ERROR)
+    none -> Errors.breach("a method arrives on channel #{id}, which is not open", Failure.CHANNEL_ERROR)
   end
 end
 
@@ -137,7 +137,7 @@ end
 def on_command[W](state: State[W], id: Int, command: Content.Command, now: Int) -> Result[Step[W]]
   case state.slots.get(id)
     some(slot) -> on_command_slot(state, id, slot, command, now)
-    none -> Errors.breach("a message arrives on channel #{id}, which is not open", Errors.CHANNEL_ERROR)
+    none -> Errors.breach("a message arrives on channel #{id}, which is not open", Failure.CHANNEL_ERROR)
   end
 end
 
@@ -441,7 +441,7 @@ def on_slot[W](state: State[W], id: Int, slot: Slot[W], method: Frames.Method, n
     Life.Opening(reply) -> on_opening(state, id, slot, reply, method)
     Life.Open(flight) -> on_open(state, id, slot, flight, method, now)
     Life.Closing(waiter) -> on_closing(state, id, slot, waiter, method)
-    Life.Closed(_) -> Errors.breach("a method arrives on channel #{id}, which is closed", Errors.CHANNEL_ERROR)
+    Life.Closed(_) -> Errors.breach("a method arrives on channel #{id}, which is closed", Failure.CHANNEL_ERROR)
   end
 end
 
@@ -452,7 +452,7 @@ def on_opening[W](state: State[W], id: Int, slot: Slot[W], reply: W, method: Fra
       opened = Answer(to: reply, outcome: ok(Reply.Opened(id, slot.serial)))
       ok(Step(state: put(state, id, open_slot), frames: [], answers: [opened]))
     Frames.Method.ChannelClose(close) -> closed_by_broker(state, id, slot, close, [opener_call(reply)])
-    _ -> Errors.breach("#{method.name} is not expected while channel #{id} opens", Errors.COMMAND_INVALID)
+    _ -> Errors.breach("#{method.name} is not expected while channel #{id} opens", Failure.COMMAND_INVALID)
   end
 end
 
@@ -488,7 +488,7 @@ def on_confirm[W](state: State[W], id: Int, slot: Slot[W], method: Frames.Method
       step = try Confirms.on_method(expired.state, method)
       kept = put(state, id, slot.with(confirms: some(step.state)))
       ok(Step(state: kept, frames: [], answers: confirm_replies(id, expired) + confirm_replies(id, step)))
-    none -> Errors.breach("#{method.name} arrives on channel #{id}, which has no confirms", Errors.COMMAND_INVALID)
+    none -> Errors.breach("#{method.name} arrives on channel #{id}, which has no confirms", Failure.COMMAND_INVALID)
   end
 end
 
@@ -504,7 +504,7 @@ def answered[W](
   case flight.current
     some(call) if answers?(call.request, method) ->
       ok(given(state, id, selected(state, slot, call.request), flight, call, Reply.Answered(method), now))
-    _ -> Errors.breach("#{method.name} is not expected on channel #{id}", Errors.COMMAND_INVALID)
+    _ -> Errors.breach("#{method.name} is not expected on channel #{id}", Failure.COMMAND_INVALID)
   end
 end
 
@@ -656,8 +656,8 @@ def on_command_slot[W](state: State[W], id: Int, slot: Slot[W], command: Content
   case slot.life
     Life.Open(flight) -> command_in_open(state, id, slot, flight, command, now)
     Life.Closing(_) -> ok(Step(state: state, frames: [], answers: []))
-    Life.Opening(_) -> Errors.breach("a message arrives while channel #{id} opens", Errors.COMMAND_INVALID)
-    Life.Closed(_) -> Errors.breach("a message arrives on channel #{id}, which is closed", Errors.CHANNEL_ERROR)
+    Life.Opening(_) -> Errors.breach("a message arrives while channel #{id} opens", Failure.COMMAND_INVALID)
+    Life.Closed(_) -> Errors.breach("a message arrives on channel #{id}, which is closed", Failure.CHANNEL_ERROR)
   end
 end
 
@@ -687,7 +687,7 @@ def on_return[W](
     some(tracker) ->
       step = try Confirms.on_return(tracker, returned, properties)
       ok(Step(state: put(state, id, slot.with(confirms: some(step.state))), frames: [], answers: []))
-    none -> Errors.breach("a message is returned on channel #{id}, which has no confirms", Errors.COMMAND_INVALID)
+    none -> Errors.breach("a message is returned on channel #{id}, which has no confirms", Failure.COMMAND_INVALID)
   end
 end
 
@@ -702,7 +702,7 @@ def command_answered[W](
   case flight.current
     some(call) if answers_of(call.request).include?(command.method.name) ->
       ok(given(state, id, slot, flight, call, Reply.Got(command), now))
-    _ -> Errors.breach("#{command.method.name} is not expected on channel #{id}", Errors.COMMAND_INVALID)
+    _ -> Errors.breach("#{command.method.name} is not expected on channel #{id}", Failure.COMMAND_INVALID)
   end
 end
 

@@ -20,6 +20,7 @@
 
 import Content from "../protocol/content"
 import Errors from "../errors"
+import Failure from "../protocol/failure"
 import Frames from "../protocol/frames"
 
 ## The largest number of a publish: the delivery tag is a 64-bit unsigned field and an `Int` here.
@@ -169,7 +170,7 @@ def on_method[W](state: State[W], method: Frames.Method) -> Result[Step[W]]
   case method
     Frames.Method.BasicAck(ack) -> settle(state, ack.tag, ack.multiple, Outcome.Acked)
     Frames.Method.BasicNack(nack) -> settle(state, nack.tag, nack.multiple, Outcome.Nacked)
-    _ -> Errors.breach("#{method.name} is not an ack or a nack", Errors.COMMAND_INVALID)
+    _ -> Errors.breach("#{method.name} is not an ack or a nack", Failure.COMMAND_INVALID)
   end
 end
 
@@ -402,15 +403,16 @@ end
 def number_of(properties: Content.Properties) -> Result[Int]
   case properties.headers.unwrap_or({}).get(PUBLISH_NUMBER_HEADER)
     some(Frames.Value.Int64(number)) -> ok(number)
-    some(_) -> Errors.breach("the header #{PUBLISH_NUMBER_HEADER} of a return is not an Int64", Errors.COMMAND_INVALID)
-    none -> Errors.breach("a return has no header #{PUBLISH_NUMBER_HEADER}", Errors.COMMAND_INVALID)
+    some(_) ->
+      Errors.breach("the header #{PUBLISH_NUMBER_HEADER} of a return is not an Int64", Failure.COMMAND_INVALID)
+    none -> Errors.breach("a return has no header #{PUBLISH_NUMBER_HEADER}", Failure.COMMAND_INVALID)
   end
 end
 
 def waiting_for_return[W](state: State[W], number: Int, returned: Frames.Return) -> Result[Entry]
   case state.outstanding.get(number)
     some(entry) if entry.mandatory and entry.returned.none? and same_place(entry, returned) -> ok(entry)
-    _ -> Errors.breach("the publish #{number} does not wait for a return from there", Errors.COMMAND_INVALID)
+    _ -> Errors.breach("the publish #{number} does not wait for a return from there", Failure.COMMAND_INVALID)
   end
 end
 
@@ -420,12 +422,14 @@ end
 
 # The numbers that an ack or a nack settles: one that is outstanding, or all that are up to a tag that was published.
 def covered[W](state: State[W], tag: Int, multiple: Bool) -> Result[List[Int]]
-  return Errors.breach("the tag #{tag} was never published", Errors.PRECONDITION_FAILED) if tag < 0 or tag > state.last
+  if tag < 0 or tag > state.last
+    return Errors.breach("the tag #{tag} was never published", Failure.PRECONDITION_FAILED)
+  end
 
   return ok(state.outstanding.keys.select { |number| number <= tag }) if multiple
 
   if not state.outstanding.has_key?(tag)
-    return Errors.breach("the tag #{tag} is not waiting for a confirm", Errors.PRECONDITION_FAILED)
+    return Errors.breach("the tag #{tag} is not waiting for a confirm", Failure.PRECONDITION_FAILED)
   end
 
   ok([tag])

@@ -13,6 +13,15 @@ end
 
 private
 
+# The kind of the error that a close of the broker gives in a scope.
+def kind_of(close: Frames.Close, scope: Failure.Scope) -> String
+  failed: Result[Void] = Failure.of_close(close, scope)
+  case failed
+    error(e) -> e.kind
+    ok(_) -> "ok"
+  end
+end
+
 def test_a_reply_code_has_the_kind_of_its_scope() -> Result[Void]
   closed = ["amqp.closed.connection", "amqp.closed.channel"]
   replies = [
@@ -27,9 +36,10 @@ def test_a_reply_code_has_the_kind_of_its_scope() -> Result[Void]
   ]
 
   for reply in replies
-    try Test.eq(Failure.kind_of(reply.code, Failure.Scope.Handshake), reply.handshake)
-    try Test.eq(Failure.kind_of(reply.code, Failure.Scope.Connection), reply.connection)
-    try Test.eq(Failure.kind_of(reply.code, Failure.Scope.Channel), reply.channel)
+    close = Frames.Close(code: reply.code, text: "t", class_id: 0, method_id: 0)
+    try Test.eq(kind_of(close, Failure.Scope.Handshake), reply.handshake)
+    try Test.eq(kind_of(close, Failure.Scope.Connection), reply.connection)
+    try Test.eq(kind_of(close, Failure.Scope.Channel), reply.channel)
   end
 
   ok()
@@ -60,17 +70,17 @@ end
 
 # The text of a `connection.close` that the client sends fits a short string, ellipsis included, and has one form.
 def test_the_reply_text_of_a_close_fits_255_bytes_with_its_ellipsis() -> Result[Void]
-  try Test.eq(Errors.reply_text("amqp: a frame ends with 0xCF"), "a frame ends with 0xCF")
-  try Test.eq(Errors.reply_text("no prefix"), "no prefix")
+  try Test.eq(Failure.reply_text("amqp: a frame ends with 0xCF"), "a frame ends with 0xCF")
+  try Test.eq(Failure.reply_text("no prefix"), "no prefix")
   for size in [252, 253, 254, 255, 256, 300, 1_000]
-    shown = Errors.reply_text("amqp: " + "y" * size)
+    shown = Failure.reply_text("amqp: " + "y" * size)
     try Test.assert(shown.bytesize <= 255, "a text of #{size} bytes gave #{shown.bytesize}")
   end
 
-  long = Errors.reply_text("amqp: " + "y" * 300)
+  long = Failure.reply_text("amqp: " + "y" * 300)
   try Test.eq(long.bytesize, 255)
   try Test.assert(long.end_with?("..."), "a cut text has no ellipsis")
-  Test.eq(Errors.reply_text("amqp: " + "y" * 255).bytesize, 255)
+  Test.eq(Failure.reply_text("amqp: " + "y" * 255).bytesize, 255)
 end
 
 # One test of `amqp.closed` finds every kind of a broker close, the ones of a code too.

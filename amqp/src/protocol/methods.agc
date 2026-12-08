@@ -9,8 +9,10 @@
 
 import Binary from "std/binary"
 import Errors from "../errors"
+import Failure from "failure"
 import Table from "table"
-import Frames from "../protocol/frames"
+import Frames from "frames"
+import Reader from "reader"
 import Wire from "wire"
 
 ## The payload of a method frame. A short string over 255 bytes, a number that does not fit its field and a table
@@ -126,8 +128,8 @@ end
 ## and bytes after the last argument are `amqp.protocol`; an unknown class or method has the code 540 (not
 ## implemented).
 def decode(data: Bytes) -> Result[Frames.Method]
-  class_id = try read_u16(data, 0)
-  method_id = try read_u16(data, class_id.next)
+  class_id = try Reader.u16(data, 0)
+  method_id = try Reader.u16(data, class_id.next)
   case class_id.value
     10 -> read_connection(method_id.value, data, method_id.next)
     20 -> read_channel(method_id.value, data, method_id.next)
@@ -140,8 +142,6 @@ def decode(data: Bytes) -> Result[Frames.Method]
 end
 
 private
-
-NOT_IMPLEMENTED = 540
 
 def payload(class_id: Int, method_id: Int, arguments: List[Result[Bytes]]) -> Result[Bytes]
   parts: List[Bytes] = [Binary.write_u16_be(class_id.to_uint16!), Binary.write_u16_be(method_id.to_uint16!)]
@@ -290,7 +290,7 @@ def read_confirm(method_id: Int, data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_publish(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   exchange = try Table.read_short(data, ticket.next, data.size)
   routing_key = try Table.read_short(data, exchange.next, data.size)
   flags = try read_bits(data, routing_key.next, 2)
@@ -300,7 +300,7 @@ def read_publish(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_return(data: Bytes, at: Int) -> Result[Frames.Method]
-  code = try read_u16(data, at)
+  code = try Reader.u16(data, at)
   text = try read_reply_text(data, code.next)
   exchange = try Table.read_short(data, text.next, data.size)
   routing_key = try Table.read_short(data, exchange.next, data.size)
@@ -315,7 +315,7 @@ def read_return(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_get(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   queue = try Table.read_short(data, ticket.next, data.size)
   flags = try read_bits(data, queue.next, 1)
   finish(data, flags.next, Frames.Method.BasicGet(Frames.Get(queue: queue.value, no_ack: flags.value[0])))
@@ -326,7 +326,7 @@ def read_get_ok(data: Bytes, at: Int) -> Result[Frames.Method]
   flags = try read_bits(data, tag.next, 1)
   exchange = try Table.read_short(data, flags.next, data.size)
   routing_key = try Table.read_short(data, exchange.next, data.size)
-  messages = try read_u32(data, routing_key.next)
+  messages = try Reader.u32(data, routing_key.next)
   get_ok = Frames.GetOk(
     tag: tag.value,
     redelivered: flags.value[0],
@@ -344,15 +344,15 @@ def read_get_empty(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_qos(data: Bytes, at: Int) -> Result[Frames.Method]
-  size = try read_u32(data, at)
-  count = try read_u16(data, size.next)
+  size = try Reader.u32(data, at)
+  count = try Reader.u16(data, size.next)
   flags = try read_bits(data, count.next, 1)
   qos = Frames.Qos(prefetch_size: size.value, prefetch_count: count.value, global: flags.value[0])
   finish(data, flags.next, Frames.Method.BasicQos(qos))
 end
 
 def read_consume(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   queue = try Table.read_short(data, ticket.next, data.size)
   consumer_tag = try Table.read_short(data, queue.next, data.size)
   flags = try read_bits(data, consumer_tag.next, 4)
@@ -427,8 +427,8 @@ def read_confirm_select(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_start(data: Bytes, at: Int) -> Result[Frames.Method]
-  major = try read_u8(data, at)
-  minor = try read_u8(data, major.next)
+  major = try Reader.u8(data, at)
+  minor = try Reader.u8(data, major.next)
   properties = try Table.read_table(data, minor.next, data.size, data.size)
   mechanisms = try Table.read_long(data, properties.next, data.size)
   locales = try Table.read_long(data, mechanisms.next, data.size)
@@ -464,9 +464,9 @@ def read_long_method(data: Bytes, at: Int, make: Fn[Bytes, Frames.Method]) -> Re
 end
 
 def read_tune(data: Bytes, at: Int, make: Fn[Frames.Tune, Frames.Method]) -> Result[Frames.Method]
-  channel_max = try read_u16(data, at)
-  frame_max = try read_u32(data, channel_max.next)
-  heartbeat = try read_u16(data, frame_max.next)
+  channel_max = try Reader.u16(data, at)
+  frame_max = try Reader.u32(data, channel_max.next)
+  heartbeat = try Reader.u16(data, frame_max.next)
   tune = Frames.Tune(channel_max: channel_max.value, frame_max: frame_max.value, heartbeat: heartbeat.value)
   finish(data, heartbeat.next, make.call(tune))
 end
@@ -484,20 +484,20 @@ def read_open_ok(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_close(data: Bytes, at: Int, make: Fn[Frames.Close, Frames.Method]) -> Result[Frames.Method]
-  code = try read_u16(data, at)
+  code = try Reader.u16(data, at)
   text = try read_reply_text(data, code.next)
-  class_id = try read_u16(data, text.next)
-  method_id = try read_u16(data, class_id.next)
+  class_id = try Reader.u16(data, text.next)
+  method_id = try Reader.u16(data, class_id.next)
   close = Frames.Close(code: code.value, text: text.value, class_id: class_id.value, method_id: method_id.value)
   finish(data, method_id.next, make.call(close))
 end
 
 # The reply text is for people and a broker may send any bytes in it: a text that is not UTF-8 reads with replacement
 # characters, so the reply code and its kind are not lost to a strict decoder.
-def read_reply_text(data: Bytes, at: Int) -> Result[Frames.Read[String]]
-  size = try read_u8(data, at)
-  try need(data, size.next, size.value, "a reply text")
-  ok(Frames.Read(value: data.slice(size.next, size.value).scrub(), next: size.next + size.value))
+def read_reply_text(data: Bytes, at: Int) -> Result[Reader.Read[String]]
+  size = try Reader.u8(data, at)
+  try Reader.need(data, size.next, size.value, "a reply text")
+  ok(Reader.Read(value: data.slice(size.next, size.value).scrub(), next: size.next + size.value))
 end
 
 def read_blocked(data: Bytes, at: Int) -> Result[Frames.Method]
@@ -521,7 +521,7 @@ def read_flag(data: Bytes, at: Int, make: Fn[Bool, Frames.Method]) -> Result[Fra
 end
 
 def read_exchange_declare(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   exchange = try Table.read_short(data, ticket.next, data.size)
   kind = try Table.read_short(data, exchange.next, data.size)
   flags = try read_bits(data, kind.next, 5)
@@ -540,7 +540,7 @@ def read_exchange_declare(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_exchange_delete(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   exchange = try Table.read_short(data, ticket.next, data.size)
   flags = try read_bits(data, exchange.next, 2)
   removal = Frames.ExchangeRemoval(exchange: exchange.value, if_unused: flags.value[0])
@@ -548,7 +548,7 @@ def read_exchange_delete(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_queue_declare(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   queue = try Table.read_short(data, ticket.next, data.size)
   flags = try read_bits(data, queue.next, 5)
   arguments = try Table.read_table(data, flags.next, data.size, data.size)
@@ -566,8 +566,8 @@ end
 
 def read_queue_declare_ok(data: Bytes, at: Int) -> Result[Frames.Method]
   name = try Table.read_short(data, at, data.size)
-  messages = try read_u32(data, name.next)
-  consumers = try read_u32(data, messages.next)
+  messages = try Reader.u32(data, name.next)
+  consumers = try Reader.u32(data, messages.next)
   state = Frames.QueueState(name: name.value, messages: messages.value, consumers: consumers.value)
   finish(data, consumers.next, Frames.Method.QueueDeclareOk(state))
 end
@@ -579,7 +579,7 @@ def read_binding(
   with_no_wait: Bool,
   make: Fn[Frames.Binding, Frames.Method],
 ) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   queue = try Table.read_short(data, ticket.next, data.size)
   exchange = try Table.read_short(data, queue.next, data.size)
   routing_key = try Table.read_short(data, exchange.next, data.size)
@@ -600,14 +600,14 @@ def read_binding(
 end
 
 def read_queue_purge(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   queue = try Table.read_short(data, ticket.next, data.size)
   flags = try read_bits(data, queue.next, 1)
   finish(data, flags.next, Frames.Method.QueuePurge(queue.value))
 end
 
 def read_queue_delete(data: Bytes, at: Int) -> Result[Frames.Method]
-  ticket = try read_u16(data, at)
+  ticket = try Reader.u16(data, at)
   queue = try Table.read_short(data, ticket.next, data.size)
   flags = try read_bits(data, queue.next, 3)
   removal = Frames.QueueRemoval(queue: queue.value, if_unused: flags.value[0], if_empty: flags.value[1])
@@ -615,7 +615,7 @@ def read_queue_delete(data: Bytes, at: Int) -> Result[Frames.Method]
 end
 
 def read_count(data: Bytes, at: Int, make: Fn[Int, Frames.Method]) -> Result[Frames.Method]
-  count = try read_u32(data, at)
+  count = try Reader.u32(data, at)
   finish(data, count.next, make.call(count.value))
 end
 
@@ -630,45 +630,15 @@ def unknown(class_id: Int, method_id: Int) -> Result[Frames.Method]
   error(
     "amqp: the method #{method_id} of the class #{class_id} is not known",
     kind: Errors.PROTOCOL,
-    code: NOT_IMPLEMENTED,
+    code: Failure.NOT_IMPLEMENTED,
   )
 end
 
-def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]
-  if count > data.size - at
-    return Errors.protocol("#{what} needs #{count} bytes at #{at} and #{data.size - at} are left")
-  end
-
-  ok()
-end
-
-def read_u8(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
-  try need(data, at, 1, "an octet")
-  ok(Frames.Read(value: (try Binary.read_u8(data, at)).to_i, next: at + 1))
-end
-
-def read_u16(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
-  try need(data, at, 2, "a short")
-  ok(Frames.Read(value: (try Binary.read_u16_be(data, at)).to_i, next: at + 2))
-end
-
-def read_u32(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
-  try need(data, at, 4, "a long")
-  ok(Frames.Read(value: (try Binary.read_u32_be(data, at)).to_i, next: at + 4))
-end
-
 # A delivery tag is 64 bits unsigned: one that does not fit an `Int` is not read.
-def read_tag(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
-  try need(data, at, 8, "a delivery tag")
-  tag = try Binary.read_u64_be(data, at)
-  case tag.to_i
-    ok(n) -> ok(Frames.Read(value: n, next: at + 8))
-    error(_) -> Errors.protocol("a delivery tag of #{tag} does not fit an Int")
-  end
-end
+def read_tag(data: Bytes, at: Int) -> Result[Reader.Read[Int]] = Reader.u64(data, at, "a delivery tag")
 
-def read_bits(data: Bytes, at: Int, count: Int) -> Result[Frames.Read[List[Bool]]]
-  octet = try read_u8(data, at)
+def read_bits(data: Bytes, at: Int, count: Int) -> Result[Reader.Read[List[Bool]]]
+  octet = try Reader.u8(data, at)
   flags = (0...count).map { |i| octet.value.shift_right(i).bit_and(1) == 1 }
-  ok(Frames.Read(value: flags, next: octet.next))
+  ok(Reader.Read(value: flags, next: octet.next))
 end

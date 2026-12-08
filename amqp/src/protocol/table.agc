@@ -11,7 +11,9 @@
 
 import Binary from "std/binary"
 import Errors from "../errors"
-import Frames from "../protocol/frames"
+import Failure from "failure"
+import Frames from "frames"
+import Reader from "reader"
 
 ## The type letters of the values, one for each variant of `Frames.Value`.
 TAGS = "tbBsuIilfdDSATFVx"
@@ -40,7 +42,7 @@ def decode(data: Bytes, max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Map
 end
 
 ## The table that starts at `at`, with its size, and the offset after it. `stop` is the end of the bytes it may use.
-def read_table(data: Bytes, at: Int, stop: Int, max_bytes: Int) -> Result[Frames.Read[Map[String, Frames.Value]]]
+def read_table(data: Bytes, at: Int, stop: Int, max_bytes: Int) -> Result[Reader.Read[Map[String, Frames.Value]]]
   try check_span(data, at, stop)
   read_table_in(data, at, stop, 1, max_bytes)
 end
@@ -56,13 +58,13 @@ def encode_short(text: String) -> Result[Bytes]
 end
 
 ## The short string that starts at `at`, and the offset after it.
-def read_short(data: Bytes, at: Int, stop: Int) -> Result[Frames.Read[String]]
+def read_short(data: Bytes, at: Int, stop: Int) -> Result[Reader.Read[String]]
   try check_span(data, at, stop)
-  try room(at, stop, 1, "a short string")
+  try Reader.room(at, stop, 1, "a short string")
   size = (try Binary.read_u8(data, at)).to_i
-  try room(at + 1, stop, size, "a short string")
+  try Reader.room(at + 1, stop, size, "a short string")
   text = try text_of(data.slice(at + 1, size), "a short string")
-  ok(Frames.Read(value: text, next: at + 1 + size))
+  ok(Reader.Read(value: text, next: at + 1 + size))
 end
 
 ## A long string: its size (4 bytes) and its bytes. It is `Bytes`: the mechanisms of a login are text, a response
@@ -70,11 +72,11 @@ end
 def encode_long(data: Bytes) -> Result[Bytes] = sized(data)
 
 ## The long string that starts at `at`, and the offset after it.
-def read_long(data: Bytes, at: Int, stop: Int) -> Result[Frames.Read[Bytes]]
+def read_long(data: Bytes, at: Int, stop: Int) -> Result[Reader.Read[Bytes]]
   try check_span(data, at, stop)
   size = try read_size(data, at, stop, "a long string")
-  try room(at + 4, stop, size, "a long string")
-  ok(Frames.Read(value: data.slice(at + 4, size), next: at + 4 + size))
+  try Reader.room(at + 4, stop, size, "a long string")
+  ok(Reader.Read(value: data.slice(at + 4, size), next: at + 4 + size))
 end
 
 private
@@ -167,14 +169,14 @@ def read_table_in(
   stop: Int,
   depth: Int,
   max_bytes: Int,
-) -> Result[Frames.Read[Map[String, Frames.Value]]]
+) -> Result[Reader.Read[Map[String, Frames.Value]]]
   return Errors.protocol("tables and arrays nest at most #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
   size = try read_size(data, at, stop, "a table")
   return Errors.protocol("a table of #{size} bytes is over the limit of #{max_bytes}") if size > max_bytes
 
   start = at + 4
-  try room(start, stop, size, "a table")
+  try Reader.room(start, stop, size, "a table")
   finish = start + size
   entries: Map[String, Frames.Value] = {}
   place = start
@@ -188,18 +190,18 @@ def read_table_in(
     place = value.next
   end
 
-  ok(Frames.Read(value: entries, next: finish))
+  ok(Reader.Read(value: entries, next: finish))
 end
 
-def read_value(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Frames.Read[Frames.Value]]
-  try room(at, stop, 1, "a value")
+def read_value(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Reader.Read[Frames.Value]]
+  try Reader.room(at, stop, 1, "a value")
   tag = data.slice(at, 1).decode("latin-1").unwrap!
   body = at + 1
   case WIDTHS.get(tag)
     some(width) ->
-      try room(body, stop, width, "the value of type #{describe(data[at])}")
+      try Reader.room(body, stop, width, "the value of type #{describe(data[at])}")
       value = try read_fixed(tag, data, body)
-      ok(Frames.Read(value: value, next: body + width))
+      ok(Reader.Read(value: value, next: body + width))
     none -> read_sized(tag, data, body, stop, depth, max_bytes)
   end
 end
@@ -244,28 +246,28 @@ def read_sized(
   stop: Int,
   depth: Int,
   max_bytes: Int,
-) -> Result[Frames.Read[Frames.Value]]
+) -> Result[Reader.Read[Frames.Value]]
   case tag
     "S" ->
       long = try read_long(data, at, stop)
-      ok(Frames.Read(value: text_value(long.value), next: long.next))
+      ok(Reader.Read(value: text_value(long.value), next: long.next))
     "x" ->
       long = try read_long(data, at, stop)
-      ok(Frames.Read(value: Frames.Value.Binary(long.value), next: long.next))
+      ok(Reader.Read(value: Frames.Value.Binary(long.value), next: long.next))
     "A" -> read_array(data, at, stop, depth + 1, max_bytes)
     "F" ->
       table = try read_table_in(data, at, stop, depth + 1, max_bytes)
-      ok(Frames.Read(value: Frames.Value.Table(table.value), next: table.next))
+      ok(Reader.Read(value: Frames.Value.Table(table.value), next: table.next))
     _ -> Errors.protocol("unknown field type #{describe(data[at - 1])}")
   end
 end
 
-def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Frames.Read[Frames.Value]]
+def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Reader.Read[Frames.Value]]
   return Errors.protocol("tables and arrays nest at most #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
   size = try read_size(data, at, stop, "an array")
   start = at + 4
-  try room(start, stop, size, "an array")
+  try Reader.room(start, stop, size, "an array")
   finish = start + size
   items: List[Frames.Value] = []
   place = start
@@ -275,7 +277,7 @@ def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> R
     place = item.next
   end
 
-  ok(Frames.Read(value: Frames.Value.List(items), next: finish))
+  ok(Reader.Read(value: Frames.Value.List(items), next: finish))
 end
 
 # RabbitMQ treats `S` as bytes, so bytes that are not UTF-8 are still a value.
@@ -295,15 +297,8 @@ def check_span(data: Bytes, at: Int, stop: Int) -> Result[Void]
 end
 
 def read_size(data: Bytes, at: Int, stop: Int, what: String) -> Result[Int]
-  try room(at, stop, 4, "the size of #{what}")
+  try Reader.room(at, stop, 4, "the size of #{what}")
   ok((try Binary.read_u32_be(data, at)).to_i)
-end
-
-# `stop - at` cannot overflow and `count` may be any size the wire allows, so the check is a subtraction.
-def room(at: Int, stop: Int, count: Int, what: String) -> Result[Void]
-  return Errors.protocol("#{what} needs #{count} bytes at #{at} and #{stop - at} are left") if count > stop - at
-
-  ok()
 end
 
 def text_of(raw: Bytes, what: String) -> Result[String]
@@ -314,4 +309,4 @@ def text_of(raw: Bytes, what: String) -> Result[String]
 end
 
 # Only the hex form: a letter from the peer could hold a line break.
-def describe(octet: Int) -> String = Errors.hex(octet)
+def describe(octet: Int) -> String = Failure.hex(octet)

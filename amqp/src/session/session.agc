@@ -508,7 +508,7 @@ def link_lost(down: TaskDown) -> Result[Void]
   how = case down.reason
     TaskExit.Ok -> "the link task returned"
     TaskExit.Cancelled -> "the link task was cancelled"
-    TaskExit.Crashed -> "the link task crashed with #{down.code}: #{Errors.printable(down.message)}"
+    TaskExit.Crashed -> "the link task crashed with #{down.code}: #{Failure.printable(down.message)}"
   end
 
   cause: Result[Void] = error(how, kind: "task.down")
@@ -601,12 +601,12 @@ def on_method(state: State, wires: Wires, method: Frames.Method) -> Actor.Step[S
   case method
     Frames.Method.ConnectionClose(close) -> closed_by_broker(state, wires, close)
     Frames.Method.ConnectionBlocked(reason) ->
-      notify(state.notices, Connect.Notice.Blocked(Errors.printable(reason)))
+      notify(state.notices, Connect.Notice.Blocked(Failure.printable(reason)))
       Actor.continue(state)
     Frames.Method.ConnectionUnblocked ->
       notify(state.notices, Connect.Notice.Unblocked)
       Actor.continue(state)
-    _ -> told_why(state, wires, Errors.COMMAND_INVALID, "#{method.name} is not expected on an open connection")
+    _ -> told_why(state, wires, Failure.COMMAND_INVALID, "#{method.name} is not expected on an open connection")
   end
 end
 
@@ -617,12 +617,12 @@ def unexpected(state: State, wires: Wires, frame: Frames.Frame) -> Actor.Step[St
     return told_why(
       state,
       wires,
-      Errors.UNEXPECTED_FRAME,
+      Failure.UNEXPECTED_FRAME,
       "a #{frame.kind.name} frame arrives on channel #{frame.channel}, where none is expected",
     )
   end
 
-  told_why(state, wires, Errors.CHANNEL_ERROR, "a frame arrives on channel #{frame.channel}, which is not open")
+  told_why(state, wires, Failure.CHANNEL_ERROR, "a frame arrives on channel #{frame.channel}, which is not open")
 end
 
 def on_channel_method(state: State, wires: Wires, id: Int, method: Frames.Method) -> Actor.Step[State]
@@ -833,7 +833,7 @@ def told_if_protocol(state: State, wires: Wires, e: Error) -> Actor.Step[State]
 end
 
 def told(state: State, wires: Wires, e: Error, code: Int, text: String) -> Actor.Step[State]
-  shown = Errors.reply_text(text)
+  shown = Failure.reply_text(text)
   _ = queue(wires, Frames.Method.ConnectionClose(Frames.Close(code: code, text: shown, class_id: 0, method_id: 0)))
   ended_flushed(state, wires, e)
 end
@@ -1032,7 +1032,7 @@ end
 # try is
 # kept, so that it is not tried again at once.
 def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
-  case write(wires, heartbeat_frame())
+  case write(wires, Wire.heartbeat())
     ok(written) -> ok(state.with(phase: Phase.Open(written)))
     error(e) ->
       return error(e) if not wires.outbox.closed?
@@ -1047,13 +1047,6 @@ def refreshed(beat: Heartbeat.State, seen: ATS[String, Int]) -> Heartbeat.State
   return beat if last <= beat.last_received_ms
 
   Heartbeat.received(beat, last)
-end
-
-def heartbeat_frame() -> Bytes
-  Wire.encode(
-    Frames.Frame(kind: Frames.FrameKind.Heartbeat, channel: 0, payload: "".bytes),
-    Frames.MIN_FRAME_MAX,
-  ).unwrap!
 end
 
 # The deadline of the actor, from now: no limit while the connection opens (the link has its deadline), the heartbeat

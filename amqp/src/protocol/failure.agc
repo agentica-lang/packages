@@ -6,35 +6,58 @@
 import Errors from "../errors"
 import Frames from "../protocol/frames"
 
+## The reply codes of `amqp0-9-1.xml`, with 312 of RabbitMQ (a message that cannot be routed): the only home of the
+## numbers. The ones that this client tells the broker are those of a breach (`Errors.breach`): 501 and 502 for a frame
+## and a payload that do not parse, 503 and 504 for a method or a message with no place, 505 for a frame out of turn, 406
+## for a confirm of a tag that was never published, and 540 for a class or a method that it does not know.
+REPLY_SUCCESS = 200
+CONTENT_TOO_LARGE = 311
+NO_ROUTE = 312
+NO_CONSUMERS = 313
+CONNECTION_FORCED = 320
+INVALID_PATH = 402
 ACCESS_REFUSED = 403
-# The channel errors that have a kind of their own: the reply codes of the specification and the kind of each.
+NOT_FOUND = 404
+RESOURCE_LOCKED = 405
+PRECONDITION_FAILED = 406
+FRAME_ERROR = 501
+SYNTAX_ERROR = 502
+COMMAND_INVALID = 503
+CHANNEL_ERROR = 504
+UNEXPECTED_FRAME = 505
+RESOURCE_ERROR = 506
+NOT_ALLOWED = 530
+NOT_IMPLEMENTED = 540
+INTERNAL_ERROR = 541
+
+# The channel errors that have a kind of their own: the kind of each.
 CHANNEL_KINDS = {
-  403: Errors.CLOSED_ACCESS_REFUSED,
-  404: Errors.CLOSED_NOT_FOUND,
-  405: Errors.CLOSED_RESOURCE_LOCKED,
-  406: Errors.CLOSED_PRECONDITION_FAILED,
+  ACCESS_REFUSED: Errors.CLOSED_ACCESS_REFUSED,
+  NOT_FOUND: Errors.CLOSED_NOT_FOUND,
+  RESOURCE_LOCKED: Errors.CLOSED_RESOURCE_LOCKED,
+  PRECONDITION_FAILED: Errors.CLOSED_PRECONDITION_FAILED,
 }
-# The names of the constants of amqp0-9-1.xml, with 312 of RabbitMQ (a message that cannot be routed).
+# The names of the codes.
 NAMES = {
-  200: "REPLY_SUCCESS",
-  311: "CONTENT_TOO_LARGE",
-  312: "NO_ROUTE",
-  313: "NO_CONSUMERS",
-  320: "CONNECTION_FORCED",
-  402: "INVALID_PATH",
-  403: "ACCESS_REFUSED",
-  404: "NOT_FOUND",
-  405: "RESOURCE_LOCKED",
-  406: "PRECONDITION_FAILED",
-  501: "FRAME_ERROR",
-  502: "SYNTAX_ERROR",
-  503: "COMMAND_INVALID",
-  504: "CHANNEL_ERROR",
-  505: "UNEXPECTED_FRAME",
-  506: "RESOURCE_ERROR",
-  530: "NOT_ALLOWED",
-  540: "NOT_IMPLEMENTED",
-  541: "INTERNAL_ERROR",
+  REPLY_SUCCESS: "REPLY_SUCCESS",
+  CONTENT_TOO_LARGE: "CONTENT_TOO_LARGE",
+  NO_ROUTE: "NO_ROUTE",
+  NO_CONSUMERS: "NO_CONSUMERS",
+  CONNECTION_FORCED: "CONNECTION_FORCED",
+  INVALID_PATH: "INVALID_PATH",
+  ACCESS_REFUSED: "ACCESS_REFUSED",
+  NOT_FOUND: "NOT_FOUND",
+  RESOURCE_LOCKED: "RESOURCE_LOCKED",
+  PRECONDITION_FAILED: "PRECONDITION_FAILED",
+  FRAME_ERROR: "FRAME_ERROR",
+  SYNTAX_ERROR: "SYNTAX_ERROR",
+  COMMAND_INVALID: "COMMAND_INVALID",
+  CHANNEL_ERROR: "CHANNEL_ERROR",
+  UNEXPECTED_FRAME: "UNEXPECTED_FRAME",
+  RESOURCE_ERROR: "RESOURCE_ERROR",
+  NOT_ALLOWED: "NOT_ALLOWED",
+  NOT_IMPLEMENTED: "NOT_IMPLEMENTED",
+  INTERNAL_ERROR: "INTERNAL_ERROR",
 }
 
 ## What was closed: the connection while it opens (a refused login is `amqp.auth`), the open connection, or a channel.
@@ -44,8 +67,51 @@ enum Scope
   Channel
 end
 
-## The kind of the error for a reply code in a scope. A code in the channel scope with no kind of its own, and every
-## code of the connection scopes, is a closed channel or a closed connection.
+## The error for a close from the broker, with the reply code as its `code`.
+def of_close[T](close: Frames.Close, scope: Scope) -> Result[T]
+  name = NAMES.get(close.code, "UNKNOWN")
+  error(
+    "amqp: the broker closed the #{what(scope)}: #{close.code} #{name} (#{printable(close.text)})",
+    kind: kind_of(close.code, scope),
+    code: close.code,
+  )
+end
+
+## A byte for a message, in one form (`0xCE`): bytes from a peer never go into a message as they are.
+def hex(octet: Int) -> String = "0x" + OpenSSL.Digest.hexencode(Bytes.from_list([octet]).unwrap!).upcase
+
+## A text from a peer as it may go into a message: printable ASCII only, anything else shown as `?`, cut at
+## `max_bytes` (100 by default) with `...` after it.
+def printable(text: String, max_bytes: Int = MAX_SHOWN) -> String
+  octets = text.bytes.to_a
+  shown = String.from_bytes(Bytes.from_list(octets.take(max_bytes).map { |octet| visible(octet) }).unwrap!).unwrap!
+  return shown + "..." if octets.size > max_bytes
+
+  shown
+end
+
+## The text of a `connection.close` that this client sends for an error of its own: the message without the `amqp: `
+## prefix, as printable ASCII, and at most 255 bytes with the `...` that a cut adds (a reply text is a short string, and
+## a longer one would make the frame fail to encode).
+def reply_text(message: String) -> String
+  text = message
+  if message.start_with?(MESSAGE_PREFIX)
+    text = message.slice(MESSAGE_PREFIX.length, message.length - MESSAGE_PREFIX.length)
+  end
+
+  printable(text, MAX_REPLY_BYTES - ELLIPSIS_BYTES)
+end
+
+private
+
+MAX_SHOWN = 100
+MAX_REPLY_BYTES = 255
+ELLIPSIS_BYTES = 3
+MESSAGE_PREFIX = "amqp: "
+QUESTION_MARK = 63
+
+# The kind of the error for a reply code in a scope. A code in the channel scope with no kind of its own, and every
+# code of the connection scopes, is a closed channel or a closed connection.
 def kind_of(code: Int, scope: Scope) -> String
   case scope
     Scope.Handshake ->
@@ -57,22 +123,16 @@ def kind_of(code: Int, scope: Scope) -> String
   end
 end
 
-## The error for a close from the broker, with the reply code as its `code`.
-def of_close[T](close: Frames.Close, scope: Scope) -> Result[T]
-  name = NAMES.get(close.code, "UNKNOWN")
-  error(
-    "amqp: the broker closed the #{what(scope)}: #{close.code} #{name} (#{Errors.printable(close.text)})",
-    kind: kind_of(close.code, scope),
-    code: close.code,
-  )
-end
-
-private
-
 def what(scope: Scope) -> String
   case scope
     Scope.Handshake -> "connection while it opened"
     Scope.Connection -> "connection"
     Scope.Channel -> "channel"
   end
+end
+
+def visible(octet: Int) -> Int
+  return octet if octet >= 32 and octet < 127
+
+  QUESTION_MARK
 end
