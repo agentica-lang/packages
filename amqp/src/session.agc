@@ -12,8 +12,14 @@
 ## answers who they say with `Actor.reply`, which is false for a caller that gave up or ended: a channel that opened
 ## for such a caller is closed at once, so its id is free again. (A caller that ends in the moment between the answer
 ## and its read leaves the channel open until the connection ends.) Every caller that waits is answered when the
-## connection ends, and the ones that the session could not answer (it was cancelled) find the end by themselves,
-## since the channel of the notices closes in any end.
+## connection ends, and the ones that the session could not answer (it was cancelled) find the end by themselves within
+## half a second, since the channel of the notices closes in any end.
+##
+## The inbox of the session holds 1024 messages (the default of `std/actor`), which the callers and the link share. A
+## task that calls has one request in it and the session takes them in microseconds, so it fills only when more than a
+## thousand tasks call at the same moment and the session does not drain it: a caller that cannot send in its time gets
+## `amqp.timeout`, and the link, which waits 5 seconds for room, ends the connection when the session takes nothing for
+## that long (`amqp.closed.connection`, "the session does not take frames").
 ##
 ## A caller of `close` waits for its own time and then leaves: what one caller gives up never stops the session or the
 ## others. The session waits for the most patient caller, and it answers all of them when it ends.
@@ -583,8 +589,7 @@ end
 
 def drain(state: State, wires: Wires, closers: List[Actor.Reply[Result[Void]]]) -> Actor.Step[State]
   wires.outbox.close
-  draining = Phase.Draining(Time.monotonic_ms() + state.flush_ms, closers)
-  Actor.continue(state.with(phase: draining))
+  Actor.continue(state.with(phase: Phase.Draining(Time.monotonic_ms() + state.flush_ms, closers)))
 end
 
 def stop_tasks(state: State) -> Void
@@ -671,20 +676,23 @@ def watch(state: State) -> Result[State]
 end
 
 def watch_open(state: State, wires: Wires) -> Result[State]
+  now = Time.monotonic_ms()
   beat = refreshed(wires.beat, state.seen)
-  case Heartbeat.step(beat, Time.monotonic_ms())
+  case Heartbeat.step(beat, now)
     Heartbeat.Action.Dead ->
       Errors.closed("the broker sent nothing for #{Heartbeat.MISSED_TIMEOUTS} heartbeat intervals")
-    Heartbeat.Action.Send -> heartbeat(state, wires.with(beat: beat), Time.monotonic_ms())
+    Heartbeat.Action.Send -> heartbeat(state, wires.with(beat: beat), now)
     Heartbeat.Action.Wait(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: beat))))
     Heartbeat.Action.Off -> ok(state)
   end
 end
 
 # A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because the
-# channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket to its
-# end, so what the broker said just before it closed (a `connection.close`) is not lost to this error. The time of the
-# try is kept, so that it is not tried again at once.
+# channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket to
+# its end,
+# so what the broker said just before it closed (a `connection.close`) is not lost to this error. The time of the
+# try is
+# kept, so that it is not tried again at once.
 def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
   case write(wires, heartbeat_frame())
     ok(written) -> ok(state.with(phase: Phase.Open(written)))
@@ -715,8 +723,8 @@ def wait_ms(state: State) -> Optional[Int]
   case state.phase
     Phase.Opening -> none
     Phase.Open(wires) -> beat_wait(Heartbeat.step(refreshed(wires.beat, state.seen), now))
-    Phase.Closing(_, deadline, _) -> some(deadline - now)
-    Phase.Draining(deadline, _) -> some(deadline - now)
+    Phase.Closing(_, deadline, _) -> some([deadline - now, 0].max.unwrap!)
+    Phase.Draining(deadline, _) -> some([deadline - now, 0].max.unwrap!)
   end
 end
 
@@ -731,7 +739,7 @@ end
 
 def tick(state: State) -> Actor.Step[State]
   case watch(state)
-    ok(next) -> Actor.continue(next)
+    ok(watched) -> Actor.continue(watched)
     error(e) -> lost(state, e)
   end
 end

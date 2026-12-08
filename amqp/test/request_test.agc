@@ -3,9 +3,8 @@ import Errors from "../src/errors"
 import Request from "../src/request"
 import Types from "../src/types"
 
-# What a caller does to an actor that it asks, with a small actor of the tests: the time of the send and of the
-# wait, an
-# actor that is gone, and an answer that comes after the caller left.
+# What a caller does to an actor that it asks, with a small actor of the tests: the time of the send and of the wait,
+# an actor that is gone, and an answer that comes after the caller left.
 private
 
 struct Slow

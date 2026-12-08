@@ -537,9 +537,8 @@ end
 
 # The time of a close is looked at whatever the load. A broker does not answer `connection.close`, and 60 tasks open
 # channels again and again (all refused, with no I/O), so the inbox of the session is never empty; the close still ends
-# the connection when its time is up, while the load goes on. It is the deadline of the actor (the heartbeat has
-# the same
-# one, but a flood that lasts its half second spends more steps than a test has).
+# the connection when its time is up, while the load goes on. It is the deadline of the actor (the heartbeat has the
+# same one, but a flood that lasts its half second spends more steps than a test has).
 def test_a_flood_of_calls_does_not_hide_the_time_of_a_close() -> Result[Void]
   steps = Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Read(CLOSE_ANSWER_MS), Broker.Step.Eof(2_000)]
   setup = Broker.begin(steps)

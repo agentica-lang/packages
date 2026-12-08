@@ -111,7 +111,8 @@ end
 ## Opens a channel, the lowest free id of the connection. Open one channel for each task that works with a broker at
 ## the same time: the calls on one channel are answered in order, one at a time. No free id (all of `channel_max`, or
 ## 4096) is `amqp.limit`. A call waits for the broker at most the `rpc_timeout_ms` of `Options`, and then is
-## `amqp.timeout`.
+## `amqp.timeout`; an `open` that times out because the broker never sent `open-ok` keeps its id until the connection
+## ends, so repeated ones end in `amqp.limit`.
 def open(connection: Session.Connection) -> Result[Session.Chan] = Session.open_channel(connection)
 
 ## Closes a channel and frees its id when the broker answers. A channel that is closed already (also by the broker),
