@@ -111,7 +111,11 @@ def known_kind(envelope: Envelope) -> Envelope
         _ -> envelope
       end
 
-    _ -> envelope
+    Message.Request(_) -> envelope
+    Message.Voted(_) -> envelope
+    Message.Append(_) -> envelope
+    Message.Appended(_) -> envelope
+    Message.Forward(_) -> envelope
   end
 end
 

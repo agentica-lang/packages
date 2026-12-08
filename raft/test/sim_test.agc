@@ -166,7 +166,7 @@ def test_an_accepted_command_is_committed_as_given_and_a_leader_has_what_earlier
   held = [disk_with([nine]), disk_with([nine]), disk_with([])]
   accepted = Invariants.empty(3).with(accepted: {"1/1": seven})
   try refused(
-    Invariants.commits(accepted, names, 0, node_with([]), committing([nine], [Core.Effect.Apply(1, 1)]), held),
+    Invariants.commits(accepted, names, 0, node_with([]), committing([nine], [Core.Effect.Apply([nine])]), held),
     "as another",
   )
 
@@ -186,9 +186,13 @@ def test_a_node_may_commit_only_what_the_run_committed_on_a_majority_of_disks() 
   history = Invariants.empty(3).with(committed: [seven])
   names = ["n0", "n1", "n2"]
   held = [disk_with([seven]), disk_with([seven]), disk_with([])]
-  apply = [Core.Effect.Apply(1, 1)]
+  apply = [Core.Effect.Apply([seven])]
   before = node_with([])
-  try refused(Invariants.commits(history, names, 0, before, committing([nine], apply), held), "has committed")
+  try refused(
+    Invariants.commits(history, names, 0, before, committing([nine], [Core.Effect.Apply([nine])]), held),
+    "has committed",
+  )
+
   try refused(
     Invariants.commits(history, names, 0, before, committing([seven], apply), [held[0], held[2], held[2]]),
     "disk of 1 of 3",
@@ -206,8 +210,8 @@ end
 def test_the_state_machines_are_handed_the_same_commands_in_order() -> Result[Void]
   names = ["n0", "n1", "n2"]
   seven = entry(1, 1, 7)
-  stepped = committing([seven], [Core.Effect.Apply(1, 1)])
-  skipped = committing([seven], [Core.Effect.Apply(2, 2)])
+  stepped = committing([seven], [Core.Effect.Apply([seven])])
+  skipped = committing([seven], [Core.Effect.Apply([entry(2, 1, 8)])])
   try refused(Invariants.applying(Invariants.empty(3), names, 0, skipped), "was handed")
   other = Invariants.empty(3).with(applied: [[], [entry(1, 1, 9)], []])
   try refused(Invariants.applying(other, names, 0, stepped), "applied different commands")

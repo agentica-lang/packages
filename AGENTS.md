@@ -243,7 +243,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      node (`Read` in, `ReadReady` or `ReadFailed` out; a round number in AppendEntries and its reply;
                      `Core.step`: ticks, messages, commands and `Persisted`
                      reports in, the next node and the effects out: `SaveVote` first, then `Persist`, `Send`,
-                     `Apply`, so a slow state machine never delays a reply; a follower replies after its disk, a
+                     `Apply` (it carries the committed entries), so a slow state machine never delays a reply; the
+                     shell reads a node only through `Core.role`, `leader`, `status` and the other accessors, never
+                     its fields; a follower replies after its disk, a
                      leader counts itself up to its disk; `recover` takes fresh
                      entropy as the seed on each start), src/rng.agc its seeded random numbers; test/ has the
                      properties of the log against a model and of the messages, and the simulator (no `_test` in the

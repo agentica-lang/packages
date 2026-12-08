@@ -251,10 +251,10 @@ def test_a_leader_counts_itself_only_for_what_its_disk_has_and_a_follower_replie
   # a's disk has the entry 1, then 2: now it counts, and the entries are for the state machine.
   one = Core.step(waiting.node, Core.Input.Persisted(1, 1))
   try Test.eq(one.node.commit_index, 1)
-  try Test.eq(one.effects, [Core.Effect.Apply(1, 1)])
+  try Test.eq(one.effects, [applying(one.node, 1)])
   both = Core.step(one.node, Core.Input.Persisted(2, 1))
   try Test.eq(both.node.commit_index, 2)
-  Test.eq(both.effects, [Core.Effect.Apply(2, 2)])
+  Test.eq(both.effects, [applying(both.node, 2)])
 end
 
 def test_a_follower_replies_when_the_entries_are_on_its_disk_and_not_before() -> Result[Void]
@@ -265,7 +265,7 @@ def test_a_follower_replies_when_the_entries_are_on_its_disk_and_not_before() ->
   # The term goes first, the entry to the disk, the commit to the state machine, and no reply yet.
   try Test.eq(
     heard.effects,
-    [Core.Effect.SaveVote(1, none), Core.Effect.Persist(none, [entry]), Core.Effect.Apply(1, 1)],
+    [Core.Effect.SaveVote(1, none), Core.Effect.Persist(none, [entry]), Core.Effect.Apply([entry])],
   )
 
   # A report for an entry that is not the one in the log (another term) changes nothing.
@@ -361,11 +361,15 @@ def test_a_single_node_commits_what_its_disk_has() -> Result[Void]
   led = Core.step(node, Core.Input.Tick(node.deadline))
   try Test.eq(led.node.commit_index, 0)
   written = Core.step(led.node, Core.Input.Persisted(1, 1))
-  try Test.eq(written.effects, [Core.Effect.Apply(1, 1)])
+  try Test.eq(written.effects, [applying(written.node, 1)])
   proposed = Core.step(written.node, Core.Input.Propose(Cluster.command(4)))
   try Test.eq(proposed.effects[0], Core.Effect.Accepted(2, 1))
-  Test.eq(Core.step(proposed.node, Core.Input.Persisted(2, 1)).effects, [Core.Effect.Apply(2, 2)])
+  stored = Core.step(proposed.node, Core.Input.Persisted(2, 1))
+  Test.eq(stored.effects, [applying(stored.node, 2)])
 end
+
+# The effect that hands the state machine the entry at `index` of the log of the node.
+def applying(node: Core.Node, index: Int) -> Core.Effect = Core.Effect.Apply([Log.entry_at(node.log, index).unwrap!])
 
 def entry(index: Int, term: Int) -> Types.Entry
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: Cluster.command(index))
@@ -457,7 +461,7 @@ def test_a_follower_commits_what_the_message_vouches_for_and_not_its_stale_suffi
 
   heartbeat = Core.step(stale.node, Core.Input.Received("b", appended(2, "b", 1, 1, [], 3)))
   try Test.eq(heartbeat.node.commit_index, 1)
-  Test.eq(heartbeat.effects.last, Core.Effect.Apply(1, 1))
+  Test.eq(heartbeat.effects.last, applying(heartbeat.node, 1))
 end
 
 def test_a_leader_does_not_believe_a_follower_that_matches_past_its_log() -> Result[Void]
@@ -499,7 +503,7 @@ def test_a_new_entry_goes_to_a_peer_with_nothing_in_flight_and_the_heartbeat_is_
   written = Core.step(beat.node, Core.Input.Persisted(6, 1)).node
   reply = Core.step(written, Core.Input.Received("b", success(1, 2)))
   try Test.eq(reply.effects.size, 2)
-  try Test.eq(reply.effects[1], Core.Effect.Apply(2, 2))
+  try Test.eq(reply.effects[1], applying(reply.node, 2))
   case reply.effects[0]
     Core.Effect.Send("b", Rpc.Message.Append(append)) -> Test.eq(append.entries.map(->(e) { e.index }), [3, 4, 5, 6])
     _ -> error("the first effect is not a send to b")
@@ -526,11 +530,18 @@ def test_a_command_that_cannot_be_encoded_is_rejected_even_when_the_limit_is_abo
   Test.eq(small.effects[0], Core.Effect.Accepted(2, 1))
 end
 
+def test_a_commit_of_several_entries_hands_them_to_the_state_machine_in_one_apply_in_order() -> Result[Void]
+  entries = [entry(1, 1), entry(2, 1), entry(3, 1)]
+  heard = Core.step(Cluster.voter(Cluster.fresh()), Core.Input.Received("a", appended(1, "a", 0, 0, entries, 3)))
+  try Test.eq(heard.node.commit_index, 3)
+  Test.eq(heard.effects.last, Core.Effect.Apply(entries))
+end
+
 def test_a_follower_sends_its_reply_before_it_applies() -> Result[Void]
   first = Core.step(Cluster.voter(Cluster.fresh()), Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1)], 0)))
   durable = Core.step(first.node, Core.Input.Persisted(1, 1))
   committed = Core.step(durable.node, Core.Input.Received("a", appended(1, "a", 1, 1, [], 1)))
-  Test.eq(committed.effects, [Core.Effect.Send("a", success(1, 1)), Core.Effect.Apply(1, 1)])
+  Test.eq(committed.effects, [Core.Effect.Send("a", success(1, 1)), applying(committed.node, 1)])
 end
 
 def test_a_leader_sends_a_peer_whose_link_came_up_what_it_lacks_and_moves_no_other_time() -> Result[Void]
