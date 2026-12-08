@@ -115,7 +115,7 @@ enum Msg
   LinkDown(TaskDown)
   Close(Actor.Reply[Result[Void]], Int) # the deadline of the caller (monotonic ms)
   OpenChannel(Who)
-  Call(Int, Int, Who, Channels.Call[Who]) # the id and the serial of the channel, and who asked
+  Call(Int, Int, Who, Frames.Method, Bytes, Int) # channel id and serial, who asked, request, frame, deadline
   CloseChannel(Int, Int, Who)
   # A publish, for the channel that its job names: queued, or not yet.
   Publish(Job, Actor.Reply[Result[Sent]])
@@ -462,7 +462,8 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Close(reply, deadline) -> on_close(state, reply, deadline)
     Msg.OpenChannel(reply) ->
       with_channels(state, reply, ->(channels: Channels.State[Who]) { Channels.open(channels, reply) })
-    Msg.Call(id, serial, who, call) ->
+    Msg.Call(id, serial, who, request, frame, deadline) ->
+      call = Channels.Call(request: request, frame: frame, reply: some(who), deadline: deadline)
       with_channels(
         state,
         who,
@@ -1107,12 +1108,7 @@ def terminate(state: State) -> Void
 end
 
 def call_message(chan: Chan, reply: Who, request: Frames.Method, frame: Bytes, deadline: Int) -> Msg
-  Msg.Call(
-    chan.id,
-    chan.serial,
-    reply,
-    Channels.Call(request: request, frame: frame, reply: some(reply), deadline: deadline),
-  )
+  Msg.Call(chan.id, chan.serial, reply, request, frame, deadline)
 end
 
 # The answer of a call on the session, flattened: the error of the call, or the error of the wait.

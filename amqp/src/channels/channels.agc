@@ -195,9 +195,8 @@ end
 def acknowledge[W](state: State[W], id: Int, serial: Int, method: Frames.Method) -> Result[Step[W]]
   slot = try usable_slot(state, id, serial)
   settled = try settling(slot.consumers, method)
-  ok(
-    Step(state: put(state, id, slot.with(consumers: settled)), frames: [method_frame(state, id, method)], answers: []),
-  )
+  frames = settle_frames(state, id, slot.consumers, method)
+  ok(Step(state: put(state, id, slot.with(consumers: settled)), frames: frames, answers: []))
 end
 
 ## What a method of the broker on a channel means. A method that has no place there (an answer to nothing, a method on
@@ -548,6 +547,33 @@ def cancelling_tags[W](slot: Slot[W]) -> List[String]
   end
 
   tags
+end
+
+# The frames of an `ack` or a `nack` of all up to a tag cover every tag of the channel that is not settled, the
+# ones that
+# a consumer nobody takes holds too (the broker would settle them, and their `reject` at `cancel-ok` would close the
+# channel with 406): when a held tag is covered, the tags that wait are settled one by one. Any other method is written
+# as it is.
+def settle_frames[W](state: State[W], id: Int, consumers: Consumers.State, method: Frames.Method) -> List[Bytes]
+  case method
+    Frames.Method.BasicAck(ack) if ack.multiple and holds_below?(consumers, ack.tag) ->
+      Consumers.covered(consumers, ack.tag, true).map do |tag|
+        method_frame(state, id, Frames.Method.BasicAck(Frames.Ack(tag: tag, multiple: false)))
+      end
+
+    Frames.Method.BasicNack(nack) if nack.multiple and holds_below?(consumers, nack.tag) ->
+      Consumers.covered(consumers, nack.tag, true).map do |tag|
+        single = Frames.Nack(tag: tag, multiple: false, requeue: nack.requeue)
+        method_frame(state, id, Frames.Method.BasicNack(single))
+      end
+
+    _ -> [method_frame(state, id, method)]
+  end
+end
+
+# Whether a tag that an `Orphaned` consumer holds is up to `tag` (the tag 0 is all of them).
+def holds_below?(consumers: Consumers.State, tag: Int) -> Bool
+  Consumers.held(consumers).any? { |held| tag == 0 or held <= tag }
 end
 
 def settling(consumers: Consumers.State, method: Frames.Method) -> Result[Consumers.State]

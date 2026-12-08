@@ -337,6 +337,62 @@ def test_an_answer_that_its_caller_did_not_take_leaves_nothing_with_the_broker()
   Test.eq(written(Channels.untaken(taken.state, taken.answers[0])), [])
 end
 
+# Two consumers on one channel: `c2` has the tags 7 and 8 waiting, and `acks` is an orphan that holds `held`
+# (its cancel
+# is in flight).
+def with_orphan(held: Int) -> Channels.State[Int]
+  state = started(opened(), "c2")
+  state = Channels.on_command(state, 1, deliver_of("c2", 7), NOW).unwrap!.state
+  state = Channels.on_command(state, 1, deliver_of("c2", 8), NOW).unwrap!.state
+  acks = Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, NOW).unwrap!
+  late = Channels.on_method(acks.step.state, 1, Frames.Method.BasicConsumeOk("acks"), NOW + 10).unwrap!
+  Channels.on_command(late.state, 1, deliver_of("acks", held), NOW + 11).unwrap!.state
+end
+
+# An ack of all up to a tag must not settle the tag that an orphan holds, or its `reject` at `cancel-ok` closes the
+# channel (406): the tags that wait are settled one by one. When no held tag is covered, the method is written
+# as given.
+def test_a_multiple_ack_or_nack_does_not_cover_the_tag_that_an_orphan_holds() -> Result[Void]
+  state = with_orphan(5)
+  ack = try settle(state, Frames.Method.BasicAck(Frames.Ack(tag: 8, multiple: true)))
+  try Test.eq(written(ack), ["1 BasicAck 7 multiple false", "1 BasicAck 8 multiple false"])
+  done = try Channels.on_method(ack.state, 1, Frames.Method.BasicCancelOk("acks"), NOW + 12)
+  try Test.eq(written(done), ["1 BasicReject 5 requeue true"])
+
+  nack = try settle(state, Frames.Method.BasicNack(Frames.Nack(tag: 8, multiple: true, requeue: false)))
+  try Test.eq(
+    written(nack),
+    ["1 BasicNack 7 multiple false requeue false", "1 BasicNack 8 multiple false requeue false"],
+  )
+
+  all = try settle(state, Frames.Method.BasicAck(Frames.Ack(tag: 0, multiple: true)))
+  try Test.eq(written(all), ["1 BasicAck 7 multiple false", "1 BasicAck 8 multiple false"])
+  last = try Channels.on_method(all.state, 1, Frames.Method.BasicCancelOk("acks"), NOW + 12)
+  try Test.eq(written(last), ["1 BasicReject 5 requeue true"])
+
+  above = try settle(with_orphan(20), Frames.Method.BasicAck(Frames.Ack(tag: 8, multiple: true)))
+  Test.eq(written(above), ["1 BasicAck 8 multiple true"])
+end
+
+# The broker cancels an orphan that holds tags: `cancel-ok`, then the rejects, and no `Ended`. Our own cancel, which is
+# queued, is answered by a `cancel-ok` that rejects nothing more and tells nobody.
+def test_a_cancel_of_the_broker_puts_back_what_an_orphan_holds() -> Result[Void]
+  state = with_orphan(5)
+  theirs = try Channels.on_method(
+    state,
+    1,
+    Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: "acks", nowait: false)),
+    NOW + 12,
+  )
+
+  try Test.eq(written(theirs), ["1 BasicCancelOk acks", "1 BasicReject 5 requeue true"])
+  try Test.eq(ended(theirs), [])
+  ours = try Channels.on_method(theirs.state, 1, Frames.Method.BasicCancelOk("acks"), NOW + 13)
+  try Test.eq(written(ours), [])
+  try Test.eq(answers(ours), [])
+  Test.eq(ended(ours), [])
+end
+
 def test_a_delivery_tag_is_settled_once_and_multiple_settles_all_up_to_it() -> Result[Void]
   state = started(started(opened(), "c1"), "noack", true)
   for number in [1, 2, 3, 4]

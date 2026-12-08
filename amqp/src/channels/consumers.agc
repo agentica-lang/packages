@@ -81,6 +81,20 @@ end
 ## The delivery tags that wait for an ack, lowest first.
 def outstanding(state: State) -> List[Int] = state.outstanding.keys.sort()
 
+## The delivery tags that `Orphaned` consumers hold, lowest first: they are unacked at the broker, but nobody can ack
+## them, so an ack of all up to a tag must not cover them.
+def held(state: State) -> List[Int]
+  state.consumers.keys.flat_map { |tag| state.consumers.get(tag).unwrap!.held }.sort()
+end
+
+## The tags that wait for an ack that `ack`, `nack` or `reject` of `tag` with `multiple` settles, lowest first (the tag 0
+## with `multiple` is all of them).
+def covered(state: State, tag: Int, multiple: Bool) -> List[Int]
+  return [tag] if not multiple
+
+  state.outstanding.keys.select { |waiting| tag == 0 or waiting <= tag }.sort()
+end
+
 ## A tag for a consumer that none of `taken` (the tags of the consumers that are about to start) and no consumer has.
 def generate(state: State, taken: List[String]) -> Named
   counter = state.counter
