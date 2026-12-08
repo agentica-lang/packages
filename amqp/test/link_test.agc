@@ -1,4 +1,5 @@
 import Broker from "broker"
+import Content from "../src/content"
 import Handshake from "../src/handshake"
 import Hex from "hex"
 import Link from "../src/link"
@@ -14,6 +15,12 @@ struct Refusal
   name: String
   steps: List[Broker.Step]
   kind: String
+end
+
+struct Broken
+  name: String
+  steps: List[Broker.Step]
+  code: Int
 end
 
 struct Cut
@@ -44,12 +51,19 @@ def config(heartbeat_s: Int = 30, frame_max: Int = 131_072) -> Handshake.Config
   Handshake.Config(user: "app", password: "pw", vhost: "/v", heartbeat_s: heartbeat_s, frame_max: frame_max)
 end
 
-def start(steps: List[Broker.Step], config: Handshake.Config, connect_ms: Int = 2_000, write_ms: Int = 2_000) -> Run
+def start(
+  steps: List[Broker.Step],
+  config: Handshake.Config,
+  connect_ms: Int = 2_000,
+  write_ms: Int = 2_000,
+  max_body: Int = Content.MAX_BODY,
+) -> Run
   idle = Task.pending_count()
   listener = Broker.listen().unwrap!
   events: Channel[Link.Event] = Channel.new(64)
   seen = Link.new_seen()
-  link = dial(TCP.local_port(listener), config, connect_ms, write_ms, seen, ->(event) { events.send(event, 1_000) })
+  report = ->(event: Link.Event) { events.send(event, 1_000) }
+  link = dial(TCP.local_port(listener), config, connect_ms, write_ms, seen, report, Link.PUBLISH_ITEMS, max_body)
   Run(idle: idle, peer: Broker.spawn(listener, steps), link: link, events: events, seen: seen)
 end
 
@@ -61,6 +75,7 @@ def dial(
   seen: ATS[String, Int],
   report: Fn[Link.Event, Result[Void]],
   publish_items: Int = Link.PUBLISH_ITEMS,
+  max_body: Int = Content.MAX_BODY,
 ) -> Task[Void]
   args = Link.Dial(
     host: "127.0.0.1",
@@ -69,6 +84,7 @@ def dial(
     connect_timeout_ms: connect_ms,
     write_timeout_ms: write_ms,
     publish_items: publish_items,
+    max_body: max_body,
     seen: seen,
     report: report,
   )
@@ -567,4 +583,283 @@ def test_a_cancelled_link_closes_its_socket_and_stops_its_tasks() -> Result[Void
   played = try finish(run)
   try Test.assert(outbox.closed?, "the cancelled link left the channel open")
   Test.eq(played.eof, true)
+end
+
+def frame_of(kind: Types.FrameKind, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: 1, payload: payload), 131_072).unwrap!)
+end
+
+def header_of(size: Int) -> Broker.Step
+  frame_of(
+    Types.FrameKind.Header,
+    Content.encode_header(Content.Header(body_size: size, properties: Content.Properties())).unwrap!,
+  )
+end
+
+def get_ok() -> Types.Method
+  Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "x", routing_key: "k", messages: 0))
+end
+
+# The link assembles the message that follows a method, one frame at a time: a heartbeat between its frames is not part
+# of it, and the method after it is an event of its own.
+def test_a_message_comes_whole_when_heartbeats_come_between_its_frames() -> Result[Void]
+  content = Content.Content(body: ("0123456789" * 1000).bytes, properties: Content.Properties(message_id: some("m")))
+  command = Broker.command(1, get_ok(), content, 4096)
+  pieces = case command
+    Broker.Step.Send(bytes) -> bytes
+    _ -> "".bytes
+  end
+
+  # Frames of 4096 bytes at most: the method, the header and three bodies.
+  frames = split_frames(pieces)
+  try Test.eq(frames.size, 5)
+  beat = Broker.Step.Send(Hex.bytes_of(HEARTBEAT_FRAME))
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Send(frames[0]),
+      beat,
+      Broker.Step.Send(frames[1]),
+      beat,
+      Broker.Step.Send(frames[2]),
+      Broker.Step.Send(frames[3]),
+      beat,
+      Broker.Step.Send(frames[4]),
+      Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
+      Broker.Step.Eof(EVENT_MS),
+    ]
+  )
+
+  run = start(steps, config())
+  _ = try opened(run)
+  case try next_event(run)
+    Link.Event.ChannelCommand(channel, whole) ->
+      try Test.eq(channel, 1)
+      try Test.eq(whole, Content.Command(method: get_ok(), content: content))
+    _ -> return error("the message did not come as a ChannelCommand")
+  end
+
+  case try next_event(run)
+    Link.Event.ChannelMethod(_, method) -> try Test.eq(method, Types.Method.ChannelOpenOk)
+    _ -> return error("the method after the message is not a ChannelMethod")
+  end
+
+  _ = try finish(run)
+  ok()
+end
+
+def split_frames(bytes: Bytes) -> List[Bytes]
+  frames: List[Bytes] = []
+  at = 0
+  while at < bytes.size
+    size = Wire.rest_size(bytes.slice(at, Wire.HEAD_BYTES), Types.MAX_FRAME_MAX).unwrap!
+    frames = frames.push(bytes.slice(at, Wire.HEAD_BYTES + size))
+    at += Wire.HEAD_BYTES + size
+  end
+
+  frames
+end
+
+# What breaks the order of a message ends the link with the reply code 505 (a method, a second header, a body past its
+# size and endless empty bodies in the middle of one); a header over `max_body` is a syntax error (502).
+def test_a_message_that_breaks_the_order_of_its_frames_ends_the_link_with_the_reply_code() -> Result[Void]
+  empty = frame_of(Types.FrameKind.Body, "".bytes)
+  cases = [
+    Broken(
+      name: "a method in the middle",
+      steps: [
+        Broker.Step.SendMethodOn(1, get_ok()),
+        header_of(10),
+        Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
+      ],
+      code: 505,
+    ),
+    Broken(
+      name: "a second header",
+      steps: [Broker.Step.SendMethodOn(1, get_ok()), header_of(10), header_of(10)],
+      code: 505,
+    ),
+    Broken(
+      name: "a body past the size",
+      steps: [Broker.Step.SendMethodOn(1, get_ok()), header_of(3), frame_of(Types.FrameKind.Body, "four".bytes)],
+      code: 505,
+    ),
+    Broken(
+      name: "endless empty bodies",
+      steps: [Broker.Step.SendMethodOn(1, get_ok()), header_of(10)] + (1..17).map { |_| empty },
+      code: 505,
+    ),
+    Broken(name: "a header over max_body", steps: [Broker.Step.SendMethodOn(1, get_ok()), header_of(101)], code: 502),
+  ]
+
+  for item in cases
+    run = start(Broker.opening() + item.steps + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 100)
+    _ = try opened(run)
+    failed = try failure(run)
+    try Test.eq("#{item.name}: #{failed.kind} #{failed.code}", "#{item.name}: amqp.protocol some(#{item.code})")
+    _ = try finish(run)
+  end
+
+  ok()
+end
+
+def frame_at(channel: Int, kind: Types.FrameKind, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
+end
+
+def header_at(channel: Int, size: Int) -> Broker.Step
+  header = Content.Header(body_size: size, properties: Content.Properties())
+  frame_at(channel, Types.FrameKind.Header, Content.encode_header(header).unwrap!)
+end
+
+def whole_message(channel: Int, size: Int) -> List[Broker.Step]
+  half = size / 2
+  [
+    Broker.Step.SendMethodOn(channel, get_ok()),
+    header_at(channel, size),
+    frame_at(channel, Types.FrameKind.Body, ("x" * half).bytes),
+    frame_at(channel, Types.FrameKind.Body, ("x" * (size - half)).bytes),
+  ]
+end
+
+# A message is refused where it begins, before any byte of it is held: a `basic.publish` from the broker is not for a
+# client, and a channel above the limit cannot be open. Only the method is sent: a link that waited for the header of
+# the message would not end.
+def test_a_message_that_the_session_would_refuse_is_refused_at_its_method() -> Result[Void]
+  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
+  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  cases = [
+    Broken(name: "a basic.publish from the broker", steps: [Broker.Step.SendMethodOn(1, publish)], code: 503),
+    Broken(
+      name: "a return on a channel above the limit",
+      steps: [Broker.Step.SendMethodOn(3_000, Types.Method.BasicReturn(unroutable))],
+      code: 504,
+    ),
+    Broken(
+      name: "a get-ok on the last id that exists plus one",
+      steps: [Broker.Step.SendMethodOn(2_048, get_ok())],
+      code: 504,
+    ),
+  ]
+
+  for item in cases
+    run = start(Broker.opening() + item.steps + [Broker.Step.Eof(EVENT_MS)], config())
+    _ = try opened(run)
+    failed = try failure(run)
+    try Test.eq("#{item.name}: #{failed.kind} #{failed.code}", "#{item.name}: amqp.protocol some(#{item.code})")
+    _ = try finish(run)
+  end
+
+  ok()
+end
+
+# What the broker's messages hold at one time never passes `max_body` in all, not only each one: two channels with a
+# part of 160 bytes each of a message of 200 are over a limit of 300, whichever channel gets there last. What a message
+# that is whole held is given back first, so messages one after the other are not counted twice.
+def test_the_partial_messages_of_two_channels_together_are_bounded_by_max_body() -> Result[Void]
+  partial = [
+    Broker.Step.SendMethodOn(1, get_ok()),
+    header_at(1, 200),
+    frame_at(1, Types.FrameKind.Body, ("x" * 160).bytes),
+  ]
+
+  second = [
+    Broker.Step.SendMethodOn(2, get_ok()),
+    header_at(2, 200),
+    frame_at(2, Types.FrameKind.Body, ("y" * 160).bytes),
+  ]
+
+  steps = Broker.opening() + whole_message(1, 200) + whole_message(2, 200) + partial + second
+  run = start(steps + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 300)
+  _ = try opened(run)
+  for channel in [1, 2]
+    case try next_event(run)
+      Link.Event.ChannelCommand(found, command) ->
+        try Test.eq(found, channel)
+        try Test.eq(command.content.body.size, 200)
+      _ -> return error("a message of channel #{channel} did not come whole")
+    end
+  end
+
+  failed = try failure(run)
+  try Test.eq("#{failed.kind} #{failed.code}", "amqp.protocol some(502)")
+  _ = try finish(run)
+  ok()
+end
+
+# A body frame that waits costs at least `PART_COST` bytes, whatever it carries: with a limit of 1000, a header of 1000
+# bytes and frames of one byte end the link at the 16th frame (16 * 64 is over it), when 16 bytes have come and
+# not 1000,
+# so the memory of the frames that wait is bounded and not only their payload.
+def test_body_frames_of_one_byte_end_the_link_by_their_cost_and_not_by_their_payload() -> Result[Void]
+  tiny = frame_at(1, Types.FrameKind.Body, "x".bytes)
+  steps = Broker.opening() + [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 1_000)] + (1..16).map { |_| tiny }
+  run = start(steps + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 1_000)
+  _ = try opened(run)
+  failed = try failure(run)
+  try Test.eq("#{failed.kind} #{failed.code}", "amqp.protocol some(502)")
+  _ = try finish(run)
+  ok()
+end
+
+# Messages on two channels whose frames come one by one, in turn, are put together each on its own.
+def test_two_messages_whose_frames_interleave_come_whole_each_on_its_channel() -> Result[Void]
+  one = Content.Content(body: ("a" * 10_000).bytes, properties: Content.Properties(message_id: some("one")))
+  two = Content.Content(body: ("b" * 9_000).bytes, properties: Content.Properties(message_id: some("two")))
+  first = Content.command_frames(1, get_ok(), one, 4_096).unwrap!
+  other = Content.command_frames(2, get_ok(), two, 4_096).unwrap!
+  try Test.eq([first.size, other.size], [5, 5])
+  turns: List[Broker.Step] = []
+  for index in 0...5
+    turns = turns.push(Broker.Step.Send(first[index]))
+    turns = turns.push(Broker.Step.Send(other[index]))
+  end
+
+  run = start(Broker.opening() + turns + [Broker.Step.Eof(EVENT_MS)], config())
+  _ = try opened(run)
+  for channel in [1, 2]
+    expected = [one, two][channel - 1]
+    case try next_event(run)
+      Link.Event.ChannelCommand(found, command) ->
+        try Test.eq(found, channel)
+        try Test.eq(command.content, expected)
+      _ -> return error("a message did not come whole")
+    end
+  end
+
+  _ = try finish(run)
+  ok()
+end
+
+# A message within `max_body` is never refused for its shape: the frame that completes it costs its payload only (the
+# parts are joined at once and given back). A message of 5 bytes in one frame under a limit of 10 comes, and so
+# does one
+# of exactly 1000 bytes under a limit of 1000 whose last frame has 20 bytes (980 and 20: the cost of a 64-byte floor
+# would be 1044).
+def test_a_message_within_max_body_comes_whatever_the_size_of_its_frames() -> Result[Void]
+  small = [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 5), frame_at(1, Types.FrameKind.Body, "small".bytes)]
+  run = start(Broker.opening() + small + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 10)
+  _ = try opened(run)
+  case try next_event(run)
+    Link.Event.ChannelCommand(_, command) -> try Test.eq(command.content.body.size, 5)
+    _ -> return error("a message of 5 bytes did not come under a limit of 10")
+  end
+
+  _ = try finish(run)
+  exact = [
+    Broker.Step.SendMethodOn(1, get_ok()),
+    header_at(1, 1_000),
+    frame_at(1, Types.FrameKind.Body, ("x" * 980).bytes),
+    frame_at(1, Types.FrameKind.Body, ("x" * 20).bytes),
+  ]
+
+  run = start(Broker.opening() + exact + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 1_000)
+  _ = try opened(run)
+  case try next_event(run)
+    Link.Event.ChannelCommand(_, command) -> try Test.eq(command.content.body.size, 1_000)
+    _ -> return error("a message of exactly max_body did not come")
+  end
+
+  _ = try finish(run)
+  ok()
 end

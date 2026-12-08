@@ -114,6 +114,19 @@ def publish[W](
   ok(Published(state: moved, number: number, properties: stamped))
 end
 
+## The properties of a delivery without the header of `publish`: the message is for the application, which did not put
+## that number there. A table that has nothing else left is none, as a publish with no headers had it.
+def without_number(properties: Content.Properties) -> Content.Properties
+  case properties.headers
+    some(table) if table.has_key?(PUBLISH_NUMBER_HEADER) ->
+      rest = table.delete(PUBLISH_NUMBER_HEADER)
+      return properties.with(headers: none) if rest.size == 0
+
+      properties.with(headers: some(rest))
+    _ -> properties
+  end
+end
+
 ## What `ack` and `nack` of the broker do. A return comes with its message: it is `on_return`.
 def on_method[W](state: State[W], method: Types.Method) -> Result[Step[W]]
   case method

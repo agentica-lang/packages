@@ -1,5 +1,6 @@
 import Amqp from "../src/amqp"
 import Broker from "broker"
+import Content from "../src/content"
 import Hex from "hex"
 import Types from "../src/types"
 
@@ -500,10 +501,28 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
       code: 503,
     ),
     Violation(
-      name: "a basic.return before the calls of phase 6 exist",
-      step: Broker.Step.SendMethodOn(
+      name: "a basic.return with its message that no call asked for",
+      step: Broker.command(
         1,
         Types.Method.BasicReturn(Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")),
+        Content.Content(body: "x".bytes, properties: Content.Properties()),
+      ),
+      code: 503,
+    ),
+    Violation(
+      name: "a basic.publish from the broker",
+      step: Broker.Step.SendMethodOn(
+        1,
+        Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false)),
+      ),
+      code: 503,
+    ),
+    Violation(
+      name: "a get-ok with its message when no get was made",
+      step: Broker.command(
+        1,
+        Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "", routing_key: "q", messages: 0)),
+        Content.Content(body: "x".bytes, properties: Content.Properties()),
       ),
       code: 503,
     ),
