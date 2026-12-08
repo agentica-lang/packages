@@ -39,7 +39,8 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      parse_url, Url),
                      src/wire.agc the frames, src/table.agc the field tables and strings with the type letters of
                      RabbitMQ, src/methods.agc the methods of connection, channel, exchange, queue, basic and
-                     confirm, src/channels.agc the rules of the channels (pure: ids,
+                     confirm, src/content.agc the content header, the split of a body into frames and the assembly of
+                     a command (pure), src/channels.agc the rules of the channels (pure: ids,
                      the call in flight of each, what the broker's methods do to them), src/failure.agc the errors
                      of a broker close by reply code,
                      src/types.agc the records, src/handshake.agc the opening rules, src/heartbeat.agc the heartbeat
