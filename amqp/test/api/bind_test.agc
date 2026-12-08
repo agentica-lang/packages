@@ -1,6 +1,6 @@
-import Amqp from "../src/amqp"
-import Broker from "broker"
-import Frames from "../src/protocol/frames"
+import Amqp from "../../src/amqp"
+import Broker from "../support/broker"
+import Frames from "../../src/protocol/frames"
 
 # `bind`, `unbind`, `delete_queue` and `delete_exchange` against the broker of the tests (broker.agc). The machinery of
 # a call (the channel in flight, the time, the end of the connection) is proven in channel_test.agc with the calls of

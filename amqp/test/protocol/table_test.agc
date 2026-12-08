@@ -1,7 +1,7 @@
-import Amqp from "../src/amqp"
-import Hex from "hex"
-import Table from "../src/protocol/table"
-import Frames from "../src/protocol/frames"
+import Amqp from "../../src/amqp"
+import Hex from "../support/hex"
+import Table from "../../src/protocol/table"
+import Frames from "../../src/protocol/frames"
 
 # The expected bytes come from the layout of the specification (amqp0-9-1.xml, domain `table`, and 4.2.5.5) with the
 # letters of RabbitMQ (https://www.rabbitmq.com/amqp-0-9-1-errata, item 3), worked out by hand: the size of the

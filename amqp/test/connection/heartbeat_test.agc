@@ -1,4 +1,4 @@
-import Heartbeat from "../src/connection/heartbeat"
+import Heartbeat from "../../src/connection/heartbeat"
 
 # The rules of https://www.rabbitmq.com/docs/heartbeats: a heartbeat every half of the negotiated timeout when nothing
 # was written, and a peer that was silent for two timeouts is dead. The clock is a number the test passes in.

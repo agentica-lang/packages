@@ -1,7 +1,7 @@
-import Amqp from "../src/amqp"
-import Broker from "broker"
-import Hex from "hex"
-import Frames from "../src/protocol/frames"
+import Amqp from "../../src/amqp"
+import Broker from "../support/broker"
+import Hex from "../support/hex"
+import Frames from "../../src/protocol/frames"
 
 # `connect` and `close` against the broker of the tests (broker.agc). The rules are proven elsewhere (the opening in
 # handshake_test.agc, the socket in link_test.agc); these tests prove the session: its states, its notices and that no

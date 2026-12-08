@@ -1,11 +1,11 @@
-import Amqp from "../src/amqp"
-import Broker from "broker"
-import Content from "../src/protocol/content"
-import Handshake from "../src/connection/handshake"
-import Methods from "../src/protocol/methods"
-import Session from "../src/session/session"
-import Frames from "../src/protocol/frames"
-import Wire from "../src/protocol/wire"
+import Amqp from "../../src/amqp"
+import Broker from "../support/broker"
+import Content from "../../src/protocol/content"
+import Handshake from "../../src/connection/handshake"
+import Methods from "../../src/protocol/methods"
+import Session from "../../src/session/session"
+import Frames from "../../src/protocol/frames"
+import Wire from "../../src/protocol/wire"
 
 # `publish` and `get` of the session against the broker of the tests (broker.agc). The bytes of the content are proven
 # in content_test.agc and the rules of the channels in channels_test.agc; these tests prove the wiring: the frames that

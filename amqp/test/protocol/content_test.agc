@@ -1,9 +1,9 @@
-import Content from "../src/protocol/content"
-import Hex from "hex"
-import Frames from "../src/protocol/frames"
-import Messages from "../src/message"
-import Connect from "../src/connect"
-import Wire from "../src/protocol/wire"
+import Content from "../../src/protocol/content"
+import Hex from "../support/hex"
+import Frames from "../../src/protocol/frames"
+import Messages from "../../src/message"
+import Connect from "../../src/connect"
+import Wire from "../../src/protocol/wire"
 
 # The vectors are worked out from amqp0-9-1.xml (the class basic 60, a weight of 0, a body size of 8 bytes, a
 # flags word
@@ -22,7 +22,7 @@ end
 
 private
 
-FIXTURES = "test/fixtures"
+FIXTURES = "test/support/fixtures"
 PEER_MS = 20_000
 FRAME_MAX = 4_096
 ROOM = 4_088
@@ -414,7 +414,8 @@ def peer_lines(arguments: List[String]) -> Result[List[String]]
   ok(output.stdout.split("\n").select { |line| line != "" })
 end
 
-# An independent writer (Python, struct: test/fixtures/content_peer.py) builds the header of each case from the mask
+# An independent writer (Python, struct: test/support/fixtures/content_peer.py) builds the header of each case from
+# the mask
 # and the size. The code under test writes the same bytes, and reads the peer's bytes back into the same header.
 def test_the_header_is_the_same_as_the_one_an_independent_peer_writes() -> Result[Void]
   masks = masks()

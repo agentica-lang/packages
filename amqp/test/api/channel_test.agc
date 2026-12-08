@@ -1,8 +1,8 @@
-import Amqp from "../src/amqp"
-import Broker from "broker"
-import Content from "../src/protocol/content"
-import Hex from "hex"
-import Frames from "../src/protocol/frames"
+import Amqp from "../../src/amqp"
+import Broker from "../support/broker"
+import Content from "../../src/protocol/content"
+import Hex from "../support/hex"
+import Frames from "../../src/protocol/frames"
 
 struct Violation
   name: String

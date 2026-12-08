@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # The digest is the one of the multi-arch index of 4.2.9-alpine (read from Docker Hub on 2026-12-07). A new 4.x minor
-# is a change of this line and a new recording of test/recorded.agc.
+# is a change of this line and a new recording of test/support/recorded.agc.
 IMAGE=rabbitmq:4.2.9-alpine@sha256:260a1a45e055e8481ca5665bc4468e94b094200f6a58f11e3be0839adf702011
 READY_SECONDS=90
 RUN_SECONDS=${AMQP_IT_TIMEOUT:-600}
@@ -149,7 +149,7 @@ speaks_amqp() {
 
 case "$mode" in
   fast)
-    run_tests fast "$min" 4 test/*_test.agc
+    run_tests fast "$min" 4 test/*_test.agc test/*/*_test.agc
     ;;
   smoke)
     start_broker

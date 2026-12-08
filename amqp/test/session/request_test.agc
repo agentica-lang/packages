@@ -1,7 +1,7 @@
 import Actor from "std/actor"
-import Errors from "../src/errors"
-import Request from "../src/session/request"
-import Connect from "../src/connect"
+import Errors from "../../src/errors"
+import Request from "../../src/session/request"
+import Connect from "../../src/connect"
 
 # What a caller does to an actor that it asks, with a small actor of the tests: the time of the send and of the wait,
 # an actor that is gone, and an answer that comes after the caller left.

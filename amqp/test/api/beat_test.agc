@@ -1,6 +1,6 @@
-import Amqp from "../src/amqp"
-import Broker from "broker"
-import Frames from "../src/protocol/frames"
+import Amqp from "../../src/amqp"
+import Broker from "../support/broker"
+import Frames from "../../src/protocol/frames"
 
 # The heartbeat of a connection against the broker of the tests, with an interval of 1 second (the least there is). The
 # rules (what to do at what time) are proven with a fake clock in heartbeat_test.agc; these tests prove the wiring: the

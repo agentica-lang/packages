@@ -1,7 +1,7 @@
-import Confirms from "../src/channels/confirms"
-import Content from "../src/protocol/content"
-import Methods from "../src/protocol/methods"
-import Frames from "../src/protocol/frames"
+import Confirms from "../../src/channels/confirms"
+import Content from "../../src/protocol/content"
+import Methods from "../../src/protocol/methods"
+import Frames from "../../src/protocol/frames"
 
 # The tracker with a number as the name of a caller. A broker method goes through the codec first (written by
 # `Methods.encode`, read by `Methods.decode`), as it reaches the tracker.
@@ -9,7 +9,7 @@ private
 
 LIMIT = 100
 PEER_MS = 20_000
-FIXTURES = "test/fixtures"
+FIXTURES = "test/support/fixtures"
 MAX_NUMBER = 9_223_372_036_854_775_807
 KEEP = 6
 
@@ -421,7 +421,8 @@ def test_a_method_that_is_not_an_ack_or_a_nack_is_a_breach() -> Result[Void]
   Test.eq(kind_of(Confirms.on_method(fresh(), Frames.Method.BasicReturn(unroutable))), "amqp.protocol some(503)")
 end
 
-# The events of a sequence, as the peer reads them (test/fixtures/confirms_peer.py). The numbers of an ack are those
+# The events of a sequence, as the peer reads them (test/support/fixtures/confirms_peer.py). The numbers of an ack
+# are those
 # around the last publish, so most are real and some are not published yet or are settled already.
 def events(seed: Int, length: Int) -> List[String]
   found: List[String] = []
@@ -590,7 +591,8 @@ def peer_lines(sequences: List[List[String]], limit: Int = 0) -> Result[List[Lis
   ok(blocks)
 end
 
-# A model with a dict (Python: test/fixtures/confirms_peer.py) plays the same sequences of publishes, returns, acks and
+# A model with a dict (Python: test/support/fixtures/confirms_peer.py) plays the same sequences of publishes, returns,
+# acks and
 # nacks, `multiple` or not, with numbers that are not published, settled already or zero: each event settles the same
 # numbers with the same outcomes, or is refused by both, and the same numbers are left at the end. The tracker gets
 # each method from the codec.

@@ -1,6 +1,6 @@
-import Amqp from "../src/amqp"
-import Handshake from "../src/connection/handshake"
-import Hex from "hex"
+import Amqp from "../../src/amqp"
+import Handshake from "../../src/connection/handshake"
+import Hex from "../support/hex"
 
 # The first rows are the table of examples of https://www.rabbitmq.com/docs/uri-spec (Appendix A); an empty cell is a
 # part that is absent, which has its default here: localhost, 5672 (5671 for amqps), guest, guest and the vhost /. The

@@ -1,6 +1,6 @@
-import Hex from "hex"
-import Methods from "../src/protocol/methods"
-import Frames from "../src/protocol/frames"
+import Hex from "../support/hex"
+import Methods from "../../src/protocol/methods"
+import Frames from "../../src/protocol/frames"
 
 # The expected bytes are worked out from amqp0-9-1.xml (classes connection 10, channel 20, exchange 40, queue 50 and
 # basic 60, the fields of each method, and the domains: shortstr is a size octet and the text, longstr a 4 byte size
