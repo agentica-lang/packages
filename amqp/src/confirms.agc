@@ -4,19 +4,26 @@
 ## the outcomes that nobody has read yet, and who waits for which number. Nothing here reads a clock or does I/O: the
 ## time is an argument, and what a caller is to be told comes back as answers, which the session gives.
 ##
-## A return says where the message was published, not which number it has, so it is joined to the lowest outstanding
-## `mandatory` publish with the same exchange and routing key that was not returned yet. A broker that confirms a
-## number twice, a number that was never published, or returns a message that nobody waits for has broken the
-## protocol: the error is `amqp.protocol` with the reply code to tell the broker. A caller that gives up (`expire`)
-## loses nothing: the number stays, so a later ack is taken and the outcome can be read with another `await`.
+## A return says where the message was published, not which number it has, and the same exchange and routing key can
+## be routed one way for a number and another way for the next (a binding removed between them, a headers exchange). So
+## a `mandatory` publish carries its number in a header (`PUBLISH_NUMBER_HEADER`, which `with_number` adds to its
+## properties), the broker returns the message with it, and a return is joined to exactly that number. A header that
+## is missing or malformed, a number that is not an unreturned `mandatory` publish, or another exchange or key is a
+## breach, like a confirm of a number twice or of one that was never published: the error is `amqp.protocol` with the
+## reply code to tell the broker. A caller that gives up (`expire`) loses nothing: the number stays, so a later ack is
+## taken and the outcome can be read with another `await`; an outcome that is not read counts against `limit`.
 ##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
+import Content from "content"
 import Errors from "errors"
 import Types from "types"
 
 ## The largest number of a publish: the delivery tag is a 64-bit unsigned field and an `Int` here.
 MAX_NUMBER = 9_223_372_036_854_775_807
+## The header of a `mandatory` publish that has its number, in the namespace of this package. A consumer of the message
+## sees it.
+PUBLISH_NUMBER_HEADER = "x-amqp-publish-number"
 
 ## What the broker said of a publish: it took the message, it refused it, or it could not route it (`mandatory`).
 enum Outcome
@@ -71,8 +78,12 @@ end
 
 ## A channel in confirm mode with nothing published. `limit` is the most numbers that are outstanding or settled and not
 ## read yet, and `first` the number of the first publish (only a test starts anywhere but 1).
-def begin[W](limit: Int, first: Int = 1) -> State[W]
-  State(last: first - 1, limit: limit, outstanding: {}, settled: {}, waiters: [], closed: none)
+def begin[W](limit: Int, first: Int = 1) -> Result[State[W]]
+  return Errors.argument("the limit of confirms is #{limit}, and it must be over 0") if limit <= 0
+
+  return Errors.argument("the first number of a publish is #{first}, and it must be at least 1") if first < 1
+
+  ok(State(last: first - 1, limit: limit, outstanding: {}, settled: {}, waiters: [], closed: none))
 end
 
 ## The next number, given to a publish. A channel that is closed is `amqp.closed.channel`, more than `limit` numbers
@@ -91,14 +102,32 @@ def publish[W](state: State[W], exchange: String, routing_key: String, mandatory
   ok(Published(state: state.with(last: number, outstanding: state.outstanding.put(number, entry)), number: number))
 end
 
-## What a method of the broker does: only `ack`, `nack` and `return` are the business of the confirms.
+## The properties of a publish with its number in the headers, next to the headers of the caller, which stay. The
+## caller that has a header of that name already has a reserved name: `amqp.argument`.
+def with_number(properties: Content.Properties, number: Int) -> Result[Content.Properties]
+  headers = properties.headers.unwrap_or({})
+  return Errors.argument("the header #{PUBLISH_NUMBER_HEADER} is reserved") if headers.has_key?(PUBLISH_NUMBER_HEADER)
+
+  ok(properties.with(headers: some(headers.put(PUBLISH_NUMBER_HEADER, Types.Value.Int64(number)))))
+end
+
+## What `ack` and `nack` of the broker do. A return comes with its message: it is `on_return`.
 def on_method[W](state: State[W], method: Types.Method) -> Result[Step[W]]
   case method
     Types.Method.BasicAck(ack) -> settle(state, ack.tag, ack.multiple, Outcome.Acked)
     Types.Method.BasicNack(nack) -> settle(state, nack.tag, nack.multiple, Outcome.Nacked)
-    Types.Method.BasicReturn(returned) -> on_return(state, returned)
-    _ -> Errors.breach("#{method.name} is not a confirm", Errors.COMMAND_INVALID)
+    _ -> Errors.breach("#{method.name} is not an ack or a nack", Errors.COMMAND_INVALID)
   end
+end
+
+## A message that the broker returns, with the properties that came with it: it is the publish that its header names,
+## which is acked later as `Returned`. The header must be an `Int64` that names an unreturned `mandatory` publish with
+## this exchange and routing key, else it is a breach (503) and nothing changes.
+def on_return[W](state: State[W], returned: Types.Return, properties: Content.Properties) -> Result[Step[W]]
+  number = try number_of(properties)
+  entry = try waiting_for_return(state, number, returned)
+  marked = state.outstanding.put(number, entry.with(returned: some(returned)))
+  ok(Step(state: state.with(outstanding: marked), answers: []))
 end
 
 ## Waits for the confirm of `number` until `deadline`: an outcome that came already is answered at once (and read), one
@@ -167,24 +196,23 @@ def waiting[W](state: State[W], number: Int, who: W, deadline: Int) -> Result[St
   end
 end
 
-def on_return[W](state: State[W], returned: Types.Return) -> Result[Step[W]]
-  for number in state.outstanding.keys.sort()
-    entry = state.outstanding.get(number).unwrap!
-    if (
-      entry.mandatory and
-      entry.returned.none? and
-      entry.exchange == returned.exchange and
-      entry.routing_key == returned.routing_key
-    )
-      marked = state.outstanding.put(number, entry.with(returned: some(returned)))
-      return ok(Step(state: state.with(outstanding: marked), answers: []))
-    end
+def number_of(properties: Content.Properties) -> Result[Int]
+  case properties.headers.unwrap_or({}).get(PUBLISH_NUMBER_HEADER)
+    some(Types.Value.Int64(number)) -> ok(number)
+    some(_) -> Errors.breach("the header #{PUBLISH_NUMBER_HEADER} of a return is not an Int64", Errors.COMMAND_INVALID)
+    none -> Errors.breach("a return has no header #{PUBLISH_NUMBER_HEADER}", Errors.COMMAND_INVALID)
   end
+end
 
-  Errors.breach(
-    "a message is returned from #{returned.exchange} with #{returned.routing_key} and none waits for it",
-    Errors.COMMAND_INVALID,
-  )
+def waiting_for_return[W](state: State[W], number: Int, returned: Types.Return) -> Result[Entry]
+  case state.outstanding.get(number)
+    some(entry) if entry.mandatory and entry.returned.none? and same_place(entry, returned) -> ok(entry)
+    _ -> Errors.breach("the publish #{number} does not wait for a return from there", Errors.COMMAND_INVALID)
+  end
+end
+
+def same_place(entry: Entry, returned: Types.Return) -> Bool
+  entry.exchange == returned.exchange and entry.routing_key == returned.routing_key
 end
 
 # The numbers that an ack or a nack settles: one that is outstanding, or all that are up to a tag that was published.
@@ -202,23 +230,34 @@ end
 
 def settle[W](state: State[W], tag: Int, multiple: Bool, outcome: Outcome) -> Result[Step[W]]
   numbers = try covered(state, tag, multiple)
-  current = state
-  answers: List[Answer[W]] = []
+  told: Map[Int, Outcome] = {}
+  outstanding = state.outstanding
   for number in numbers
-    entry = current.outstanding.get(number).unwrap!
-    told = outcome_of(entry, outcome)
-    asked = current.waiters.select { |waiter| waiter.number == number }
-    answers = answers + asked.map { |waiter| Answer(to: waiter.who, outcome: ok(told)) }
-    rest = current.waiters.select { |waiter| waiter.number != number }
-    kept = current.settled
-    if asked.empty?
-      kept = kept.put(number, told)
-    end
-
-    current = current.with(outstanding: current.outstanding.delete(number), settled: kept, waiters: rest)
+    told = told.put(number, outcome_of(outstanding.get(number).unwrap!, outcome))
+    outstanding = outstanding.delete(number)
   end
 
-  ok(Step(state: current, answers: answers))
+  # One pass over the callers: those that wait for a settled number are answered, the others keep waiting.
+  answers: List[Answer[W]] = []
+  waiters: List[Waiter[W]] = []
+  waited: Map[Int, Bool] = {}
+  for waiter in state.waiters
+    case told.get(waiter.number)
+      some(found) ->
+        answers = answers.push(Answer(to: waiter.who, outcome: ok(found)))
+        waited = waited.put(waiter.number, true)
+      none -> waiters = waiters.push(waiter)
+    end
+  end
+
+  settled = state.settled
+  for number in numbers
+    if not waited.has_key?(number)
+      settled = settled.put(number, told.get(number).unwrap!)
+    end
+  end
+
+  ok(Step(state: state.with(outstanding: outstanding, settled: settled, waiters: waiters), answers: answers))
 end
 
 # A message that was returned is `Returned` when it is acked; a nack is a nack.

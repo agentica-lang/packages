@@ -1,4 +1,5 @@
 import Confirms from "../src/confirms"
+import Content from "../src/content"
 import Methods from "../src/methods"
 import Types from "../src/types"
 
@@ -16,7 +17,12 @@ struct Ran
   line: String
 end
 
-def fresh() -> Confirms.State[Int] = Confirms.begin(LIMIT)
+def begun(limit: Int, first: Int = 1) -> Confirms.State[Int]
+  state: Result[Confirms.State[Int]] = Confirms.begin(limit, first)
+  state.unwrap!
+end
+
+def fresh() -> Confirms.State[Int] = begun(LIMIT)
 
 def published(state: Confirms.State[Int], mandatory: Bool = false, key: String = "k1") -> Confirms.State[Int]
   Confirms.publish(state, "x", key, mandatory).unwrap!.state
@@ -55,9 +61,32 @@ def nack(state: Confirms.State[Int], tag: Int, multiple: Bool = false) -> Result
   Confirms.on_method(state, wire(Types.Method.BasicNack(Types.Nack(tag: tag, multiple: multiple, requeue: false))))
 end
 
-def returned(state: Confirms.State[Int], key: String = "k1", exchange: String = "x") -> Result[Confirms.Step[Int]]
+# A return of the message of a publish: the method and the properties that came with it, both through the codec.
+def returned_with(
+  state: Confirms.State[Int],
+  properties: Content.Properties,
+  key: String = "k1",
+  exchange: String = "x",
+) -> Result[Confirms.Step[Int]]
   unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: exchange, routing_key: key)
-  Confirms.on_method(state, wire(Types.Method.BasicReturn(unroutable)))
+  header = Content.encode_header(Content.Header(body_size: 0, properties: properties)).unwrap!
+  Confirms.on_return(state, through_the_codec(unroutable), Content.decode_header(header).unwrap!.properties)
+end
+
+def through_the_codec(unroutable: Types.Return) -> Types.Return
+  case wire(Types.Method.BasicReturn(unroutable))
+    Types.Method.BasicReturn(found) -> found
+    _ -> unroutable
+  end
+end
+
+def returned(
+  state: Confirms.State[Int],
+  number: Int,
+  key: String = "k1",
+  exchange: String = "x",
+) -> Result[Confirms.Step[Int]]
+  returned_with(state, Confirms.with_number(Content.Properties(), number).unwrap!, key, exchange)
 end
 
 def kind_of[T](result: Result[T]) -> String
@@ -159,40 +188,83 @@ def test_a_confirm_for_a_number_that_cannot_be_confirmed_is_a_precondition_failu
   Test.eq(Confirms.numbers(state), [1, 2, 3])
 end
 
-def test_a_return_is_joined_to_the_message_that_it_is_about_and_its_ack() -> Result[Void]
+def test_a_return_is_joined_to_the_publish_that_its_header_names() -> Result[Void]
   state = published(published(published(fresh()), true, "k2"), true, "k1")
-  # The return of k1 is the number 3, the only mandatory publish with that key; k2 is the number 2.
-  state = (try returned(state, "k1")).state
+  state = (try returned(state, 3)).state
   try Test.eq(Confirms.outstanding(state), [1, 2, 3])
   state = (try ack(state, 3, true)).state
   try Test.eq(try outcomes(state, [1, 2, 3]), "1:A 2:A 3:R")
 
   # A message that was returned and then nacked is a nack.
-  both = (try returned(published(fresh(), true))).state
+  both = (try returned(published(fresh(), true), 1)).state
   Test.eq(try outcomes((try nack(both, 1)).state, [1]), "1:N")
+end
+
+# Two publishes with one exchange and one key, one routed and one not: the key does not tell which was returned, the
+# number does, whatever the order.
+def test_a_return_joins_the_publish_that_was_returned_when_two_have_the_same_key() -> Result[Void]
+  both = published(published(fresh(), true), true)
+  second = (try ack((try returned(both, 2)).state, 2, true)).state
+  try Test.eq(try outcomes(second, [1, 2]), "1:A 2:R")
+  first = (try ack((try returned(both, 1)).state, 2, true)).state
+  Test.eq(try outcomes(first, [1, 2]), "1:R 2:A")
 end
 
 def test_a_return_that_no_publish_waits_for_is_a_breach() -> Result[Void]
   state = published(published(fresh()), true, "k1")
-  once = (try returned(state)).state
+  once = (try returned(state, 2)).state
+  headers = Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int32(2)}))
   bad = [
-    returned(fresh()),
-    returned(published(fresh())),
-    returned(state, "k2"),
-    returned(state, "k1", "other"),
-    returned(once),
-    returned((try ack(once, 2)).state),
+    returned(fresh(), 1),
+    returned(state, 1),
+    returned(state, 3),
+    returned(state, 0),
+    returned(state, -1),
+    returned(state, 2, "k2"),
+    returned(state, 2, "k1", "other"),
+    returned(once, 2),
+    returned((try ack(once, 2)).state, 2),
+    returned_with(state, Content.Properties()),
+    returned_with(state, Content.Properties(headers: some({}))),
+    returned_with(state, Content.Properties(headers: some({"x-other": Types.Value.Int64(2)}))),
+    returned_with(state, headers),
+    returned_with(state, Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Text("2")}))),
   ]
 
-  try Test.eq(bad.map { |result| kind_of(result) }, (1..6).map { |_| "amqp.protocol some(503)" })
-  # Returns go to the lowest message that was not returned yet.
-  twice = published(once, true)
-  Test.eq(told(try returned(twice)), [])
+  try Test.eq(bad.map { |result| kind_of(result) }, (1..14).map { |_| "amqp.protocol some(503)" })
+  Test.eq(told(try returned(state, 2)), [])
+end
+
+def test_the_number_goes_in_a_header_next_to_the_headers_of_the_caller() -> Result[Void]
+  caller = Content.Properties(content_type: some("a/b"), headers: some({"k": Types.Value.Text("v")}))
+  both = try Confirms.with_number(caller, 7)
+  try Test.eq(both.content_type, some("a/b"))
+  try Test.eq(both.headers, some({"k": Types.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(7)}))
+  # With no headers there is only the number, and a caller's header of that name is not replaced but refused.
+  try Test.eq(
+    (try Confirms.with_number(Content.Properties(), 7)).headers,
+    some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(7)}),
+  )
+
+  Test.eq(kind_of(Confirms.with_number(both, 8)), "amqp.argument none")
+end
+
+def test_a_limit_under_1_and_a_first_number_under_1_are_arguments() -> Result[Void]
+  bad: List[Result[Confirms.State[Int]]] = [
+    Confirms.begin(0),
+    Confirms.begin(-1),
+    Confirms.begin(10, 0),
+    Confirms.begin(10, -5),
+  ]
+
+  try Test.eq(bad.map { |result| kind_of(result) }, (1..4).map { |_| "amqp.argument none" })
+  fine: Result[Confirms.State[Int]] = Confirms.begin(1, 1)
+  Test.eq(kind_of(fine), "ok")
 end
 
 # A return that no ack follows leaves the number outstanding, and the end of the channel fails it.
 def test_a_return_with_no_ack_after_it_is_outstanding_until_the_channel_closes() -> Result[Void]
-  state = (try returned(published(fresh(), true))).state
+  state = (try returned(published(fresh(), true), 1)).state
   state = (try Confirms.await(state, 1, 7, 1_000)).state
   try Test.eq(Confirms.outstanding(state), [1])
   step = closing(state, "the channel was closed")
@@ -243,7 +315,7 @@ def test_the_end_of_the_channel_fails_every_pending_number_once() -> Result[Void
 end
 
 def test_a_channel_holds_as_many_confirms_as_its_limit_and_reading_frees_one() -> Result[Void]
-  state: Confirms.State[Int] = Confirms.begin(2)
+  state = begun(2)
   state = published(published(state))
   try Test.eq(kind_of(Confirms.publish(state, "x", "k1", false)), "amqp.limit none")
   settled = (try ack(state, 1)).state
@@ -254,7 +326,7 @@ end
 
 # The tag is a 64-bit field, and the largest number that an Int holds is the last one a channel can give.
 def test_the_numbers_near_the_largest_int_are_numbers_and_the_one_after_is_the_limit() -> Result[Void]
-  state: Confirms.State[Int] = Confirms.begin(LIMIT, MAX_NUMBER - 1)
+  state = begun(LIMIT, MAX_NUMBER - 1)
   first = try Confirms.publish(state, "x", "k1", false)
   second = try Confirms.publish(first.state, "x", "k1", false)
   try Test.eq([first.number, second.number], [MAX_NUMBER - 1, MAX_NUMBER])
@@ -266,9 +338,11 @@ def test_the_numbers_near_the_largest_int_are_numbers_and_the_one_after_is_the_l
   Test.eq(kind_of(ack(second.state, MAX_NUMBER - 2)), "amqp.protocol some(406)")
 end
 
-# A method that is not a confirm is not the tracker's.
-def test_a_method_that_is_not_a_confirm_is_a_breach() -> Result[Void]
-  Test.eq(kind_of(Confirms.on_method(fresh(), Types.Method.ConfirmSelectOk)), "amqp.protocol some(503)")
+# A method that is not an ack or a nack is not the tracker's, and a return comes with its message.
+def test_a_method_that_is_not_an_ack_or_a_nack_is_a_breach() -> Result[Void]
+  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1")
+  try Test.eq(kind_of(Confirms.on_method(fresh(), Types.Method.ConfirmSelectOk)), "amqp.protocol some(503)")
+  Test.eq(kind_of(Confirms.on_method(fresh(), Types.Method.BasicReturn(unroutable))), "amqp.protocol some(503)")
 end
 
 # The events of a sequence, as the peer reads them (test/fixtures/confirms_peer.py). The numbers of an ack are those
@@ -294,12 +368,12 @@ def event_of(pick: Int, number: Int) -> String
     _ if pick < 25 -> "P"
     _ if pick < 35 -> "M1"
     _ if pick < 45 -> "M2"
-    _ if pick < 60 -> "A#{number}"
-    _ if pick < 70 -> "AM#{number}"
-    _ if pick < 75 -> "N#{number}"
-    _ if pick < 80 -> "NM#{number}"
-    _ if pick < 90 -> "R1"
-    _ -> "R2"
+    _ if pick < 58 -> "A#{number}"
+    _ if pick < 66 -> "AM#{number}"
+    _ if pick < 71 -> "N#{number}"
+    _ if pick < 76 -> "NM#{number}"
+    _ if pick < 88 -> "R#{number}"
+    _ -> "S#{number}"
   end
 end
 
@@ -323,8 +397,8 @@ def run_event(state: Confirms.State[Int], event: String) -> Result[Ran]
     "P" -> stepped = ok(Confirms.Step(state: published(state), answers: []))
     "M1" -> stepped = ok(Confirms.Step(state: published(state, true, "k1"), answers: []))
     "M2" -> stepped = ok(Confirms.Step(state: published(state, true, "k2"), answers: []))
-    "R1" -> stepped = returned(state, "k1")
-    "R2" -> stepped = returned(state, "k2")
+    _ if event.start_with?("R") -> stepped = returned(state, event.replace("R", "").to_i.unwrap!, "k1")
+    _ if event.start_with?("S") -> stepped = returned(state, event.replace("S", "").to_i.unwrap!, "k2")
     _ -> stepped = settle_event(state, event)
   end
 

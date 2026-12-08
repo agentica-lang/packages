@@ -1,8 +1,12 @@
-"""An independent model of the publisher confirms of a channel, for test/confirms_test.agc: standard library only.
+"""A model of the rule of the tracker (src/confirms.agc), for test/confirms_test.agc: standard library only. It is written
+apart from the tracker, with plain dicts, to see that both settle the same numbers the same way. It is a model of the
+tracker's rule, not a check against RabbitMQ.
 
 Each argument is a sequence of events separated by commas: P (a publish that is not mandatory, key k1), M1 and M2 (a
 mandatory publish with the key k1 or k2), A<n> and N<n> (an ack and a nack of the number n), AM<n> and NM<n> (the same
-with `multiple`), R1 and R2 (a return of a message with the key k1 or k2). For each event it prints `ok` or `err`, and
+with `multiple`), R<n> and S<n> (the return of the message of the publish n, which names n in its header, with the key
+k1 or k2). A message with a key can be routed (no return) or not (a return) as the sequence says, so a return joins the
+number in the header, not the lowest one with the key. For each event it prints `ok` or `err`, and
 the outcomes that the event settled (n:A, n:N or n:R for a returned message that was acked), one line for each event,
 and then a line `end` with the numbers that are still outstanding. A line `--` closes a sequence.
 """
@@ -23,15 +27,12 @@ def run(events):
         elif event in ("M1", "M2"):
             last += 1
             outstanding[last] = {"mandatory": True, "key": "k" + event[1], "returned": False}
-        elif event in ("R1", "R2"):
-            key = "k" + event[1]
-            found = [
-                n
-                for n in sorted(outstanding)
-                if outstanding[n]["mandatory"] and outstanding[n]["key"] == key and not outstanding[n]["returned"]
-            ]
-            if found:
-                outstanding[found[0]]["returned"] = True
+        elif event[0] in ("R", "S"):
+            number = int(event[1:])
+            key = "k1" if event[0] == "R" else "k2"
+            entry = outstanding.get(number)
+            if entry and entry["mandatory"] and entry["key"] == key and not entry["returned"]:
+                entry["returned"] = True
             else:
                 ok = False
         else:

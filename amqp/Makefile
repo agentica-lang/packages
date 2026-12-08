@@ -5,7 +5,7 @@
 # Each target fails when a test fails, is skipped or is not run, when a file fails to load, and when fewer tests run than
 # the files hold or than MIN_*. A phase that adds tests raises the numbers, so a deleted test is noticed.
 AGENTICA ?= $(shell cd .. && tools/agentica-for.sh amqp)
-MIN_FAST := 173
+MIN_FAST := 176
 MIN_SMOKE := 4
 MIN_IT := 22
 
