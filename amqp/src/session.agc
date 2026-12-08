@@ -219,21 +219,22 @@ def confirm_select(chan: Chan) -> Result[Void]
   ok()
 end
 
-## Publishes a message: `basic.publish`, the content header and the body frames go out as one block, so the
-## frames of another command of the connection never come between them, and the call returns when they are
-## queued for the writer (the broker has not answered anything: its confirm is `await_confirm`). It returns
-## the number of the publish when the channel is in confirm mode, and none when it is not. The frames are
-## made here, so a message that cannot be written (a header over `frame_max`) is `amqp.too_large` or
-## `amqp.argument` with nothing sent. A channel that is closed is `amqp.closed.channel`; a `mandatory`
-## message on a channel that is not in confirm mode is `amqp.argument` (a return could not be told from the
-## publish that it is for); `confirm_limit` publishes that wait for the broker are `amqp.limit`. The writer
-## holds at most `room_bytes` of commands that it has not written and `room_items` of them (a command of any
-## size goes when nothing waits): a call that finds no room waits for it, asking again after 5, 10, 20, 40
-## and then every 50 ms, and so does one on a channel whose `confirm.select` has no answer yet. It is
-## `amqp.timeout` when the `timeout_ms` of the call (the `rpc_timeout_ms` of the connection when none) runs
-## out, and that means that nothing was queued and no number was used: the session writes a message only for
-## a caller that still waits for its answer, so the call can be made again. A write that fails after the
-## call returned ends the connection, and the confirm of the number is then the error of its end.
+## Publishes a message: `basic.publish`, the content header and the body frames go out as one block, so the frames of
+## another command of the connection never come between them, and the call returns when they are queued for the
+## writer (the broker has not answered anything: its confirm is `await_confirm`). It returns the number of the
+## publish when the channel is in confirm mode, and none when it is not. The frames are made here, so a message that
+## cannot be written (a header over `frame_max`) is `amqp.too_large` or `amqp.argument` with nothing sent. A channel
+## that is closed is `amqp.closed.channel`; a `mandatory` message on a channel that is not in confirm mode is
+## `amqp.argument` (a return could not be told from the publish that it is for); 10 000 publishes of a channel that
+## wait for the broker (the confirm limit) are `amqp.limit`. The writer holds at most `room_bytes` of commands that
+## it has not written and `room_items` of them (a command of any size goes when nothing waits): a call that finds no
+## room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and so does one on a channel whose
+## `confirm.select` has no answer yet. It is `amqp.timeout` when the `timeout_ms` of the call (the `rpc_timeout_ms`
+## of the connection when none) runs out, and that means that nothing was queued and no number was used: the session
+## writes a message only for a caller that still waits for its answer, so the call can be made again. Once the call
+## has its number the number is registered: a write that fails then ends the connection, and the confirm of the
+## number is the error of its end (`amqp.closed.connection`). A writer that has ended is seen before the number is
+## given, and the call is the error of the end.
 def publish(
   chan: Chan,
   publication: Types.Publication,
@@ -273,8 +274,11 @@ end
 ## The outcome of the publish with `number`: acked, nacked, or returned (`mandatory`, with what the broker said). It
 ## waits for the broker at most `timeout_ms` (the `rpc_timeout_ms` of the connection when none), and `amqp.timeout`
 ## leaves the number as it was: the confirm that comes later is kept for another wait. A channel that closes, or a
-## connection that ends, fails the wait with the error of its end, once. A channel that is not in confirm mode, and a
-## number that was never published, was read, or was published `confirm_limit` publishes ago, are `amqp.argument`.
+## connection that ends, fails the wait with the error of its end, once. A channel that is not in confirm mode, a
+## number that was never published and one whose outcome was read just now are `amqp.argument`; a number that was
+## published and whose outcome is gone (it was read, or dropped because 10 000 more publishes came after it, the
+## confirm limit) is `amqp.limit`: read the outcomes as you go. A number that still waits can be awaited however old
+## it is.
 def await_confirm(chan: Chan, number: Int, timeout_ms: Optional[Int] = none) -> Result[Confirms.Outcome]
   deadline = Time.monotonic_ms() + timeout_ms.unwrap_or(chan.connection.rpc_timeout_ms)
   make = ->(reply: Who) { Msg.Confirm(chan.id, chan.serial, number, reply, deadline) }
@@ -590,14 +594,15 @@ def on_channel_command(state: State, wires: Wires, id: Int, command: Content.Com
 end
 
 # A publish is written when the channel is open, the writer has room, the channel gives it a number and its caller
-# still waits: the frames of the command are one item of the outbox, so nothing comes between them. The number is given
-# and the block queued in this one step, and the state with the new number is kept only when the block is queued: a
-# header that no longer fits `frame_max` with its number in it, a caller that gave up and a write that fails leave the
-# state as it was, so a number is used only by a message that was written (the write that fails ends the connection,
-# which fails the confirm of the number that the caller was told). The caller is told before the write, and a caller
-# that gave up (`Actor.reply` is false) or whose time is over has nothing written and no number used, so an
-# `amqp.timeout` of the call means that nothing was queued. The room is for publishes only: the session's own frames
-# are never held back, and the outbox has the items for them besides `room_items`.
+# still waits: the frames of the command are one item of the outbox, so nothing comes between them. The number is
+# given and the block queued in this one step. A header that no longer fits `frame_max` with its number in it, and a
+# caller that gave up, leave the state as it was, so no number is used by a message that nobody was told about. Once
+# the caller has been answered with its number, a write that fails keeps the numbered state and ends the connection,
+# which fails the confirm of that number (a writer that has ended is seen before the number is given, and the call is
+# the error of the end). The caller is told before the write, and a caller that gave up (`Actor.reply` is false) or
+# whose time is over has nothing written and no number used, so an `amqp.timeout` of the call means that nothing was
+# queued. The room is for publishes only: the session's own frames are never held back, and the outbox has the items
+# for them besides `room_items`.
 def on_publish(state: State, job: Job, reply: Actor.Reply[Result[Sent]]) -> Actor.Step[State]
   case state.phase
     Phase.Open(wires) -> publish_open(state, wires, job, reply)
@@ -614,6 +619,12 @@ def publish_open(state: State, wires: Wires, job: Job, reply: Actor.Reply[Result
       _ = Actor.reply(reply, error(e))
       Actor.continue(state)
     ok(_) ->
+      if wires.outbox.closed?
+        refused: Result[Sent] = Request.ending(state.ended, "the connection cannot be written")
+        _ = Actor.reply(reply, refused)
+        return Actor.continue(state)
+      end
+
       if Time.monotonic_ms() >= job.deadline or not room_for(state, wires, job.bytes)
         _ = Actor.reply(reply, ok(Sent.Later))
         return Actor.continue(state)
@@ -641,9 +652,10 @@ def publish_numbered(state: State, wires: Wires, job: Job, reply: Actor.Reply[Re
   end
 end
 
-# The state with the new number is kept only when the block is queued: a caller that gave up has no number, and a write
-# that fails (the writer ended, the connection ends with it) leaves the state as it was, so no number is used by a
-# message that was not written.
+# The state with the new number is kept when the caller has been told: a caller that gave up has no number, so
+# the state
+# stays as it was. A write that fails after that (the writer ended) keeps the numbered state and ends the connection,
+# which fails the confirm of the number that the caller holds.
 def publish_write(
   state: State,
   wires: Wires,
@@ -655,7 +667,7 @@ def publish_write(
 
   case write(wires.with(channels: numbered.state), block)
     ok(written) -> Actor.continue(state.with(phase: Phase.Open(written)))
-    error(e) -> lost_if_open(state, wires, e)
+    error(e) -> lost_if_open(state.with(phase: Phase.Open(wires.with(channels: numbered.state))), wires, e)
   end
 end
 

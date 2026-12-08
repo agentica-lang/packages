@@ -14,6 +14,7 @@ private
 CLOSE_MS = 2_000
 READ_MS = 2_000
 LATE_MS = 400
+SELECT_MS = 2_000
 
 def outcome[T](result: Result[T]) -> String
   case result
@@ -292,7 +293,7 @@ end
 def test_a_publish_made_while_confirm_select_waits_for_its_answer_and_is_numbered() -> Result[Void]
   steps = (
     Broker.opening() +
-    [Broker.Step.Answer(1), Broker.Step.Read(READ_MS), Broker.Step.Sleep(LATE_MS)] +
+    [Broker.Step.Answer(1), Broker.Step.Read(READ_MS), Broker.Step.Sleep(SELECT_MS)] +
     [Broker.Step.SendMethodOn(1, Types.Method.ConfirmSelectOk)] +
     reads(3) +
     [ack(1), Broker.Step.AnswerClose(CLOSE_MS)]
@@ -302,7 +303,7 @@ def test_a_publish_made_while_confirm_select_waits_for_its_answer_and_is_numbere
   connection = try connect(setup)
   chan = try Amqp.open(connection)
   selecting = Task.spawn do Session.confirm_select(chan) end
-  Task.sleep(100)
+  Task.sleep(SELECT_MS / 5)
   try Test.eq(try Session.publish(chan, publication(), message("m1")), some(1))
   try Task.await(selecting)
   try Test.eq(text(Session.await_confirm(chan, 1, some(1_000))), "acked")
