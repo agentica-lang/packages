@@ -15,6 +15,9 @@ def answers?(request: Frames.Method, method: Frames.Method) -> Bool
     Frames.Method.QueuePurge(_) -> purge_ok?(method)
     Frames.Method.QueueDelete(_) -> delete_ok?(method)
     Frames.Method.BasicGet(_) -> method == Frames.Method.BasicGetEmpty
+    Frames.Method.BasicQos(_) -> method == Frames.Method.BasicQosOk
+    Frames.Method.BasicConsume(_) -> consume_ok?(method)
+    Frames.Method.BasicCancel(_) -> cancel_ok?(method)
     Frames.Method.ConfirmSelect -> method == Frames.Method.ConfirmSelectOk
     _ -> false
   end
@@ -47,6 +50,20 @@ end
 def delete_ok?(method: Frames.Method) -> Bool
   case method
     Frames.Method.QueueDeleteOk(_) -> true
+    _ -> false
+  end
+end
+
+def consume_ok?(method: Frames.Method) -> Bool
+  case method
+    Frames.Method.BasicConsumeOk(_) -> true
+    _ -> false
+  end
+end
+
+def cancel_ok?(method: Frames.Method) -> Bool
+  case method
+    Frames.Method.BasicCancelOk(_) -> true
     _ -> false
   end
 end

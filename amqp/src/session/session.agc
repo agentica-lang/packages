@@ -115,7 +115,7 @@ enum Msg
   LinkDown(TaskDown)
   Close(Actor.Reply[Result[Void]], Int) # the deadline of the caller (monotonic ms)
   OpenChannel(Who)
-  Call(Int, Int, Channels.Call[Who]) # the id and the serial of the channel
+  Call(Int, Int, Who, Frames.Method, Bytes, Int) # channel id and serial, who asked, request, frame, deadline
   CloseChannel(Int, Int, Who)
   # A publish, for the channel that its job names: queued, or not yet.
   Publish(Job, Actor.Reply[Result[Sent]])
@@ -198,9 +198,10 @@ def open_channel(connection: Connection) -> Result[Chan]
   case try await(connection, deadline, ->(reply: Who) { Msg.OpenChannel(reply) })
     Channels.Reply.Opened(id, serial) -> ok(Chan(connection: connection, id: id, serial: serial))
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a channel.open")
-    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a channel.open")
+    Channels.Reply.Got(_, _, command) -> Errors.protocol("#{command.method.name} answers a channel.open")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a channel.open")
     Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer a channel.open")
+    Channels.Reply.Started(_, _, _) -> Errors.protocol("a consumer starts for a channel.open")
   end
 end
 
@@ -216,9 +217,10 @@ def call(chan: Chan, request: Frames.Method) -> Result[Frames.Method]
   case try call_reply(chan, request)
     Channels.Reply.Answered(method) -> ok(method)
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
-    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers #{request.name}")
+    Channels.Reply.Got(_, _, command) -> Errors.protocol("#{command.method.name} answers #{request.name}")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers #{request.name}")
     Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer #{request.name}")
+    Channels.Reply.Started(_, _, _) -> Errors.protocol("a consumer starts for #{request.name}")
   end
 end
 
@@ -298,8 +300,9 @@ def await_confirms(chan: Chan, timeout_ms: Int = CONFIRM_WAIT_MS) -> Result[Map[
   case try await(chan.connection, deadline, make)
     Channels.Reply.SettledAll(_, found) -> ok(found)
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a wait for all the confirms")
+    Channels.Reply.Started(_, _, _) -> Errors.protocol("a consumer starts for a wait for all the confirms")
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a wait for all the confirms")
-    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a wait for all the confirms")
+    Channels.Reply.Got(_, _, command) -> Errors.protocol("#{command.method.name} answers a wait for all the confirms")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a wait for all the confirms")
   end
 end
@@ -319,9 +322,10 @@ def await_confirm(chan: Chan, number: Int, timeout_ms: Int = CONFIRM_WAIT_MS) ->
   case try await(chan.connection, deadline, make)
     Channels.Reply.Settled(outcome) -> ok(outcome)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a wait for a confirm")
-    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a wait for a confirm")
+    Channels.Reply.Got(_, _, command) -> Errors.protocol("#{command.method.name} answers a wait for a confirm")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a wait for a confirm")
     Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer a wait for a confirm")
+    Channels.Reply.Started(_, _, _) -> Errors.protocol("a consumer starts for a wait for a confirm")
   end
 end
 
@@ -331,12 +335,13 @@ end
 ## has the `rpc_timeout_ms`; a message that comes after the caller gave up is lost to it.
 def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Content.Command]]
   case try call_reply(chan, Frames.Method.BasicGet(Frames.Get(queue: queue, no_ack: no_ack)))
-    Channels.Reply.Got(command) -> ok(some(command))
+    Channels.Reply.Got(_, _, command) -> ok(some(command))
     Channels.Reply.Answered(Frames.Method.BasicGetEmpty) -> ok(none)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a basic.get")
     Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer a basic.get")
+    Channels.Reply.Started(_, _, _) -> Errors.protocol("a consumer starts for a basic.get")
   end
 end
 
@@ -457,10 +462,11 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Close(reply, deadline) -> on_close(state, reply, deadline)
     Msg.OpenChannel(reply) ->
       with_channels(state, reply, ->(channels: Channels.State[Who]) { Channels.open(channels, reply) })
-    Msg.Call(id, serial, call) ->
+    Msg.Call(id, serial, who, request, frame, deadline) ->
+      call = Channels.Call(request: request, frame: frame, reply: some(who), deadline: deadline)
       with_channels(
         state,
-        call.reply,
+        who,
         ->(channels: Channels.State[Who]) { Channels.call(channels, id, serial, call, Time.monotonic_ms()) },
       )
     Msg.CloseChannel(id, serial, reply) ->
@@ -1102,7 +1108,7 @@ def terminate(state: State) -> Void
 end
 
 def call_message(chan: Chan, reply: Who, request: Frames.Method, frame: Bytes, deadline: Int) -> Msg
-  Msg.Call(chan.id, chan.serial, Channels.Call(request: request, frame: frame, reply: reply, deadline: deadline))
+  Msg.Call(chan.id, chan.serial, reply, request, frame, deadline)
 end
 
 # The answer of a call on the session, flattened: the error of the call, or the error of the wait.
