@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-08
+
+### Changed
+
+- **Breaking:** needs Agentica 0.42.0-beta.2 and `telemetry-0.3.0` (it builds on 0.42; `jobs` does not call `flush`, which 0.3.0 changed). An actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: the messages of the memory backend and the waiters of `Parked` hold one. No behaviour change: a call to the memory backend still gives `jobs.closed` and `jobs.timeout` as before.
+
 ## [0.4.0] - 2026-11-30
 
 Needs Agentica 0.40.0.

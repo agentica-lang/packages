@@ -48,16 +48,16 @@ CLOSED = "closed"
 struct Extension
   lease: Types.Lease
   ms: Int
-  reply: Channel[Result[Types.Lease]]
+  reply: Actor.Reply[Result[Types.Lease]]
 end
 
 enum Msg
-  Enqueue(List[Types.NewJob], Channel[Result[List[Types.Enqueued]]])
-  Fetch(Types.Fetch, Channel[Result[List[Types.Lease]]])
-  Ack(Types.Lease, Channel[Result[Void]])
-  Nack(Types.Lease, Types.Nack, Channel[Result[Void]])
+  Enqueue(List[Types.NewJob], Actor.Reply[Result[List[Types.Enqueued]]])
+  Fetch(Types.Fetch, Actor.Reply[Result[List[Types.Lease]]])
+  Ack(Types.Lease, Actor.Reply[Result[Void]])
+  Nack(Types.Lease, Types.Nack, Actor.Reply[Result[Void]])
   Extend(Extension)
-  Counts(String, Channel[Result[Types.Counts]])
+  Counts(String, Actor.Reply[Result[Types.Counts]])
 end
 
 struct State
@@ -117,7 +117,7 @@ def closed_error[T]() -> Result[T] = error("jobs error: the backend is closed", 
 
 # A call that gives the actor's answer, or says why there is none: the backend was closed (the actor is gone), or the
 # actor did not answer in time.
-def ask[R](link: Link, wait_ms: Int, make: Fn[Channel[Result[R]], Msg]) -> Result[R]
+def ask[R](link: Link, wait_ms: Int, make: Fn[Actor.Reply[Result[R]], Msg]) -> Result[R]
   return closed_error() if link.closed.has_key?(CLOSED)
 
   case Actor.call(link.address, wait_ms, make)
@@ -167,7 +167,7 @@ def serve_enqueue(
   state: State,
   now: Int,
   jobs: List[Types.NewJob],
-  reply: Channel[Result[List[Types.Enqueued]]],
+  reply: Actor.Reply[Result[List[Types.Enqueued]]],
 ) -> State
   case Store.enqueue(state.store, now, jobs)
     ok(added) -> reply_with(reply, ok(added.enqueued), state.with(store: added.store))
@@ -175,7 +175,7 @@ def serve_enqueue(
   end
 end
 
-def serve_fetch(state: State, now: Int, fetch: Types.Fetch, reply: Channel[Result[List[Types.Lease]]]) -> State
+def serve_fetch(state: State, now: Int, fetch: Types.Fetch, reply: Actor.Reply[Result[List[Types.Lease]]]) -> State
   case Store.take(state.store, now, fetch)
     error(e) -> reply_with(reply, error(e), state)
     ok(taken) if taken.leases.empty? and fetch.wait_ms > 0 -> park(state, now, fetch, reply)
@@ -183,20 +183,20 @@ def serve_fetch(state: State, now: Int, fetch: Types.Fetch, reply: Channel[Resul
   end
 end
 
-def park(state: State, now: Int, fetch: Types.Fetch, reply: Channel[Result[List[Types.Lease]]]) -> State
+def park(state: State, now: Int, fetch: Types.Fetch, reply: Actor.Reply[Result[List[Types.Lease]]]) -> State
   wait_ms = fetch.wait_ms.clamp(0, MAX_WAIT_MS)
   until = Parked.Until(ms: now + wait_ms, real_ms: Time.monotonic_ms() + wait_ms)
   state.with(parked: Parked.park(state.parked, fetch, until, reply))
 end
 
-def serve_ack(state: State, lease: Types.Lease, reply: Channel[Result[Void]]) -> State
+def serve_ack(state: State, lease: Types.Lease, reply: Actor.Reply[Result[Void]]) -> State
   case Store.ack(state.store, lease)
     ok(store) -> reply_with(reply, ok(), state.with(store: store))
     error(e) -> reply_with(reply, error(e), state)
   end
 end
 
-def serve_nack(state: State, lease: Types.Lease, how: Types.Nack, reply: Channel[Result[Void]]) -> State
+def serve_nack(state: State, lease: Types.Lease, how: Types.Nack, reply: Actor.Reply[Result[Void]]) -> State
   case Store.nack(state.store, lease, how)
     ok(store) -> reply_with(reply, ok(), state.with(store: store))
     error(e) -> reply_with(reply, error(e), state)
@@ -212,13 +212,13 @@ end
 
 # The answer is not lost when the caller gave up: the operation already happened, and a caller that retries gets the
 # error of the new state.
-def reply_with[R](reply: Channel[Result[R]], answer: Result[R], state: State) -> State
+def reply_with[R](reply: Actor.Reply[Result[R]], answer: Result[R], state: State) -> State
   _ = Actor.reply(reply, answer)
   state
 end
 
 # Jobs that nobody receives (the caller gave up) go back to their queue, and do not count as an attempt.
-def deliver(state: State, taken: Store.Taken, reply: Channel[Result[List[Types.Lease]]]) -> State
+def deliver(state: State, taken: Store.Taken, reply: Actor.Reply[Result[List[Types.Lease]]]) -> State
   if Actor.reply(reply, ok(taken.leases))
     state.with(store: taken.store)
   else

@@ -1,5 +1,6 @@
 import Jobs from "../src/jobs"
 import Parked from "../src/parked"
+import Replies from "replies"
 import Store from "../src/store"
 import Wake from "../src/wake"
 
@@ -20,7 +21,7 @@ def main() -> Void
       fetch = Jobs.Fetch(queue: "q", lease_ms: 30, max_per_group: 1)
       first = try Store.take(added.store, NOW, fetch)
       held = try Store.take(first.store, NOW, fetch)
-      reply: Channel[Result[List[Jobs.Lease]]] = Channel.new(1)
+      reply = Replies.fetch_reply()
       until = Parked.Until(ms: NOW + 100_000, real_ms: 100_000)
       waiting = Parked.park(Parked.empty(), fetch, until, reply)
       try Test.eq(Wake.in_ms(held.store, Parked.empty(), NOW, 0), none)

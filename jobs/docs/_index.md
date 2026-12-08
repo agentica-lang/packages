@@ -7,20 +7,20 @@ keywords: [queue, background-jobs, retries]
 
 `jobs` is for work that runs later, or somewhere else: send an email, post a webhook, delete a room. A producer adds a job to a queue; a consumer fetches it, runs it and says it is done. The backend that keeps the queue is a value you pass around, so an app can use the memory backend in its tests and another backend elsewhere, with the same code.
 
-Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+This version needs Agentica 0.42.0-beta.2 or later and `telemetry-0.3.0`; `jobs-0.4.0` is the last tag for Agentica 0.40 and 0.41. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add jobs https://github.com/agentica-lang/packages --tag jobs-0.4.0 --subdir jobs
+agentica add jobs https://github.com/agentica-lang/packages --tag jobs-0.5.0 --subdir jobs
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-jobs = { git = "https://github.com/agentica-lang/packages", tag = "jobs-0.4.0", subdir = "jobs" }
+jobs = { git = "https://github.com/agentica-lang/packages", tag = "jobs-0.5.0", subdir = "jobs" }
 ```
 
-`jobs` depends on [telemetry](https://www.agentica-lang.com/packages/telemetry/) (`telemetry-0.2.0`), and says what happens to the jobs as events: an app that attaches a handler gets them, and one that does not pays a table read for each call. Add `telemetry` at the same tag when you attach handlers.
+`jobs` depends on [telemetry](https://www.agentica-lang.com/packages/telemetry/) (`telemetry-0.3.0`), and says what happens to the jobs as events: an app that attaches a handler gets them, and one that does not pays a table read for each call. Add `telemetry` at the same tag when you attach handlers.
 
 A job is a payload (bytes) in a named queue. `Jobs.json` makes one from a value, and `Jobs.decode` reads it back with a codec. A consumer calls `fetch`, which leases the jobs: nobody else gets them until the lease runs out. `ack` says the job is done and removes it. If the consumer crashes or hangs, the lease runs out and the job comes back, so a job that was enqueued runs until it is acked or dead. That is at-least-once delivery: a handler can run twice for one job, so it must be idempotent.
 
