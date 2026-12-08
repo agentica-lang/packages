@@ -40,7 +40,8 @@ import Heartbeat from "../connection/heartbeat"
 import Link from "link"
 import Methods from "../protocol/methods"
 import Request from "request"
-import Types from "../types"
+import Frames from "../protocol/frames"
+import Connect from "../connect"
 import Wire from "../protocol/wire"
 
 # The most a time given by the caller may be: it is added to a clock.
@@ -62,11 +63,11 @@ struct Start
   room_items: Int = Link.PUBLISH_ITEMS
 end
 
-## An open connection. `notices` is the channel of its notices (`Types.Notice`), which holds the newest 16: a reader
+## An open connection. `notices` is the channel of its notices (`Connect.Notice`), which holds the newest 16: a reader
 ## that is slow loses the oldest, never the end. Use it from any task; keep the task that opened it alive, since its
 ## end ends the connection.
 struct Connection
-  notices: Channel[Types.Notice]
+  notices: Channel[Connect.Notice]
 
   private
 
@@ -97,7 +98,7 @@ struct Job
   id: Int
   serial: Int
   frames: List[Bytes]
-  publication: Types.Publication
+  publication: Frames.Publication
   content: Content.Content
   bytes: Int
   deadline: Int
@@ -135,8 +136,8 @@ def open(start: Start) -> Result[Connection]
   try check_timeout("rpc_timeout_ms", start.rpc_timeout_ms)
   try check_room("room_bytes", start.room_bytes)
   try check_room("room_items", start.room_items)
-  ready: Channel[Result[Types.Tune]] = Channel.new(1)
-  notices: Channel[Types.Notice] = Channel.new(NOTICES)
+  ready: Channel[Result[Frames.Tune]] = Channel.new(1)
+  notices: Channel[Connect.Notice] = Channel.new(NOTICES)
   ended: ATS[String, Error] = ATS.new()
   behaviour: Actor.Behaviour[State, Msg] = Actor.Behaviour(
     init: -> { begin(start, ready, notices, ended) },
@@ -215,7 +216,7 @@ end
 ## flight, so the calls behind it wait for its late answer.
 ## The caller waits until the `deadline` of the call (one value for both), so a call that the caller left is the one
 ## that the channel drops when it still waits behind another.
-def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
+def call(chan: Chan, request: Frames.Method) -> Result[Frames.Method]
   case try call_reply(chan, request)
     Channels.Reply.Answered(method) -> ok(method)
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
@@ -228,7 +229,7 @@ end
 ## Puts the channel in confirm mode (`confirm.select`): from then on each publish has a number, and the broker confirms
 ## it. A channel stays in it until it closes, and a second call changes nothing.
 def confirm_select(chan: Chan) -> Result[Void]
-  _ = try call(chan, Types.Method.ConfirmSelect)
+  _ = try call(chan, Frames.Method.ConfirmSelect)
   ok()
 end
 
@@ -250,11 +251,11 @@ end
 ## given, and the call is the error of the end.
 def publish(
   chan: Chan,
-  publication: Types.Publication,
+  publication: Frames.Publication,
   content: Content.Content,
   timeout_ms: Optional[Int] = none,
 ) -> Result[Optional[Int]]
-  method = Types.Method.BasicPublish(publication)
+  method = Frames.Method.BasicPublish(publication)
   frames = try Content.command_frames(chan.id, method, content, chan.connection.frame_max)
   deadline = Time.monotonic_ms() + timeout_ms.unwrap_or(chan.connection.rpc_timeout_ms)
   size = frames.map { |frame| frame.size }.sum
@@ -333,9 +334,9 @@ end
 ## channel closes: there is no `ack` yet. The call is a call of the channel, so it waits behind the one in flight and
 ## has the `rpc_timeout_ms`; a message that comes after the caller gave up is lost to it.
 def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Content.Command]]
-  case try call_reply(chan, Types.Method.BasicGet(Types.Get(queue: queue, no_ack: no_ack)))
+  case try call_reply(chan, Frames.Method.BasicGet(Frames.Get(queue: queue, no_ack: no_ack)))
     Channels.Reply.Got(command) -> ok(some(stripped(command)))
-    Channels.Reply.Answered(Types.Method.BasicGetEmpty) -> ok(none)
+    Channels.Reply.Answered(Frames.Method.BasicGetEmpty) -> ok(none)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a basic.get")
@@ -367,7 +368,7 @@ REPLY_SUCCESS = 200
 
 # What the connection can send and read once it is open.
 struct Wires
-  tune: Types.Tune
+  tune: Frames.Tune
   outbox: Channel[Bytes]
   beat: Heartbeat.State
   channels: Channels.State[Who]
@@ -389,8 +390,8 @@ end
 
 struct State
   phase: Phase
-  ready: Channel[Result[Types.Tune]]
-  notices: Channel[Types.Notice]
+  ready: Channel[Result[Frames.Tune]]
+  notices: Channel[Connect.Notice]
   ended: ATS[String, Error]
   link: Task[Void]
   keeper: Task[Void]
@@ -414,8 +415,8 @@ end
 
 def begin(
   start: Start,
-  ready: Channel[Result[Types.Tune]],
-  notices: Channel[Types.Notice],
+  ready: Channel[Result[Frames.Tune]],
+  notices: Channel[Connect.Notice],
   ended: ATS[String, Error],
 ) -> State
   inbox: Channel[Msg] = Actor.inbox
@@ -453,7 +454,7 @@ end
 
 # The channel of the notices belongs to this task, a child of the session, so that it closes when the session ends in
 # any way (a cancel, a crash or its own end), and the reader of the notices is never left waiting.
-def own(notices: Channel[Types.Notice]) -> Void
+def own(notices: Channel[Connect.Notice]) -> Void
   while true
     Task.sleep(MAX_TIMEOUT_MS)
   end
@@ -568,9 +569,9 @@ def while_closing(
   event: Link.Event,
 ) -> Actor.Step[State]
   case event
-    Link.Event.Command(Types.Method.ConnectionCloseOk) -> closed_clean(state, closers)
-    Link.Event.Command(Types.Method.ConnectionClose(_)) ->
-      _ = queue(wires, Types.Method.ConnectionCloseOk)
+    Link.Event.Command(Frames.Method.ConnectionCloseOk) -> closed_clean(state, closers)
+    Link.Event.Command(Frames.Method.ConnectionClose(_)) ->
+      _ = queue(wires, Frames.Method.ConnectionCloseOk)
       drain(state, wires, closers)
     Link.Event.Ended(_) -> closed_clean(state, closers)
     Link.Event.Command(_) -> Actor.continue(state)
@@ -596,14 +597,14 @@ def while_draining(state: State, closers: List[Actor.Reply[Result[Void]]], event
   end
 end
 
-def on_method(state: State, wires: Wires, method: Types.Method) -> Actor.Step[State]
+def on_method(state: State, wires: Wires, method: Frames.Method) -> Actor.Step[State]
   case method
-    Types.Method.ConnectionClose(close) -> closed_by_broker(state, wires, close)
-    Types.Method.ConnectionBlocked(reason) ->
-      notify(state.notices, Types.Notice.Blocked(Errors.printable(reason)))
+    Frames.Method.ConnectionClose(close) -> closed_by_broker(state, wires, close)
+    Frames.Method.ConnectionBlocked(reason) ->
+      notify(state.notices, Connect.Notice.Blocked(Errors.printable(reason)))
       Actor.continue(state)
-    Types.Method.ConnectionUnblocked ->
-      notify(state.notices, Types.Notice.Unblocked)
+    Frames.Method.ConnectionUnblocked ->
+      notify(state.notices, Connect.Notice.Unblocked)
       Actor.continue(state)
     _ -> told_why(state, wires, Errors.COMMAND_INVALID, "#{method.name} is not expected on an open connection")
   end
@@ -611,7 +612,7 @@ end
 
 # A header or a body with no method before it: it is out of turn on any channel, and on one that is not open it is also
 # a channel that does not exist.
-def unexpected(state: State, wires: Wires, frame: Types.Frame) -> Actor.Step[State]
+def unexpected(state: State, wires: Wires, frame: Frames.Frame) -> Actor.Step[State]
   if frame.channel == 0 or Channels.open?(wires.channels, frame.channel)
     return told_why(
       state,
@@ -624,7 +625,7 @@ def unexpected(state: State, wires: Wires, frame: Types.Frame) -> Actor.Step[Sta
   told_why(state, wires, Errors.CHANNEL_ERROR, "a frame arrives on channel #{frame.channel}, which is not open")
 end
 
-def on_channel_method(state: State, wires: Wires, id: Int, method: Types.Method) -> Actor.Step[State]
+def on_channel_method(state: State, wires: Wires, id: Int, method: Frames.Method) -> Actor.Step[State]
   case Channels.on_method(wires.channels, id, method, Time.monotonic_ms())
     ok(step) -> apply(state, wires, step)
     error(e) -> told_if_protocol(state, wires, e)
@@ -805,9 +806,9 @@ def write_frames(wires: Wires, frames: List[Bytes]) -> Result[Wires]
 end
 
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.
-def closed_by_broker(state: State, wires: Wires, close: Types.Close) -> Actor.Step[State]
+def closed_by_broker(state: State, wires: Wires, close: Frames.Close) -> Actor.Step[State]
   why: Result[Void] = Failure.of_close(close, Failure.Scope.Connection)
-  answered = queue(wires, Types.Method.ConnectionCloseOk)
+  answered = queue(wires, Frames.Method.ConnectionCloseOk)
   case why
     error(e) -> ended_flushed(state, wires, e)
     ok(_) -> Actor.continue(written(state, answered))
@@ -833,7 +834,7 @@ end
 
 def told(state: State, wires: Wires, e: Error, code: Int, text: String) -> Actor.Step[State]
   shown = Errors.reply_text(text)
-  _ = queue(wires, Types.Method.ConnectionClose(Types.Close(code: code, text: shown, class_id: 0, method_id: 0)))
+  _ = queue(wires, Frames.Method.ConnectionClose(Frames.Close(code: code, text: shown, class_id: 0, method_id: 0)))
   ended_flushed(state, wires, e)
 end
 
@@ -854,8 +855,8 @@ end
 
 def begin_close(state: State, wires: Wires, reply: Actor.Reply[Result[Void]], deadline: Int) -> Actor.Step[State]
   fail_closing(wires)
-  goodbye = Types.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
-  case queue(wires, Types.Method.ConnectionClose(goodbye))
+  goodbye = Frames.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
+  case queue(wires, Frames.Method.ConnectionClose(goodbye))
     ok(written) -> Actor.continue(state.with(phase: Phase.Closing(written, deadline, [reply])))
     error(e) -> closed_with(state, [reply], error(e))
   end
@@ -934,7 +935,7 @@ def conclude(state: State, e: Error) -> Void
     Phase.Opening -> _ = state.ready.send(error(e), 0)
     Phase.Open(wires) ->
       Request.record_end(state.ended, e)
-      notify(state.notices, Types.Notice.Closed(e))
+      notify(state.notices, Connect.Notice.Closed(e))
       fail_channels(wires, e)
     Phase.Closing(_, _, closers) -> answer(closers, closing_outcome(e))
     Phase.Draining(_, closers) -> answer(closers, ok())
@@ -954,7 +955,7 @@ def answer(closers: List[Actor.Reply[Result[Void]]], outcome: Result[Void]) -> V
 end
 
 # A notice that does not fit pushes out the oldest, so the end is never lost to a reader that is slow.
-def notify(notices: Channel[Types.Notice], notice: Types.Notice) -> Void
+def notify(notices: Channel[Connect.Notice], notice: Connect.Notice) -> Void
   return if notices.send(notice, 0).ok?
 
   _ = notices.recv(0)
@@ -964,7 +965,7 @@ end
 # A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck.
 # Any frame
 # counts for the heartbeat, so the wires that come back have the time of this write.
-def queue(wires: Wires, method: Types.Method) -> Result[Wires]
+def queue(wires: Wires, method: Frames.Method) -> Result[Wires]
   write(wires, try Methods.frame(0, method, wires.tune.frame_max))
 end
 
@@ -1049,7 +1050,10 @@ def refreshed(beat: Heartbeat.State, seen: ATS[String, Int]) -> Heartbeat.State
 end
 
 def heartbeat_frame() -> Bytes
-  Wire.encode(Types.Frame(kind: Types.FrameKind.Heartbeat, channel: 0, payload: "".bytes), Types.MIN_FRAME_MAX).unwrap!
+  Wire.encode(
+    Frames.Frame(kind: Frames.FrameKind.Heartbeat, channel: 0, payload: "".bytes),
+    Frames.MIN_FRAME_MAX,
+  ).unwrap!
 end
 
 # The deadline of the actor, from now: no limit while the connection opens (the link has its deadline), the heartbeat
@@ -1118,7 +1122,7 @@ def terminate(state: State) -> Void
   end
 end
 
-def call_message(chan: Chan, reply: Who, request: Types.Method, frame: Bytes, deadline: Int) -> Msg
+def call_message(chan: Chan, reply: Who, request: Frames.Method, frame: Bytes, deadline: Int) -> Msg
   Msg.Call(chan.id, chan.serial, Channels.Call(request: request, frame: frame, reply: reply, deadline: deadline))
 end
 
@@ -1129,7 +1133,7 @@ def await(connection: Connection, deadline: Int, make: Fn[Who, Msg]) -> Result[C
 end
 
 # The call of a channel and what answered it.
-def call_reply(chan: Chan, request: Types.Method) -> Result[Channels.Reply]
+def call_reply(chan: Chan, request: Frames.Method) -> Result[Channels.Reply]
   frame = try Methods.frame(chan.id, request, chan.connection.frame_max)
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   make = ->(reply: Who) { call_message(chan, reply, request, frame, deadline) }

@@ -1,7 +1,7 @@
 import Actor from "std/actor"
 import Errors from "../src/errors"
 import Request from "../src/session/request"
-import Types from "../src/types"
+import Connect from "../src/connect"
 
 # What a caller does to an actor that it asks, with a small actor of the tests: the time of the send and of the wait,
 # an actor that is gone, and an answer that comes after the caller left.
@@ -12,11 +12,11 @@ struct Slow
   told: Channel[Bool]
 end
 
-def callee(address: Address[Actor.Reply[Int]], notices: Channel[Types.Notice]) -> Request.Callee[Actor.Reply[Int]]
+def callee(address: Address[Actor.Reply[Int]], notices: Channel[Connect.Notice]) -> Request.Callee[Actor.Reply[Int]]
   Request.Callee(address: address, watch: notices, ended: ATS.new())
 end
 
-def notices() -> Channel[Types.Notice] = Channel.new(1)
+def notices() -> Channel[Connect.Notice] = Channel.new(1)
 
 # The message is the reply itself.
 def ask(who: Request.Callee[Actor.Reply[Int]], ms: Int) -> Result[Int]

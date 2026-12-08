@@ -2,7 +2,7 @@ import Amqp from "../src/amqp"
 import Content from "../src/protocol/content"
 import Env from "env"
 import Session from "../src/session/session"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # `publish` and its confirms on a real RabbitMQ, for what the scripted broker of the fast tier cannot show: that the
 # broker keeps what is published, and that it returns a `mandatory` message with the header that joins the return to
@@ -287,7 +287,7 @@ def test_the_expiration_that_rabbitmq_takes_ends_at_ten_years_of_milliseconds() 
   try Test.eq(Env.outcome(Amqp.publish(on.chan, "", on.queue, over)), "amqp.argument none")
 
   by_hand = Content.Content(body: "late".bytes, properties: Content.Properties(expiration: some("315360000001")))
-  publication = Types.Publication(exchange: "", routing_key: on.queue, mandatory: false)
+  publication = Frames.Publication(exchange: "", routing_key: on.queue, mandatory: false)
   number = (try Session.publish(on.chan, publication, by_hand)).unwrap!
   try Test.eq(Env.outcome(Amqp.await_confirm(on.chan, number, WAIT_MS)), "amqp.closed.channel some(406)")
   Amqp.close(on.connection)

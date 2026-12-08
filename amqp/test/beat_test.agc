@@ -1,6 +1,6 @@
 import Amqp from "../src/amqp"
 import Broker from "broker"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # The heartbeat of a connection against the broker of the tests, with an interval of 1 second (the least there is). The
 # rules (what to do at what time) are proven with a fake clock in heartbeat_test.agc; these tests prove the wiring: the
@@ -37,7 +37,7 @@ def finish(setup: Setup) -> Result[Broker.Played]
 end
 
 def heartbeats(played: Broker.Played) -> List[Broker.Got]
-  played.got.select { |got| got.frame.kind == Types.FrameKind.Heartbeat }
+  played.got.select { |got| got.frame.kind == Frames.FrameKind.Heartbeat }
 end
 
 def test_an_idle_connection_writes_a_heartbeat_every_half_interval() -> Result[Void]
@@ -77,7 +77,7 @@ end
 
 # Any frame is a sign of life, not only a heartbeat: a broker that talks about something else is not dead.
 def test_any_frame_from_the_broker_keeps_the_connection_alive() -> Result[Void]
-  blocked = Broker.Step.SendMethod(Types.Method.ConnectionBlocked("x"))
+  blocked = Broker.Step.SendMethod(Frames.Method.ConnectionBlocked("x"))
   talk = (1..6).flat_map { |_| [Broker.Step.Sleep(400), blocked] }
   setup = broker(Broker.opening(heartbeat: 1) + talk + [Broker.Step.AnswerClose(3_000)])
   connection = try Amqp.connect(setup.url, Amqp.Options(heartbeat_s: 1))
@@ -121,7 +121,7 @@ def test_a_connection_that_is_closing_writes_no_heartbeat() -> Result[Void]
       Broker.Step.Read(3_000),
       Broker.Step.Sleep(1_200),
       beat(),
-      Broker.Step.SendMethod(Types.Method.ConnectionCloseOk),
+      Broker.Step.SendMethod(Frames.Method.ConnectionCloseOk),
     ] +
     [Broker.Step.Eof(2_000)]
   )
@@ -133,7 +133,7 @@ def test_a_connection_that_is_closing_writes_no_heartbeat() -> Result[Void]
   try Test.eq(heartbeats(played).size, 0)
   try Test.eq(
     Broker.methods(played)[3],
-    Types.Method.ConnectionClose(Types.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
+    Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
   )
 
   ok()
@@ -142,11 +142,15 @@ end
 # The close of the broker that comes when a heartbeat is due is the end that the owner is told, not a failed write: the
 # heartbeat is due at 0.5 s, and the close comes just before it, at it and after it.
 def test_a_close_of_the_broker_that_meets_a_due_heartbeat_is_the_notice() -> Result[Void]
-  refused = Types.Close(code: 320, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0)
+  refused = Frames.Close(code: 320, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0)
   for delay in [350, 450, 500, 550, 650]
     steps = (
       Broker.opening(heartbeat: 1) +
-      [Broker.Step.Sleep(delay), Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)), Broker.Step.Eof(2_000)]
+      [
+        Broker.Step.Sleep(delay),
+        Broker.Step.SendMethod(Frames.Method.ConnectionClose(refused)),
+        Broker.Step.Eof(2_000),
+      ]
     )
 
     setup = broker(steps)

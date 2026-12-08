@@ -5,15 +5,15 @@
 ## halt.
 ##
 ## A key is a short string and must be valid UTF-8, or the table is an error. A value `S` may hold any bytes: see
-## `Types.Value`. A key that is repeated keeps its first place and its first value; phase 4 checks that against the
+## `Frames.Value`. A key that is repeated keeps its first place and its first value; phase 4 checks that against the
 ## broker. Tables and arrays nest at most `MAX_DEPTH` levels, the first table being level 1. The functions that take
 ## `at` and `stop` give an `amqp.argument` error when they do not fit the bytes (`at` below 0, `stop` past the end).
 
 import Binary from "std/binary"
 import Errors from "../errors"
-import Types from "../types"
+import Frames from "../protocol/frames"
 
-## The type letters of the values, one for each variant of `Types.Value`.
+## The type letters of the values, one for each variant of `Frames.Value`.
 TAGS = "tbBsuIilfdDSATFVx"
 MAX_DEPTH = 32
 ## The most bytes of a short string: its size is one octet.
@@ -23,7 +23,7 @@ MAX_LENGTH = 4_294_967_295
 
 ## A table as bytes: its size (4 bytes) and its entries. Entries over `max_bytes` bytes are `amqp.too_large`; a table
 ## nested past `MAX_DEPTH` levels and a key of more than 255 bytes are `amqp.argument`.
-def encode(table: Map[String, Types.Value], max_bytes: Int) -> Result[Bytes]
+def encode(table: Map[String, Frames.Value], max_bytes: Int) -> Result[Bytes]
   body = try encode_entries(table, 1)
   return Errors.too_large("a table", body.size, max_bytes) if body.size > max_bytes
 
@@ -32,7 +32,7 @@ end
 
 ## The table that fills `data`. A size over `max_bytes`, bytes left over and everything `read_table` refuses are
 ## `amqp.protocol`.
-def decode(data: Bytes, max_bytes: Int) -> Result[Map[String, Types.Value]]
+def decode(data: Bytes, max_bytes: Int) -> Result[Map[String, Frames.Value]]
   found = try read_table(data, 0, data.size, max_bytes)
   return Errors.protocol("#{data.size - found.next} bytes follow a table") if found.next != data.size
 
@@ -40,7 +40,7 @@ def decode(data: Bytes, max_bytes: Int) -> Result[Map[String, Types.Value]]
 end
 
 ## The table that starts at `at`, with its size, and the offset after it. `stop` is the end of the bytes it may use.
-def read_table(data: Bytes, at: Int, stop: Int, max_bytes: Int) -> Result[Types.Read[Map[String, Types.Value]]]
+def read_table(data: Bytes, at: Int, stop: Int, max_bytes: Int) -> Result[Frames.Read[Map[String, Frames.Value]]]
   try check_span(data, at, stop)
   read_table_in(data, at, stop, 1, max_bytes)
 end
@@ -56,13 +56,13 @@ def encode_short(text: String) -> Result[Bytes]
 end
 
 ## The short string that starts at `at`, and the offset after it.
-def read_short(data: Bytes, at: Int, stop: Int) -> Result[Types.Read[String]]
+def read_short(data: Bytes, at: Int, stop: Int) -> Result[Frames.Read[String]]
   try check_span(data, at, stop)
   try room(at, stop, 1, "a short string")
   size = (try Binary.read_u8(data, at)).to_i
   try room(at + 1, stop, size, "a short string")
   text = try text_of(data.slice(at + 1, size), "a short string")
-  ok(Types.Read(value: text, next: at + 1 + size))
+  ok(Frames.Read(value: text, next: at + 1 + size))
 end
 
 ## A long string: its size (4 bytes) and its bytes. It is `Bytes`: the mechanisms of a login are text, a response
@@ -70,11 +70,11 @@ end
 def encode_long(data: Bytes) -> Result[Bytes] = sized(data)
 
 ## The long string that starts at `at`, and the offset after it.
-def read_long(data: Bytes, at: Int, stop: Int) -> Result[Types.Read[Bytes]]
+def read_long(data: Bytes, at: Int, stop: Int) -> Result[Frames.Read[Bytes]]
   try check_span(data, at, stop)
   size = try read_size(data, at, stop, "a long string")
   try room(at + 4, stop, size, "a long string")
-  ok(Types.Read(value: data.slice(at + 4, size), next: at + 4 + size))
+  ok(Frames.Read(value: data.slice(at + 4, size), next: at + 4 + size))
 end
 
 private
@@ -90,7 +90,7 @@ def sized(body: Bytes) -> Result[Bytes]
   ok(Binary.write_u32_be(body.size.to_uint32!) + body)
 end
 
-def encode_entries(table: Map[String, Types.Value], depth: Int) -> Result[Bytes]
+def encode_entries(table: Map[String, Frames.Value], depth: Int) -> Result[Bytes]
   return Errors.argument("tables and arrays nest at most #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
   parts: List[Bytes] = []
@@ -102,26 +102,26 @@ def encode_entries(table: Map[String, Types.Value], depth: Int) -> Result[Bytes]
   ok(Bytes.concat(parts))
 end
 
-def encode_value(value: Types.Value, depth: Int) -> Result[Bytes]
+def encode_value(value: Frames.Value, depth: Int) -> Result[Bytes]
   case value
-    Types.Value.Flag(flag) -> tagged("t", Binary.write_u8(flag_octet(flag)))
-    Types.Value.Int8(n) -> tagged("b", Binary.write_i8(n))
-    Types.Value.UInt8(n) -> tagged("B", Binary.write_u8(n))
-    Types.Value.Int16(n) -> tagged("s", Binary.write_i16_be(n))
-    Types.Value.UInt16(n) -> tagged("u", Binary.write_u16_be(n))
-    Types.Value.Int32(n) -> tagged("I", Binary.write_i32_be(n))
-    Types.Value.UInt32(n) -> tagged("i", Binary.write_u32_be(n))
-    Types.Value.Int64(n) -> tagged("l", Binary.write_i64_be(n))
-    Types.Value.Float32(x) -> tagged("f", Binary.write_f32_be(x))
-    Types.Value.Float64(x) -> tagged("d", Binary.write_f64_be(x))
-    Types.Value.Decimal(scale, number) -> encode_decimal(scale, number)
-    Types.Value.Text(text) -> tagged("S", try encode_long(text.bytes))
-    Types.Value.RawText(data) -> tagged("S", try encode_long(data))
-    Types.Value.Binary(data) -> tagged("x", try encode_long(data))
-    Types.Value.Timestamp(seconds) -> encode_timestamp(seconds)
-    Types.Value.List(items) -> encode_array(items, depth + 1)
-    Types.Value.Table(entries) -> tagged("F", try sized(try encode_entries(entries, depth + 1)))
-    Types.Value.Void -> tagged("V", "".bytes)
+    Frames.Value.Flag(flag) -> tagged("t", Binary.write_u8(flag_octet(flag)))
+    Frames.Value.Int8(n) -> tagged("b", Binary.write_i8(n))
+    Frames.Value.UInt8(n) -> tagged("B", Binary.write_u8(n))
+    Frames.Value.Int16(n) -> tagged("s", Binary.write_i16_be(n))
+    Frames.Value.UInt16(n) -> tagged("u", Binary.write_u16_be(n))
+    Frames.Value.Int32(n) -> tagged("I", Binary.write_i32_be(n))
+    Frames.Value.UInt32(n) -> tagged("i", Binary.write_u32_be(n))
+    Frames.Value.Int64(n) -> tagged("l", Binary.write_i64_be(n))
+    Frames.Value.Float32(x) -> tagged("f", Binary.write_f32_be(x))
+    Frames.Value.Float64(x) -> tagged("d", Binary.write_f64_be(x))
+    Frames.Value.Decimal(scale, number) -> encode_decimal(scale, number)
+    Frames.Value.Text(text) -> tagged("S", try encode_long(text.bytes))
+    Frames.Value.RawText(data) -> tagged("S", try encode_long(data))
+    Frames.Value.Binary(data) -> tagged("x", try encode_long(data))
+    Frames.Value.Timestamp(seconds) -> encode_timestamp(seconds)
+    Frames.Value.List(items) -> encode_array(items, depth + 1)
+    Frames.Value.Table(entries) -> tagged("F", try sized(try encode_entries(entries, depth + 1)))
+    Frames.Value.Void -> tagged("V", "".bytes)
   end
 end
 
@@ -140,7 +140,7 @@ def encode_timestamp(seconds: Int) -> Result[Bytes]
   tagged("T", Binary.write_u64_be(seconds.to_uint64!))
 end
 
-def encode_array(items: List[Types.Value], depth: Int) -> Result[Bytes]
+def encode_array(items: List[Frames.Value], depth: Int) -> Result[Bytes]
   return Errors.argument("tables and arrays nest at most #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
   parts: List[Bytes] = []
@@ -167,7 +167,7 @@ def read_table_in(
   stop: Int,
   depth: Int,
   max_bytes: Int,
-) -> Result[Types.Read[Map[String, Types.Value]]]
+) -> Result[Frames.Read[Map[String, Frames.Value]]]
   return Errors.protocol("tables and arrays nest at most #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
   size = try read_size(data, at, stop, "a table")
@@ -176,7 +176,7 @@ def read_table_in(
   start = at + 4
   try room(start, stop, size, "a table")
   finish = start + size
-  entries: Map[String, Types.Value] = {}
+  entries: Map[String, Frames.Value] = {}
   place = start
   while place < finish
     key = try read_short(data, place, finish)
@@ -188,10 +188,10 @@ def read_table_in(
     place = value.next
   end
 
-  ok(Types.Read(value: entries, next: finish))
+  ok(Frames.Read(value: entries, next: finish))
 end
 
-def read_value(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Types.Read[Types.Value]]
+def read_value(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Frames.Read[Frames.Value]]
   try room(at, stop, 1, "a value")
   tag = data.slice(at, 1).decode("latin-1").unwrap!
   body = at + 1
@@ -199,40 +199,40 @@ def read_value(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> R
     some(width) ->
       try room(body, stop, width, "the value of type #{describe(data[at])}")
       value = try read_fixed(tag, data, body)
-      ok(Types.Read(value: value, next: body + width))
+      ok(Frames.Read(value: value, next: body + width))
     none -> read_sized(tag, data, body, stop, depth, max_bytes)
   end
 end
 
-def read_fixed(tag: String, data: Bytes, at: Int) -> Result[Types.Value]
+def read_fixed(tag: String, data: Bytes, at: Int) -> Result[Frames.Value]
   case tag
-    "t" -> ok(Types.Value.Flag(try Binary.read_u8(data, at) != 0))
-    "b" -> ok(Types.Value.Int8(try Binary.read_i8(data, at)))
-    "B" -> ok(Types.Value.UInt8(try Binary.read_u8(data, at)))
-    "s" -> ok(Types.Value.Int16(try Binary.read_i16_be(data, at)))
-    "u" -> ok(Types.Value.UInt16(try Binary.read_u16_be(data, at)))
-    "I" -> ok(Types.Value.Int32(try Binary.read_i32_be(data, at)))
-    "i" -> ok(Types.Value.UInt32(try Binary.read_u32_be(data, at)))
-    "l" -> ok(Types.Value.Int64(try Binary.read_i64_be(data, at)))
-    "f" -> ok(Types.Value.Float32(try Binary.read_f32_be(data, at)))
-    "d" -> ok(Types.Value.Float64(try Binary.read_f64_be(data, at)))
+    "t" -> ok(Frames.Value.Flag(try Binary.read_u8(data, at) != 0))
+    "b" -> ok(Frames.Value.Int8(try Binary.read_i8(data, at)))
+    "B" -> ok(Frames.Value.UInt8(try Binary.read_u8(data, at)))
+    "s" -> ok(Frames.Value.Int16(try Binary.read_i16_be(data, at)))
+    "u" -> ok(Frames.Value.UInt16(try Binary.read_u16_be(data, at)))
+    "I" -> ok(Frames.Value.Int32(try Binary.read_i32_be(data, at)))
+    "i" -> ok(Frames.Value.UInt32(try Binary.read_u32_be(data, at)))
+    "l" -> ok(Frames.Value.Int64(try Binary.read_i64_be(data, at)))
+    "f" -> ok(Frames.Value.Float32(try Binary.read_f32_be(data, at)))
+    "d" -> ok(Frames.Value.Float64(try Binary.read_f64_be(data, at)))
     "D" -> read_decimal(data, at)
     "T" -> read_timestamp(data, at)
-    "V" -> ok(Types.Value.Void)
+    "V" -> ok(Frames.Value.Void)
     _ -> Errors.protocol("no reader for the field type #{tag}")
   end
 end
 
-def read_decimal(data: Bytes, at: Int) -> Result[Types.Value]
+def read_decimal(data: Bytes, at: Int) -> Result[Frames.Value]
   scale = (try Binary.read_u8(data, at)).to_i
   number = (try Binary.read_i32_be(data, at + 1)).to_i
-  ok(Types.Value.Decimal(scale, number))
+  ok(Frames.Value.Decimal(scale, number))
 end
 
-def read_timestamp(data: Bytes, at: Int) -> Result[Types.Value]
+def read_timestamp(data: Bytes, at: Int) -> Result[Frames.Value]
   seconds = try Binary.read_u64_be(data, at)
   case seconds.to_i
-    ok(n) -> ok(Types.Value.Timestamp(n))
+    ok(n) -> ok(Frames.Value.Timestamp(n))
     error(_) -> Errors.protocol("a timestamp of #{seconds} seconds does not fit an Int")
   end
 end
@@ -244,30 +244,30 @@ def read_sized(
   stop: Int,
   depth: Int,
   max_bytes: Int,
-) -> Result[Types.Read[Types.Value]]
+) -> Result[Frames.Read[Frames.Value]]
   case tag
     "S" ->
       long = try read_long(data, at, stop)
-      ok(Types.Read(value: text_value(long.value), next: long.next))
+      ok(Frames.Read(value: text_value(long.value), next: long.next))
     "x" ->
       long = try read_long(data, at, stop)
-      ok(Types.Read(value: Types.Value.Binary(long.value), next: long.next))
+      ok(Frames.Read(value: Frames.Value.Binary(long.value), next: long.next))
     "A" -> read_array(data, at, stop, depth + 1, max_bytes)
     "F" ->
       table = try read_table_in(data, at, stop, depth + 1, max_bytes)
-      ok(Types.Read(value: Types.Value.Table(table.value), next: table.next))
+      ok(Frames.Read(value: Frames.Value.Table(table.value), next: table.next))
     _ -> Errors.protocol("unknown field type #{describe(data[at - 1])}")
   end
 end
 
-def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Types.Read[Types.Value]]
+def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> Result[Frames.Read[Frames.Value]]
   return Errors.protocol("tables and arrays nest at most #{MAX_DEPTH} levels") if depth > MAX_DEPTH
 
   size = try read_size(data, at, stop, "an array")
   start = at + 4
   try room(start, stop, size, "an array")
   finish = start + size
-  items: List[Types.Value] = []
+  items: List[Frames.Value] = []
   place = start
   while place < finish
     item = try read_value(data, place, finish, depth, max_bytes)
@@ -275,14 +275,14 @@ def read_array(data: Bytes, at: Int, stop: Int, depth: Int, max_bytes: Int) -> R
     place = item.next
   end
 
-  ok(Types.Read(value: Types.Value.List(items), next: finish))
+  ok(Frames.Read(value: Frames.Value.List(items), next: finish))
 end
 
 # RabbitMQ treats `S` as bytes, so bytes that are not UTF-8 are still a value.
-def text_value(raw: Bytes) -> Types.Value
+def text_value(raw: Bytes) -> Frames.Value
   case String.from_bytes(raw)
-    ok(text) -> Types.Value.Text(text)
-    error(_) -> Types.Value.RawText(raw)
+    ok(text) -> Frames.Value.Text(text)
+    error(_) -> Frames.Value.RawText(raw)
   end
 end
 

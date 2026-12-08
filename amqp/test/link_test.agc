@@ -3,7 +3,7 @@ import Content from "../src/protocol/content"
 import Handshake from "../src/connection/handshake"
 import Hex from "hex"
 import Link from "../src/session/link"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 # The link runs against the broker of the tests (broker.agc). The rules of the opening are proven in
@@ -103,7 +103,7 @@ def opened(run: Run) -> Result[Channel[Bytes]]
   end
 end
 
-def command(run: Run) -> Result[Types.Method]
+def command(run: Run) -> Result[Frames.Method]
   case try next_event(run)
     Link.Event.Command(method) -> ok(method)
     _ -> error("an event that is not a Command")
@@ -154,8 +154,8 @@ def big_frame() -> Bytes
 end
 
 def test_the_link_opens_the_connection_and_moves_frames_in_both_directions() -> Result[Void]
-  blocked = Types.Method.ConnectionBlocked("low on memory")
-  body = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: big_frame())
+  blocked = Frames.Method.ConnectionBlocked("low on memory")
+  body = Frames.Frame(kind: Frames.FrameKind.Body, channel: 1, payload: big_frame())
   steps = (
     Broker.opening(frame_max: BIG_FRAME_MAX) +
     [
@@ -164,8 +164,8 @@ def test_the_link_opens_the_connection_and_moves_frames_in_both_directions() -> 
       Broker.Step.SendMethod(blocked),
       Broker.Step.Send(Wire.encode(body, BIG_FRAME_MAX).unwrap!),
       Broker.Step.Send(Hex.bytes_of(HEARTBEAT_FRAME)),
-      Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
-      Broker.Step.SendMethod(Types.Method.ConnectionUnblocked),
+      Broker.Step.SendMethodOn(1, Frames.Method.ChannelOpenOk),
+      Broker.Step.SendMethod(Frames.Method.ConnectionUnblocked),
       Broker.Step.Eof(EVENT_MS),
     ]
   )
@@ -186,27 +186,27 @@ def test_the_link_opens_the_connection_and_moves_frames_in_both_directions() -> 
   case try next_event(run)
     Link.Event.ChannelMethod(channel, method) ->
       try Test.eq(channel, 1)
-      try Test.eq(method, Types.Method.ChannelOpenOk)
+      try Test.eq(method, Frames.Method.ChannelOpenOk)
     _ -> return error("a method of channel 1 is not a ChannelMethod")
   end
 
-  try Test.eq(try command(run), Types.Method.ConnectionUnblocked)
+  try Test.eq(try command(run), Frames.Method.ConnectionUnblocked)
   played = try finish(run)
   try Test.eq(played.raw, ["abc".bytes, big_frame()])
   try Test.eq(Hex.of(played.header), "414d515000000901")
   try Test.eq(played.eof, true)
   methods = Broker.methods(played)
   try Test.eq(methods.size, 3)
-  tuned = Types.Tune(channel_max: 2047, frame_max: BIG_FRAME_MAX, heartbeat: 30)
-  try Test.eq(methods[1], Types.Method.ConnectionTuneOk(tuned))
-  Test.eq(methods[2], Types.Method.ConnectionOpen("/v"))
+  tuned = Frames.Tune(channel_max: 2047, frame_max: BIG_FRAME_MAX, heartbeat: 30)
+  try Test.eq(methods[1], Frames.Method.ConnectionTuneOk(tuned))
+  Test.eq(methods[2], Frames.Method.ConnectionOpen("/v"))
 end
 
 def test_a_frame_that_arrives_one_byte_at_a_time_is_read_whole() -> Result[Void]
-  slow = Broker.say(Types.Method.ConnectionBlocked("slow"), true)
+  slow = Broker.say(Frames.Method.ConnectionBlocked("slow"), true)
   run = start(Broker.opening(slow: true) + [slow, Broker.Step.Eof(EVENT_MS)], config(), connect_ms: 20_000)
   _ = try opened(run)
-  try Test.eq(try command(run), Types.Method.ConnectionBlocked("slow"))
+  try Test.eq(try command(run), Frames.Method.ConnectionBlocked("slow"))
   _ = try finish(run)
   ok()
 end
@@ -224,7 +224,7 @@ end
 # The time of the last read moves while a frame arrives, so a frame that comes slowly is a sign of life.
 def test_every_chunk_of_a_slow_frame_stamps_the_time_of_the_last_read() -> Result[Void]
   text = "x" * 150
-  slow = Broker.say(Types.Method.ConnectionBlocked(text), true)
+  slow = Broker.say(Frames.Method.ConnectionBlocked(text), true)
   run = start(Broker.opening() + [Broker.Step.Sleep(100), slow, Broker.Step.Eof(EVENT_MS)], config())
   _ = try opened(run)
   stamps: List[Int] = []
@@ -244,13 +244,13 @@ end
 
 def test_each_failure_of_the_opening_has_its_kind() -> Result[Void]
   start_frame = Broker.frame_of(Broker.start())
-  refused = Types.Close(code: 403, text: "ACCESS_REFUSED - Login was refused", class_id: 10, method_id: 11)
-  tune = Types.Method.ConnectionTune(Types.Tune(channel_max: 1, frame_max: 131_072, heartbeat: 0))
+  refused = Frames.Close(code: 403, text: "ACCESS_REFUSED - Login was refused", class_id: 10, method_id: 11)
+  tune = Frames.Method.ConnectionTune(Frames.Tune(channel_max: 1, frame_max: 131_072, heartbeat: 0))
   after_start_ok = [Broker.Step.SendMethod(Broker.start()), Broker.Step.Read(2_000)]
   cases = [
     Refusal(
       name: "login refused with a close",
-      steps: after_start_ok + [Broker.Step.SendMethod(Types.Method.ConnectionClose(refused))],
+      steps: after_start_ok + [Broker.Step.SendMethod(Frames.Method.ConnectionClose(refused))],
       kind: "amqp.auth",
     ),
     Refusal(name: "socket closed after start-ok", steps: after_start_ok + [Broker.Step.Close], kind: "amqp.auth"),
@@ -358,7 +358,7 @@ def test_the_opening_ends_by_its_time_and_a_port_with_no_broker_is_refused() -> 
 end
 
 def test_what_breaks_the_protocol_after_the_opening_ends_the_link_with_the_reply_code() -> Result[Void]
-  frame = Broker.frame_of(Types.Method.ConnectionBlocked("x"))
+  frame = Broker.frame_of(Frames.Method.ConnectionBlocked("x"))
   cases = [
     Cut(
       name: "bad frame-end",
@@ -508,7 +508,7 @@ end
 
 # A session that is gone cannot close the channel, so the link does not wait for it.
 def test_a_session_that_is_gone_ends_the_link_at_once() -> Result[Void]
-  blocked = Types.Method.ConnectionBlocked("x")
+  blocked = Frames.Method.ConnectionBlocked("x")
   steps = Broker.opening() + [Broker.Step.Sleep(500), Broker.Step.SendMethod(blocked), Broker.Step.Eof(EVENT_MS)]
   run = start(steps, config(), write_ms: 3_000)
   outbox = try opened(run)
@@ -524,15 +524,15 @@ end
 # The outbox is small (one channel and no place for publishes, so 66 frames), so that a writer that stops taking
 # frames shows in a send that fails.
 def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() -> Result[Void]
-  refused = Types.Close(code: 406, text: "PRECONDITION_FAILED", class_id: 0, method_id: 0)
-  blocked = Types.Method.ConnectionBlocked("low on memory")
+  refused = Frames.Close(code: 406, text: "PRECONDITION_FAILED", class_id: 0, method_id: 0)
+  blocked = Frames.Method.ConnectionBlocked("low on memory")
   steps = (
     Broker.opening() +
     [
       Broker.Step.SendMethod(blocked),
       Broker.Step.SendMethod(blocked),
       Broker.Step.SendMethod(blocked),
-      Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)),
+      Broker.Step.SendMethod(Frames.Method.ConnectionClose(refused)),
       Broker.Step.Close,
     ]
   )
@@ -567,7 +567,7 @@ def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() ->
   try Test.eq(try command(run), blocked)
   try Test.eq(try command(run), blocked)
   case try command(run)
-    Types.Method.ConnectionClose(close) -> try Test.eq(close.code, 406)
+    Frames.Method.ConnectionClose(close) -> try Test.eq(close.code, 406)
     _ -> return error("the close of the broker did not arrive")
   end
 
@@ -585,19 +585,19 @@ def test_a_cancelled_link_closes_its_socket_and_stops_its_tasks() -> Result[Void
   Test.eq(played.eof, true)
 end
 
-def frame_of(kind: Types.FrameKind, payload: Bytes) -> Broker.Step
-  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: 1, payload: payload), 131_072).unwrap!)
+def frame_of(kind: Frames.FrameKind, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Frames.Frame(kind: kind, channel: 1, payload: payload), 131_072).unwrap!)
 end
 
 def header_of(size: Int) -> Broker.Step
   frame_of(
-    Types.FrameKind.Header,
+    Frames.FrameKind.Header,
     Content.encode_header(Content.Header(body_size: size, properties: Content.Properties())).unwrap!,
   )
 end
 
-def get_ok() -> Types.Method
-  Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "x", routing_key: "k", messages: 0))
+def get_ok() -> Frames.Method
+  Frames.Method.BasicGetOk(Frames.GetOk(tag: 1, redelivered: false, exchange: "x", routing_key: "k", messages: 0))
 end
 
 # The link assembles the message that follows a method, one frame at a time: a heartbeat between its frames is not part
@@ -625,7 +625,7 @@ def test_a_message_comes_whole_when_heartbeats_come_between_its_frames() -> Resu
       Broker.Step.Send(frames[3]),
       beat,
       Broker.Step.Send(frames[4]),
-      Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
+      Broker.Step.SendMethodOn(1, Frames.Method.ChannelOpenOk),
       Broker.Step.Eof(EVENT_MS),
     ]
   )
@@ -640,7 +640,7 @@ def test_a_message_comes_whole_when_heartbeats_come_between_its_frames() -> Resu
   end
 
   case try next_event(run)
-    Link.Event.ChannelMethod(_, method) -> try Test.eq(method, Types.Method.ChannelOpenOk)
+    Link.Event.ChannelMethod(_, method) -> try Test.eq(method, Frames.Method.ChannelOpenOk)
     _ -> return error("the method after the message is not a ChannelMethod")
   end
 
@@ -652,7 +652,7 @@ def split_frames(bytes: Bytes) -> List[Bytes]
   frames: List[Bytes] = []
   at = 0
   while at < bytes.size
-    size = Wire.rest_size(bytes.slice(at, Wire.HEAD_BYTES), Types.MAX_FRAME_MAX).unwrap!
+    size = Wire.rest_size(bytes.slice(at, Wire.HEAD_BYTES), Frames.MAX_FRAME_MAX).unwrap!
     frames = frames.push(bytes.slice(at, Wire.HEAD_BYTES + size))
     at += Wire.HEAD_BYTES + size
   end
@@ -663,14 +663,14 @@ end
 # What breaks the order of a message ends the link with the reply code 505 (a method, a second header, a body past its
 # size and endless empty bodies in the middle of one); a header over `max_body` is a syntax error (502).
 def test_a_message_that_breaks_the_order_of_its_frames_ends_the_link_with_the_reply_code() -> Result[Void]
-  empty = frame_of(Types.FrameKind.Body, "".bytes)
+  empty = frame_of(Frames.FrameKind.Body, "".bytes)
   cases = [
     Broken(
       name: "a method in the middle",
       steps: [
         Broker.Step.SendMethodOn(1, get_ok()),
         header_of(10),
-        Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
+        Broker.Step.SendMethodOn(1, Frames.Method.ChannelOpenOk),
       ],
       code: 505,
     ),
@@ -681,7 +681,7 @@ def test_a_message_that_breaks_the_order_of_its_frames_ends_the_link_with_the_re
     ),
     Broken(
       name: "a body past the size",
-      steps: [Broker.Step.SendMethodOn(1, get_ok()), header_of(3), frame_of(Types.FrameKind.Body, "four".bytes)],
+      steps: [Broker.Step.SendMethodOn(1, get_ok()), header_of(3), frame_of(Frames.FrameKind.Body, "four".bytes)],
       code: 505,
     ),
     Broken(
@@ -703,13 +703,13 @@ def test_a_message_that_breaks_the_order_of_its_frames_ends_the_link_with_the_re
   ok()
 end
 
-def frame_at(channel: Int, kind: Types.FrameKind, payload: Bytes) -> Broker.Step
-  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
+def frame_at(channel: Int, kind: Frames.FrameKind, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Frames.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
 end
 
 def header_at(channel: Int, size: Int) -> Broker.Step
   header = Content.Header(body_size: size, properties: Content.Properties())
-  frame_at(channel, Types.FrameKind.Header, Content.encode_header(header).unwrap!)
+  frame_at(channel, Frames.FrameKind.Header, Content.encode_header(header).unwrap!)
 end
 
 def whole_message(channel: Int, size: Int) -> List[Broker.Step]
@@ -717,8 +717,8 @@ def whole_message(channel: Int, size: Int) -> List[Broker.Step]
   [
     Broker.Step.SendMethodOn(channel, get_ok()),
     header_at(channel, size),
-    frame_at(channel, Types.FrameKind.Body, ("x" * half).bytes),
-    frame_at(channel, Types.FrameKind.Body, ("x" * (size - half)).bytes),
+    frame_at(channel, Frames.FrameKind.Body, ("x" * half).bytes),
+    frame_at(channel, Frames.FrameKind.Body, ("x" * (size - half)).bytes),
   ]
 end
 
@@ -726,13 +726,13 @@ end
 # client, and a channel above the limit cannot be open. Only the method is sent: a link that waited for the header of
 # the message would not end.
 def test_a_message_that_the_session_would_refuse_is_refused_at_its_method() -> Result[Void]
-  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
-  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  publish = Frames.Method.BasicPublish(Frames.Publication(exchange: "", routing_key: "q", mandatory: false))
+  unroutable = Frames.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
   cases = [
     Broken(name: "a basic.publish from the broker", steps: [Broker.Step.SendMethodOn(1, publish)], code: 503),
     Broken(
       name: "a return on a channel above the limit",
-      steps: [Broker.Step.SendMethodOn(3_000, Types.Method.BasicReturn(unroutable))],
+      steps: [Broker.Step.SendMethodOn(3_000, Frames.Method.BasicReturn(unroutable))],
       code: 504,
     ),
     Broken(
@@ -760,13 +760,13 @@ def test_the_partial_messages_of_two_channels_together_are_bounded_by_max_body()
   partial = [
     Broker.Step.SendMethodOn(1, get_ok()),
     header_at(1, 200),
-    frame_at(1, Types.FrameKind.Body, ("x" * 160).bytes),
+    frame_at(1, Frames.FrameKind.Body, ("x" * 160).bytes),
   ]
 
   second = [
     Broker.Step.SendMethodOn(2, get_ok()),
     header_at(2, 200),
-    frame_at(2, Types.FrameKind.Body, ("y" * 160).bytes),
+    frame_at(2, Frames.FrameKind.Body, ("y" * 160).bytes),
   ]
 
   steps = Broker.opening() + whole_message(1, 200) + whole_message(2, 200) + partial + second
@@ -792,7 +792,7 @@ end
 # not 1000,
 # so the memory of the frames that wait is bounded and not only their payload.
 def test_body_frames_of_one_byte_end_the_link_by_their_cost_and_not_by_their_payload() -> Result[Void]
-  tiny = frame_at(1, Types.FrameKind.Body, "x".bytes)
+  tiny = frame_at(1, Frames.FrameKind.Body, "x".bytes)
   steps = Broker.opening() + [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 1_000)] + (1..16).map { |_| tiny }
   run = start(steps + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 1_000)
   _ = try opened(run)
@@ -837,7 +837,7 @@ end
 # of exactly 1000 bytes under a limit of 1000 whose last frame has 20 bytes (980 and 20: the cost of a 64-byte floor
 # would be 1044).
 def test_a_message_within_max_body_comes_whatever_the_size_of_its_frames() -> Result[Void]
-  small = [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 5), frame_at(1, Types.FrameKind.Body, "small".bytes)]
+  small = [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 5), frame_at(1, Frames.FrameKind.Body, "small".bytes)]
   run = start(Broker.opening() + small + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 10)
   _ = try opened(run)
   case try next_event(run)
@@ -849,8 +849,8 @@ def test_a_message_within_max_body_comes_whatever_the_size_of_its_frames() -> Re
   exact = [
     Broker.Step.SendMethodOn(1, get_ok()),
     header_at(1, 1_000),
-    frame_at(1, Types.FrameKind.Body, ("x" * 980).bytes),
-    frame_at(1, Types.FrameKind.Body, ("x" * 20).bytes),
+    frame_at(1, Frames.FrameKind.Body, ("x" * 980).bytes),
+    frame_at(1, Frames.FrameKind.Body, ("x" * 20).bytes),
   ]
 
   run = start(Broker.opening() + exact + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 1_000)

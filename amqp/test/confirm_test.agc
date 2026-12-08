@@ -3,7 +3,7 @@ import Broker from "broker"
 import Confirms from "../src/channels/confirms"
 import Content from "../src/protocol/content"
 import Session from "../src/session/session"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 # The confirms of the session against the broker of the tests (broker.agc): a channel in confirm mode numbers its
@@ -35,21 +35,21 @@ end
 # The three frames of a publish of a short message.
 def reads(count: Int) -> List[Broker.Step] = (1..count).map { |_| Broker.Step.Read(READ_MS) }
 
-def publication(mandatory: Bool = false) -> Types.Publication
-  Types.Publication(exchange: "x", routing_key: "k1", mandatory: mandatory)
+def publication(mandatory: Bool = false) -> Frames.Publication
+  Frames.Publication(exchange: "x", routing_key: "k1", mandatory: mandatory)
 end
 
 def message(id: String) -> Content.Content
-  properties = Content.Properties(headers: some({"k": Types.Value.Text("v")}), message_id: some(id))
+  properties = Content.Properties(headers: some({"k": Frames.Value.Text("v")}), message_id: some(id))
   Content.Content(body: "hello".bytes, properties: properties)
 end
 
 def numbered(number: Int) -> Content.Properties
-  Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(number)}))
+  Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(number)}))
 end
 
-def unroutable() -> Types.Method
-  Types.Method.BasicReturn(Types.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1"))
+def unroutable() -> Frames.Method
+  Frames.Method.BasicReturn(Frames.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1"))
 end
 
 def back(properties: Content.Properties) -> Broker.Step
@@ -57,16 +57,16 @@ def back(properties: Content.Properties) -> Broker.Step
 end
 
 def ack(tag: Int, multiple: Bool = false) -> Broker.Step
-  Broker.Step.SendMethodOn(1, Types.Method.BasicAck(Types.Ack(tag: tag, multiple: multiple)))
+  Broker.Step.SendMethodOn(1, Frames.Method.BasicAck(Frames.Ack(tag: tag, multiple: multiple)))
 end
 
-def raw_frame(kind: Types.FrameKind, payload: Bytes) -> Broker.Step
-  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: 1, payload: payload), 131_072).unwrap!)
+def raw_frame(kind: Frames.FrameKind, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Frames.Frame(kind: kind, channel: 1, payload: payload), 131_072).unwrap!)
 end
 
 # The properties of the content headers that the broker read, in order.
 def headers_read(played: Broker.Played) -> List[Content.Properties]
-  frames = played.got.select { |got| got.frame.kind == Types.FrameKind.Header }
+  frames = played.got.select { |got| got.frame.kind == Frames.FrameKind.Header }
   frames.map { |got| Content.decode_header(got.frame.payload).unwrap!.properties }
 end
 
@@ -94,7 +94,7 @@ def test_publishes_are_numbered_in_confirm_mode_and_the_answers_of_the_broker_se
     [
       back(numbered(2)),
       ack(2, true),
-      Broker.Step.SendMethodOn(1, Types.Method.BasicNack(Types.Nack(tag: 3, multiple: false, requeue: false))),
+      Broker.Step.SendMethodOn(1, Frames.Method.BasicNack(Frames.Nack(tag: 3, multiple: false, requeue: false))),
       Broker.Step.AnswerClose(CLOSE_MS),
     ]
   )
@@ -118,13 +118,13 @@ def test_publishes_are_numbered_in_confirm_mode_and_the_answers_of_the_broker_se
   heads = headers_read(played)
   try Test.eq(heads.size, 4)
   try Test.eq(heads[0].message_id, some("m0"))
-  try Test.eq(heads[1].headers, some({"k": Types.Value.Text("v")}))
+  try Test.eq(heads[1].headers, some({"k": Frames.Value.Text("v")}))
   try Test.eq(
     heads[2].headers,
-    some({"k": Types.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(2)}),
+    some({"k": Frames.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(2)}),
   )
 
-  try Test.eq(heads[3].headers, some({"k": Types.Value.Text("v")}))
+  try Test.eq(heads[3].headers, some({"k": Frames.Value.Text("v")}))
   ok()
 end
 
@@ -199,7 +199,7 @@ def test_a_return_without_its_number_ends_the_connection_with_503() -> Result[Vo
   try Test.eq(try closed_by(connection), "amqp.protocol some(503)")
   played = try Broker.finish(setup)
   case Broker.methods(played).last
-    Types.Method.ConnectionClose(close) -> try Test.eq(close.code, 503)
+    Frames.Method.ConnectionClose(close) -> try Test.eq(close.code, 503)
     _ -> return error("the broker was not told with connection.close")
   end
 
@@ -210,13 +210,13 @@ end
 # sends: with a limit of 1000, a header of 1000 bytes and bodies of one byte end the connection at the 16th, and the
 # confirm of the publish is the error of the end.
 def test_a_returned_message_in_frames_of_one_byte_ends_the_connection_by_their_cost() -> Result[Void]
-  one = raw_frame(Types.FrameKind.Body, "x".bytes)
+  one = raw_frame(Frames.FrameKind.Body, "x".bytes)
   header = Content.encode_header(Content.Header(body_size: 1_000, properties: numbered(1))).unwrap!
   steps = (
     Broker.opening() +
     [Broker.Step.Answer(2)] +
     reads(3) +
-    [Broker.Step.SendMethodOn(1, unroutable()), raw_frame(Types.FrameKind.Header, header)] +
+    [Broker.Step.SendMethodOn(1, unroutable()), raw_frame(Frames.FrameKind.Header, header)] +
     (1..16).map { |_| one } +
     [Broker.Step.Read(READ_MS), Broker.Step.Eof(1_000)]
   )
@@ -251,7 +251,7 @@ def test_a_connection_that_ends_fails_the_confirms_that_wait_and_those_that_come
 end
 
 # The properties of a message that has a header table of `size` bytes in one text.
-def wide(size: Int) -> Content.Properties = Content.Properties(headers: some({"k": Types.Value.Text("x" * size)}))
+def wide(size: Int) -> Content.Properties = Content.Properties(headers: some({"k": Frames.Value.Text("x" * size)}))
 
 # The widest properties whose content header still fits a frame of `frame_max`, with no number in them.
 def widest(frame_max: Int) -> Content.Properties
@@ -294,7 +294,7 @@ def test_a_publish_made_while_confirm_select_waits_for_its_answer_and_is_numbere
   steps = (
     Broker.opening() +
     [Broker.Step.Answer(1), Broker.Step.Read(READ_MS), Broker.Step.Sleep(SELECT_MS)] +
-    [Broker.Step.SendMethodOn(1, Types.Method.ConfirmSelectOk)] +
+    [Broker.Step.SendMethodOn(1, Frames.Method.ConfirmSelectOk)] +
     reads(3) +
     [ack(1), Broker.Step.AnswerClose(CLOSE_MS)]
   )
@@ -322,7 +322,7 @@ def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Re
     reads(9) +
     [
       ack(1),
-      Broker.Step.SendMethodOn(1, Types.Method.BasicNack(Types.Nack(tag: 2, multiple: false, requeue: false))),
+      Broker.Step.SendMethodOn(1, Frames.Method.BasicNack(Frames.Nack(tag: 2, multiple: false, requeue: false))),
     ] +
     [back(numbered(3)), ack(3), Broker.Step.AnswerClose(CLOSE_MS)]
   )
@@ -362,10 +362,10 @@ def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Re
   heads = headers_read(played)
   try Test.eq(heads[0].delivery_mode, some(2))
   try Test.eq(heads[0].expiration, some("60000"))
-  try Test.eq(heads[0].headers, some({"k": Types.Value.Text("v")}))
+  try Test.eq(heads[0].headers, some({"k": Frames.Value.Text("v")}))
   try Test.eq(heads[0].content_type, some("text/plain"))
   try Test.eq(heads[1], Content.Properties())
-  try Test.eq(heads[2].headers, some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(3)}))
+  try Test.eq(heads[2].headers, some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(3)}))
   ok()
 end
 

@@ -8,7 +8,7 @@
 
 import Hex from "hex"
 import Methods from "../src/protocol/methods"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 # After the protocol header.
@@ -47,25 +47,25 @@ CLOSE_NO_VHOST = [
 ]
 
 ## The `connection.start` of the broker.
-def start() -> Types.Method = method_of(START.join(""))
+def start() -> Frames.Method = method_of(START.join(""))
 
 ## The `connection.tune` of the broker: 2047 channels, 131072 bytes and a heartbeat of 60 seconds.
-def tune() -> Types.Method = method_of(TUNE)
+def tune() -> Frames.Method = method_of(TUNE)
 
-def open_ok() -> Types.Method = method_of(OPEN_OK)
+def open_ok() -> Frames.Method = method_of(OPEN_OK)
 
 ## The `connection.close` of a wrong password.
-def close_refused() -> Types.Method = method_of(CLOSE_REFUSED.join(""))
+def close_refused() -> Frames.Method = method_of(CLOSE_REFUSED.join(""))
 
 ## The `connection.close` of a vhost that does not exist.
-def close_no_vhost() -> Types.Method = method_of(CLOSE_NO_VHOST.join(""))
+def close_no_vhost() -> Frames.Method = method_of(CLOSE_NO_VHOST.join(""))
 
 ## The bytes of the frame of `connection.start`.
 def start_bytes() -> Bytes = Hex.bytes_of(START.join(""))
 
 private
 
-def method_of(hex: String) -> Types.Method
-  frame = Wire.decode(Hex.bytes_of(hex), Types.MAX_FRAME_MAX).unwrap!
+def method_of(hex: String) -> Frames.Method
+  frame = Wire.decode(Hex.bytes_of(hex), Frames.MAX_FRAME_MAX).unwrap!
   Methods.decode(frame.payload).unwrap!
 end

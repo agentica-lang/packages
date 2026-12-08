@@ -4,7 +4,7 @@
 ## printable ASCII, cut short.
 
 import Errors from "../errors"
-import Types from "../types"
+import Frames from "../protocol/frames"
 
 ACCESS_REFUSED = 403
 # The channel errors that have a kind of their own: the reply codes of the specification and the kind of each.
@@ -58,7 +58,7 @@ def kind_of(code: Int, scope: Scope) -> String
 end
 
 ## The error for a close from the broker, with the reply code as its `code`.
-def of_close[T](close: Types.Close, scope: Scope) -> Result[T]
+def of_close[T](close: Frames.Close, scope: Scope) -> Result[T]
   name = NAMES.get(close.code, "UNKNOWN")
   error(
     "amqp: the broker closed the #{what(scope)}: #{close.code} #{name} (#{Errors.printable(close.text)})",

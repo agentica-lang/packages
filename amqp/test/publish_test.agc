@@ -4,7 +4,7 @@ import Content from "../src/protocol/content"
 import Handshake from "../src/connection/handshake"
 import Methods from "../src/protocol/methods"
 import Session from "../src/session/session"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 # `publish` and `get` of the session against the broker of the tests (broker.agc). The bytes of the content are proven
@@ -40,14 +40,14 @@ def frames_of(size: Int, frame_max: Int) -> Int
   2 + (size + frame_max - 9) / (frame_max - 8)
 end
 
-def publication(key: String = "k1") -> Types.Publication
-  Types.Publication(exchange: "x", routing_key: key, mandatory: false)
+def publication(key: String = "k1") -> Frames.Publication
+  Frames.Publication(exchange: "x", routing_key: key, mandatory: false)
 end
 
 def message(size: Int, id: String = "m") -> Content.Content
   properties = Content.Properties(
     content_type: some("text/plain"),
-    headers: some({"k": Types.Value.Text("v"), "n": Types.Value.Int64(7)}),
+    headers: some({"k": Frames.Value.Text("v"), "n": Frames.Value.Int64(7)}),
     message_id: some(id),
   )
 
@@ -70,10 +70,10 @@ def published(played: Broker.Played) -> Result[List[Content.Command]]
         end
 
       none ->
-        if got.frame.kind == Types.FrameKind.Method and got.frame.channel != 0
+        if got.frame.kind == Frames.FrameKind.Method and got.frame.channel != 0
           method = Methods.decode(got.frame.payload).unwrap!
           case method
-            Types.Method.BasicPublish(_) -> waiting = some(Content.begin(method))
+            Frames.Method.BasicPublish(_) -> waiting = some(Content.begin(method))
             _ -> nil
           end
         end
@@ -114,7 +114,7 @@ def test_a_publish_goes_out_as_one_command_in_frames_of_every_size() -> Result[V
   try Test.eq(commands.size, sizes.size)
   for index in 0...sizes.size
     expected = Content.Command(
-      method: Types.Method.BasicPublish(publication()),
+      method: Frames.Method.BasicPublish(publication()),
       content: message(sizes[index], "m#{sizes[index]}"),
     )
 
@@ -161,7 +161,7 @@ def test_a_message_that_cannot_be_written_or_a_channel_that_is_closed_fails_befo
   chan = try Amqp.open(connection)
   wide = Content.Content(
     body: "x".bytes,
-    properties: Content.Properties(headers: some({"k": Types.Value.Text("x" * 5_000)})),
+    properties: Content.Properties(headers: some({"k": Frames.Value.Text("x" * 5_000)})),
   )
 
   try Test.eq(outcome(Session.publish(chan, publication(), wide)), "amqp.too_large none")
@@ -177,12 +177,12 @@ end
 # A publish has no answer, so it does not wait behind a call that is in flight: its frames go out at once, and the call
 # gets its answer later.
 def test_a_publish_does_not_wait_behind_a_call_in_flight() -> Result[Void]
-  state = Types.QueueState(name: "q", messages: 0, consumers: 0)
+  state = Frames.QueueState(name: "q", messages: 0, consumers: 0)
   steps = (
     Broker.opening() +
     [Broker.Step.Answer(1)] +
     reads(4) +
-    [Broker.Step.SendMethodOn(1, Types.Method.QueueDeclareOk(state)), Broker.Step.AnswerClose(CLOSE_MS)]
+    [Broker.Step.SendMethodOn(1, Frames.Method.QueueDeclareOk(state)), Broker.Step.AnswerClose(CLOSE_MS)]
   )
 
   setup = Broker.begin(steps)
@@ -410,12 +410,12 @@ end
 def properties_of_get() -> Content.Properties
   Content.Properties(
     message_id: some("g1"),
-    headers: some({"k": Types.Value.Text("v"), "x-amqp-publish-number": Types.Value.Int64(3)}),
+    headers: some({"k": Frames.Value.Text("v"), "x-amqp-publish-number": Frames.Value.Int64(3)}),
   )
 end
 
-def get_ok() -> Types.Method
-  Types.Method.BasicGetOk(Types.GetOk(tag: 5, redelivered: true, exchange: "x", routing_key: "k1", messages: 2))
+def get_ok() -> Frames.Method
+  Frames.Method.BasicGetOk(Frames.GetOk(tag: 5, redelivered: true, exchange: "x", routing_key: "k1", messages: 2))
 end
 
 # `get` gives the message with what the broker said of it, and none for an empty queue; the header of `publish` is not
@@ -429,7 +429,7 @@ def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_e
       Broker.Step.Read(READ_MS),
       Broker.command(1, get_ok(), content),
       Broker.Step.Read(READ_MS),
-      Broker.Step.SendMethodOn(1, Types.Method.BasicGetEmpty),
+      Broker.Step.SendMethodOn(1, Frames.Method.BasicGetEmpty),
       Broker.Step.AnswerClose(CLOSE_MS),
     ]
   )
@@ -442,7 +442,7 @@ def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_e
     method: get_ok(),
     content: Content.Content(
       body: body_of(9_000),
-      properties: Content.Properties(message_id: some("g1"), headers: some({"k": Types.Value.Text("v")})),
+      properties: Content.Properties(message_id: some("g1"), headers: some({"k": Frames.Value.Text("v")})),
     ),
   )
 
@@ -454,8 +454,8 @@ def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_e
   try Test.eq(
     asked,
     [
-      Types.Method.BasicGet(Types.Get(queue: "q", no_ack: false)),
-      Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)),
+      Frames.Method.BasicGet(Frames.Get(queue: "q", no_ack: false)),
+      Frames.Method.BasicGet(Frames.Get(queue: "q", no_ack: true)),
     ],
   )
 
@@ -464,7 +464,7 @@ end
 
 # The header of `publish` and nothing else in the table is no table, as a message published with no headers.
 def test_a_get_of_a_message_with_only_the_header_of_publish_has_no_headers() -> Result[Void]
-  properties = Content.Properties(headers: some({"x-amqp-publish-number": Types.Value.Int64(1)}))
+  properties = Content.Properties(headers: some({"x-amqp-publish-number": Frames.Value.Int64(1)}))
   content = Content.Content(body: "hi".bytes, properties: properties)
   steps = (
     Broker.opening() +
@@ -522,8 +522,8 @@ end
 # The same limit holds for a delivery: the link puts it together as it does a `get-ok`, so one over `max_body` ends the
 # connection with 502 before its bytes are held, whether a consumer exists or not.
 def test_a_delivery_over_max_body_ends_the_connection() -> Result[Void]
-  deliver = Types.Method.BasicDeliver(
-    Types.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "x", routing_key: "k"),
+  deliver = Frames.Method.BasicDeliver(
+    Frames.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "x", routing_key: "k"),
   )
 
   content = Content.Content(body: body_of(101), properties: Content.Properties())
@@ -540,20 +540,20 @@ def test_a_delivery_over_max_body_ends_the_connection() -> Result[Void]
   ok()
 end
 
-def raw_frame(kind: Types.FrameKind, channel: Int, payload: Bytes) -> Broker.Step
-  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
+def raw_frame(kind: Frames.FrameKind, channel: Int, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Frames.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
 end
 
 def header_step(size: Int) -> Broker.Step
   header = Content.Header(body_size: size, properties: Content.Properties())
-  raw_frame(Types.FrameKind.Header, 1, Content.encode_header(header).unwrap!)
+  raw_frame(Frames.FrameKind.Header, 1, Content.encode_header(header).unwrap!)
 end
 
 # A heartbeat on channel 0 may come anywhere between the frames of a message, also between its header and its body: it
 # is no part of the content, so the message is whole.
 def test_a_heartbeat_between_the_header_and_the_body_does_not_break_the_message() -> Result[Void]
-  beat = raw_frame(Types.FrameKind.Heartbeat, 0, "".bytes)
-  body = raw_frame(Types.FrameKind.Body, 1, "hello".bytes)
+  beat = raw_frame(Frames.FrameKind.Heartbeat, 0, "".bytes)
+  body = raw_frame(Frames.FrameKind.Body, 1, "hello".bytes)
   steps = (
     Broker.opening() +
     [
@@ -582,7 +582,7 @@ end
 # A header that promises bytes and is followed by bodies with none, for ever: the 17th ends the connection with the
 # reply code 505, which the broker is told, and the call that waits gets the error of the end.
 def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Result[Void]
-  empty = raw_frame(Types.FrameKind.Body, 1, "".bytes)
+  empty = raw_frame(Frames.FrameKind.Body, 1, "".bytes)
   steps = (
     Broker.opening() +
     [Broker.Step.Answer(1), Broker.Step.Read(READ_MS), Broker.Step.SendMethodOn(1, get_ok()), header_step(10)] +
@@ -601,7 +601,7 @@ def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Resu
 
   played = try Broker.finish(setup)
   case Broker.methods(played).last
-    Types.Method.ConnectionClose(close) -> try Test.eq(close.code, 505)
+    Frames.Method.ConnectionClose(close) -> try Test.eq(close.code, 505)
     _ -> return error("the broker was not told with connection.close")
   end
 

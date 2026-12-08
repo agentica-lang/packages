@@ -6,7 +6,7 @@
 
 import Errors from "../errors"
 import Failure from "../protocol/failure"
-import Types from "../types"
+import Frames from "../protocol/frames"
 
 PRODUCT = "agentica-amqp"
 VERSION = "0.1.0"
@@ -42,14 +42,14 @@ end
 enum State
   AwaitStart(Config)
   AwaitTune(Config)
-  AwaitOpenOk(Types.Tune)
-  Ready(Types.Tune)
+  AwaitOpenOk(Frames.Tune)
+  Ready(Frames.Tune)
 end
 
 ## The next state and the methods to send, in order.
 struct Step
   state: State
-  send: List[Types.Method]
+  send: List[Frames.Method]
 end
 
 ## The first state. A `Config` that cannot be sent is `amqp.argument`: a NUL in the user or the password (PLAIN
@@ -63,7 +63,7 @@ def begin(config: Config) -> Result[State]
 end
 
 ## The agreed limits once the broker has answered `open`, else none.
-def ready(state: State) -> Optional[Types.Tune]
+def ready(state: State) -> Optional[Frames.Tune]
   case state
     State.Ready(tune) -> some(tune)
     State.AwaitStart(_) -> none
@@ -76,9 +76,9 @@ end
 ## `amqp.auth`). A broker that offers no PLAIN, speaks another version, offers a `frame-max` under 4096, asks for
 ## a challenge, or sends a method out of turn is an error: `amqp.auth` for the first and the challenge, else
 ## `amqp.protocol`.
-def step(state: State, method: Types.Method) -> Result[Step]
+def step(state: State, method: Frames.Method) -> Result[Step]
   case method
-    Types.Method.ConnectionClose(close) -> Failure.of_close(close, scope_of(state))
+    Frames.Method.ConnectionClose(close) -> Failure.of_close(close, scope_of(state))
     _ -> advance(state, method)
   end
 end
@@ -87,14 +87,14 @@ end
 ## `frame_max`, 0 loses to a number and the smaller number wins, and 0 on both sides is "no limit": 65535 channels and
 ## `MAX_AGREED_FRAME_MAX`, which is also the most that the `frame_max` can be. For the heartbeat, if either side gives 0
 ## the greater wins, else the smaller; both 0 is off. A `frame_max` under `MIN_FRAME_MAX` is `amqp.protocol`.
-def negotiate(offer: Types.Tune, config: Config) -> Result[Types.Tune]
+def negotiate(offer: Frames.Tune, config: Config) -> Result[Frames.Tune]
   frame_max = lower(smaller_limit(offer.frame_max, config.frame_max, MAX_AGREED_FRAME_MAX), MAX_AGREED_FRAME_MAX)
-  if frame_max < Types.MIN_FRAME_MAX
-    return Errors.protocol("the broker offers a frame-max of #{offer.frame_max}, under #{Types.MIN_FRAME_MAX}")
+  if frame_max < Frames.MIN_FRAME_MAX
+    return Errors.protocol("the broker offers a frame-max of #{offer.frame_max}, under #{Frames.MIN_FRAME_MAX}")
   end
 
   ok(
-    Types.Tune(
+    Frames.Tune(
       channel_max: smaller_limit(offer.channel_max, config.channel_max, MAX_CHANNEL_MAX),
       frame_max: frame_max,
       heartbeat: heartbeat_of(offer.heartbeat, config.heartbeat_s),
@@ -114,7 +114,7 @@ def scope_of(state: State) -> Failure.Scope
   end
 end
 
-def advance(state: State, method: Types.Method) -> Result[Step]
+def advance(state: State, method: Frames.Method) -> Result[Step]
   case state
     State.AwaitStart(config) -> on_start(config, method)
     State.AwaitTune(config) -> on_tune(config, method)
@@ -123,44 +123,44 @@ def advance(state: State, method: Types.Method) -> Result[Step]
   end
 end
 
-def on_start(config: Config, method: Types.Method) -> Result[Step]
+def on_start(config: Config, method: Frames.Method) -> Result[Step]
   case method
-    Types.Method.ConnectionStart(start) ->
+    Frames.Method.ConnectionStart(start) ->
       try check_version(start)
       locale = try pick_locale(start)
       try check_mechanism(start)
-      start_ok = Types.StartOk(
+      start_ok = Frames.StartOk(
         properties: properties(config),
         mechanism: MECHANISM,
         response: Bytes.concat([nul(), config.user.bytes, nul(), config.password.bytes]),
         locale: locale,
       )
 
-      ok(Step(state: State.AwaitTune(config), send: [Types.Method.ConnectionStartOk(start_ok)]))
+      ok(Step(state: State.AwaitTune(config), send: [Frames.Method.ConnectionStartOk(start_ok)]))
     _ -> out_of_turn(State.AwaitStart(config), method)
   end
 end
 
-def on_tune(config: Config, method: Types.Method) -> Result[Step]
+def on_tune(config: Config, method: Frames.Method) -> Result[Step]
   case method
-    Types.Method.ConnectionTune(offer) ->
+    Frames.Method.ConnectionTune(offer) ->
       tune = try negotiate(offer, config)
-      send = [Types.Method.ConnectionTuneOk(tune), Types.Method.ConnectionOpen(config.vhost)]
+      send = [Frames.Method.ConnectionTuneOk(tune), Frames.Method.ConnectionOpen(config.vhost)]
       ok(Step(state: State.AwaitOpenOk(tune), send: send))
-    Types.Method.ConnectionSecure(_) ->
+    Frames.Method.ConnectionSecure(_) ->
       error("amqp: the broker asked for a challenge, which PLAIN does not have", kind: Errors.AUTH)
     _ -> out_of_turn(State.AwaitTune(config), method)
   end
 end
 
-def on_open_ok(tune: Types.Tune, method: Types.Method) -> Result[Step]
+def on_open_ok(tune: Frames.Tune, method: Frames.Method) -> Result[Step]
   case method
-    Types.Method.ConnectionOpenOk -> ok(Step(state: State.Ready(tune), send: []))
+    Frames.Method.ConnectionOpenOk -> ok(Step(state: State.Ready(tune), send: []))
     _ -> out_of_turn(State.AwaitOpenOk(tune), method)
   end
 end
 
-def out_of_turn(state: State, method: Types.Method) -> Result[Step]
+def out_of_turn(state: State, method: Frames.Method) -> Result[Step]
   Errors.protocol("#{method.name} arrives while the connection is in #{state.name}")
 end
 
@@ -193,22 +193,22 @@ def check(config: Config) -> Result[Void]
     return Errors.argument("the channel_max #{config.channel_max} is not in 0 to #{MAX_CHANNEL_MAX}")
   end
 
-  if config.frame_max != 0 and (config.frame_max < Types.MIN_FRAME_MAX or config.frame_max > Types.MAX_FRAME_MAX)
+  if config.frame_max != 0 and (config.frame_max < Frames.MIN_FRAME_MAX or config.frame_max > Frames.MAX_FRAME_MAX)
     return Errors.argument(
-      "the frame_max #{config.frame_max} is not 0 or in #{Types.MIN_FRAME_MAX} to #{Types.MAX_FRAME_MAX}",
+      "the frame_max #{config.frame_max} is not 0 or in #{Frames.MIN_FRAME_MAX} to #{Frames.MAX_FRAME_MAX}",
     )
   end
 
   ok()
 end
 
-def check_version(start: Types.Start) -> Result[Void]
+def check_version(start: Frames.Start) -> Result[Void]
   return ok() if start.version_major == 0 and start.version_minor == 9
 
   Errors.protocol("the broker speaks AMQP #{start.version_major}-#{start.version_minor}, not 0-9")
 end
 
-def check_mechanism(start: Types.Start) -> Result[Void]
+def check_mechanism(start: Frames.Start) -> Result[Void]
   offered = try words(start.mechanisms, "mechanisms")
   return ok() if offered.any? { |name| name == MECHANISM }
 
@@ -217,7 +217,7 @@ end
 
 # The locale is one the broker offers: en_US when it does, else the first. A locale is a short string on the wire, so a
 # longer word cannot be sent back and is skipped.
-def pick_locale(start: Types.Start) -> Result[String]
+def pick_locale(start: Frames.Start) -> Result[String]
   offered = (try words(start.locales, "locales")).select { |name| name.bytesize <= MAX_SHORT_BYTES }
   return Errors.protocol("the broker offers no locale that can be sent back") if offered.empty?
   return ok(LOCALE) if offered.any? { |name| name == LOCALE }
@@ -233,24 +233,24 @@ def words(data: Bytes, what: String) -> Result[List[String]]
   end
 end
 
-def properties(config: Config) -> Map[String, Types.Value]
+def properties(config: Config) -> Map[String, Frames.Value]
   capabilities = {
-    "publisher_confirms": Types.Value.Flag(true),
-    "consumer_cancel_notify": Types.Value.Flag(true),
-    "connection.blocked": Types.Value.Flag(true),
-    "authentication_failure_close": Types.Value.Flag(true),
-    "basic.nack": Types.Value.Flag(true),
+    "publisher_confirms": Frames.Value.Flag(true),
+    "consumer_cancel_notify": Frames.Value.Flag(true),
+    "connection.blocked": Frames.Value.Flag(true),
+    "authentication_failure_close": Frames.Value.Flag(true),
+    "basic.nack": Frames.Value.Flag(true),
   }
 
   base = {
-    "product": Types.Value.Text(PRODUCT),
-    "version": Types.Value.Text(VERSION),
-    "platform": Types.Value.Text(PLATFORM),
-    "capabilities": Types.Value.Table(capabilities),
+    "product": Frames.Value.Text(PRODUCT),
+    "version": Frames.Value.Text(VERSION),
+    "platform": Frames.Value.Text(PLATFORM),
+    "capabilities": Frames.Value.Table(capabilities),
   }
 
   case config.connection_name
-    some(name) -> base.put("connection_name", Types.Value.Text(name))
+    some(name) -> base.put("connection_name", Frames.Value.Text(name))
     none -> base
   end
 end

@@ -1,7 +1,7 @@
 import Confirms from "../src/channels/confirms"
 import Content from "../src/protocol/content"
 import Methods from "../src/protocol/methods"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # The tracker with a number as the name of a caller. A broker method goes through the codec first (written by
 # `Methods.encode`, read by `Methods.decode`), as it reaches the tracker.
@@ -52,14 +52,14 @@ def told(step: Confirms.Step[Int]) -> List[String]
 end
 
 # What the broker sends, through the codec.
-def wire(method: Types.Method) -> Types.Method = Methods.decode(Methods.encode(method).unwrap!).unwrap!
+def wire(method: Frames.Method) -> Frames.Method = Methods.decode(Methods.encode(method).unwrap!).unwrap!
 
 def ack(state: Confirms.State[Int], tag: Int, multiple: Bool = false) -> Result[Confirms.Step[Int]]
-  Confirms.on_method(state, wire(Types.Method.BasicAck(Types.Ack(tag: tag, multiple: multiple))))
+  Confirms.on_method(state, wire(Frames.Method.BasicAck(Frames.Ack(tag: tag, multiple: multiple))))
 end
 
 def nack(state: Confirms.State[Int], tag: Int, multiple: Bool = false) -> Result[Confirms.Step[Int]]
-  Confirms.on_method(state, wire(Types.Method.BasicNack(Types.Nack(tag: tag, multiple: multiple, requeue: false))))
+  Confirms.on_method(state, wire(Frames.Method.BasicNack(Frames.Nack(tag: tag, multiple: multiple, requeue: false))))
 end
 
 # A return of the message of a publish: the method and the properties that came with it, both through the codec.
@@ -69,14 +69,14 @@ def returned_with(
   key: String = "k1",
   exchange: String = "x",
 ) -> Result[Confirms.Step[Int]]
-  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: exchange, routing_key: key)
+  unroutable = Frames.Return(code: 312, text: "NO_ROUTE", exchange: exchange, routing_key: key)
   header = Content.encode_header(Content.Header(body_size: 0, properties: properties)).unwrap!
   Confirms.on_return(state, through_the_codec(unroutable), Content.decode_header(header).unwrap!.properties)
 end
 
-def through_the_codec(unroutable: Types.Return) -> Types.Return
-  case wire(Types.Method.BasicReturn(unroutable))
-    Types.Method.BasicReturn(found) -> found
+def through_the_codec(unroutable: Frames.Return) -> Frames.Return
+  case wire(Frames.Method.BasicReturn(unroutable))
+    Frames.Method.BasicReturn(found) -> found
     _ -> unroutable
   end
 end
@@ -87,7 +87,7 @@ def returned(
   key: String = "k1",
   exchange: String = "x",
 ) -> Result[Confirms.Step[Int]]
-  numbered = Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(number)}))
+  numbered = Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(number)}))
   returned_with(state, numbered, key, exchange)
 end
 
@@ -215,7 +215,7 @@ end
 def test_a_return_that_no_publish_waits_for_is_a_breach() -> Result[Void]
   state = published(published(fresh()), true, "k1")
   once = (try returned(state, 2)).state
-  headers = Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int32(2)}))
+  headers = Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int32(2)}))
   bad = [
     returned(fresh(), 1),
     returned(state, 1),
@@ -228,9 +228,9 @@ def test_a_return_that_no_publish_waits_for_is_a_breach() -> Result[Void]
     returned((try ack(once, 2)).state, 2),
     returned_with(state, Content.Properties()),
     returned_with(state, Content.Properties(headers: some({}))),
-    returned_with(state, Content.Properties(headers: some({"x-other": Types.Value.Int64(2)}))),
+    returned_with(state, Content.Properties(headers: some({"x-other": Frames.Value.Int64(2)}))),
     returned_with(state, headers),
-    returned_with(state, Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Text("2")}))),
+    returned_with(state, Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Text("2")}))),
   ]
 
   try Test.eq(bad.map { |result| kind_of(result) }, (1..14).map { |_| "amqp.protocol some(503)" })
@@ -251,16 +251,16 @@ end
 
 # What publish gives back is what goes on the wire, and the return of that message is joined to its number.
 def test_a_mandatory_publish_gives_back_its_properties_with_its_number_and_the_headers_of_the_caller() -> Result[Void]
-  caller = Content.Properties(content_type: some("a/b"), headers: some({"k": Types.Value.Text("v")}))
+  caller = Content.Properties(content_type: some("a/b"), headers: some({"k": Frames.Value.Text("v")}))
   first = stamped(fresh(), caller)
   second = stamped(first.state, caller)
-  number = Types.Value.Int64(second.number)
+  number = Frames.Value.Int64(second.number)
   try Test.eq(second.number, 2)
   try Test.eq(second.properties.content_type, some("a/b"))
-  try Test.eq(second.properties.headers, some({"k": Types.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: number}))
+  try Test.eq(second.properties.headers, some({"k": Frames.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: number}))
   # With no headers there is only the number.
   bare = stamped(second.state, Content.Properties())
-  try Test.eq(bare.properties.headers, some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(3)}))
+  try Test.eq(bare.properties.headers, some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(3)}))
 
   returns = try returned_with(bare.state, second.properties)
   try Test.eq(Confirms.outstanding(returns.state), [1, 2, 3])
@@ -269,7 +269,7 @@ def test_a_mandatory_publish_gives_back_its_properties_with_its_number_and_the_h
 end
 
 def test_a_publish_that_is_not_mandatory_is_not_stamped() -> Result[Void]
-  caller = Content.Properties(headers: some({"k": Types.Value.Text("v")}))
+  caller = Content.Properties(headers: some({"k": Frames.Value.Text("v")}))
   published = stamped(fresh(), caller, false)
   try Test.eq(published.properties, caller)
   try Test.eq(stamped(published.state, Content.Properties(), false).properties.headers, none)
@@ -278,7 +278,7 @@ def test_a_publish_that_is_not_mandatory_is_not_stamped() -> Result[Void]
     kind_of(
       returned_with(
         published.state,
-        Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(1)})),
+        Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(1)})),
       ),
     ),
     "amqp.protocol some(503)",
@@ -288,20 +288,20 @@ end
 # A message that is published again from a delivery has the number of its first publish, and so does one that went
 # through a Shovel or a dead-letter exchange: the new number replaces it, and the other headers stay.
 def test_the_header_of_a_relayed_message_is_replaced_and_the_other_headers_stay() -> Result[Void]
-  old = [Types.Value.Int64(99), Types.Value.Int32(5), Types.Value.Text("x"), Types.Value.Flag(true)]
+  old = [Frames.Value.Int64(99), Frames.Value.Int32(5), Frames.Value.Text("x"), Frames.Value.Flag(true)]
   for value in old
     relayed = Content.Properties(
       content_type: some("a/b"),
-      headers: some({"k": Types.Value.Text("v"), "n": Types.Value.Int64(1), Confirms.PUBLISH_NUMBER_HEADER: value}),
+      headers: some({"k": Frames.Value.Text("v"), "n": Frames.Value.Int64(1), Confirms.PUBLISH_NUMBER_HEADER: value}),
     )
 
     published = stamped(publishes(4, true), relayed)
     try Test.eq(published.number, 5)
     try Test.eq(published.properties.content_type, some("a/b"))
     expected = {
-      "k": Types.Value.Text("v"),
-      "n": Types.Value.Int64(1),
-      Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(5),
+      "k": Frames.Value.Text("v"),
+      "n": Frames.Value.Int64(1),
+      Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(5),
     }
 
     try Test.eq(published.properties.headers, some(expected))
@@ -416,9 +416,9 @@ end
 
 # A method that is not an ack or a nack is not the tracker's, and a return comes with its message.
 def test_a_method_that_is_not_an_ack_or_a_nack_is_a_breach() -> Result[Void]
-  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1")
-  try Test.eq(kind_of(Confirms.on_method(fresh(), Types.Method.ConfirmSelectOk)), "amqp.protocol some(503)")
-  Test.eq(kind_of(Confirms.on_method(fresh(), Types.Method.BasicReturn(unroutable))), "amqp.protocol some(503)")
+  unroutable = Frames.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1")
+  try Test.eq(kind_of(Confirms.on_method(fresh(), Frames.Method.ConfirmSelectOk)), "amqp.protocol some(503)")
+  Test.eq(kind_of(Confirms.on_method(fresh(), Frames.Method.BasicReturn(unroutable))), "amqp.protocol some(503)")
 end
 
 # The events of a sequence, as the peer reads them (test/fixtures/confirms_peer.py). The numbers of an ack are those
@@ -632,7 +632,7 @@ end
 # What a consumer gets is what the publisher gave: the number that `publish` put in the headers is taken out again, and
 # with it nothing else.
 def test_a_delivery_gets_the_properties_without_the_header_of_publish() -> Result[Void]
-  with_headers = Content.Properties(content_type: some("a/b"), headers: some({"k": Types.Value.Text("v")}))
+  with_headers = Content.Properties(content_type: some("a/b"), headers: some({"k": Frames.Value.Text("v")}))
   for original in [with_headers, Content.Properties(), Content.Properties(headers: some({}))]
     sent = stamped(fresh(), original).properties
     try Test.assert(sent != original, "the publish did not stamp")
