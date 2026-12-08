@@ -27,6 +27,7 @@ BUSY_MAX_MS = 1_300
 FLUSH_BUDGET_MS = 300
 FLUSH_SLACK_MS = 300
 FLUSH_MS = 500
+LATE_MS = 100
 
 struct Driver
   gates: Map[String, Channel[Bool]]
@@ -96,6 +97,9 @@ def act(driver: Driver, req: Request) -> Handled
     Request.Claims -> same(driver, claims())
     Request.ForgetUnderClaim -> same(driver, forget_under_claim())
     Request.FlushBudget -> same(driver, flush_budget())
+    Request.FlushLate -> same(driver, flush_late())
+    Request.FlushEnded -> same(driver, flush_ended())
+    Request.FlushOrphan -> same(driver, flush_orphan())
     Request.SecondHub -> same(driver, second_hub())
     Request.Span(run) -> same(driver, span(run))
     Request.SpanStress(load) -> same(driver, Stress.run_spans(load.tasks, load.events))
@@ -446,12 +450,97 @@ def flush_budget() -> String
   took = Time.monotonic_ms - began
   Routes.clear()
   Routes.HUB.clear()
+  open = barrier_open?(silent_handler)
   silent_hub.close
   silent_handler.close
   return "flush gave #{flushed}, not error telemetry.timeout" if flushed != "error telemetry.timeout"
   return "flush of #{FLUSH_BUDGET_MS} ms took #{took} ms" if took > FLUSH_BUDGET_MS + FLUSH_SLACK_MS
+  return "the barrier could still be answered after flush gave up" if open
 
   "ok"
+end
+
+# True when the barrier that a handler was sent can still be answered: a flush that ran out of time gives it up.
+def barrier_open?(handler: Channel[Types.Msg]) -> Bool
+  case handler.recv(0)
+    ok(Types.Msg.Barrier(reply)) -> Actor.reply(reply, true)
+    _ -> false
+  end
+end
+
+# A handler that answers its barrier after a while: `flush` waits for it, slice after slice, and gives ok.
+def flush_late() -> String
+  gate: Channel[Bool] = Channel.new(1)
+  attached = Telemetry.attach("late", ["late"], ->(event) { blocked("late", gate, event) })
+  return "the attach gave #{answer(attached)}" if not attached.ok?
+
+  Telemetry.execute("late.go")
+  releaser = Task.spawn(&release_later, gate)
+  began = Time.monotonic_ms
+  flushed = answer(Telemetry.flush(FLUSH_MS * 4))
+  took = Time.monotonic_ms - began
+  Task.await(releaser)
+  _ = Telemetry.detach("late")
+  return "flush gave #{flushed}, not ok" if flushed != "ok"
+  return "flush took #{took} ms, less than the #{LATE_MS} ms of the handler" if took < LATE_MS - SLOW_MS
+
+  "ok"
+end
+
+def release_later(gate: Channel[Bool]) -> Void
+  Task.sleep(LATE_MS)
+  gate.close
+end
+
+# The actor of a handler ends (it crashes) while the barrier waits behind its event: the hub sees the end of its task,
+# and `flush` sees that the hub no longer has the handler, so it gives ok long before its time.
+def flush_ended() -> String
+  gate: Channel[Bool] = Channel.new(1)
+  attached = Telemetry.attach("ending", ["ending"], ->(_event) { ends(gate) })
+  return "the attach gave #{answer(attached)}" if not attached.ok?
+
+  Telemetry.execute("ending.go")
+  releaser = Task.spawn(&release_later, gate)
+  began = Time.monotonic_ms
+  flushed = answer(Telemetry.flush(FLUSH_MS * 4))
+  took = Time.monotonic_ms - began
+  Task.await(releaser)
+  return "flush gave #{flushed}, not ok" if flushed != "ok"
+  return "flush took #{took} ms" if took > FLUSH_MS * 2
+  return "the handler that ended is still attached" if Telemetry.handlers().include?("ending")
+
+  "ok"
+end
+
+# Waits for the gate and then crashes, so its actor ends.
+def ends(gate: Channel[Bool]) -> Result[Void]
+  _ = gate.recv(BLOCK_MS)
+  empty: List[Int] = []
+  puts(empty[1])
+  ok()
+end
+
+# A handler whose inbox is closed has no actor: the barrier cannot be sent, so `flush` waits for the tables to drop it.
+def flush_orphan() -> String
+  closed: Channel[Types.Msg] = Channel.new(1)
+  closed.close
+  Routes.HANDLERS.put("orphan", closed.address)
+  dropper = Task.spawn(&drop_later, "orphan")
+  began = Time.monotonic_ms
+  flushed = answer(Telemetry.flush(FLUSH_MS * 4))
+  took = Time.monotonic_ms - began
+  Task.await(dropper)
+  Routes.clear()
+  return "flush gave #{flushed}, not ok" if flushed != "ok"
+  return "flush took #{took} ms, less than the #{LATE_MS} ms of the table" if took < LATE_MS - SLOW_MS
+
+  "ok"
+end
+
+def drop_later(id: String) -> Void
+  Task.sleep(LATE_MS)
+  Routes.HANDLERS.delete(id)
+  nil
 end
 
 # Two hubs are begun, as two tasks that both hold the claim would: the second finds the first registered, stops its

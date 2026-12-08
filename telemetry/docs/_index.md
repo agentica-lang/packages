@@ -9,7 +9,7 @@ keywords: [metrics, events, observability]
 
 `std/logger` is for text that a person reads. An event of `telemetry` is data for a program: a name, numbers and a few strings.
 
-Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+The tag `telemetry-0.2.0` needs Agentica 0.40.0; `main` and the next release need Agentica 0.42.0-beta.2. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
 agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.2.0 --subdir telemetry
