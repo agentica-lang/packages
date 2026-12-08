@@ -1,8 +1,10 @@
 ## A small simulated cluster for the tests of the core: nodes, a network that keeps the messages in flight, a disk for
-## each node that takes its time, and the safety rules checked after every step. The full simulator comes in P1.4 and
-## replaces this one.
+## each node that takes its time, and the rules of `invariants.agc` checked after every step. The ops of a test move it
+## one step at a time; `sim.agc` is the simulator, which has a clock and faults and moves this cluster by `drive`,
+## `flush` and `restart`.
 
 import Core from "../src/core"
+import Invariants from "invariants"
 import Log from "../src/log"
 import Rpc from "../src/rpc"
 import Types from "../src/types"
@@ -29,11 +31,9 @@ struct Flight
 end
 
 ## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` effect
-## waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits. `leaders` maps a term to its
-## leader, `votes` maps "node/term" to the member voted for, `vote_logs` to the log of the voter when it voted, and
-## `committed` an index to the entry that a node has committed there: the history of the run, not of the nodes.
-## `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals` the commands given, and
-## `batch` is the most entries of a message.
+## waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits. `history` is what the rules
+## remember of the run. `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals`
+## the commands given, and `batch` is the most entries of a message.
 struct Cluster
   names: List[String]
   seed: Int
@@ -44,10 +44,7 @@ struct Cluster
   saved: List[Core.Saved]
   writes: List[List[Core.Effect]]
   wire: List[Flight]
-  leaders: Map[Int, String]
-  votes: Map[String, String]
-  vote_logs: Map[String, Log.Log]
-  committed: List[Types.Entry]
+  history: Invariants.History
 end
 
 def config(names: List[String], me: String, seed: Int, batch: Int = 64) -> Core.Config
@@ -108,10 +105,7 @@ def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster
     saved: saved,
     writes: saved.map(->(_) { [] }),
     wire: [],
-    leaders: {},
-    votes: {},
-    vote_logs: {},
-    committed: [],
+    history: Invariants.empty(saved.size),
   )
 end
 
@@ -170,6 +164,10 @@ def flush(c: Cluster, i: Int) -> Result[Cluster]
       written = c.saved[i].with(log: Log.Log(entries: kept.entries + entries))
       last = entries[entries.size - 1]
       moved = c.with(saved: c.saved.set(i, written), writes: c.writes.set(i, c.writes[i].drop(1)))
+      if cut.some?
+        try Invariants.durable(moved.history, moved.saved)
+      end
+
       drive(moved, i, Core.Input.Persisted(last.index, last.term))
     _ -> error("a write that is not a Persist")
   end
@@ -222,11 +220,7 @@ def granted?(stepped: Core.Stepped) -> Bool
   )
 end
 
-def must(condition: Bool, text: String) -> Result[Void]
-  return ok() if condition
-
-  error(text)
-end
+def must(condition: Bool, text: String) -> Result[Void] = Invariants.must(condition, text)
 
 ## The step of a generated schedule: a kind from 0 to 15, a node and a number. Most kinds are ticks, and the rest are
 ## drops, duplicates, restarts, disk writes, commands, rounds of the fair network and deliveries.
@@ -262,6 +256,61 @@ def elected(start: Cluster, rounds: Int) -> Result[Cluster]
   error("no leader after #{rounds} rounds")
 end
 
+## The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that were
+## waiting are lost, and its state machine starts over.
+def restart(c: Cluster, i: Int) -> Result[Cluster]
+  before = c.nodes[i]
+  entropy = c.seed + 7919 * (c.starts + 1)
+  node = try Core.recover(config(c.names, c.names[i], entropy, c.batch), before.now, c.saved[i])
+  try must(node.term >= before.term, "#{c.names[i]} came back in term #{node.term} from term #{before.term}")
+  nodes = c.nodes.set(i, node)
+  try Invariants.log_matching(nodes, i)
+  back = c.with(
+    nodes: nodes,
+    writes: c.writes.set(i, []),
+    starts: c.starts + 1,
+    history: Invariants.restarted(c.history, i),
+  )
+
+  note_vote(back, i)
+end
+
+## One step of node `i`, and every rule that the step must keep.
+def drive(c: Cluster, i: Int, input: Core.Input) -> Result[Cluster]
+  before = c.nodes[i]
+  stepped = Core.step(before, input)
+  try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
+  heard = Invariants.hearing(c.history, stepped, input)
+  replayed = try replay(c.with(history: heard), i, stepped)
+  sent = try flights(c, i, stepped)
+  disks = c.saved.set(i, replayed.saved)
+  nodes = c.nodes.set(i, stepped.node)
+  history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
+  history = try Invariants.applying(history, c.names, i, stepped)
+  try Invariants.append_only(before, stepped.node)
+  moved = c.with(
+    nodes: nodes,
+    saved: disks,
+    writes: c.writes.set(i, replayed.writes),
+    wire: c.wire + sent,
+    history: history,
+  )
+
+  if stepped.node.log != before.log
+    try Invariants.log_matching(nodes, i)
+  end
+
+  if stepped.node.term != before.term or stepped.node.voted_for != before.voted_for
+    moved = try note_vote(moved, i)
+  end
+
+  if before.role != Core.Role.Leader and stepped.node.role == Core.Role.Leader
+    moved = moved.with(history: try Invariants.leading(moved.history, c.names.size, stepped.node))
+  end
+
+  ok(moved)
+end
+
 private
 
 struct Replayed
@@ -289,40 +338,15 @@ def duplicated(c: Cluster, k: Int) -> Cluster
   end
 end
 
-# The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that
-# were waiting are lost.
-def restart(c: Cluster, i: Int) -> Result[Cluster]
-  before = c.nodes[i]
-  entropy = c.seed + 7919 * (c.starts + 1)
-  node = try Core.recover(config(c.names, c.names[i], entropy, c.batch), before.now, c.saved[i])
-  try must(node.term >= before.term, "#{c.names[i]} came back in term #{node.term} from term #{before.term}")
-  back = c.with(nodes: c.nodes.set(i, node), writes: c.writes.set(i, []), starts: c.starts + 1)
-  note_vote(back, i)
+def accepted(h: Invariants.History, input: Core.Input, stepped: Core.Stepped) -> Invariants.History
+  case input
+    Core.Input.Propose(data) -> Invariants.accepting(h, data, stepped)
+    _ -> h
+  end
 end
 
-# One step of node `i`, and every rule that the step must keep.
-def drive(c: Cluster, i: Int, input: Core.Input) -> Result[Cluster]
-  before = c.nodes[i]
-  stepped = Core.step(before, input)
-  try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
-  replayed = try replay(c, i, stepped)
-  sent = try flights(c, i, stepped)
-  disks = c.saved.set(i, replayed.saved)
-  committed = try commits(c, i, before, stepped, disks)
-  try append_only(before, stepped.node)
-  moved = c.with(
-    nodes: c.nodes.set(i, stepped.node),
-    saved: disks,
-    writes: c.writes.set(i, replayed.writes),
-    wire: c.wire + sent,
-    committed: committed,
-  )
-
-  if stepped.node.log != before.log
-    try log_matching(moved, i)
-  end
-
-  note_leader(try note_vote(moved, i), i)
+def note_vote(c: Cluster, i: Int) -> Result[Cluster]
+  ok(c.with(history: try Invariants.voting(c.history, i, c.nodes[i])))
 end
 
 # The shell writes a `SaveVote` before the effects after it: when a message leaves, the term and vote of the node, as
@@ -335,31 +359,18 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
-      Core.Effect.Send(_, message) ->
+      Core.Effect.Send(to, message) ->
         try must(
           now.term == stepped.node.term and now.voted_for == stepped.node.voted_for,
           "a message left before the term and the vote were saved",
         )
 
-        try durable_ack(now, stepped.node, message)
+        try Invariants.message(c.history, now, stepped.node, to, message, c.batch)
       _ -> next
     end
   end
 
   ok(Replayed(saved: now, writes: writes))
-end
-
-def durable_ack(disk: Core.Saved, node: Core.Node, message: Rpc.Message) -> Result[Void]
-  case message
-    Rpc.Message.Appended(reply) if reply.success ->
-      must(
-        disk.log.entries.take(reply.match_index) == node.log.entries.take(reply.match_index) and
-        Log.last_index(disk.log) >= reply.match_index,
-        "#{node.config.me} acked up to #{reply.match_index} before its disk had it",
-      )
-
-    _ -> ok()
-  end
 end
 
 def flights(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[List[Flight]]
@@ -368,208 +379,10 @@ def flights(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[List[Flight]]
     case effect
       Core.Effect.Send(to, message) ->
         target = try c.names.index(to).to_result("unknown member #{to}")
-        try granted_is_voted(stepped.node, to, message)
-        try within_batch(c.batch, message)
         sent = sent.push(Flight(to: target, from: i, message: message))
       _ -> next
     end
   end
 
   ok(sent)
-end
-
-def within_batch(batch: Int, message: Rpc.Message) -> Result[Void]
-  case message
-    Rpc.Message.Append(append) -> must(append.entries.size <= batch, "a message with #{append.entries.size} entries")
-    _ -> ok()
-  end
-end
-
-def granted_is_voted(node: Core.Node, to: String, message: Rpc.Message) -> Result[Void]
-  case message
-    Rpc.Message.Voted(reply) if reply.granted ->
-      must(
-        reply.term == node.term and node.voted_for == some(to),
-        "#{node.config.me} granted #{to} a vote that it does not hold",
-      )
-    _ -> ok()
-  end
-end
-
-# Leader Append-Only: a leader never deletes or changes an entry of its log, in its term.
-def append_only(before: Core.Node, after: Core.Node) -> Result[Void]
-  if before.role == Core.Role.Leader and after.term == before.term
-    must(
-      after.log.entries.take(Log.last_index(before.log)) == before.log.entries,
-      "#{after.config.me} changed its log as the leader of term #{after.term}",
-    )
-  else
-    ok()
-  end
-end
-
-# Log Matching: two logs that have the same term at an index have the same entries up to it. The highest such index
-# says it for every lower one.
-def log_matching(c: Cluster, i: Int) -> Result[Void]
-  mine = c.nodes[i].log
-  for j in 0...c.nodes.size
-    theirs = c.nodes[j].log
-    same = (1..min(Log.last_index(mine), Log.last_index(theirs))).select(
-      ->(k) { Log.term_at(mine, k) == Log.term_at(theirs, k) },
-    )
-
-    if not same.empty?
-      top = same[same.size - 1]
-      try must(
-        mine.entries.take(top) == theirs.entries.take(top),
-        "#{c.names[i]} and #{c.names[j]} have the same term at #{top} and different entries before",
-      )
-    end
-  end
-
-  ok()
-end
-
-def expected_applies(before: Int, after: Int) -> List[Core.Effect]
-  if after > before
-    [Core.Effect.Apply(before + 1, after)]
-  else
-    []
-  end
-end
-
-def min(a: Int, b: Int) -> Int
-  if a < b
-    a
-  else
-    b
-  end
-end
-
-# What the step committed: the commit index of a node only grows, and `Apply` says exactly the entries it added. The
-# entries committed in a run are one history (State Machine Safety): no node commits another entry at an index, and a
-# node that has committed an entry still has it. A new commit is on the disks of a majority, and a leader commits only
-# an entry of its own term (5.4.2).
-def commits(
-  c: Cluster,
-  i: Int,
-  before: Core.Node,
-  stepped: Core.Stepped,
-  disks: List[Core.Saved],
-) -> Result[List[Types.Entry]]
-  node = stepped.node
-  name = c.names[i]
-  try must(node.commit_index >= before.commit_index, "#{name} went back from commit #{before.commit_index}")
-  applied = stepped.effects.select(
-    ->(effect) {
-      case effect
-        Core.Effect.Apply(_, _) -> true
-        _ -> false
-      end
-    },
-  )
-
-  try must(
-    applied == expected_applies(before.commit_index, node.commit_index),
-    "#{name} applied #{applied} for the commit from #{before.commit_index} to #{node.commit_index}",
-  )
-
-  if before.role == Core.Role.Leader and node.role == Core.Role.Leader and node.commit_index > before.commit_index
-    try must(
-      Log.term_at(node.log, node.commit_index) == some(node.term),
-      "#{name} committed #{node.commit_index} of term #{Log.term_at(node.log, node.commit_index)} in term #{node.term}",
-    )
-  end
-
-  prefix = node.log.entries.take(node.commit_index)
-  try must(
-    prefix.size == node.commit_index,
-    "#{name} committed #{node.commit_index} and does not have so many entries",
-  )
-
-  shared = min(prefix.size, c.committed.size)
-  try must(
-    prefix.take(shared) == c.committed.take(shared),
-    "#{name} has committed #{prefix.take(shared)} and the run had committed #{c.committed.take(shared)}",
-  )
-
-  for k in (before.commit_index + 1)..node.commit_index
-    held = disks.select(->(disk) { Log.entry_at(disk.log, k) == some(prefix[k - 1]) }).size
-    try must(held * 2 > c.nodes.size, "#{name} committed #{k} with it on the disk of #{held} of #{c.nodes.size}")
-  end
-
-  if prefix.size > c.committed.size
-    ok(prefix)
-  else
-    ok(c.committed)
-  end
-end
-
-# A vote is kept with the log of the voter at that moment, which is what the election restriction compares.
-def note_vote(c: Cluster, i: Int) -> Result[Cluster]
-  node = c.nodes[i]
-  case node.voted_for
-    none -> ok(c)
-    some(candidate) ->
-      key = "#{i}/#{node.term}"
-      try must(
-        c.votes.get(key, candidate) == candidate,
-        "#{node.config.me} voted for #{c.votes.get(key, candidate)} and for #{candidate} in term #{node.term}",
-      )
-
-      ok(c.with(votes: c.votes.put(key, candidate), vote_logs: c.vote_logs.put(key, c.vote_logs.get(key, node.log))))
-  end
-end
-
-# Election Safety, and at the moment of the win the election restriction: the log of the leader is at least as up to
-# date as the log that each member that voted for it had when it voted.
-def note_leader(c: Cluster, i: Int) -> Result[Cluster]
-  node = c.nodes[i]
-  case node.role
-    Core.Role.Leader ->
-      try must(
-        c.leaders.get(node.term, node.config.me) == node.config.me,
-        "#{c.leaders.get(node.term, "")} and #{node.config.me} lead term #{node.term}",
-      )
-
-      if c.leaders.key?(node.term)
-        ok(c)
-      else
-        try voters_older(c, node)
-        try complete(c, node)
-        ok(c.with(leaders: c.leaders.put(node.term, node.config.me)))
-      end
-
-    Core.Role.Follower(_) -> ok(c)
-    Core.Role.Candidate(_) -> ok(c)
-  end
-end
-
-# Leader Completeness: the leader of a term has every entry that was committed before it.
-def complete(c: Cluster, leader: Core.Node) -> Result[Void]
-  must(
-    leader.log.entries.take(c.committed.size) == c.committed,
-    "#{leader.config.me} leads term #{leader.term} without all that was committed",
-  )
-end
-
-def voters_older(c: Cluster, leader: Core.Node) -> Result[Void]
-  for j in 0...c.nodes.size
-    key = "#{j}/#{leader.term}"
-    voted = c.votes.get(key, "") == leader.config.me
-    try must(
-      not voted or not newer?(c.vote_logs.get(key, leader.log), leader.log),
-      "#{leader.config.me} won over a newer log of #{c.names[j]}",
-    )
-  end
-
-  ok()
-end
-
-# The log `a` is more up to date than `b`: a later last term, or the same one and more entries.
-def newer?(a: Log.Log, b: Log.Log) -> Bool
-  (
-    Log.last_term(a) > Log.last_term(b) or
-    (Log.last_term(a) == Log.last_term(b) and Log.last_index(a) > Log.last_index(b))
-  )
 end

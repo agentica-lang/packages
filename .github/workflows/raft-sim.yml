@@ -1,0 +1,41 @@
+name: Raft simulator
+
+# The properties of the raft simulator (raft/test/sim_test.agc) with 2000 runs each and no step limit, every night: the
+# pull request gate runs 5 runs a property to stay inside the step budget of a test file. A failure prints the plan
+# that `prop` shrank it to and the seed of the check (`Prop.Config(seed: some(N))` replays it).
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: [self-hosted, agentica-lang]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Read the Agentica version of raft
+        run: |
+          read -r version sha256 rest < raft/AGENTICA_VERSION
+          echo "AGENTICA_VERSION=$version" >> "$GITHUB_ENV"
+          echo "AGENTICA_SHA256=$sha256" >> "$GITHUB_ENV"
+
+      - name: Install the Agentica release of raft
+        uses: agentica-lang/setup-agentica@v1
+        with:
+          version: ${{ env.AGENTICA_VERSION }}
+          sha256: ${{ env.AGENTICA_SHA256 }}
+
+      - name: Install the packages of raft
+        working-directory: raft
+        run: agentica install
+
+      - name: Properties
+        working-directory: raft
+        env:
+          RAFT_SIM_RUNS: '2000'
+        run: agentica test --max-steps unlimited --test-timeout-ms 900000 test/sim_test.agc
