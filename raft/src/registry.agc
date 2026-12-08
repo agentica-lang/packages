@@ -27,6 +27,15 @@ def delete[V](registry: Registry[V], name: String) -> Void
   give(registry, take(registry).delete(name))
 end
 
+## Takes the name out only when `same` says that the value it holds is the one to take out.
+def delete_when[V](registry: Registry[V], name: String, same: Fn[V, Bool]) -> Void
+  table = take(registry)
+  case table.get(name)
+    some(held) if same.call(held) -> give(registry, table.delete(name))
+    _ -> give(registry, table)
+  end
+end
+
 def get[V](registry: Registry[V], name: String) -> Optional[V]
   table = take(registry)
   give(registry, table)

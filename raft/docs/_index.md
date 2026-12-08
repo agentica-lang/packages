@@ -5,7 +5,7 @@ category: Infrastructure
 keywords: [raft, consensus, replication, state machine]
 ---
 
-`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362) and has no release yet: nothing in it is a stable API, and the members of a group can only be in one program (a memory network) and keep their log in memory.
+`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362) and has no release yet: nothing in it is a stable API. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and they keep their log in memory: **a group is not durable**, since a member that stops loses its log, and the group does not survive the stop of a majority of its members.
 
 ## A group in one program
 
@@ -137,9 +137,98 @@ A **follower that knows the leader forwards** a `command` or a `query` to it, ov
 A port is a record of functions, so that a test or another adapter takes its place.
 
 - `Machine`: `init` and `apply(state, command) -> Applied(state, reply)`. The package cannot encode a type of yours, so commands and replies are bytes and you choose the codec; the codec of the state comes with the snapshots of a later phase.
-- `Transport` (`Memnet.transport(net, address)` for members in one program): `send(to, bytes)` at most once, `listen(function)`, `close()` and the largest message, `max_bytes`. A message that is lost, as when an inbox is full, is sent again by Raft itself. Members are known by their address, so two groups on one `Memnet` need different member names. `max_bytes` must hold a frame of the group (its name and the names of the members count), else `Raft.start` is `raft.argument`; a command that no frame could carry is `raft.too_large`.
+- `Transport` (`Memnet.transport(net, address)` for members in one program, `Net.transport(net, group)` on a `cluster`): `send(to, bytes)` at most once, `listen(function)`, `watch(function)` (the function is called with the name of a member when the way to it comes up, so that a leader heartbeats at once), `close()` (it may be called again) and the largest message, `max_bytes`. A message that is lost, as when an inbox is full, is sent again by Raft itself. Members are known by their address, so two groups on one `Memnet` need different member names. `max_bytes` must hold a frame of the group (its name and the names of the members count), else `Raft.start` is `raft.argument`; a command that no frame could carry is `raft.too_large`.
 - `Storage` (`Memstore.storage(store)`: in memory, and what a restart in the same program finds): `load()`, `save_vote(term, vote)` that is durable when it returns, and `write(after, entries, done)` that cuts the log after an index when there is one, appends, and calls `done` when it is durable, from `write` itself or from another task. A `done` that cannot reach the member because its inbox stayed full ends the member, as a follower would otherwise wait for it for ever.
 - Ticks: `Raft.Ticks.Every(ms)` is one tick each `ms` of real time. `Raft.manual()` gives a source that a test moves: `advance(n)` gives `n` ticks to every member, and returns when no message is left on its way, so a test never sleeps; `settle()` only waits for that. A write that a slow disk still holds is not a message: `advance` does not wait for it, and the group cannot go on until the disk reports. `seed` of `Raft.Config`, for tests, makes the election timeouts repeat; without it each start draws fresh entropy. Every time of the group is in ticks: a follower that hears nothing for `election_min` to `election_max` ticks starts an election and a leader sends a heartbeat every `heartbeat` ticks (`Raft.Config`).
+
+## A group on cluster
+
+The members of a group can be on different nodes of a `cluster`, which carries the messages over TCP. `Net.start(node, peers)` makes the transport of a node: it registers the mailbox `raft` in the node, and starts a task that gives each delivery to the member of its group and one writer task for each peer. `Net.transport(net, group)` is the `Transport` of the member of that group on the node. The names of the members of the group are the names of the nodes, and `peers` are the names of the others (they are fixed for the life of the `Net`: changing the members comes with the membership changes of a later phase). Start the transport from the task that stops it, as the tasks end with it, and stop it with `Net.stop(net)` once the members are stopped (the node is yours to stop).
+
+To miss no `NodeUp`, use this order: make the node with `Cluster.new`, start the `Net` and the members, and only then call `Cluster.listen`. `cluster` does not tell a `NodeUp` for a link that is there when the watch starts, so a peer that links first would not make the leader heartbeat at once (the next heartbeat would still reach it).
+
+```agentica
+import Cluster from "pkg/cluster/cluster"
+import Memstore from "pkg/raft/memstore"
+import Net from "pkg/raft/net"
+import Raft from "pkg/raft/raft"
+
+COOKIE = "a-random-secret-of-16-bytes-or-more"
+
+struct Site
+  node: Cluster.Node
+  net: Net.Net
+  member: Raft.Ref[Int]
+end
+
+# The state is a number and a command is one byte to add to it.
+def apply(total: Int, command: Bytes) -> Raft.Applied[Int]
+  next = total + command[0]
+  Raft.Applied(state: next, reply: Bytes.from_list([next]).unwrap!)
+end
+
+def start(name: String, names: List[String]) -> Site
+  # The node listens last, once the transport watches it: a peer that links before would not be announced.
+  node = Cluster.new(Cluster.Options(name: name, cookie: COOKIE)).unwrap!
+  net = Net.start(node, names).unwrap!
+  member = Raft.start(
+    Raft.Config(members: names),
+    Raft.Machine(init: -> { 0 }, apply: &apply),
+    Net.transport(net, "raft"),
+    Memstore.storage(Memstore.new()),
+    Raft.Ticks.Every(20),
+  ).unwrap!
+
+  Cluster.listen(node).unwrap!
+  Site(node: node, net: net, member: member)
+end
+
+# A command waits for the election: until there is a leader it is `raft.not_leader`, and it is asked again.
+def add(site: Site, amount: Int) -> Int
+  deadline = Time.monotonic_ms() + 20_000
+  while Time.monotonic_ms() < deadline
+    case Raft.command(site.member, Bytes.from_list([amount]).unwrap!)
+      ok(reply) -> return reply[0]
+      error(_) -> Task.sleep(50)
+    end
+  end
+
+  -1
+end
+
+def main() -> Void
+  names = ["n0", "n1", "n2"]
+  sites = names.map(->(name: String) { start(name, names) })
+  Cluster.connect(sites[1].node, "127.0.0.1:#{Cluster.port(sites[0].node)}").unwrap!
+  Cluster.connect(sites[2].node, "127.0.0.1:#{Cluster.port(sites[0].node)}").unwrap!
+  Cluster.connect(sites[2].node, "127.0.0.1:#{Cluster.port(sites[1].node)}").unwrap!
+
+  puts(add(sites[0], 5))
+  # A follower forwards the command to the leader.
+  puts(add(sites[1], 7))
+  puts(Raft.query(sites[2].member, ->(total: Int) { total }))
+
+  for site in sites
+    _ = Raft.stop(site.member)
+    Net.stop(site.net)
+    _ = Cluster.stop(site.node, 5_000)
+  end
+end
+```
+
+```output
+5
+12
+ok(12)
+```
+
+- A node that registers the transport of a group registers one mailbox for all its groups. A delivery that names a group with no member on the node, that does not decode, or that says it is from another node than the one that sent it is dropped and counted (`Net.stats(net).lost`).
+- A member never waits for a peer. Its messages go into a queue of each peer (32 messages, `Net.start(node, peers, capacity)`) that a task writes to the link. When a peer is slow or its link is down and the queue is full, the oldest message is dropped, which Raft sends again, and counted: `Net.stats(net).dropped` counts what the queues dropped and `failed` what `cluster` refused (no link, a link that broke). Delivery is at most once, as in `cluster`.
+- When a link to a peer comes up (`Cluster.watch` tells a `NodeUp`) a leader sends its heartbeat at once, so a node that returns catches up without waiting for the next one.
+- The largest message is the frame of the node (`max_frame_bytes`) less what `cluster` adds. **Every node must use the same `max_frame_bytes`**: a frame over the limit of the receiver ends the whole link there, and `cluster` does not check the value in the handshake. Keep the cookie secret and the network trusted: `cluster` has no TLS yet, so use it on one machine or a network that you trust.
+- The memory of the transport is bounded by a count of messages, not by bytes: 1024 deliveries wait for the task that routes them and `capacity` messages for each peer, and each can be as large as `max_bytes` (about a megabyte by default). Lower `capacity` or `max_frame_bytes` on a node with little memory.
+- The tasks of a `Net` are not supervised. A writer or the router that ends while the `Net` is not being stopped is logged (`raft: a task of the transport ended`, with the node, the task and the peer), and `Net.alive?(net)` says whether all of them run.
+- `Net.stop` leaves the node as it is, with its mailbox registered: `cluster` has no way to unregister a mailbox or to stop a watch.
 
 ## Errors
 
@@ -164,4 +253,4 @@ The log and the messages follow the [Raft paper](https://raft.github.io/raft.pdf
 
 ## Not yet
 
-The network of the `cluster` package (P1.7), a disk that survives the program, snapshots, changes of the members and many groups on a node. Without a disk, a group does not survive its program, and on a real network use only a trusted one.
+A disk that survives the program, snapshots, changes of the members and many groups on a node. The log is in memory: a group is not durable, and a member that stops and starts again on a new log is a new member that has lost what it promised, so restart one only on the storage it had (as long as the program lives). `cluster` has no TLS yet, so use a network that you trust.

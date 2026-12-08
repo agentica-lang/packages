@@ -2,12 +2,14 @@ import Confirms from "../../src/channels/confirms"
 import Content from "../../src/protocol/content"
 import Methods from "../../src/protocol/methods"
 import Frames from "../../src/protocol/frames"
+import Replies from "../../src/channels/replies"
 
 # The tracker with a number as the name of a caller. A broker method goes through the codec first (written by
 # `Methods.encode`, read by `Methods.decode`), as it reaches the tracker.
 private
 
 LIMIT = 100
+CHANNEL = 1
 PEER_MS = 20_000
 FIXTURES = "test/support/fixtures"
 MAX_NUMBER = 9_223_372_036_854_775_807
@@ -19,7 +21,7 @@ struct Ran
 end
 
 def begun(limit: Int, first: Int = 1) -> Confirms.State[Int]
-  state: Result[Confirms.State[Int]] = Confirms.begin(limit, first)
+  state: Result[Confirms.State[Int]] = Confirms.begin(limit, CHANNEL, first)
   state.unwrap!
 end
 
@@ -38,11 +40,20 @@ def publishes(count: Int, mandatory: Bool = false) -> Confirms.State[Int]
   state
 end
 
-def text(outcome: Result[Confirms.Outcome]) -> String
+def letter(outcome: Confirms.Outcome) -> String
   case outcome
-    ok(Confirms.Outcome.Acked) -> "A"
-    ok(Confirms.Outcome.Nacked) -> "N"
-    ok(Confirms.Outcome.Returned(_)) -> "R"
+    Confirms.Outcome.Acked -> "A"
+    Confirms.Outcome.Nacked -> "N"
+    Confirms.Outcome.Returned(_) -> "R"
+  end
+end
+
+def text(outcome: Result[Replies.Reply]) -> String
+  case outcome
+    ok(Replies.Reply.Settled(settled)) -> letter(settled)
+    ok(Replies.Reply.SettledAll(_, found)) ->
+      found.keys.map { |number| "#{number}:#{letter(found.get(number).unwrap!)}" }.join(" ")
+    ok(_) -> "another reply"
     error(e) -> "#{e.kind} #{e.code}"
   end
 end
@@ -312,14 +323,14 @@ end
 
 def test_a_limit_under_1_and_a_first_number_under_1_are_arguments() -> Result[Void]
   bad: List[Result[Confirms.State[Int]]] = [
-    Confirms.begin(0),
-    Confirms.begin(-1),
-    Confirms.begin(10, 0),
-    Confirms.begin(10, -5),
+    Confirms.begin(0, CHANNEL),
+    Confirms.begin(-1, CHANNEL),
+    Confirms.begin(10, CHANNEL, 0),
+    Confirms.begin(10, CHANNEL, -5),
   ]
 
   try Test.eq(bad.map { |result| kind_of(result) }, (1..4).map { |_| "amqp.argument none" })
-  fine: Result[Confirms.State[Int]] = Confirms.begin(1, 1)
+  fine: Result[Confirms.State[Int]] = Confirms.begin(1, CHANNEL, 1)
   Test.eq(kind_of(fine), "ok")
 end
 
@@ -355,8 +366,8 @@ def test_a_wait_that_runs_out_of_time_leaves_the_number_to_the_late_ack() -> Res
   Test.eq(try outcomes(late.state, [1]), "1:A")
 end
 
-# After the end every caller that waits is told once, the numbers that nobody waited for fail at their next wait, and
-# what the broker had settled can still be read.
+# After the end every caller that waits is told once, and what the broker had settled can still be read. The channels
+# drop the tracker then (a later wait or publish is `amqp.closed.channel` there); nothing waits for 2 and 3 any more.
 def test_the_end_of_the_channel_fails_every_pending_number_once() -> Result[Void]
   state = (try ack(publishes(4), 1)).state
   state = (try Confirms.await(state, 2, 20, 1_000)).state
@@ -365,13 +376,7 @@ def test_the_end_of_the_channel_fails_every_pending_number_once() -> Result[Void
   try Test.eq(told(step), ["20: amqp.closed.channel some(320)", "30: amqp.closed.channel some(320)"])
   try Test.eq(told(closing(step.state, "again")), [])
   try Test.eq(Confirms.expire(step.state, 5_000).answers.size, 0)
-
-  failed = try read(step.state, 4)
-  try Test.eq(told(failed), ["0: amqp.closed.channel some(320)"])
   try Test.eq(try outcomes(step.state, [1]), "1:A")
-  try Test.eq(kind_of(read(failed.state, 4)), "amqp.argument none")
-  try Test.eq(kind_of(Confirms.publish(step.state, "x", "k1", false)), "amqp.closed.channel some(320)")
-  # Nothing waits for 2 and 3 any more.
   Test.eq(Confirms.outstanding(step.state), [4])
 end
 
@@ -653,15 +658,7 @@ def test_a_delivery_gets_the_properties_without_the_header_of_publish() -> Resul
   Test.eq(Confirms.without_number(Content.Properties()), Content.Properties())
 end
 
-def gathered_text(step: Confirms.Step[Int]) -> List[String]
-  step.gathered.map do |told|
-    case told.outcomes
-      ok(found) ->
-        "#{told.to}: #{found.keys.map { |number| "#{number}:#{text(ok(found.get(number).unwrap!))}" }.join(" ")}"
-      error(e) -> "#{told.to}: #{e.kind} #{e.code}"
-    end
-  end
-end
+def gathered_text(step: Confirms.Step[Int]) -> List[String] = told(step)
 
 # A caller that waits for all the confirms is told when none waits for the broker any more, with every outcome read in
 # that one step (an ack and a nack, and a return that was acked); a timeout or the close of the channel read

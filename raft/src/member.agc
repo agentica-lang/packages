@@ -252,7 +252,7 @@ end
 
 # `Rpc` is a message of the network, `Persisted` a report of the storage (with the index and term of the last entry
 # written) and `Tick` one tick of the group: the three that a manual source counts, from the cast until the member
-# has handled them.
+# has handled them. `Reached` is the way to a member that came up, which the source does not count.
 enum Msg[S]
   Rpc(Bytes)
   Persisted(Int, Int)
@@ -261,6 +261,7 @@ enum Msg[S]
   State(Actor.Reply[S])
   Query(Actor.Reply[Result[S]])
   Leader(Actor.Reply[Optional[String]])
+  Reached(String)
 end
 
 def timer[S](ticks: Ticks.Ticks) -> Optional[Actor.Timeout[Held[S]]]
@@ -275,6 +276,7 @@ end
 def join[S](actor: Actor.Ref[Held[S], Msg[S]], transport: Ports.Transport, ticks: Ticks.Ticks) -> Result[Void]
   box = Mailbox(address: actor.address, ticks: ticks, name: transport.me)
   try transport.listen.call(->(bytes: Bytes) { tell(box, Msg.Rpc(bytes), 0) })
+  transport.watch.call(->(peer: String) { _ = Actor.cast(box.address, Msg.Reached(peer), 0) })
   Ticks.join(ticks, transport.me, -> { tell(box, Msg.Tick, TICK_MS) })
   ok()
 end
@@ -351,6 +353,8 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
     Msg.Leader(reply) ->
       _ = Actor.reply(reply, leader_of(held.node))
       Actor.continue(held)
+
+    Msg.Reached(peer) -> go_on(held, run(held, Core.Input.Reached(peer), none))
   end
 end
 

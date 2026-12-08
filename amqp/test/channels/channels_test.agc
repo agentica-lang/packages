@@ -402,3 +402,43 @@ def test_a_channel_is_writable_when_it_is_open_and_the_handle_names_it() -> Resu
   closing = Channels.close(state, 1, 1, none)
   Test.eq(kind_of(Channels.writable(closing.state, 1, 1)), "amqp.closed.channel none")
 end
+
+# The message of a `get-ok` comes without the header that numbers a publish, and with the other headers of the caller.
+def test_a_get_gives_the_message_without_the_number_of_its_publish() -> Result[Void]
+  get = Frames.Method.BasicGet(Frames.Get(queue: "q", no_ack: true))
+  empty: Map[String, Frames.Value] = {}
+  numbered = empty.put(Confirms.PUBLISH_NUMBER_HEADER, Frames.Value.Int64(7))
+  headers = [numbered, numbered.put("app", Frames.Value.Text("kept"))]
+  expected: List[Optional[Map[String, Frames.Value]]] = [none, some(empty.put("app", Frames.Value.Text("kept")))]
+  for index in 0..1
+    state = try opened(1)
+    asked = Channels.call(state, 1, 1, call_on(1, 0, get, LATER), NOW)
+    properties = Content.Properties(headers: some(headers[index]))
+    sent = Content.Command(method: get_ok(), content: Content.Content(body: "hi".bytes, properties: properties))
+    full = try Channels.on_command(asked.state, 1, sent, NOW)
+    case full.answers[0].outcome
+      ok(Channels.Reply.Got(command)) -> try Test.eq(command.content.properties.headers, expected[index])
+      _ -> return error("a get-ok was expected")
+    end
+  end
+
+  ok()
+end
+
+# An answer that its caller did not take: a channel opened for nobody is closed at once, and any other answer that is
+# not a wait for all the confirms changes nothing.
+def test_an_answer_that_nobody_takes_closes_an_opened_channel_and_drops_the_rest() -> Result[Void]
+  opening = Channels.open(fresh(), 0)
+  opened_now = try Channels.on_method(opening.state, 1, Frames.Method.ChannelOpenOk, NOW)
+  left = Channels.untaken(opened_now.state, opened_now.answers[0])
+  try Test.eq(written(left), ["1 ChannelClose"])
+  try Test.eq(answers(left), [])
+  try Test.eq(Channels.open?(left.state, 1), false)
+
+  state = try opened(1)
+  asked = Channels.call(state, 1, 1, call_on(1, 0, request("q"), LATER), NOW)
+  purged = try Channels.on_method(asked.state, 1, Frames.Method.QueuePurgeOk(3), NOW)
+  dropped = Channels.untaken(purged.state, purged.answers[0])
+  try Test.eq(written(dropped), [])
+  Test.eq(answers(Channels.call(dropped.state, 1, 1, call_on(1, 1, request("q"), LATER), NOW)), [])
+end

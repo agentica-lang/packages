@@ -118,7 +118,8 @@ end
 ## them, and drops the reports that are still to come when it calls `recover` (a node that came back has what the disk
 ## has, and nothing else is on the way). A report for an entry that the log has since replaced changes nothing.
 ## `Read(id)` is a read that a caller asks for, whose `id` the shell chooses and keeps apart from the others, and
-## `Abandon(ids)` drops the reads that nobody waits for any more, without an effect.
+## `Abandon(ids)` drops the reads that nobody waits for any more, without an effect. `Reached(peer)` says that the way
+## to a member came up: a leader sends it what it lacks at once, to it alone, and does not move the next heartbeat.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
@@ -126,6 +127,7 @@ enum Input
   Persisted(Int, Int)
   Read(Int)
   Abandon(List[Int])
+  Reached(String)
 end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
@@ -218,6 +220,7 @@ def step(node: Node, input: Input) -> Stepped
     Input.Persisted(index, term) -> written(node, index, term)
     Input.Read(id) -> read(node, id)
     Input.Abandon(ids) -> abandoned(node, ids)
+    Input.Reached(peer) -> reached(node, peer)
   end
 
   Stepped(node: stepped.node, effects: saving(node, stepped.node) + stepped.effects)
@@ -297,6 +300,14 @@ def tick(node: Node) -> Stepped
       Role.Follower(_) -> campaign(node)
       Role.Candidate(_) -> campaign(node)
     end
+  end
+end
+
+# What a leader sends a peer whose link is new is what it sends at a heartbeat, to that peer only.
+def reached(node: Node, peer: String) -> Stepped
+  case node.role
+    Role.Leader if node.peers.include?(peer) -> send_to(node, peer)
+    _ -> idle(node)
   end
 end
 
