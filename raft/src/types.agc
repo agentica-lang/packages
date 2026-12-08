@@ -7,6 +7,10 @@
 TOO_LARGE = "raft.too_large"
 CORRUPT = "raft.corrupt"
 ARGUMENT = "raft.argument"
+NOT_LEADER = "raft.not_leader"
+TIMEOUT = "raft.timeout"
+CLOSED = "raft.closed"
+UNKNOWN = "raft.unknown"
 
 enum EntryKind
   Command

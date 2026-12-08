@@ -1,0 +1,51 @@
+## A table of names that tasks share, for values that an `ATS` cannot hold (functions): a channel of one item is the
+## lock, and a task that wants the table takes it and puts it back.
+
+struct Registry[V]
+  cell: Channel[Map[String, V]]
+end
+
+def new[V]() -> Registry[V]
+  cell: Channel[Map[String, V]] = Channel.new(1)
+  _ = cell.send({}, 0)
+  Registry(cell: cell)
+end
+
+## False when the name is taken.
+def put_new[V](registry: Registry[V], name: String, value: V) -> Bool
+  table = take(registry)
+  if table.has_key?(name)
+    give(registry, table)
+    false
+  else
+    give(registry, table.put(name, value))
+    true
+  end
+end
+
+def delete[V](registry: Registry[V], name: String) -> Void
+  give(registry, take(registry).delete(name))
+end
+
+def get[V](registry: Registry[V], name: String) -> Optional[V]
+  table = take(registry)
+  give(registry, table)
+  table.get(name)
+end
+
+def names[V](registry: Registry[V]) -> List[String]
+  table = take(registry)
+  give(registry, table)
+  table.keys.sort
+end
+
+private
+
+# The table is held for a few steps, so a wait of this length means that a task died with it.
+LOCK_MS = 5_000
+
+def take[V](registry: Registry[V]) -> Map[String, V] = registry.cell.recv(LOCK_MS).unwrap!
+
+def give[V](registry: Registry[V], table: Map[String, V]) -> Void
+  _ = registry.cell.send(table, LOCK_MS)
+end
