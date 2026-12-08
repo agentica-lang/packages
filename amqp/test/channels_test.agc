@@ -1,4 +1,5 @@
 import Channels from "../src/channels"
+import Confirms from "../src/confirms"
 import Content from "../src/content"
 import Methods from "../src/methods"
 import Types from "../src/types"
@@ -33,11 +34,20 @@ def written(step: Channels.Step[Int]) -> List[String]
   end
 end
 
+def outcome_text(outcome: Confirms.Outcome) -> String
+  case outcome
+    Confirms.Outcome.Acked -> "acked"
+    Confirms.Outcome.Nacked -> "nacked"
+    Confirms.Outcome.Returned(returned) -> "returned #{returned.code}"
+  end
+end
+
 def show(outcome: Result[Channels.Reply]) -> String
   case outcome
     ok(Channels.Reply.Opened(id, serial)) -> "opened #{id} #{serial}"
     ok(Channels.Reply.Answered(method)) -> "answered #{method.name}"
     ok(Channels.Reply.Got(command)) -> "got #{command.method.name}"
+    ok(Channels.Reply.Settled(settled)) -> "settled #{outcome_text(settled)}"
     error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| cause.kind }}"
   end
 end

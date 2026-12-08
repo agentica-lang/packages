@@ -374,14 +374,28 @@ def test_the_end_of_the_channel_fails_every_pending_number_once() -> Result[Void
   Test.eq(Confirms.outstanding(step.state), [4])
 end
 
-def test_a_channel_holds_as_many_confirms_as_its_limit_and_reading_frees_one() -> Result[Void]
+def test_a_channel_holds_as_many_confirms_as_its_limit_and_the_broker_frees_one() -> Result[Void]
   state = begun(2)
   state = published(published(state))
   try Test.eq(kind_of(Confirms.publish(state, "x", "k1", false)), "amqp.limit none")
   settled = (try ack(state, 1)).state
-  try Test.eq(kind_of(Confirms.publish(settled, "x", "k1", false)), "amqp.limit none")
-  freed = (try read(settled, 1)).state
-  Test.eq(kind_of(Confirms.publish(freed, "x", "k1", false)), "ok")
+  Test.eq(kind_of(Confirms.publish(settled, "x", "k1", false)), "ok")
+end
+
+# A publisher that never waits for its confirms does not fill the tracker: an outcome is kept for the last `limit`
+# numbers (3 here), read or not. The number 2 is gone when the number 5 is published, and the late ack of the number 1,
+# which was published before them all, is taken and kept for nobody.
+def test_an_outcome_that_nobody_reads_is_dropped_after_limit_more_publishes() -> Result[Void]
+  state = published(begun(3))
+  for number in 2..5
+    state = (try ack(published(state), number)).state
+  end
+
+  try Test.eq(Confirms.numbers(state), [1, 3, 4, 5])
+  try Test.eq(kind_of(read(state, 2)), "amqp.argument none")
+  late = (try ack(state, 1)).state
+  try Test.eq(Confirms.numbers(late), [3, 4, 5])
+  Test.eq(try outcomes(late, [3, 4, 5]), "3:A 4:A 5:A")
 end
 
 # The tag is a 64-bit field, and the largest number that an Int holds is the last one a channel can give.

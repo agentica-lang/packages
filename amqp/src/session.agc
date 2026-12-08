@@ -169,6 +169,7 @@ def open_channel(connection: Connection) -> Result[Chan]
     Channels.Reply.Opened(id, serial) -> ok(Chan(connection: connection, id: id, serial: serial))
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a channel.open")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a channel.open")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a channel.open")
   end
 end
 
@@ -185,6 +186,7 @@ def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
     Channels.Reply.Answered(method) -> ok(method)
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers #{request.name}")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers #{request.name}")
   end
 end
 
@@ -231,6 +233,7 @@ def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Conte
     Channels.Reply.Answered(Types.Method.BasicGetEmpty) -> ok(none)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a basic.get")
   end
 end
 

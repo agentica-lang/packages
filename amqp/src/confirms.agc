@@ -12,8 +12,9 @@
 ## other headers stay. A header that is missing or malformed, a number that is not an unreturned `mandatory` publish, or
 ## another exchange or key is a breach, like a confirm of a number twice or of one that was never published: the error
 ## is `amqp.protocol` with the reply code to tell the broker. A caller that gives up (`expire`) loses nothing: the
-## number stays, so a later ack is taken and the outcome can be read with another `await`; an outcome that is not read
-## counts against `limit`.
+## number stays, so a later ack is taken and the outcome can be read with another `await`. An outcome is kept for the
+## last `limit` numbers: one that nobody reads (a publisher that does not wait for its confirms) is dropped when the
+## number `limit` after it is published, so it never fills the tracker.
 ##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
@@ -80,8 +81,8 @@ struct State[W]
   closed: Optional[Error]
 end
 
-## A channel in confirm mode with nothing published. `limit` is the most numbers that are outstanding or settled and not
-## read yet, and `first` the number of the first publish (only a test starts anywhere but 1).
+## A channel in confirm mode with nothing published. `limit` is the most numbers that wait for the broker, and how many
+## numbers an outcome is kept for. `first` is the number of the first publish (only a test starts anywhere but 1).
 def begin[W](limit: Int, first: Int = 1) -> Result[State[W]]
   return Errors.argument("the limit of confirms is #{limit}, and it must be over 0") if limit <= 0
 
@@ -90,8 +91,9 @@ def begin[W](limit: Int, first: Int = 1) -> Result[State[W]]
   ok(State(last: first - 1, limit: limit, outstanding: {}, settled: {}, waiters: [], closed: none))
 end
 
-## The next number, given to a publish. A channel that is closed is `amqp.closed.channel`, more than `limit` numbers
-## that wait or are not read is `amqp.limit`, and so is a channel that has used the last number.
+## The next number, given to a publish. A channel that is closed is `amqp.closed.channel`, `limit` numbers that wait for
+## the broker is `amqp.limit`, and so is a channel that has used the last number. The outcome of the number `limit`
+## before it is dropped, read or not.
 def publish[W](
   state: State[W],
   exchange: String,
@@ -103,14 +105,17 @@ def publish[W](
 
   return Errors.limit("the channel has used the last number of a publish") if state.last == MAX_NUMBER
 
-  if state.outstanding.size + state.settled.size >= state.limit
-    return Errors.limit("#{state.limit} confirms are waiting or are not read")
-  end
+  return Errors.limit("#{state.limit} confirms are waiting for the broker") if state.outstanding.size >= state.limit
 
   number = state.last + 1
   entry = Entry(exchange: exchange, routing_key: routing_key, mandatory: mandatory, returned: none)
   stamped = choose(mandatory, with_number(properties, number), properties)
-  moved = state.with(last: number, outstanding: state.outstanding.put(number, entry))
+  moved = state.with(
+    last: number,
+    outstanding: state.outstanding.put(number, entry),
+    settled: state.settled.delete(number - state.limit),
+  )
+
   ok(Published(state: moved, number: number, properties: stamped))
 end
 
@@ -159,6 +164,9 @@ def await[W](state: State[W], number: Int, who: W, deadline: Int) -> Result[Step
 
   waiting(state, number, who, deadline)
 end
+
+## The earliest time (monotonic ms) at which a caller that waits is to be answered with a timeout, when one waits.
+def next_deadline[W](state: State[W]) -> Optional[Int] = state.waiters.map { |waiter| waiter.deadline }.min
 
 ## The callers whose time is over are answered with `amqp.timeout` and stop waiting; their numbers stay outstanding.
 def expire[W](state: State[W], now: Int) -> Step[W]
@@ -280,9 +288,10 @@ def settle[W](state: State[W], tag: Int, multiple: Bool, outcome: Outcome) -> Re
     end
   end
 
+  # An outcome is kept for the last `limit` numbers: an older one would stay for ever, since `publish` drops by number.
   settled = state.settled
   for number in numbers
-    if not waited.has_key?(number)
+    if not waited.has_key?(number) and number > state.last - state.limit
       settled = settled.put(number, told.get(number).unwrap!)
     end
   end
