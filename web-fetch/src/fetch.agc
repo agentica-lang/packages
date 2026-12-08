@@ -261,7 +261,7 @@ def body_of(stream: HttpClient.Stream, coding: Result[String], limit: Int, deadl
       name = try coding
       return ok(Body(bytes: try read(stream.body, piece, limit, deadline), decoded: false)) if name == NO_CODING
 
-      out: Channel[Result[Bytes]] = Channel.new(1)
+      out: Channel[Bytes] = Channel.new(1)
       worker = Task.spawn do decode(stream.body, piece, name, deadline, out) end
       content = read(out, "".bytes, limit, deadline)
       Task.cancel(worker)
@@ -295,16 +295,10 @@ def coding_of(status: Int, headers: List[HTTP.Header]) -> Result[String]
   )
 end
 
-## Runs in a task of its own and sends the decoded pieces of `body`, whose first piece is `first`, into `out`, then
-## the error if any, and closes it. The channel is not owned: a crash leaves it open and its reader times out, where a
-## close would read as the end of the body.
-def decode(
-  body: Channel[Result[Bytes]],
-  first: Bytes,
-  coding: String,
-  deadline: Int,
-  out: Channel[Result[Bytes]],
-) -> Result[Void]
+## Runs in a task of its own and sends the decoded pieces of `body`, whose first piece is `first`, into `out`, and closes
+## it, with the error if any as the reason. The channel is not owned: a crash leaves it open and its reader times out,
+## where a close would read as the end of the body.
+def decode(body: Channel[Bytes], first: Bytes, coding: String, deadline: Int, out: Channel[Bytes]) -> Void
   seed: Result[Optional[Bytes]] = ok(some(first))
   received = Lazy.produce(seed) do |_| next_piece(body, deadline) end
   pieces = received.map { |got| try got }.take_while { |piece| piece.some? }.map { |piece| piece.unwrap_or("".bytes) }
@@ -314,17 +308,21 @@ def decode(
     decoded = pieces.inflate(not zlib_header?(first))
   end
 
-  done = decoded.each { |chunk| out.send(ok(chunk), left(deadline)) }
-  sent = case done
-    error(e) if e.is_a?("zlib") ->
-      failed: Result[Bytes] = error("the #{coding} body does not decode: #{e.message}", kind: "web_fetch.encoding")
-      out.send(failed, left(deadline))
-    error(e) -> out.send(error(e), left(deadline))
-    ok(_) -> ok()
+  done = decoded.each { |chunk| out.send(chunk, left(deadline)) }
+  case done
+    error(e) if e.is_a?("zlib") -> close_undecoded(out, coding, e)
+    error(e) -> out.close(e)
+    ok(_) -> out.close
   end
+end
 
-  out.close
-  sent
+def close_undecoded(out: Channel[Bytes], coding: String, e: Error) -> Void
+  # An `Error` is made only by `error(...)`, which gives a `Result`: the `ok` arm is never taken.
+  failed: Result[Void] = error("the #{coding} body does not decode: #{e.message}", kind: "web_fetch.encoding")
+  case failed
+    error(reason) -> out.close(reason)
+    ok(_) -> out.close
+  end
 end
 
 ## HTML is read up to `max_parse_bytes`, which the compaction needs to see a whole page; any other type up to `max_bytes`
@@ -348,7 +346,7 @@ def zlib_header?(start: Bytes) -> Bool
 end
 
 ## `body` after its piece `first`, up to `limit` bytes.
-def read(body: Channel[Result[Bytes]], first: Bytes, limit: Int, deadline: Int) -> Result[Bytes]
+def read(body: Channel[Bytes], first: Bytes, limit: Int, deadline: Int) -> Result[Bytes]
   pieces = [first]
   size = first.size
   while size < limit
@@ -364,12 +362,11 @@ def read(body: Channel[Result[Bytes]], first: Bytes, limit: Int, deadline: Int) 
 end
 
 ## The next piece of `body` that is not empty, or none at its end.
-def next_piece(body: Channel[Result[Bytes]], deadline: Int) -> Result[Optional[Bytes]]
+def next_piece(body: Channel[Bytes], deadline: Int) -> Result[Optional[Bytes]]
   wait = left(deadline)
   while wait > 0
     case body.recv(wait)
-      ok(ok(piece)) -> return ok(some(piece)) if not piece.empty?
-      ok(error(e)) -> return error(e)
+      ok(piece) -> return ok(some(piece)) if not piece.empty?
       error(e) if e.is_a?("channel.closed") -> return ok(none)
       error(e) -> return error(e)
     end
