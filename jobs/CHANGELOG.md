@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** needs Agentica 0.42.0. No behaviour change.
+
 ## [0.5.0] - 2026-12-08
 
 ### Changed
