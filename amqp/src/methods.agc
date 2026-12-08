@@ -1,8 +1,8 @@
-## The methods of the `connection`, `channel`, `exchange` and `queue` classes as bytes: the payload of a method frame
-## is the class (2 bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ
-## extensions (`blocked` and `unblocked`, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks
-## each length against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and
-## never halts.
+## The methods of the `connection`, `channel`, `exchange`, `queue`, `basic` (publish, return, get, ack and nack) and
+## `confirm` classes as bytes: the payload of a method frame is the class (2 bytes), the method (2 bytes) and its
+## arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions (`blocked` and `unblocked`, `basic.nack`
+## and the `confirm` class, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks each length
+## against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and never halts.
 ##
 ## Consecutive `bit` fields share an octet, the first in the lowest bit; the padding bits are not read.
 
@@ -76,6 +76,18 @@ def encode(method: Types.Method) -> Result[Bytes]
     Types.Method.QueueUnbind(b) ->
       payload(50, 50, [u16(0), short(b.queue), short(b.exchange), short(b.routing_key), table(b.arguments)])
     Types.Method.QueueUnbindOk -> payload(50, 51, [])
+    Types.Method.BasicPublish(p) ->
+      payload(60, 40, [u16(0), short(p.exchange), short(p.routing_key), bits([p.mandatory, false])])
+    Types.Method.BasicReturn(r) ->
+      payload(60, 50, [u16(r.code), short(r.text), short(r.exchange), short(r.routing_key)])
+    Types.Method.BasicAck(a) -> payload(60, 80, [u64(a.tag), bits([a.multiple])])
+    Types.Method.BasicNack(n) -> payload(60, 120, [u64(n.tag), bits([n.multiple, n.requeue])])
+    Types.Method.BasicGet(g) -> payload(60, 70, [u16(0), short(g.queue), bits([g.no_ack])])
+    Types.Method.BasicGetOk(g) ->
+      payload(60, 71, [u64(g.tag), bits([g.redelivered]), short(g.exchange), short(g.routing_key), u32(g.messages)])
+    Types.Method.BasicGetEmpty -> payload(60, 72, [short("")])
+    Types.Method.ConfirmSelect -> payload(85, 10, [bits([false])])
+    Types.Method.ConfirmSelectOk -> payload(85, 11, [])
   end
 end
 
@@ -96,6 +108,8 @@ def decode(data: Bytes) -> Result[Types.Method]
     20 -> read_channel(method_id.value, data, method_id.next)
     40 -> read_exchange(method_id.value, data, method_id.next)
     50 -> read_queue(method_id.value, data, method_id.next)
+    60 -> read_basic(method_id.value, data, method_id.next)
+    85 -> read_confirm(method_id.value, data, method_id.next)
     _ -> unknown(class_id.value, method_id.value)
   end
 end
@@ -129,6 +143,12 @@ def u32(n: Int) -> Result[Bytes]
   return Errors.argument("#{n} does not fit in 32 bits") if n < 0 or n > Types.MAX_FRAME_MAX
 
   ok(Binary.write_u32_be(n.to_uint32!))
+end
+
+def u64(n: Int) -> Result[Bytes]
+  return Errors.argument("#{n} is negative, and a tag is an unsigned 64-bit number") if n < 0
+
+  ok(Binary.write_u64_be(n.to_uint64!))
 end
 
 def short(text: String) -> Result[Bytes] = Table.encode_short(text)
@@ -213,6 +233,94 @@ def read_queue(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
     51 -> finish(data, at, Types.Method.QueueUnbindOk)
     _ -> unknown(50, method_id)
   end
+end
+
+def read_basic(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
+  case method_id
+    40 -> read_publish(data, at)
+    50 -> read_return(data, at)
+    70 -> read_get(data, at)
+    71 -> read_get_ok(data, at)
+    72 -> read_get_empty(data, at)
+    80 -> read_ack(data, at)
+    120 -> read_nack(data, at)
+    _ -> unknown(60, method_id)
+  end
+end
+
+def read_confirm(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
+  case method_id
+    10 -> read_confirm_select(data, at)
+    11 -> finish(data, at, Types.Method.ConfirmSelectOk)
+    _ -> unknown(85, method_id)
+  end
+end
+
+def read_publish(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  exchange = try Table.read_short(data, ticket.next, data.size)
+  routing_key = try Table.read_short(data, exchange.next, data.size)
+  flags = try read_bits(data, routing_key.next, 2)
+  publication = Types.Publication(exchange: exchange.value, routing_key: routing_key.value, mandatory: flags.value[0])
+
+  finish(data, flags.next, Types.Method.BasicPublish(publication))
+end
+
+def read_return(data: Bytes, at: Int) -> Result[Types.Method]
+  code = try read_u16(data, at)
+  text = try read_reply_text(data, code.next)
+  exchange = try Table.read_short(data, text.next, data.size)
+  routing_key = try Table.read_short(data, exchange.next, data.size)
+  returned = Types.Return(code: code.value, text: text.value, exchange: exchange.value, routing_key: routing_key.value)
+
+  finish(data, routing_key.next, Types.Method.BasicReturn(returned))
+end
+
+def read_get(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  queue = try Table.read_short(data, ticket.next, data.size)
+  flags = try read_bits(data, queue.next, 1)
+  finish(data, flags.next, Types.Method.BasicGet(Types.Get(queue: queue.value, no_ack: flags.value[0])))
+end
+
+def read_get_ok(data: Bytes, at: Int) -> Result[Types.Method]
+  tag = try read_tag(data, at)
+  flags = try read_bits(data, tag.next, 1)
+  exchange = try Table.read_short(data, flags.next, data.size)
+  routing_key = try Table.read_short(data, exchange.next, data.size)
+  messages = try read_u32(data, routing_key.next)
+  get_ok = Types.GetOk(
+    tag: tag.value,
+    redelivered: flags.value[0],
+    exchange: exchange.value,
+    routing_key: routing_key.value,
+    messages: messages.value,
+  )
+
+  finish(data, messages.next, Types.Method.BasicGetOk(get_ok))
+end
+
+def read_get_empty(data: Bytes, at: Int) -> Result[Types.Method]
+  cluster_id = try Table.read_short(data, at, data.size)
+  finish(data, cluster_id.next, Types.Method.BasicGetEmpty)
+end
+
+def read_ack(data: Bytes, at: Int) -> Result[Types.Method]
+  tag = try read_tag(data, at)
+  flags = try read_bits(data, tag.next, 1)
+  finish(data, flags.next, Types.Method.BasicAck(Types.Ack(tag: tag.value, multiple: flags.value[0])))
+end
+
+def read_nack(data: Bytes, at: Int) -> Result[Types.Method]
+  tag = try read_tag(data, at)
+  flags = try read_bits(data, tag.next, 2)
+  nack = Types.Nack(tag: tag.value, multiple: flags.value[0], requeue: flags.value[1])
+  finish(data, flags.next, Types.Method.BasicNack(nack))
+end
+
+def read_confirm_select(data: Bytes, at: Int) -> Result[Types.Method]
+  flags = try read_bits(data, at, 1)
+  finish(data, flags.next, Types.Method.ConfirmSelect)
 end
 
 def read_start(data: Bytes, at: Int) -> Result[Types.Method]
@@ -444,6 +552,16 @@ end
 def read_u32(data: Bytes, at: Int) -> Result[Types.Read[Int]]
   try need(data, at, 4, "a long")
   ok(Types.Read(value: (try Binary.read_u32_be(data, at)).to_i, next: at + 4))
+end
+
+# A delivery tag is 64 bits unsigned: one that does not fit an `Int` is not read.
+def read_tag(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+  try need(data, at, 8, "a delivery tag")
+  tag = try Binary.read_u64_be(data, at)
+  case tag.to_i
+    ok(n) -> ok(Types.Read(value: n, next: at + 8))
+    error(_) -> Errors.protocol("a delivery tag of #{tag} does not fit an Int")
+  end
 end
 
 def read_bits(data: Bytes, at: Int, count: Int) -> Result[Types.Read[List[Bool]]]

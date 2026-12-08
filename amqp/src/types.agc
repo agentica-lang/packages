@@ -146,8 +146,56 @@ struct QueueState
   consumers: Int
 end
 
-## A method of the `connection`, `channel`, `exchange` or `queue` class, in both directions. The reserved fields of the
-## specification are not kept: they are written as empty and read and dropped.
+## The arguments of `basic.publish`. The `immediate` bit is not kept: RabbitMQ does not support it, and it is written as
+## 0.
+struct Publication
+  exchange: String
+  routing_key: String
+  mandatory: Bool
+end
+
+## The arguments of `basic.return`: a message that `mandatory` could not route, with the reason of the broker and where
+## the publisher sent it. The message itself follows in a content header and bodies.
+struct Return
+  code: Int
+  text: String
+  exchange: String
+  routing_key: String
+end
+
+## The arguments of `basic.ack`: the delivery tag (a publish number, when a broker confirms) and whether it says all up
+## to that tag. The tag is unsigned 64 bits on the wire and an `Int` here, so a tag over 2^63 - 1 is not read.
+struct Ack
+  tag: Int
+  multiple: Bool
+end
+
+## The arguments of `basic.nack`: as `Ack`, and whether the broker should put the message back (a client's nack; a
+## broker's nack of a publish says nothing by it).
+struct Nack
+  tag: Int
+  multiple: Bool
+  requeue: Bool
+end
+
+## The arguments of `basic.get`.
+struct Get
+  queue: String
+  no_ack: Bool
+end
+
+## The arguments of `basic.get-ok`: the delivery tag, whether the message was delivered before, where it was published
+## and how many messages are left in the queue. The message follows in a content header and bodies.
+struct GetOk
+  tag: Int
+  redelivered: Bool
+  exchange: String
+  routing_key: String
+  messages: Int
+end
+
+## A method of the `connection`, `channel`, `exchange`, `queue`, `basic` or `confirm` class, in both directions. The
+## reserved fields of the specification are not kept: they are written as empty and read and dropped.
 enum Method
   ConnectionStart(Start)
   ConnectionStartOk(StartOk)
@@ -181,6 +229,15 @@ enum Method
   QueuePurgeOk(Int)
   QueueDelete(QueueRemoval)
   QueueDeleteOk(Int)
+  BasicPublish(Publication)
+  BasicReturn(Return)
+  BasicAck(Ack)
+  BasicNack(Nack)
+  BasicGet(Get)
+  BasicGetOk(GetOk)
+  BasicGetEmpty
+  ConfirmSelect
+  ConfirmSelectOk
 end
 
 ## What a connection tells its owner on `Connection.notices`: the broker blocked the connection (`Blocked`, with its

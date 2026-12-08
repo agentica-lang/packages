@@ -2,12 +2,11 @@ import Hex from "hex"
 import Methods from "../src/methods"
 import Types from "../src/types"
 
-# The expected bytes are worked out from amqp0-9-1.xml (classes connection 10, channel 20, exchange 40 and queue
-# 50, the
-# fields of each method, and the domains: shortstr is a size octet and the text, longstr a 4 byte size and the bytes, a
-# bit is the lowest bit
-# of an octet) and, for blocked and unblocked, from amqp-rabbitmq-0.9.1.json (connection 60 and 61). Each line is the
-# class, the method, then the arguments.
+# The expected bytes are worked out from amqp0-9-1.xml (classes connection 10, channel 20, exchange 40, queue 50 and
+# basic 60, the fields of each method, and the domains: shortstr is a size octet and the text, longstr a 4 byte size
+# and the bytes, a bit is the lowest bit of an octet) and, for blocked and unblocked and for the confirm class (85) and
+# basic.nack, from amqp-rabbitmq-0.9.1.json (connection 60 and 61). Each line is the class, the method, then the
+# arguments.
 struct Vector
   method: Types.Method
   wire: String
@@ -168,6 +167,51 @@ def vectors() -> List[Vector]
       wire: "0032 0032 0000 01 71 02 6578 03 6b2e2a 00000000",
     ),
     Vector(method: Types.Method.QueueUnbindOk, wire: "0032 0033"),
+    Vector(
+      method: Types.Method.BasicPublish(Types.Publication(exchange: "ex", routing_key: "k", mandatory: true)),
+      wire: "003c 0028 0000 02 6578 01 6b 01",
+    ),
+    Vector(
+      method: Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false)),
+      wire: "003c 0028 0000 00 01 71 00",
+    ),
+    Vector(
+      method: Types.Method.BasicReturn(Types.Return(code: 312, text: "NO_ROUTE", exchange: "ex", routing_key: "k")),
+      wire: "003c 0032 0138 08 4e4f5f524f555445 02 6578 01 6b",
+    ),
+    Vector(method: Types.Method.BasicAck(Types.Ack(tag: 1, multiple: false)), wire: "003c 0050 0000000000000001 00"),
+    Vector(
+      method: Types.Method.BasicAck(Types.Ack(tag: 9_223_372_036_854_775_807, multiple: true)),
+      wire: "003c 0050 7fffffffffffffff 01",
+    ),
+    Vector(
+      method: Types.Method.BasicNack(Types.Nack(tag: 5, multiple: true, requeue: false)),
+      wire: "003c 0078 0000000000000005 01",
+    ),
+    Vector(
+      method: Types.Method.BasicNack(Types.Nack(tag: 5, multiple: false, requeue: true)),
+      wire: "003c 0078 0000000000000005 02",
+    ),
+    Vector(
+      method: Types.Method.BasicNack(Types.Nack(tag: 9_223_372_036_854_775_807, multiple: true, requeue: true)),
+      wire: "003c 0078 7fffffffffffffff 03",
+    ),
+    Vector(method: Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)), wire: "003c 0046 0000 01 71 01"),
+    Vector(
+      method: Types.Method.BasicGetOk(
+        Types.GetOk(tag: 7, redelivered: true, exchange: "ex", routing_key: "k", messages: 3),
+      ),
+      wire: "003c 0047 0000000000000007 01 02 6578 01 6b 00000003",
+    ),
+    Vector(
+      method: Types.Method.BasicGetOk(
+        Types.GetOk(tag: 9_223_372_036_854_775_807, redelivered: false, exchange: "", routing_key: "", messages: 0),
+      ),
+      wire: "003c 0047 7fffffffffffffff 00 00 00 00000000",
+    ),
+    Vector(method: Types.Method.BasicGetEmpty, wire: "003c 0048 00"),
+    Vector(method: Types.Method.ConfirmSelect, wire: "0055 000a 00"),
+    Vector(method: Types.Method.ConfirmSelectOk, wire: "0055 000b"),
   ]
 end
 
@@ -245,7 +289,7 @@ end
 def test_an_unknown_class_or_method_is_a_protocol_error_with_the_code_540() -> Result[Void]
   wires = [
     "0064 000a",
-    "003c 0028",
+    "003c 0063",
     "000a 0046",
     "000a 0000",
     "0014 0016",
@@ -301,6 +345,26 @@ def test_a_reply_text_that_is_not_utf_8_keeps_the_reply_code() -> Result[Void]
   Test.eq(kind_of_decode("000a 0032 0140 05 ff41 0000 0000"), "amqp.protocol")
 end
 
+# publish has mandatory and immediate, nack has multiple and requeue, confirm.select has no-wait: the bit that the
+# client does not use is not read. A delivery tag is 64 bits, and one that is over what an Int holds is not read.
+def test_the_bits_and_the_tag_of_the_basic_methods() -> Result[Void]
+  publication = Types.Publication(exchange: "", routing_key: "q", mandatory: false)
+  try Test.eq(Methods.decode(Hex.bytes_of("003c 0028 0000 00 01 71 02")), ok(Types.Method.BasicPublish(publication)))
+  try Test.eq(
+    Methods.decode(Hex.bytes_of("003c 0078 0000000000000005 03")),
+    ok(Types.Method.BasicNack(Types.Nack(tag: 5, multiple: true, requeue: true))),
+  )
+
+  try Test.eq(Methods.decode(Hex.bytes_of("0055 000a 01")), ok(Types.Method.ConfirmSelect))
+  # The cluster id of get-empty is reserved: it is read and dropped.
+  try Test.eq(Methods.decode(Hex.bytes_of("003c 0048 02 636c")), ok(Types.Method.BasicGetEmpty))
+  try Test.eq(kind_of_decode("003c 0050 8000000000000000 00"), "amqp.protocol")
+  try Test.eq(kind_of_decode("003c 0078 ffffffffffffffff 00"), "amqp.protocol")
+  try Test.eq(kind_of_decode("003c 0047 8000000000000000 00 00 00 00000000"), "amqp.protocol")
+  # The reply text of a return is for people, as the one of a close.
+  Test.eq(kind_of_decode("003c 0032 0138 02 c328 00 00"), "ok")
+end
+
 def test_text_that_is_not_utf_8_is_a_protocol_error_in_the_other_strings() -> Result[Void]
   try Test.eq(kind_of_decode("000a 0028 01 ff 00 00"), "amqp.protocol")
   try Test.eq(kind_of_decode("000a 003c 01 ff"), "amqp.protocol")
@@ -335,6 +399,14 @@ def test_a_method_that_cannot_be_written_is_an_argument_error() -> Result[Void]
     Types.Method.QueueBind(Types.Binding(queue: "q", exchange: "ex", routing_key: "k", arguments: deep(40))),
     Types.Method.QueueDeclareOk(Types.QueueState(name: "q", messages: 4_294_967_296, consumers: 0)),
     Types.Method.QueueDeleteOk(-1),
+    Types.Method.BasicAck(Types.Ack(tag: -1, multiple: false)),
+    Types.Method.BasicNack(Types.Nack(tag: -1, multiple: false, requeue: false)),
+    Types.Method.BasicGetOk(
+      Types.GetOk(tag: 1, redelivered: false, exchange: long_text, routing_key: "", messages: 0),
+    ),
+    Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "", routing_key: "", messages: -1)),
+    Types.Method.BasicReturn(Types.Return(code: 65_536, text: "", exchange: "", routing_key: "")),
+    Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: long_text, mandatory: false)),
     Types.Method.ConnectionStart(
       Types.Start(version_major: 256, version_minor: 0, properties: {}, mechanisms: "".bytes, locales: "".bytes),
     ),
