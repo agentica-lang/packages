@@ -1,0 +1,176 @@
+import Cluster from "cluster"
+import Core from "../src/core"
+import Log from "../src/log"
+import Sim from "sim"
+import Types from "../src/types"
+
+# The named runs of the simulator: a leader cut off while the majority elects another, a minority leader whose entries
+# are overwritten, a crash while a command is on its way, and a run of every fault with a plan that is written out.
+# Each starts with a quiet network and no script, and does by hand what the property tests leave to chance, so
+# that what
+# they say is what happened. The rules of invariants.agc are checked after every step, as in the properties.
+private
+
+# Three or five nodes, no faults and no script: the faults never stop, and the test moves the run.
+def quiet(size: Int, seed: Int) -> Sim.Plan
+  Sim.Plan(
+    size: size,
+    seed: seed,
+    batch: 64,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: [],
+    tail: 100_000,
+  )
+end
+
+def stable(size: Int, seed: Int) -> Result[Sim.Sim]
+  Sim.until(Sim.start(quiet(size, seed)), 300, ->(s) { Sim.stable?(s) }, "no stable leader")
+end
+
+# The group has one leader and every node has its log, all committed.
+def whole?(s: Sim.Sim) -> Bool
+  leaders = Sim.leaders(s)
+  s.side.empty? and leaders.size == 1 and Sim.converged?(s, s.cluster.nodes[leaders[0]].term)
+end
+
+def leader_of(s: Sim.Sim) -> Int = Sim.leaders(s)[0]
+
+def has(node: Core.Node, command: Int) -> Bool
+  node.log.entries.any?(->(entry) { entry.kind == Types.EntryKind.Command and entry.data == Cluster.command(command) })
+end
+
+def test_a_leader_cut_off_from_the_majority_is_replaced_and_steps_down_when_the_cut_heals() -> Result[Void]
+  s = try stable(3, 11)
+  old = leader_of(s)
+  term = s.cluster.nodes[old].term
+  cut = try Sim.act(s, Sim.Act.Isolate(0, 60))
+  # The old leader does not hear that the others have a leader, and the others elect one without it.
+  replaced = try Sim.until(cut, cut.clock + 100, ->(x) { Sim.leaders(x).size == 2 }, "no new leader")
+  new = Sim.leaders(replaced).find(->(i) { i != old }).unwrap!
+  try Test.eq(replaced.cluster.nodes[old].term, term)
+  try Test.assert(replaced.cluster.nodes[new].term > term, "the new leader is not in a later term")
+  # The new leader commits with the one other node that it can reach.
+  counted = replaced.cluster.proposals
+  taken = try Sim.act(replaced, Sim.Act.Propose(Sim.leaders(replaced).find_index(->(i) { i == new }).unwrap!))
+  committed = try Sim.until(
+    taken,
+    taken.clock + 40,
+    ->(x) { x.cluster.nodes[new].commit_index == Log.last_index(x.cluster.nodes[new].log) },
+    "the command was not committed",
+  )
+
+  try Test.assert(has(committed.cluster.nodes[new], counted), "the new leader lost the command")
+  try Test.assert(committed.cluster.nodes[old].commit_index < committed.cluster.nodes[new].commit_index, "cut off")
+  # The cut heals: the old leader steps down in the later term and takes the log of the new one.
+  healed = try Sim.until(committed, committed.clock + 200, ->(x) { whole?(x) }, "the group did not heal")
+  try Test.eq(healed.cluster.nodes[old].role, Core.Role.Follower(some(healed.cluster.names[leader_of(healed)])))
+  try Test.eq(healed.cluster.nodes[old].log, healed.cluster.nodes[leader_of(healed)].log)
+  try Test.assert(has(healed.cluster.nodes[old], counted), "the old leader does not have the command")
+  ok()
+end
+
+def test_the_entries_of_a_leader_that_a_majority_never_had_are_overwritten() -> Result[Void]
+  s = try stable(5, 23)
+  old = leader_of(s)
+  friend = (old + 1) % 5
+  lost = s.cluster.proposals
+  # The old leader and one friend are cut off from the other three; the old leader is given two commands that only they
+  # have.
+  cut = try Sim.act(s, Sim.Act.Cut(1.shift_left(old) + 1.shift_left(friend), 90))
+  one = try Sim.act(cut, Sim.Act.Propose(0))
+  two = try Sim.act(one, Sim.Act.Propose(0))
+  held = try Sim.until(
+    two,
+    two.clock + 20,
+    ->(x) { has(x.cluster.nodes[friend], lost + 1) },
+    "the friend did not get the commands",
+  )
+
+  try Test.assert(
+    has(held.cluster.nodes[old], lost) and has(held.cluster.nodes[old], lost + 1),
+    "not on the old leader",
+  )
+
+  try Test.assert(held.cluster.nodes[old].commit_index < Log.last_index(held.cluster.nodes[old].log), "committed")
+  # The three elect a leader and commit a command of their own at the same indexes.
+  elected = try Sim.until(held, held.clock + 100, ->(x) { Sim.leaders(x).size == 2 }, "no new leader")
+  new = Sim.leaders(elected).find(->(i) { i != old }).unwrap!
+  given = elected.cluster.proposals
+  taken = try Sim.act(elected, Sim.Act.Propose(Sim.leaders(elected).find_index(->(i) { i == new }).unwrap!))
+  healed = try Sim.until(taken, taken.clock + 300, ->(x) { whole?(x) }, "the group did not heal")
+  for node in healed.cluster.nodes
+    try Test.assert(
+      not has(node, lost) and not has(node, lost + 1),
+      "#{node.config.me} kept an entry that was cut off",
+    )
+
+    try Test.assert(has(node, given), "#{node.config.me} does not have the command of the majority")
+  end
+
+  try Test.assert(
+    healed.cluster.history.committed.all?(->(entry) { entry.data != Cluster.command(lost) }),
+    "the entry of the minority leader was committed",
+  )
+
+  ok()
+end
+
+def test_a_leader_that_crashes_with_a_command_on_its_way_loses_the_write_and_the_group_goes_on() -> Result[Void]
+  s = try stable(3, 5)
+  old = leader_of(s)
+  sent = s.cluster.proposals
+  taken = try Sim.act(s, Sim.Act.Propose(0))
+  crashed = try Sim.act(taken, Sim.Act.CrashLeader(0, 40))
+  # The write of the leader was not done and is lost, whatever its followers do with the command.
+  try Test.assert(not crashed.up[old], "the leader runs")
+  try Test.assert(
+    Log.last_index(crashed.cluster.saved[old].log) < Log.last_index(crashed.cluster.nodes[old].log),
+    "the disk had the entry",
+  )
+
+  back = try Sim.until(crashed, crashed.clock + 400, ->(x) { x.up[old] and whole?(x) }, "the group did not recover")
+  try Test.eq(back.cluster.starts, 1)
+  # The command is on every node or on none, and the group takes the next one.
+  here = back.cluster.nodes.select(->(node) { has(node, sent) }).size
+  try Test.assert(here == 0 or here == 3, "the command is on #{here} nodes")
+  next_one = back.cluster.proposals
+  more = try Sim.act(back, Sim.Act.Propose(0))
+  done = try Sim.until(
+    more,
+    more.clock + 60,
+    ->(x) { whole?(x) and x.cluster.nodes.all?(->(node) { has(node, next_one) }) },
+    "the next command did not commit",
+  )
+
+  Test.eq(done.cluster.history.committed.size, Log.last_index(done.cluster.nodes[0].log))
+end
+
+def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void]
+  moves = [
+    Sim.Move(gap: 6, act: Sim.Act.Propose(0)),
+    Sim.Move(gap: 3, act: Sim.Act.Isolate(0, 25)),
+    Sim.Move(gap: 4, act: Sim.Act.Propose(1)),
+    Sim.Move(gap: 4, act: Sim.Act.CrashLeader(0, 15)),
+    Sim.Move(gap: 8, act: Sim.Act.Cut(3, 20)),
+    Sim.Move(gap: 2, act: Sim.Act.Crash(2, 10)),
+    Sim.Move(gap: 6, act: Sim.Act.Propose(0)),
+  ]
+
+  plan = Sim.Plan(
+    size: 5,
+    seed: 17,
+    batch: 2,
+    rates: Sim.Rates(drop: 20, duplicate: 15, jitter: 6, disk: 4),
+    moves: moves,
+    tail: 10,
+  )
+
+  first = try Sim.play(plan)
+  again = try Sim.play(plan)
+  try Test.eq(first.sim.events, again.sim.events)
+  try Test.eq(first.sim.cluster.nodes.map(->(node) { node.log }), again.sim.cluster.nodes.map(->(node) { node.log }))
+  try Test.eq(first.elected, again.elected)
+  # The faults did what they are for: nodes restarted, terms moved on, and leaders came and went.
+  try Test.assert(first.sim.cluster.starts >= 1, "no node restarted")
+  Test.assert(first.sim.cluster.history.leaders.size >= 2, "one leader led the whole run")
+end
