@@ -328,3 +328,20 @@ def test_a_caller_that_waits_for_all_the_confirms_gets_them_together() -> Result
   try Test.eq(answers(again), [])
   Test.eq(answers(try ack(again.state, 3)), ["6: settled all [1, 2, 3]"])
 end
+
+# A caller that waits for all the confirms is not given a map that lacks the outcomes that were dropped unread (here,
+# with a limit of 3, the nacks of 1 and 2 and the ack of 3, when the number 6 is published): it is told `amqp.limit`
+# once and reads nothing, and the next call gets the kept ones. This is the layer where the limit is small; the
+# session has 10 000.
+def test_a_caller_that_waits_for_all_the_confirms_is_told_the_outcomes_dropped_unread() -> Result[Void]
+  state = published(selecting(true, 3), 3)
+  state = (try nack(state, 2, true)).state
+  state = (try ack(state, 3)).state
+  state = published2(published2(published2(state)))
+  lost = Channels.await_all(state, 1, 1, 7, LATER)
+  try Test.eq(answers(lost), ["7: amqp.limit none cause none"])
+  again = Channels.await_all(lost.state, 1, 1, 8, LATER)
+  try Test.eq(answers(again), [])
+  done = try ack(again.state, 6, true)
+  Test.eq(answers(done), ["8: settled all [4, 5, 6]"])
+end

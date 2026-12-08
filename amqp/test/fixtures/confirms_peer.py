@@ -13,7 +13,8 @@ and then a line `end` with the numbers that are still outstanding. A line `--` c
 A sequence that starts with `L<k>:` has a limit of k (the rule of the docs): a publish while k numbers wait for the
 broker is an error, nothing is read while it runs (an event prints `ok` or `err` only), and an outcome is kept for the
 last k numbers, so after the line `end` a line `kept` has what could still be read: n:A, n:N or n:R for each settled
-number n over the last published number minus k.
+number n over the last published number minus k, and a line `dropped` has how many outcomes were dropped unread (the
+settled numbers n at or under the last published number minus k).
 """
 
 import sys
@@ -66,6 +67,7 @@ def run(events, limit=None):
     lines.append("end " + ",".join(str(n) for n in sorted(outstanding)))
     if limit is not None:
         lines.append("kept " + " ".join("%d:%s" % (n, outcomes[n]) for n in sorted(outcomes) if n > last - limit))
+        lines.append("dropped %d" % len([n for n in outcomes if n <= last - limit]))
     return lines
 
 

@@ -283,7 +283,9 @@ end
 ## session in one step: the call waits until every one of those numbers is settled, without reading any, and then
 ## reads them all at once. A timeout or a close reads nothing, so a later call gets them all. A number that another
 ## task reads before the last one settles is left out of the map, and is no error. A channel that is not in confirm
-## mode is `amqp.argument`, and one with nothing to wait for gives an empty map.
+## mode is `amqp.argument`, and one with nothing to wait for gives an empty map. Outcomes that were dropped unread (more
+## publishes than the confirm limit came after them) are a loss that the map would not show: the call is `amqp.limit`
+## and reads nothing, once, and the next call gives the kept ones.
 def await_confirms(chan: Chan, timeout_ms: Int = CONFIRM_WAIT_MS) -> Result[Map[Int, Confirms.Outcome]]
   try check_timeout("timeout_ms", timeout_ms)
   deadline = Time.monotonic_ms() + timeout_ms

@@ -31,7 +31,8 @@ def wait_for_messages(connection: Amqp.Connection, queue: String, count: Int) ->
   error("#{queue} did not get #{count} messages")
 end
 
-# A queue with one message in it, made on a plain socket since the package cannot publish yet.
+# A queue with one message in it, made on a plain socket (`raw.agc`): these tests predate `publish`, and `raw.agc`
+# stays until the slow tier of publishing replaces it.
 def queue_with_a_message(connection: Amqp.Connection) -> Result[String]
   queue = Env.unique("q")
   chan = try Amqp.open(connection)

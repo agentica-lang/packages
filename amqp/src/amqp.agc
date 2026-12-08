@@ -1,9 +1,10 @@
 ## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
 ## heartbeat, and tells the owner what the broker says about the connection. It opens and closes channels (`open`,
 ## `close_channel`), declares, binds, unbinds and deletes exchanges and queues, purges a queue, and publishes messages
-## with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`); consuming comes next. It also has
-## the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`,
-## and bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
+## with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); consuming comes
+## next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call
+## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
+## halt a program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
 ## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the
@@ -314,7 +315,9 @@ end
 ## `amqp.timeout` (the broker did not confirm them all in time), a channel that closes and a connection that ends read
 ## nothing, so a later call gets them all. A number that another task reads before the last one settles is left out of
 ## the map, and is no error. A channel that is not in confirm mode is `amqp.argument`, and one with nothing to wait for
-## gives an empty map.
+## gives an empty map. The outcomes of the last 10 000 publishes are kept: if some were dropped unread the map would
+## lack them without a sign, so the call is `amqp.limit` (the count is in the message) and reads nothing, once, and
+## the next call gives the kept ones. Read the outcomes as you go, and flush batches under 10 000 publishes.
 def await_confirms(chan: Session.Chan, timeout_ms: Int = 30_000) -> Result[Map[Int, Confirms.Outcome]]
   Session.await_confirms(chan, timeout_ms)
 end

@@ -559,6 +559,7 @@ def run_sequence(events: List[String], limit: Int = 0) -> Result[List[String]]
   lines = lines.push("end #{Confirms.outstanding(state).map { |number| "#{number}" }.join(",")}".strip())
   if limit > 0
     lines = lines.push("kept #{(try settled_text(state)).line}".strip())
+    lines = lines.push("dropped #{Confirms.dropped(state)}")
   end
 
   ok(lines)
@@ -617,10 +618,12 @@ def test_the_tracker_and_the_model_agree_on_the_outcomes_that_a_limit_keeps() ->
   for index in 0...sequences.size
     got = try run_sequence(sequences[index], KEEP)
     try Test.eq(got, expected[index])
-    kept += got.last.split(" ").size - 1
+    kept += got.select { |line| line.start_with?("kept") }[0].split(" ").size - 1
     refused += got.select { |line| line == "err" }.size
   end
 
+  dropped = expected.select { |lines| lines.last != "dropped 0" }.size
+  try Test.assert(dropped > 0, "the sequences dropped no outcome")
   try Test.assert(kept > 4, "the sequences kept #{kept} outcomes")
   try Test.assert(refused > 4, "the sequences refused almost nothing")
   ok()
@@ -660,8 +663,7 @@ end
 
 # A caller that waits for all the confirms is told when none waits for the broker any more, with every outcome read in
 # that one step (an ack and a nack, and a return that was acked); a timeout or the close of the channel read
-# nothing, so
-# every outcome is still there; and a number that another caller read meanwhile is left out of the map.
+# nothing, so every outcome is still there; and a number that another caller read meanwhile is left out of the map.
 def test_a_wait_for_all_the_confirms_reads_them_in_one_step_or_not_at_all() -> Result[Void]
   state = publishes(4)
   waits = Confirms.await_all(state, 9, 500)
@@ -704,4 +706,51 @@ def test_a_wait_for_all_the_confirms_reads_them_in_one_step_or_not_at_all() -> R
   all = Confirms.await_all(settled, 5, 5_000)
   try Test.eq(gathered_text(all), ["5: 1:A 2:A"])
   Test.eq(Confirms.numbers(all.state), [])
+end
+
+# An outcome that was dropped unread is a loss that a map of the kept ones would hide, so the wait for all of them
+# tells it once (`amqp.limit`, nothing read) and the next one gets the map; a number that was waited for or read is no
+# loss; a loss while the caller waits is told when it is answered. A wait for one number tells its own `amqp.limit` as
+# before.
+def test_a_wait_for_all_the_confirms_tells_the_outcomes_that_were_dropped_unread() -> Result[Void]
+  state = begun(4)
+  for _ in 1..4
+    state = published(state)
+  end
+
+  # The broker nacks 1 and 2 and acks the rest; nobody reads, and four more publishes drop 1 to 4.
+  state = (try nack(state, 2, true)).state
+  state = (try ack(state, 4, true)).state
+  try Test.eq(Confirms.dropped(state), 0)
+  for _ in 1..2
+    state = published(state)
+  end
+
+  try Test.eq(Confirms.dropped(state), 2)
+  try Test.eq(text((try read(state, 3)).answers[0].outcome), "A")
+  try Test.eq(kind_of(Confirms.await(state, 1, 0, 5_000)), "amqp.limit none")
+
+  first = Confirms.await_all(state, 1, 5_000)
+  try Test.eq(gathered_text(first), ["1: amqp.limit none"])
+  try Test.eq(Confirms.dropped(first.state), 0)
+  try Test.eq(Confirms.numbers(first.state), [3, 4, 5, 6])
+
+  # Nothing was read, and the loss is told once: the next call waits for the rest and gets them.
+  second = Confirms.await_all(first.state, 2, 5_000)
+  try Test.eq(gathered_text(second), [])
+  done = try ack(second.state, 6, true)
+  try Test.eq(gathered_text(done), ["2: 3:A 4:A 5:A 6:A"])
+
+  # A loss while the caller waits: 7 is acked and unread, the caller waits for 8, and the publish 11 drops 7. The wait
+  # ends with the loss when 8 settles, reads nothing, and the next wait gets what is kept.
+  state = published(published(done.state))
+  state = (try ack(state, 7)).state
+  waiting = Confirms.await_all(state, 3, 5_000)
+  try Test.eq(gathered_text(waiting), [])
+  moved = published(published(published(waiting.state)))
+  try Test.eq(Confirms.dropped(moved), 1)
+  ended = try ack(moved, 11, true)
+  try Test.eq(gathered_text(ended), ["3: amqp.limit none"])
+  try Test.eq(Confirms.dropped(ended.state), 0)
+  Test.eq(gathered_text(Confirms.await_all(ended.state, 4, 5_000)), ["4: 8:A 9:A 10:A 11:A"])
 end
