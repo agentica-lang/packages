@@ -1,6 +1,5 @@
 import Amqp from "../src/amqp"
 import Env from "env"
-import Raw from "raw"
 
 # The channels, exchanges, queues and bindings of phase 5 on a real RabbitMQ, for what the scripted broker of the fast
 # tier cannot show: what the broker answers. Each test uses names of its own (Env.unique), so the tests share a broker.
@@ -31,13 +30,15 @@ def wait_for_messages(connection: Amqp.Connection, queue: String, count: Int) ->
   error("#{queue} did not get #{count} messages")
 end
 
-# A queue with one message in it, made on a plain socket (`raw.agc`): these tests predate `publish`, and `raw.agc`
-# stays until the slow tier of publishing replaces it.
+# A queue with one message in it, which the broker has confirmed (another connection sees the count a moment later).
 def queue_with_a_message(connection: Amqp.Connection) -> Result[String]
   queue = Env.unique("q")
   chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
   try Amqp.declare_queue(chan, queue)
-  try Raw.publish(queue, "hello")
+  number = (try Amqp.publish(chan, "", queue, Amqp.Message(body: "hello".bytes))).unwrap!
+  try Test.eq(try Amqp.await_confirm(chan, number, POLL_MS * POLLS), Amqp.Outcome.Acked)
+  try Amqp.close_channel(chan)
   try wait_for_messages(connection, queue, 1)
   ok(queue)
 end
@@ -174,6 +175,31 @@ def test_an_empty_queue_name_is_the_last_queue_declared_on_the_channel() -> Resu
 
   fresh = try Amqp.open(connection)
   try Test.eq(Env.outcome(Amqp.delete_queue(fresh, "")), "amqp.closed.not_found some(404)")
+  Amqp.close(connection)
+end
+
+# The empty name in `bind` and `unbind` is the last queue declared on the channel, which only a publish shows: with
+# the binding a `mandatory` message is routed and acked, and after the unbind it is returned.
+def test_bind_and_unbind_with_an_empty_queue_name_act_on_the_last_queue_declared() -> Result[Void]
+  connection = try connect()
+  chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
+  exchange = Env.unique("ex")
+  try Amqp.declare_exchange(chan, exchange, "direct")
+  queue = try Amqp.declare_queue(chan, "", exclusive: true)
+  try Amqp.bind(chan, "", exchange, "k")
+  number = (try Amqp.publish(chan, exchange, "k", Amqp.Message(body: "in".bytes), mandatory: true)).unwrap!
+  try Test.eq(try Amqp.await_confirm(chan, number, 5_000), Amqp.Outcome.Acked)
+  try wait_for_messages(connection, queue.name, 1)
+
+  try Amqp.unbind(chan, "", exchange, "k")
+  number = (try Amqp.publish(chan, exchange, "k", Amqp.Message(body: "out".bytes), mandatory: true)).unwrap!
+  returned = try Amqp.await_confirm(chan, number, 5_000)
+  try Test.eq(
+    returned,
+    Amqp.Outcome.Returned(Amqp.Return(code: 312, text: "NO_ROUTE", exchange: exchange, routing_key: "k")),
+  )
+
   Amqp.close(connection)
 end
 

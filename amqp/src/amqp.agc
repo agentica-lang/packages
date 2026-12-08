@@ -115,8 +115,8 @@ end
 ## time is `amqp.timeout` for the call, and the connection is closed all the same: when several tasks call `close`,
 ## each waits for its own time, and the connection waits for the longest of them. A connection that does not take the
 ## call in `timeout_ms` (a full inbox) is `amqp.timeout` too, and then nothing was asked. The tasks of the connection
-## are stopped right after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is
-## `amqp.argument`.
+## are stopped after the answer and `close` returns when they have ended, within `timeout_ms`. A `timeout_ms` outside 1
+## to 3600000 is `amqp.argument`.
 def close(connection: Session.Connection, timeout_ms: Int = 5_000) -> Result[Void]
   Session.close(connection, timeout_ms)
 end
