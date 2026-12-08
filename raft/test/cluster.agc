@@ -20,6 +20,7 @@ enum Op
   Restart(Int)
   Flush(Int)
   Propose(Int)
+  Read(Int)
   Settle(Int)
 end
 
@@ -33,13 +34,14 @@ end
 ## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` effect
 ## waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits. `history` is what the rules
 ## remember of the run. `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals`
-## the commands given, and `batch` is the most entries of a message.
+## the commands given, `reads` the reads asked, and `batch` is the most entries of a message.
 struct Cluster
   names: List[String]
   seed: Int
   batch: Int
   starts: Int
   proposals: Int
+  reads: Int
   nodes: List[Core.Node]
   saved: List[Core.Saved]
   writes: List[List[Core.Effect]]
@@ -101,6 +103,7 @@ def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster
     batch: batch,
     starts: 0,
     proposals: 0,
+    reads: 0,
     nodes: nodes,
     saved: saved,
     writes: saved.map(->(_) { [] }),
@@ -128,6 +131,7 @@ def apply(c: Cluster, op: Op) -> Result[Cluster]
     Op.Restart(i) -> restart(c, i)
     Op.Flush(i) -> flush(c, i)
     Op.Propose(i) -> drive(c.with(proposals: c.proposals + 1), i, Core.Input.Propose(command(c.proposals)))
+    Op.Read(i) -> drive(c.with(reads: c.reads + 1), i, Core.Input.Read(c.reads))
     Op.Settle(rounds) -> fair(c, rounds)
   end
 end
@@ -238,6 +242,7 @@ def op_of(kind: Int, node: Int, arg: Int, size: Int) -> Op
     8 -> Op.Propose(at)
     9 -> Op.Propose(at)
     10 -> Op.Settle(arg % 3 + 1)
+    11 -> Op.Read(at)
     _ -> Op.Deliver(arg)
   end
 end
@@ -287,6 +292,7 @@ def drive(c: Cluster, i: Int, input: Core.Input) -> Result[Cluster]
   nodes = c.nodes.set(i, stepped.node)
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
   history = try Invariants.applying(history, c.names, i, stepped)
+  history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   moved = c.with(
     nodes: nodes,

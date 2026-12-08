@@ -42,19 +42,6 @@ def test_three_members_elect_a_leader_and_apply_a_command_on_every_member() -> R
 
 def test_five_members_elect_a_leader_and_apply_a_command_on_every_member() -> Result[Void] = applies_everywhere(5)
 
-def test_a_follower_refuses_a_command_and_names_the_leader() -> Result[Void]
-  before = Task.pending_count()
-  group = try Group.start(3)
-  leader = try Group.elect(group)
-  follower = group.names.find(->(name) { name != leader }).unwrap!
-  refused = Raft.command(group.members[follower], Group.command(1))
-  try Test.eq(kind_of(refused), Raft.NOT_LEADER)
-  try Test.assert(refused.message.include?(leader), "the error does not name the leader: #{refused.message}")
-  try Test.eq(try Raft.leader(group.members[follower]), some(leader))
-  try Test.eq(try Group.numbers(group, leader), [])
-  leaves_no_tasks(before, group)
-end
-
 def test_the_leader_is_stopped_a_new_one_is_elected_and_committed_state_survives() -> Result[Void]
   before = Task.pending_count()
   group = try Group.start(3)

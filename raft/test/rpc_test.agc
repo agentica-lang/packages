@@ -55,22 +55,42 @@ end
 
 def appends() -> Prop.Gen[Rpc.AppendEntries]
   head = Prop.pair(numbers(), Prop.pair(names(), Prop.pair(numbers(), numbers())))
-  Prop.map_shown(Prop.pair(head, Prop.pair(entries(1), numbers())), &show_append) do |p|
+  Prop.map_shown(Prop.pair(head, Prop.pair(entries(1), Prop.pair(numbers(), numbers()))), &show_append) do |p|
     Rpc.AppendEntries(
       term: p.first.first,
       leader: p.first.second.first,
       prev_index: p.first.second.second.first,
       prev_term: p.first.second.second.second,
       entries: p.second.first,
-      leader_commit: p.second.second,
+      leader_commit: p.second.second.first,
+      round: p.second.second.second,
     )
   end
 end
 
-# One generator for the four messages: a number picks which, and the fields are drawn for all of them.
+def ask_of(read: Bool, bytes: Bytes) -> Rpc.Ask
+  if read
+    Rpc.Ask.Read
+  else
+    Rpc.Ask.Command(bytes)
+  end
+end
+
+def answer_of(kind: Int, number: Int, name: String, bytes: Bytes) -> Rpc.Answer
+  if kind == 0
+    Rpc.Answer.Reply(bytes)
+  elsif kind == 1
+    Rpc.Answer.Index(number)
+  else
+    Rpc.Answer.Failed(name)
+  end
+end
+
+# One generator for the messages: a number picks which, and the fields are drawn for all of them.
 def messages() -> Prop.Gen[Rpc.Message]
   fields = Prop.pair(Prop.pair(numbers(), numbers()), Prop.pair(numbers(), Prop.pair(names(), Prop.bool())))
-  Prop.map_shown(Prop.pair(Prop.int(0, 3), Prop.pair(fields, appends())), ->(m) { "#{m}" }) do |p|
+  rest = Prop.pair(appends(), Prop.pair(Prop.bytes(0, 30), Prop.int(0, 2)))
+  Prop.map_shown(Prop.pair(Prop.int(0, 5), Prop.pair(fields, rest)), ->(m) { "#{m}" }) do |p|
     n = p.second.first
     term = n.first.first
     case p.first
@@ -85,8 +105,26 @@ def messages() -> Prop.Gen[Rpc.Message]
         )
       1 -> Rpc.Message.Voted(Rpc.VoteReply(term: term, granted: n.second.second.second))
       2 ->
-        Rpc.Message.Appended(Rpc.AppendReply(term: term, success: n.second.second.second, match_index: n.second.first))
-      _ -> Rpc.Message.Append(p.second.second)
+        Rpc.Message.Appended(
+          Rpc.AppendReply(
+            term: term,
+            success: n.second.second.second,
+            match_index: n.second.first,
+            round: n.first.second,
+          ),
+        )
+      3 -> Rpc.Message.Append(p.second.second.first)
+      4 ->
+        Rpc.Message.Forward(Rpc.Forward(id: term, ask: ask_of(n.second.second.second, p.second.second.second.first)))
+      _ ->
+        answer = answer_of(
+          p.second.second.second.second,
+          n.first.second,
+          n.second.second.first,
+          p.second.second.second.first,
+        )
+
+        Rpc.Message.Forwarded(Rpc.Forwarded(id: term, answer: answer))
     end
   end
 end

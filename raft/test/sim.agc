@@ -44,12 +44,13 @@ struct Rates
 end
 
 ## What a plan does at a time: give a command to the leader (the one of the number modulo the leaders, or the node of
-## that number when there is none), crash a node or the leader for some ticks, cut a set of nodes (the bits of a
-## number) off from the rest for some ticks, or cut the leader alone. `Mute` loses what the nodes of the first set
-## send to the nodes of the second (a node that hears and cannot answer), and `Deafen` what the leader would hear, so
-## that it still sends.
+## that number when there is none), ask every leader for a read (or the node of the number when there is none), crash
+## a node or the leader for some ticks, cut a set of nodes (the bits of a number) off from the rest for some ticks, or
+## cut the leader alone. `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
+## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 enum Act
   Propose(Int)
+  Read(Int)
   Crash(Int, Int)
   CrashLeader(Int, Int)
   Cut(Int, Int)
@@ -179,7 +180,16 @@ def play(plan: Plan) -> Result[Outcome]
     "the nodes did not all commit the same log, #{settle_bound(given)} ticks after the leader got #{FRESH} commands",
   )
 
-  ok(Outcome(sim: settled, elected: elected.clock - calm_at, settled: settled.clock - elected.clock))
+  # Every read that was asked has been answered or failed, and one more is answered at once.
+  asked = try read(settled, 0)
+  answered = try until(
+    asked,
+    asked.clock + read_bound(asked),
+    ->(s) { s.cluster.history.reads.empty? },
+    "the reads of the leader were not answered, #{read_bound(asked)} ticks after the group settled",
+  )
+
+  ok(Outcome(sim: answered, elected: elected.clock - calm_at, settled: settled.clock - elected.clock))
 end
 
 ## Moves the clock to the next thing that happens and does it. An error is a rule that it broke.
@@ -214,6 +224,7 @@ end
 def act(s: Sim, what: Act) -> Result[Sim]
   case what
     Act.Propose(which) -> propose(s, which)
+    Act.Read(which) -> read(s, which)
     Act.Crash(node, ticks) -> ok(crash(s, node % s.cluster.names.size, ticks))
     Act.CrashLeader(which, ticks) -> ok(crash_leader(s, which, ticks))
     Act.Cut(mask, ticks) -> ok(cut(s, mask, ticks))
@@ -268,6 +279,10 @@ def settle_bound(s: Sim) -> Int
   (Log.last_index(leader.log) + 2) * (leader.config.heartbeat + 3) + 30 + s.rates.jitter + s.rates.disk
 end
 
+## The longest for a leader of a group that is whole to answer a read: a round of heartbeats, which a heartbeat that
+## is due and its delivery bound, twice for a read that waits for the round before it.
+def read_bound(s: Sim) -> Int = 2 * (leader_of(s).unwrap!.config.heartbeat + 3) + 10
+
 private
 
 struct Wake
@@ -304,6 +319,7 @@ end
 def show_act(act: Act) -> String
   case act
     Act.Propose(which) -> "Sim.Act.Propose(#{which})"
+    Act.Read(which) -> "Sim.Act.Read(#{which})"
     Act.Crash(node, ticks) -> "Sim.Act.Crash(#{node}, #{ticks})"
     Act.CrashLeader(which, ticks) -> "Sim.Act.CrashLeader(#{which}, #{ticks})"
     Act.Cut(mask, ticks) -> "Sim.Act.Cut(#{mask}, #{ticks})"
@@ -482,6 +498,31 @@ def propose(s: Sim, which: Int) -> Result[Sim]
   command = Cluster.command(synced_to.cluster.proposals)
   counted = synced_to.cluster.with(proposals: synced_to.cluster.proposals + 1)
   ok(after(synced_to, target, try Cluster.drive(counted, target, Core.Input.Propose(command))))
+end
+
+def readers(s: Sim, which: Int) -> List[Int]
+  if leaders(s).empty?
+    [which % s.cluster.names.size]
+  else
+    leaders(s)
+  end
+end
+
+# Every node that leads is asked, so that a leader that does not know it was deposed is asked as well, or the node of
+# that number when none leads.
+def read(s: Sim, which: Int) -> Result[Sim]
+  current = s
+  targets = readers(s, which)
+
+  for target in targets
+    if current.up[target]
+      synced_to = synced(current, target)
+      counted = synced_to.cluster.with(reads: synced_to.cluster.reads + 1)
+      current = after(synced_to, target, try Cluster.drive(counted, target, Core.Input.Read(synced_to.cluster.reads)))
+    end
+  end
+
+  ok(current)
 end
 
 # A command goes to the leader that the number picks, or to the node of that number when no node leads.

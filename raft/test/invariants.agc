@@ -12,7 +12,8 @@ import Rpc from "../src/rpc"
 import Types from "../src/types"
 
 ## The history of a run, not of a node. `leaders` maps a term to its leader, `votes` maps "node/term" to the member
-## voted for and `vote_logs` to the log of the voter when it voted. `committed` is the one sequence of entries that the
+## voted for and `vote_logs` to the log of the voter when it voted. `reads` are the reads that nodes were asked for and
+## have not answered or failed, by "node/id". `committed` is the one sequence of entries that the
 ## run has committed: a node that commits another entry at an index of it breaks State Machine Safety. `accepted` has
 ## the commands that a leader took, by "index/term", and `applied` the entries that each node has handed to its state
 ## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
@@ -25,6 +26,14 @@ struct History
   accepted: Map[String, Types.Entry]
   applied: List[List[Types.Entry]]
   heard: Map[String, Int]
+  reads: Map[String, Mark]
+end
+
+## What a read of a node needs from the moment it was asked: the term of the node, and how many entries the run had
+## committed, which the read must show.
+struct Mark
+  term: Int
+  floor: Int
 end
 
 def empty(size: Int) -> History
@@ -36,6 +45,7 @@ def empty(size: Int) -> History
     accepted: {},
     applied: List.repeat([], size),
     heard: {},
+    reads: {},
   )
 end
 
@@ -253,8 +263,72 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
   ok(h.with(applied: h.applied.set(i, mine)))
 end
 
-## A node that starts again hands its state machine the entries from the first.
-def restarted(h: History, i: Int) -> History = h.with(applied: h.applied.set(i, []))
+## A node that starts again hands its state machine the entries from the first, and has lost the reads it held.
+def restarted(h: History, i: Int) -> History
+  h.with(
+    applied: h.applied.set(i, []),
+    reads: h.reads.keys.select(->(at) { not mine?(at, i) }).reduce({}, ->(kept, at) { kept.put(at, h.reads[at]) }),
+  )
+end
+
+## The reads of node `i`. A read is asked of a node with `Read(id)`: it is in flight until a step of the node says
+## `ReadReady` or `ReadFailed`. A read that is ready is of a node that leads in the term that it was asked in, and
+## shows at least what the run had committed when it was asked (linearizability: every command that was answered
+## before is in the state that the read is made on), and no more than the node has committed. A node that stops
+## leading has failed every read it held, so a leader that was deposed answers nothing.
+def reading(
+  h: History,
+  names: List[String],
+  i: Int,
+  before: Core.Node,
+  input: Core.Input,
+  stepped: Core.Stepped,
+) -> Result[History]
+  node = stepped.node
+  current = h
+  case input
+    Core.Input.Read(id) ->
+      current = h.with(reads: h.reads.put(read_key(i, id), Mark(term: before.term, floor: h.committed.size)))
+    _ -> nil
+  end
+
+  for effect in stepped.effects
+    case effect
+      Core.Effect.ReadReady(id, index) ->
+        mark = try current.reads
+          .get(read_key(i, id))
+          .to_result("#{names[i]} answered read #{id}, which it does not hold")
+
+        try must(
+          node.role == Core.Role.Leader and node.term == mark.term,
+          "#{names[i]} answered read #{id}, asked in term #{mark.term}, as #{node.role} of term #{node.term}",
+        )
+
+        try must(
+          index >= mark.floor,
+          "#{names[i]} answered read #{id} at #{index}, when the run had committed #{mark.floor} before it was asked",
+        )
+
+        try must(index <= node.commit_index, "#{names[i]} answered read #{id} at #{index}, past its commit index")
+        current = current.with(reads: current.reads.delete(read_key(i, id)))
+
+      Core.Effect.ReadFailed(id, _) ->
+        try must(current.reads.has_key?(read_key(i, id)), "#{names[i]} failed read #{id}, which it does not hold")
+        current = current.with(reads: current.reads.delete(read_key(i, id)))
+
+      _ -> next
+    end
+  end
+
+  if before.role == Core.Role.Leader and node.role != Core.Role.Leader
+    try must(
+      current.reads.keys.all?(->(at) { not mine?(at, i) }),
+      "#{names[i]} stopped leading with reads that were not failed",
+    )
+  end
+
+  ok(current)
+end
 
 ## A vote is kept with the log of the voter at that moment, which is what the election restriction compares.
 def voting(h: History, i: Int, node: Core.Node) -> Result[History]
@@ -297,6 +371,10 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
 end
 
 private
+
+def read_key(i: Int, id: Int) -> String = "#{i}/#{id}"
+
+def mine?(at: String, i: Int) -> Bool = at.start_with?("#{i}/")
 
 def key(index: Int, term: Int) -> String = "#{index}/#{term}"
 

@@ -1,4 +1,5 @@
-## The messages of Figure 2 of the Raft paper and their bytes. Pure: no socket, no clock.
+## The messages of Figure 2 of the Raft paper, the calls that a follower forwards to the leader and the answers, and
+## their bytes. Pure: no socket, no clock.
 ##
 ## Every message travels in an `Envelope` that names the group and the sender, so one mailbox of a node can serve many
 ## groups. The bytes are `Term` (CBOR); a message that does not decode is a `raft.corrupt` error.
@@ -25,7 +26,8 @@ struct VoteReply
   granted: Bool
 end
 
-## AppendEntries RPC, arguments. A heartbeat has no entries.
+## AppendEntries RPC, arguments. A heartbeat has no entries. `round` numbers the rounds of heartbeats that confirm a
+## read (thesis 6.4): the follower echoes it in its reply.
 struct AppendEntries
   term: Int
   leader: String
@@ -33,6 +35,8 @@ struct AppendEntries
   prev_term: Int
   entries: List[Types.Entry]
   leader_commit: Int
+  # The default is for the code that makes the message: the bytes of a message always have the field.
+  round: Int = 0
 end
 
 ## AppendEntries RPC, results. `match_index` is `prev_index` plus the entries that the message carried, when it
@@ -41,6 +45,33 @@ struct AppendReply
   term: Int
   success: Bool
   match_index: Int
+  round: Int = 0
+end
+
+## What a follower asks of the leader for a caller of its own: to take a command, or to say how far the log must be
+## applied for a read to be linearizable (the read index, thesis 6.4.1).
+enum Ask
+  Command(Bytes)
+  Read
+end
+
+## A call that a follower hands to the leader. The `id` is the follower's and comes back in the answer. A node that
+## gets one and is not the leader answers `raft.not_leader` and never passes it on: a call makes one hop.
+struct Forward
+  id: Int
+  ask: Ask
+end
+
+## What the leader answers: the reply of `apply` for a command, the read index for a read, or the kind of the error.
+enum Answer
+  Reply(Bytes)
+  Index(Int)
+  Failed(String)
+end
+
+struct Forwarded
+  id: Int
+  answer: Answer
 end
 
 enum Message
@@ -48,6 +79,8 @@ enum Message
   Voted(VoteReply)
   Append(AppendEntries)
   Appended(AppendReply)
+  Forward(Forward)
+  Forwarded(Forwarded)
 end
 
 struct Envelope
@@ -79,6 +112,7 @@ def append_frames(group: String, from: String, append: AppendEntries, max_bytes:
     prev_term: WIDEST_INT,
     entries: [],
     leader_commit: append.leader_commit,
+    round: append.round,
   )
 
   budget = max_bytes - try frame_size(group, from, widest, []) - LIST_HEADER_BYTES
@@ -125,6 +159,7 @@ def append_overhead(group: String, leader: String) -> Result[Int]
     prev_term: WIDEST_INT,
     entries: [],
     leader_commit: WIDEST_INT,
+    round: WIDEST_INT,
   )
 
   ok(try frame_size(group, leader, widest, []) + LIST_HEADER_BYTES)
@@ -146,6 +181,7 @@ def with_entries(append: AppendEntries, entries: List[Types.Entry]) -> AppendEnt
     prev_term: append.prev_term,
     entries: entries,
     leader_commit: append.leader_commit,
+    round: append.round,
   )
 end
 
@@ -159,5 +195,6 @@ def after(append: AppendEntries, sent: List[Types.Entry]) -> AppendEntries
     prev_term: last.term,
     entries: [],
     leader_commit: append.leader_commit,
+    round: append.round,
   )
 end

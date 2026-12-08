@@ -11,6 +11,7 @@ NOT_LEADER = "raft.not_leader"
 TIMEOUT = "raft.timeout"
 CLOSED = "raft.closed"
 UNKNOWN = "raft.unknown"
+BUSY = "raft.busy"
 
 enum EntryKind
   Command

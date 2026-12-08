@@ -413,7 +413,7 @@ def test_a_reply_that_waits_for_the_disk_does_not_survive_a_new_term() -> Result
     Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1), entry(2, 1), entry(3, 1)], 0)),
   )
 
-  try Test.eq(held.node.ack, some(Core.Ack(leader: "a", match_index: 3)))
+  try Test.eq(held.node.ack, some(Core.Ack(leader: "a", match_index: 3, round: 0)))
   # a crashes, comes back with less and asks for a vote in term 2, which v refuses for its longer log, but the
   # term moves.
   asked = Core.step(held.node, Core.Input.Received("a", Cluster.request(2, "a", 0, 0)))
