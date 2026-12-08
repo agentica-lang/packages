@@ -510,6 +510,17 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
       code: 503,
     ),
     Violation(
+      name: "a basic.deliver with its message for a consumer that nobody started",
+      step: Broker.command(
+        1,
+        Types.Method.BasicDeliver(
+          Types.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "", routing_key: "q"),
+        ),
+        Content.Content(body: "x".bytes, properties: Content.Properties()),
+      ),
+      code: 503,
+    ),
+    Violation(
       name: "a basic.publish from the broker",
       step: Broker.Step.SendMethodOn(
         1,

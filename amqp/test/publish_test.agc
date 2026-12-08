@@ -519,6 +519,27 @@ def test_a_message_over_max_body_ends_the_connection_and_the_option_is_checked()
   ok()
 end
 
+# The same limit holds for a delivery: the link puts it together as it does a `get-ok`, so one over `max_body` ends the
+# connection with 502 before its bytes are held, whether a consumer exists or not.
+def test_a_delivery_over_max_body_ends_the_connection() -> Result[Void]
+  deliver = Types.Method.BasicDeliver(
+    Types.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "x", routing_key: "k"),
+  )
+
+  content = Content.Content(body: body_of(101), properties: Content.Properties())
+  steps = Broker.opening() + [Broker.Step.Answer(1), Broker.command(1, deliver, content), Broker.Step.Eof(1_000)]
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(max_body: 100))
+  _ = try Amqp.open(connection)
+  case try connection.notices.recv(READ_MS)
+    Amqp.Notice.Closed(e) -> try Test.eq("#{e.kind} #{e.code}", "amqp.protocol some(502)")
+    _ -> return error("the first notice is not Closed")
+  end
+
+  _ = try Broker.finish(setup)
+  ok()
+end
+
 def raw_frame(kind: Types.FrameKind, channel: Int, payload: Bytes) -> Broker.Step
   Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
 end

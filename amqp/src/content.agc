@@ -18,6 +18,10 @@ BASIC_CLASS = 60
 ## The most bytes of a body that a header may announce: the cap that RabbitMQ puts on a message.
 MAX_BODY = 536_870_912
 PROPERTY_COUNT = 14
+## The most milliseconds of an `expiration` that RabbitMQ 4.2.9 takes: 315360000000, ten years of 365 days (found with
+## the broker in it/publish_test.agc). Above it the broker closes the channel with 406. An older RabbitMQ stopped at
+## 2^32 - 1.
+MAX_EXPIRATION_MS = 315_360_000_000
 ## The most empty body frames that follow one header: a body frame with no bytes adds nothing, so a peer could send them
 ## for ever. No client sends one, and RabbitMQ does not.
 MAX_EMPTY_BODIES = 16
@@ -83,12 +87,16 @@ end
 
 ## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
 ## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
-## `expiration` as digits. A negative `expiration_ms` is `amqp.argument`.
+## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.
 def of_message(message: Types.Message) -> Result[Content]
   expiration: Optional[String] = none
   case message.expiration_ms
     some(ms) ->
       return Errors.argument("the expiration of a message is #{ms} ms, and it must not be negative") if ms < 0
+
+      if ms > MAX_EXPIRATION_MS
+        return Errors.argument("the expiration of a message is #{ms} ms, and it is at most #{MAX_EXPIRATION_MS}")
+      end
 
       expiration = some("#{ms}")
     none -> nil

@@ -2,6 +2,7 @@ import Amqp from "../src/amqp"
 import Content from "../src/content"
 import Env from "env"
 import Session from "../src/session"
+import Types from "../src/types"
 
 # `publish` and its confirms on a real RabbitMQ, for what the scripted broker of the fast tier cannot show: that the
 # broker keeps what is published, and that it returns a `mandatory` message with the header that joins the return to
@@ -266,4 +267,28 @@ def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_ch
   try Test.eq(again.content.body, "keep".bytes)
   try finish(on)
   ok()
+end
+
+# The most that a time to live can be, as RabbitMQ 4.2.9 takes it (found with the broker): 315360000000 ms, ten years
+# of 365 days, is accepted and comes back as it was sent, and one more is a 406 that closes the channel (sent by hand,
+# since `publish` refuses it), which is why `publish` refuses it. 4294967296 is taken, though it is over the limit of
+# older brokers.
+def test_the_expiration_that_rabbitmq_takes_ends_at_ten_years_of_milliseconds() -> Result[Void]
+  on = try setup()
+  most = Amqp.Message(body: "last".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS))
+  number = (try Amqp.publish(on.chan, "", on.queue, most)).unwrap!
+  try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
+  got = (try Session.get(on.chan, on.queue)).unwrap!
+  try Test.eq(Content.message_of(got.content).expiration_ms, some(Content.MAX_EXPIRATION_MS))
+  older = Amqp.Message(body: "old".bytes, expiration_ms: some(4_294_967_296))
+  number = (try Amqp.publish(on.chan, "", on.queue, older)).unwrap!
+  try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
+  over = Amqp.Message(body: "late".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS + 1))
+  try Test.eq(Env.outcome(Amqp.publish(on.chan, "", on.queue, over)), "amqp.argument none")
+
+  by_hand = Content.Content(body: "late".bytes, properties: Content.Properties(expiration: some("315360000001")))
+  publication = Types.Publication(exchange: "", routing_key: on.queue, mandatory: false)
+  number = (try Session.publish(on.chan, publication, by_hand)).unwrap!
+  try Test.eq(Env.outcome(Amqp.await_confirm(on.chan, number, WAIT_MS)), "amqp.closed.channel some(406)")
+  Amqp.close(on.connection)
 end

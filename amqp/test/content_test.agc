@@ -566,14 +566,18 @@ def test_a_message_goes_through_its_properties_and_the_codec_and_back() -> Resul
   Test.eq(Content.message_of(Content.Content(body: "".bytes, properties: odd)), Types.Message(body: "".bytes))
 end
 
-# The time to live of a message is `expiration_ms`, sent as digits: 0 is allowed, a negative one is refused at
-# the edge,
-# and what a delivery has under `expiration` is milliseconds only when it is digits that fit (another client may send
-# any text, which is none and not an error).
+# The time to live of a message is `expiration_ms`, sent as digits: 0 and 315360000000 (ten years, the most that
+# RabbitMQ 4.2.9 takes) are allowed, and a negative one or a larger one is refused at the edge. What a delivery has
+# under `expiration` is milliseconds only when it is digits that fit (another client may send any text, which is none
+# and not an error).
 def test_the_expiration_of_a_message_is_milliseconds_as_digits() -> Result[Void]
   zero = Types.Message(body: "".bytes, expiration_ms: some(0))
   try Test.eq(Content.of_message(zero).unwrap!.properties.expiration, some("0"))
   try Test.eq(Hex.outcome(Content.of_message(Types.Message(body: "".bytes, expiration_ms: some(-1)))), "amqp.argument")
+  most = Types.Message(body: "".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS))
+  try Test.eq(Content.of_message(most).unwrap!.properties.expiration, some("315360000000"))
+  over = Types.Message(body: "".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS + 1))
+  try Test.eq(Hex.outcome(Content.of_message(over)), "amqp.argument")
   for text in ["60000", "007"]
     properties = Content.Properties(expiration: some(text))
     expected = text.to_i.unwrap!

@@ -1,8 +1,9 @@
-## The methods of the `connection`, `channel`, `exchange`, `queue`, `basic` (qos, consume, cancel, deliver, publish, return, get, ack, reject and nack) and
-## `confirm` classes as bytes: the payload of a method frame is the class (2 bytes), the method (2 bytes) and its
-## arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions (`blocked` and `unblocked`, `basic.nack`
-## and the `confirm` class, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks each length
-## against the bytes that are left, so a payload from the network gives an `amqp.protocol` error and never halts.
+## The methods of the `connection`, `channel`, `exchange`, `queue`, `basic` (qos, consume, cancel, deliver, publish,
+## return, get, ack, reject and nack) and `confirm` classes as bytes: the payload of a method frame is the class (2
+## bytes), the method (2 bytes) and its arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions
+## (`blocked` and `unblocked`, `basic.nack` and the `confirm` class, from `amqp-rabbitmq-0.9.1.json`). Every function
+## is pure. A reader checks each length against the bytes that are left, so a payload from the network gives an
+## `amqp.protocol` error and never halts.
 ##
 ## Consecutive `bit` fields share an octet, the first in the lowest bit; the padding bits are not read.
 
