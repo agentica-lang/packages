@@ -11,7 +11,7 @@ It speaks the Rails protocol, so the Action Cable client of Rails and `<turbo-ca
 
 ## Install
 
-This version needs Agentica 0.42.0-beta.2 or later and Bond 0.16.0; `bond-channels-0.7.0` is the last tag for Agentica 0.40 and 0.41. The app depends on Bond itself, at the same tag as the package, because two sources for one name in a tree is `PKG-SOURCE-CONFLICT`. Add both in a project with an `agentica.toml`:
+This version needs Agentica 0.42.0 or later and Bond 0.16.0; `bond-channels-0.7.0` is the last tag for Agentica 0.40 and 0.41. The app depends on Bond itself, at the same tag as the package, because two sources for one name in a tree is `PKG-SOURCE-CONFLICT`. Add both in a project with an `agentica.toml`:
 
 ```sh
 agentica add bond https://github.com/agentica-lang/bond --tag 0.16.0
