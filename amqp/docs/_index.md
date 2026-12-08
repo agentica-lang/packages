@@ -144,7 +144,7 @@ Removes the messages ready in a queue and returns how many (0 for an empty one).
 
 ### `bind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
 
-Binds a queue to an exchange: the messages that the exchange routes with the routing key go to the queue. For a `headers` exchange the `arguments` are what the headers are matched with. Binding again is `ok`. A queue or an exchange that does not exist is `amqp.closed.not_found` (404) and closes the channel. The default exchange (`""`) is refused: `amqp.closed.access_refused` (403), which closes the channel. A name or a routing key is at most 255 bytes (`amqp.argument` past that, with nothing sent). An empty `queue` is the last queue declared on the channel (see `delete_queue`).
+Binds a queue to an exchange: the messages that the exchange routes with the routing key go to the queue. For a `headers` exchange the `arguments` are what the headers are matched with. Binding again is `ok`. A queue or an exchange that does not exist is `amqp.closed.not_found` (404) and closes the channel. The default exchange (`""`) is refused: `amqp.closed.access_refused` (403), which closes the channel. A name or a routing key is at most 255 bytes (`amqp.argument` past that, with nothing sent).
 
 ### `unbind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
 
@@ -152,7 +152,7 @@ Removes the binding made with the same queue, exchange, routing key and `argumen
 
 ### `delete_queue(chan, name, if_unused = false, if_empty = false) -> Result[Int]`
 
-Deletes a queue and returns how many messages it had. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel. RabbitMQ 4.2.9 answers `ok` with 0 for a queue that is not there, with or without the flags. An empty `name` is the last queue declared on the channel, on RabbitMQ 4.2.9 for `bind`, `unbind` and `delete_queue`; when none was declared on the channel, `delete_queue` is `amqp.closed.not_found` (404).
+Deletes a queue and returns how many messages it had. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel. RabbitMQ 4.2.9 answers `ok` with 0 for a queue that is not there, with `if_empty` alone, with `if_unused` alone and with neither. An empty `name` is the last queue declared on the channel on RabbitMQ 4.2.9, and the delete removes that one; when none was declared on the channel it is `amqp.closed.not_found` (404).
 
 ### `delete_exchange(chan, name, if_unused = false) -> Result[Void]`
 

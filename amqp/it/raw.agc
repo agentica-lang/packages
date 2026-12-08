@@ -1,3 +1,4 @@
+## To delete in phase 6: this hand-built `basic.publish` is replaced by the publish of the package.
 ## A publish on a plain socket, with the codec and the opening of the package and nothing else: the package has no
 ## publish before phase 6, and the cases of the queues that hold a message need one.
 

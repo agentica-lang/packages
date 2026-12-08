@@ -123,7 +123,8 @@ def test_what_is_not_there_is_ok_to_unbind_and_to_delete() -> Result[Void]
   try Test.eq(Env.outcome(Amqp.delete_exchange(chan, missing)), "ok")
   try Test.eq(Env.outcome(Amqp.delete_exchange(chan, missing, if_unused: true)), "ok")
   try Test.eq(try Amqp.delete_queue(chan, missing), 0)
-  try Test.eq(try Amqp.delete_queue(chan, missing, if_empty: true, if_unused: true), 0)
+  try Test.eq(try Amqp.delete_queue(chan, missing, if_empty: true), 0)
+  try Test.eq(try Amqp.delete_queue(chan, missing, if_unused: true), 0)
   Amqp.close(connection)
 end
 
@@ -164,11 +165,11 @@ def test_an_empty_queue_name_is_the_last_queue_declared_on_the_channel() -> Resu
   chan = try Amqp.open(connection)
   exchange = Env.unique("ex")
   try Amqp.declare_exchange(chan, exchange, "direct")
-  named = try Amqp.declare_queue(chan, "", exclusive: true)
-  try Amqp.bind(chan, "", exchange, "k")
-  try Amqp.unbind(chan, "", exchange, "k")
+  first = try Amqp.declare_queue(chan, "", exclusive: true)
+  second = try Amqp.declare_queue(chan, "", exclusive: true)
   try Test.eq(try Amqp.delete_queue(chan, ""), 0)
-  try Test.eq(Env.outcome(Amqp.declare_queue(chan, named.name, passive: true)), "amqp.closed.not_found some(404)")
+  try Test.eq(try Amqp.declare_queue(chan, first.name, passive: true), first)
+  try Test.eq(Env.outcome(Amqp.declare_queue(chan, second.name, passive: true)), "amqp.closed.not_found some(404)")
 
   fresh = try Amqp.open(connection)
   try Test.eq(Env.outcome(Amqp.delete_queue(fresh, "")), "amqp.closed.not_found some(404)")
