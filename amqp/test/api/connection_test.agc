@@ -219,6 +219,16 @@ def test_a_call_that_cannot_be_sent_is_an_argument_error_before_any_socket() -> 
   settle(idle)
 end
 
+# A time in the query of the URL replaces the option, and is checked as the option is, before any socket.
+def test_a_connection_timeout_of_the_url_outside_its_range_is_an_argument_error() -> Result[Void]
+  idle = Task.pending_count()
+  for url in ["amqp://localhost/?connection_timeout=0", "amqp://localhost/?connection_timeout=3600001"]
+    try Test.eq(outcome(Amqp.connect(url)), "amqp.argument none")
+  end
+
+  settle(idle)
+end
+
 def test_a_connection_that_cannot_open_has_its_kind_and_leaves_no_task() -> Result[Void]
   refused = Frames.Close(code: 403, text: "ACCESS_REFUSED - Login was refused", class_id: 10, method_id: 11)
   silent = broker([Broker.Step.Sleep(1_500)])

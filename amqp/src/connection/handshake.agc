@@ -4,9 +4,11 @@
 ## is PLAIN: `connection.start` is answered with `start-ok`, `connection.tune` with `tune-ok` and `open`, and
 ## `open-ok` ends it. A `connection.close` at any step is an error with the reply code of the broker.
 
+import Connect from "../connect"
 import Errors from "../errors"
 import Failure from "../protocol/failure"
 import Frames from "../protocol/frames"
+import Uri from "uri"
 
 PRODUCT = "agentica-amqp"
 VERSION = "0.1.0"
@@ -27,14 +29,14 @@ MAX_AGREED_FRAME_MAX = 16_777_216
 MAX_LOGIN_BYTES = 2_048
 
 ## What the client asks for. For `channel_max` and `frame_max`, 0 means "no limit"; for `heartbeat_s`, 0 takes the
-## broker's value (off when it offers 0 too).
+## broker's value (off when it offers 0 too). The defaults are those of `Connect.Options`.
 struct Config
   user: String = "guest"
   password: String = "guest"
   vhost: String = "/"
-  heartbeat_s: Int = 60
-  frame_max: Int = 131_072
-  channel_max: Int = 2047
+  heartbeat_s: Int = Connect.HEARTBEAT_S
+  frame_max: Int = Connect.FRAME_MAX
+  channel_max: Int = Connect.CHANNEL_MAX
   connection_name: Optional[String] = none
 end
 
@@ -50,6 +52,20 @@ end
 struct Step
   state: State
   send: List[Frames.Method]
+end
+
+## What the client asks for: the login and the vhost of the URL, and the limits and the name of the options, which
+## already have the query of the URL in them (`Connect.with_url`).
+def config_of(url: Uri.Url, options: Connect.Options) -> Config
+  Config(
+    user: url.user,
+    password: url.password,
+    vhost: url.vhost,
+    heartbeat_s: options.heartbeat_s,
+    frame_max: options.frame_max,
+    channel_max: options.channel_max,
+    connection_name: options.connection_name,
+  )
 end
 
 ## The first state. A `Config` that cannot be sent is `amqp.argument`: a NUL in the user or the password (PLAIN
@@ -69,6 +85,27 @@ def ready(state: State) -> Optional[Frames.Tune]
     State.AwaitStart(_) -> none
     State.AwaitTune(_) -> none
     State.AwaitOpenOk(_) -> none
+  end
+end
+
+## True once the broker has tuned the connection: a heartbeat may come from then on.
+def tuned?(state: State) -> Bool
+  case state
+    State.AwaitOpenOk(_) -> true
+    State.Ready(_) -> true
+    State.AwaitStart(_) -> false
+    State.AwaitTune(_) -> false
+  end
+end
+
+## True when the client sent its login and waits for the tune: a broker that closes the socket then refused the login
+## (it does so when it is not told `authentication_failure_close`).
+def refused_after?(state: State) -> Bool
+  case state
+    State.AwaitTune(_) -> true
+    State.AwaitStart(_) -> false
+    State.AwaitOpenOk(_) -> false
+    State.Ready(_) -> false
   end
 end
 

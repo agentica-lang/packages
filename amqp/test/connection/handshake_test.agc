@@ -1,7 +1,9 @@
+import Connect from "../../src/connect"
 import Handshake from "../../src/connection/handshake"
 import Hex from "../support/hex"
 import Methods from "../../src/protocol/methods"
 import Frames from "../../src/protocol/frames"
+import Uri from "../../src/connection/uri"
 
 # The rules are the ones of amqp0-9-1.xml (connection.start to open-ok) and of https://www.rabbitmq.com/docs/heartbeats
 # (the heartbeat is the greater value when one side gives 0, else the smaller) and the errata of RabbitMQ, items on
@@ -274,4 +276,24 @@ def test_a_config_that_cannot_be_sent_is_an_argument_error() -> Result[Void]
   biggest = config().with(user: "u" * 1_024, password: "p" * 1_024, connection_name: some("n" * 255), vhost: "v" * 127)
   sent = step_ok(state_of(biggest), start()).send[0]
   Test.ok?(Methods.frame(0, sent, Frames.MIN_FRAME_MAX))
+end
+
+# The config of a connection takes the login and the vhost from the URL, and a limit in its query over the same option;
+# with neither, the defaults of `Options`, which are those of `Config` too.
+def test_the_config_takes_the_url_over_the_options() -> Result[Void]
+  options = Connect.Options(heartbeat_s: 5, frame_max: 8192, channel_max: 7, connection_name: some("worker"))
+  url = try Uri.parse("amqp://app:pw@h/v?heartbeat=30&channel_max=10")
+  expected = Handshake.Config(
+    user: "app",
+    password: "pw",
+    vhost: "v",
+    heartbeat_s: 30,
+    frame_max: 8192,
+    channel_max: 10,
+    connection_name: some("worker"),
+  )
+
+  try Test.eq(Handshake.config_of(url, Connect.with_url(options, url)), expected)
+  plain = try Uri.parse("amqp://guest:guest@h")
+  Test.eq(Handshake.config_of(plain, Connect.with_url(Connect.Options(), plain)), Handshake.Config())
 end

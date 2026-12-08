@@ -442,3 +442,12 @@ def test_an_answer_that_nobody_takes_closes_an_opened_channel_and_drops_the_rest
   try Test.eq(written(dropped), [])
   Test.eq(answers(Channels.call(dropped.state, 1, 1, call_on(1, 1, request("q"), LATER), NOW)), [])
 end
+
+# A connection uses the `channel_max` that was agreed, and at most `MAX_CHANNELS` (4096).
+def test_the_channels_of_a_connection_are_its_channel_max_and_at_most_4096() -> Result[Void]
+  limits = [10, 4_096, 65_535].map do |channel_max|
+    Channels.limit_of(Frames.Tune(channel_max: channel_max, frame_max: Frames.DEFAULT_FRAME_MAX, heartbeat: 0))
+  end
+
+  Test.eq(limits, [10, 4_096, 4_096])
+end

@@ -30,6 +30,8 @@ import Replies from "replies"
 export Replies.Reply
 export Replies.Answer
 
+## The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
+MAX_CHANNELS = 4_096
 ## The most publishes of a channel that wait for the broker at once, and the number of publishes an outcome is kept for.
 CONFIRM_LIMIT = 10_000
 
@@ -68,6 +70,9 @@ struct State[W]
   lowest: Int
   confirm_limit: Int
 end
+
+## The channels that a connection uses: the `channel_max` that was agreed, and at most `MAX_CHANNELS`.
+def limit_of(tune: Frames.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
 
 ## No channel is open. `limit` is the most ids (1 to `limit`) and `frame_max` the size of the frames made here;
 ## `confirm_limit` is the `limit` of the tracker of each channel that goes into confirm mode: under 1 is `amqp.argument`.
