@@ -7,6 +7,9 @@ import Types from "types"
 
 # The most bytes that CBOR spends on the length of a list of entries (a 64-bit length: 1 + 8), reserved in every frame.
 LIST_HEADER_BYTES = 9
+# The largest Int, which `Term` writes in 9 bytes: a later frame chains to the last entry of the one before, so its
+# `prev_index` and `prev_term` may be longer than the ones of the first.
+WIDEST_INT = 9_223_372_036_854_775_807
 
 ## RequestVote RPC, arguments.
 struct RequestVote
@@ -66,9 +69,23 @@ end
 ## order, and each frame after the first starts where the one before it ended (its `prev_index` and `prev_term` are the
 ## last entry of that one), so the follower accepts them one after another. No entries gives one frame, a heartbeat.
 ## An entry that cannot fit a frame alone is a `raft.too_large` error: the caller must refuse such a command when it
-## takes it, and never cut an entry.
+## takes it, and never cut an entry. A `max_bytes` too small for the message with no entries is `raft.too_large` as
+## well, and so is any frame found over it, so the bound holds whatever the numbers in the message.
 def append_frames(group: String, from: String, append: AppendEntries, max_bytes: Int) -> Result[List[Bytes]]
-  budget = max_bytes - try frame_size(group, from, append, []) - LIST_HEADER_BYTES
+  widest = AppendEntries(
+    term: append.term,
+    leader: append.leader,
+    prev_index: WIDEST_INT,
+    prev_term: WIDEST_INT,
+    entries: [],
+    leader_commit: append.leader_commit,
+  )
+
+  budget = max_bytes - try frame_size(group, from, widest, []) - LIST_HEADER_BYTES
+  if budget < 0
+    return error("raft: the frame limit of #{max_bytes} bytes cannot hold a message", kind: Types.TOO_LARGE)
+  end
+
   frames: List[Bytes] = []
   batch: List[Types.Entry] = []
   used = 0
@@ -90,7 +107,12 @@ def append_frames(group: String, from: String, append: AppendEntries, max_bytes:
     used = used + size
   end
 
-  ok(frames.push(try frame(group, from, head, batch)))
+  frames = frames.push(try frame(group, from, head, batch))
+  if frames.any?(->(bytes) { bytes.size > max_bytes })
+    return error("raft: a frame is over the limit of #{max_bytes} bytes", kind: Types.TOO_LARGE)
+  end
+
+  ok(frames)
 end
 
 def frame(group: String, from: String, append: AppendEntries, entries: List[Types.Entry]) -> Result[Bytes]

@@ -59,6 +59,9 @@ def matches?(log: Log, prev_index: Int, prev_term: Int) -> Bool = term_at(log, p
 ## conflicts with a new one (the same index, another term) is deleted with all that follow, and the entries that are not
 ## in the log yet are appended. The entries already in the log are left as they are, so a late or repeated message
 ## never shortens the log.
+##
+## This is the rule of the log alone. The member that calls it (P1.2, P1.3) first checks the term of the message, and
+## never deletes at or below its commit index.
 def accept(log: Log, prev_index: Int, prev_term: Int, entries: List[Types.Entry]) -> Optional[Merge]
   if not matches?(log, prev_index, prev_term) or not consecutive?(prev_index, entries)
     none

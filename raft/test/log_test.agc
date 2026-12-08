@@ -179,3 +179,12 @@ def test_the_leader_appends_after_its_last_entry() -> Result[Void]
   try Prop.eq(Log.last_term(Log.empty()), 0)
   Prop.eq(Log.from(log, 2).map(->(e) { e.index }), [2])
 end
+
+def test_entries_and_the_last_term_are_read_by_index() -> Result[Void]
+  log = log_of(entries([1, 1, 3]))
+  try Prop.eq(Log.entry_at(log, 3).map(->(e) { e.term }), some(3))
+  try Prop.eq(Log.entry_at(log, 0).some?, false)
+  try Prop.eq(Log.entry_at(log, 4).some?, false)
+  try Prop.eq(Log.last_term(log), 3)
+  Prop.eq(Log.last_term(log_of([])), 0)
+end

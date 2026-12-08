@@ -231,3 +231,76 @@ def test_a_heartbeat_is_one_frame_and_an_entry_that_cannot_fit_is_too_large() ->
     error(e) -> must(e.kind == Types.TOO_LARGE, "gave #{e.kind}")
   end
 end
+
+def long_append(count: Int) -> Rpc.AppendEntries
+  entries = (0...count).map(
+    ->(k) {
+      Types.Entry(
+        index: 4_000_000_000_001 + k,
+        term: 4_000_000_000_000,
+        kind: Types.EntryKind.Noop,
+        data: Bytes.from_list([]).unwrap!,
+      )
+    },
+  )
+
+  Rpc.AppendEntries(
+    term: 4_000_000_000_000,
+    leader: "a",
+    prev_index: 4_000_000_000_000,
+    prev_term: 4_000_000_000_000,
+    entries: entries,
+    leader_commit: 0,
+  )
+end
+
+# The bound at the sizes where the list header grows (more than 23 and more than 255 entries in a frame) and the
+# numbers of the next frame are wide: a sweep of `max_bytes` around a whole batch in one frame and around half of it.
+# A plain sweep and not a property, because 300 entries encoded for each of 50 sizes is what the step budget of a
+# test allows.
+def test_frames_hold_the_limit_where_the_header_grows_and_the_numbers_are_wide() -> Result[Void]
+  for count in [30, 300]
+    append = long_append(count)
+    whole = (try Rpc.encode(Rpc.Envelope(group: "g", from: "a", message: Rpc.Message.Append(append)))).size
+    for center in [whole, whole / 2]
+      for max_bytes in (center - 12)...(center + 12)
+        frames = try Rpc.append_frames("g", "a", append, max_bytes)
+        try must(frames.all?(->(bytes) { bytes.size <= max_bytes }), "#{count} entries: a frame is over #{max_bytes}")
+        sent = try decoded(frames)
+        try must(
+          shown(sent.flat_map(->(a) { a.entries })) == shown(append.entries),
+          "#{count} entries: changed at #{max_bytes}",
+        )
+      end
+    end
+  end
+
+  ok()
+end
+
+def test_a_limit_below_the_message_is_too_large_even_for_a_heartbeat() -> Result[Void]
+  heartbeat = Rpc.AppendEntries(term: 1, leader: "a", prev_index: 0, prev_term: 0, entries: [], leader_commit: 0)
+  for max_bytes in [0, 5, 60]
+    case Rpc.append_frames("g", "a", heartbeat, max_bytes)
+      ok(_) -> return error("a frame was made under #{max_bytes}")
+      error(e) -> try must(e.kind == Types.TOO_LARGE, "gave #{e.kind}")
+    end
+  end
+
+  ok()
+end
+
+# Bytes from a peer that is hostile, not only wrong: a list header that claims 2^64 elements, lists nested 100,000
+# deep, and no bytes at all.
+def test_hostile_bytes_are_corrupt_and_never_halt() -> Result[Void]
+  claims = Bytes.from_list([0x9B, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]).unwrap!
+  nested = Bytes.from_list((0...100_000).map(->(_) { 0x81 })).unwrap!
+  for bytes in [Bytes.from_list([]).unwrap!, claims, nested, Bytes.from_list([0x83, 0x01]).unwrap!]
+    case Rpc.decode(bytes)
+      ok(_) -> return error("hostile bytes were read as a message")
+      error(e) -> try must(e.kind == Types.CORRUPT, "gave #{e.kind}")
+    end
+  end
+
+  ok()
+end
