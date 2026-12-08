@@ -4,7 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: the messages of the node actor and of the kv example, and `connect` and `join`, which send the dial with `Actor.send` and wait with `Actor.await`. A node that takes no message in time is `cluster.closed` and one that does not answer is `cluster.unreachable`, as before; a dial whose wait ended is given up, so its answer is not kept.
+- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`.
 
 ## [0.4.0] - 2026-12-02
 
