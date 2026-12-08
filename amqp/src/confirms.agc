@@ -145,7 +145,7 @@ def publish[W](
     last: number,
     outstanding: state.outstanding.put(number, entry),
     settled: state.settled.delete(number - state.limit),
-    dropped: state.dropped + choose_count(forgotten),
+    dropped: state.dropped + one_if(forgotten),
   )
 
   ok(Published(state: moved, number: number, properties: stamped))
@@ -225,6 +225,17 @@ def await_all[W](state: State[W], who: W, deadline: Int) -> Step[W]
   finished(Step(state: state.with(batches: state.batches.push(wait)), answers: []))
 end
 
+## The outcomes that were read for a caller who was gone: they are unread again, as before the read (the same step, so
+## the window has not moved).
+def give_back[W](state: State[W], outcomes: Map[Int, Outcome]) -> State[W]
+  settled = state.settled
+  for number in outcomes.keys
+    settled = settled.put(number, outcomes.get(number).unwrap!)
+  end
+
+  state.with(settled: settled)
+end
+
 ## The outcomes that were dropped unread since the last `await_all` that told.
 def dropped[W](state: State[W]) -> Int = state.dropped
 
@@ -264,6 +275,12 @@ def outstanding[W](state: State[W]) -> List[Int] = state.outstanding.keys.sort()
 
 private
 
+# What a batch reads: the outcomes of its numbers that are still there, taken out of `settled`.
+struct Taken
+  outcomes: Map[Int, Outcome]
+  settled: Map[Int, Outcome]
+end
+
 def choose(usual: Bool, first: Content.Properties, second: Content.Properties) -> Content.Properties
   return first if usual
 
@@ -299,7 +316,7 @@ def lost_all[W](state: State[W]) -> Result[Map[Int, Outcome]]
   )
 end
 
-def choose_count(counted: Bool) -> Int
+def one_if(counted: Bool) -> Int
   return 1 if counted
 
   0
@@ -316,14 +333,29 @@ end
 
 # The numbers that were settled no longer wait in the batches: a batch is complete when none is left.
 def settled_in[W](batches: List[Batch[W]], numbers: List[Int]) -> List[Batch[W]]
-  batches.map do |batch|
-    pending = batch.pending
-    for number in numbers
-      pending = pending.delete(number)
-    end
+  batches.map { |batch| batch.with(pending: without(batch.pending, numbers)) }
+end
 
-    batch.with(pending: pending)
+def without(pending: Map[Int, Bool], numbers: List[Int]) -> Map[Int, Bool]
+  for number in numbers
+    pending = pending.delete(number)
   end
+
+  pending
+end
+
+def take[W](batch: Batch[W], settled: Map[Int, Outcome]) -> Taken
+  outcomes: Map[Int, Outcome] = {}
+  for number in batch.numbers
+    case settled.get(number)
+      some(outcome) ->
+        outcomes = outcomes.put(number, outcome)
+        settled = settled.delete(number)
+      none -> nil
+    end
+  end
+
+  Taken(outcomes: outcomes, settled: settled)
 end
 
 # The batches whose numbers have all settled are read in this step and answered, unless an outcome was dropped unread
@@ -339,17 +371,9 @@ def finished[W](step: Step[W]) -> Step[W]
       told = told.push(Gathered(to: batch.who, outcomes: lost_all(state)))
       state = state.with(dropped: 0)
     else
-      gathered: Map[Int, Outcome] = {}
-      for number in batch.numbers
-        case state.settled.get(number)
-          some(outcome) ->
-            gathered = gathered.put(number, outcome)
-            state = state.with(settled: state.settled.delete(number))
-          none -> nil
-        end
-      end
-
-      told = told.push(Gathered(to: batch.who, outcomes: ok(gathered)))
+      taken = take(batch, state.settled)
+      state = state.with(settled: taken.settled)
+      told = told.push(Gathered(to: batch.who, outcomes: ok(taken.outcomes)))
     end
   end
 

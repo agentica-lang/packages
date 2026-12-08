@@ -155,8 +155,9 @@ struct Publication
 end
 
 ## A message to publish. `persistent` asks the broker to keep it on disk when the queue is durable (the property
-## `delivery_mode` 2), and a `headers` table with no entries is not sent. The other properties of the specification are
-## not here yet.
+## `delivery_mode` 2), and a `headers` table with no entries is not sent. `expiration` is the time to live in
+## milliseconds as a string of digits: a value that is not a number closes the channel on RabbitMQ, which fails every
+## confirm that waits on it. The other properties of the specification are not here yet.
 struct Message
   body: Bytes
   content_type: Optional[String] = none

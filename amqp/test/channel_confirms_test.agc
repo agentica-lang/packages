@@ -31,7 +31,7 @@ def show(outcome: Result[Channels.Reply]) -> String
     ok(Channels.Reply.Settled(Confirms.Outcome.Acked)) -> "acked"
     ok(Channels.Reply.Settled(Confirms.Outcome.Nacked)) -> "nacked"
     ok(Channels.Reply.Settled(Confirms.Outcome.Returned(returned))) -> "returned #{returned.code}"
-    ok(Channels.Reply.SettledAll(all)) -> "settled all #{all.keys}"
+    ok(Channels.Reply.SettledAll(_, all)) -> "settled all #{all.keys}"
     ok(_) -> "another reply"
     error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| cause.kind }.unwrap_or("none")}"
   end
@@ -344,4 +344,23 @@ def test_a_caller_that_waits_for_all_the_confirms_is_told_the_outcomes_dropped_u
   try Test.eq(answers(again), [])
   done = try ack(again.state, 6, true)
   Test.eq(answers(done), ["8: settled all [4, 5, 6]"])
+end
+
+# A caller that gave up as its outcomes were read for it (`Actor.reply` is false) does not lose them: the session gives
+# them back, and the next wait for all the confirms gets them again.
+def test_the_outcomes_that_a_caller_that_left_did_not_take_are_unread_again() -> Result[Void]
+  state = (try ack(published(selecting(true), 2), 2, true)).state
+  first = Channels.await_all(state, 1, 1, 7, LATER)
+  try Test.eq(answers(first), ["7: settled all [1, 2]"])
+  taken = first.answers[0].outcome
+  case taken
+    ok(Channels.Reply.SettledAll(id, found)) ->
+      empty = Channels.await_all(first.state, 1, 1, 8, LATER)
+      try Test.eq(answers(empty), ["8: settled all []"])
+      back = Channels.give_back(first.state, id, found)
+      try Test.eq(answers(Channels.await_all(back, 1, 1, 9, LATER)), ["9: settled all [1, 2]"])
+    _ -> return error("the answer is not a wait for all the confirms")
+  end
+
+  ok()
 end

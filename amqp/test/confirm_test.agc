@@ -351,6 +351,8 @@ def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Re
   try Test.eq(text(ok(found.get(3).unwrap!)), "returned 312 x k1")
   try Test.eq(try Amqp.await_confirms(chan), {})
   try Test.eq(outcome(Amqp.await_confirm(chan, 1, 0)), "amqp.argument none")
+  try Test.eq(outcome(Amqp.await_confirms(chan, 0)), "amqp.argument none")
+  try Test.eq(outcome(Amqp.await_confirms(chan, 3_600_001)), "amqp.argument none")
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   heads = headers_read(played)

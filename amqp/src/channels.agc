@@ -35,7 +35,7 @@ enum Reply
   Answered(Types.Method)
   Got(Content.Command)
   Settled(Confirms.Outcome)
-  SettledAll(Map[Int, Confirms.Outcome])
+  SettledAll(Int, Map[Int, Confirms.Outcome])
 end
 
 ## A call on a channel: the request (to know its answer), its frame, where the answer goes, and the time (monotonic
@@ -220,6 +220,20 @@ def await_all[W](state: State[W], id: Int, serial: Int, who: W, deadline: Int) -
   end
 end
 
+## The outcomes of a wait for all the confirms that the caller did not take (it gave up as it was answered) are unread
+## again on the channel `id`, as they were before the read.
+def give_back[W](state: State[W], id: Int, outcomes: Map[Int, Confirms.Outcome]) -> State[W]
+  case state.slots.get(id)
+    some(slot) ->
+      case slot.confirms
+        some(tracker) -> put(state, id, slot.with(confirms: some(Confirms.give_back(tracker, outcomes))))
+        none -> state
+      end
+
+    none -> state
+  end
+end
+
 ## The callers whose time is over are answered with `amqp.timeout`.
 def expire[W](state: State[W], now: Int) -> Step[W]
   answers: List[Answer[W]] = []
@@ -229,7 +243,7 @@ def expire[W](state: State[W], now: Int) -> Step[W]
     case slot.confirms
       some(tracker) ->
         expired = Confirms.expire(tracker, now)
-        answers = answers + confirm_replies(expired)
+        answers = answers + confirm_replies(id, expired)
         slots = slots.put(id, slot.with(confirms: some(expired.state)))
       none -> nil
     end
@@ -473,7 +487,7 @@ def on_confirm[W](state: State[W], id: Int, slot: Slot[W], method: Types.Method,
       expired = Confirms.expire(tracker, now)
       step = try Confirms.on_method(expired.state, method)
       kept = put(state, id, slot.with(confirms: some(step.state)))
-      ok(Step(state: kept, frames: [], answers: confirm_replies(expired) + confirm_replies(step)))
+      ok(Step(state: kept, frames: [], answers: confirm_replies(id, expired) + confirm_replies(id, step)))
     none -> Errors.breach("#{method.name} arrives on channel #{id}, which has no confirms", Errors.COMMAND_INVALID)
   end
 end
@@ -569,7 +583,7 @@ def awaiting_open[W](state: State[W], id: Int, slot: Slot[W], number: Int, who: 
       case Confirms.await(tracker, number, who, deadline)
         ok(step) ->
           kept = put(state, id, slot.with(confirms: some(step.state)))
-          Step(state: kept, frames: [], answers: confirm_replies(step))
+          Step(state: kept, frames: [], answers: confirm_replies(id, step))
         error(e) -> answer_with(state, who, error(e))
       end
 
@@ -595,20 +609,20 @@ def gathering_open[W](state: State[W], id: Int, slot: Slot[W], who: W, deadline:
     some(tracker) ->
       step = Confirms.await_all(tracker, who, deadline)
       kept = put(state, id, slot.with(confirms: some(step.state)))
-      Step(state: kept, frames: [], answers: confirm_replies(step))
+      Step(state: kept, frames: [], answers: confirm_replies(id, step))
     none -> answer_with(state, who, Errors.argument("the channel is not in confirm mode"))
   end
 end
 
-# What the callers of a tracker step are told, as the answers of the channel.
-def confirm_replies[W](step: Confirms.Step[W]) -> List[Answer[W]]
-  gathered = step.gathered.map { |told| gathered_answer(told) }
+# What the callers of a tracker step are told, as the answers of the channel `id`.
+def confirm_replies[W](id: Int, step: Confirms.Step[W]) -> List[Answer[W]]
+  gathered = step.gathered.map { |told| gathered_answer(id, told) }
   step.answers.map { |told| settled_answer(told) } + gathered
 end
 
-def gathered_answer[W](told: Confirms.Gathered[W]) -> Answer[W]
+def gathered_answer[W](id: Int, told: Confirms.Gathered[W]) -> Answer[W]
   outcome: Result[Reply] = case told.outcomes
-    ok(found) -> ok(Reply.SettledAll(found))
+    ok(found) -> ok(Reply.SettledAll(id, found))
     error(e) -> error(e)
   end
 
@@ -624,12 +638,13 @@ def settled_answer[W](told: Confirms.Answer[W]) -> Answer[W]
   Answer(to: told.to, outcome: outcome)
 end
 
-# What the callers that wait for a confirm are told when the channel ends with the error of `failed`.
+# What the callers that wait for a confirm are told when the channel ends with the error of `failed`: all errors, so no
+# outcome is read and the channel id is not needed.
 def confirm_answers[W](slot: Slot[W], failed: Result[Reply]) -> List[Answer[W]]
   case slot.confirms
     some(tracker) ->
       case failed
-        error(e) -> confirm_replies(Confirms.close(tracker, e))
+        error(e) -> confirm_replies(0, Confirms.close(tracker, e))
         ok(_) -> []
       end
 
