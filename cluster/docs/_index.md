@@ -155,7 +155,7 @@ NODE_NAME=node4 JOIN=127.0.0.1:7101 RUN_SECONDS=10 LEAVE=1 agentica examples/nod
 
 `node4` prints `joined, linked to node1, node2, node3`, and the others print `node_up node4`. After 10 seconds it leaves: the others print `node_left node4`, not `node_down`, and `node4` prints `left the cluster`.
 
-`examples/docker-compose.yml` starts the same three nodes on one network, and a `stranger` with another cookie (`docker compose -f examples/docker-compose.yml up --build`; then `stop node2` and `start node2` to see the events). The compose file and its `examples/Dockerfile` are for people trying the package; the tests do not use them, and they were written without running Docker. The cookie in the compose file (`CLUSTER_COOKIE`, with a default) is an example in plain text: set your own, a random secret such as `openssl rand -hex 32`, before you use it for anything else. The image runs as a user that is not root, and checks the archive of Agentica against its sha256.
+`examples/docker-compose.yml` starts the same three nodes on one network, and a `stranger` with another cookie (`docker compose -f examples/docker-compose.yml up --build`; then `stop node2` and `start node2` to see the events). The compose file and its `examples/Dockerfile` are for people trying the package; the tests do not use them, and they were run with docker compose. The cookie in the compose file (`CLUSTER_COOKIE`, with a default) is an example in plain text: set your own, a random secret such as `openssl rand -hex 32`, before you use it for anything else. The image runs as a user that is not root, and checks the archive of Agentica against its sha256.
 
 To see discovery with no list of peers, two nodes that find each other by `localhost`, which has two addresses (the second one is the IPv6 loopback):
 
@@ -164,7 +164,7 @@ NODE_NAME=node1 NODE_HOST=127.0.0.1 NODE_PORT=7000 DISCOVER=localhost:7000 DISCO
 NODE_NAME=node2 NODE_HOST=::1 NODE_PORT=7000 DISCOVER=localhost:7000 DISCOVER_MS=500 agentica examples/node.agc
 ```
 
-Each one finds the other, and its own address too, which it leaves alone. `examples/docker-compose.discover.yml` is the same with a service of three replicas that look up the service name (`DISCOVER=node:7000`, and `NAME_FROM_HOSTNAME=1` so that each replica has a name); `up --scale node=5` adds two that the others find within `DISCOVER_MS`. It sets `endpoint_mode: dnsrr` so that the service name answers with each replica, and it was written without running Docker.
+Each one finds the other, and its own address too, which it leaves alone. `examples/docker-compose.discover.yml` is the same with a service of three replicas that look up the service name (`DISCOVER=node:7000`, and `NAME_FROM_HOSTNAME=1` so that each replica has a name); `up --scale node=5` adds two that the others find within `DISCOVER_MS`. Compose resolves the service name to each replica, so the name answers with every address; on Swarm, the service needs `endpoint_mode: dnsrr`, because its default is one shared virtual IP.
 
 ### A distributed key-value store
 
