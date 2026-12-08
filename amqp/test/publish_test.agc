@@ -15,6 +15,8 @@ CLOSE_MS = 2_000
 READ_MS = 2_000
 SMALL_FRAME = 4_096
 THREE_MIB = 3_145_728
+SMALL_BURST = 480
+BIG_MESSAGES = 24
 
 def outcome[T](result: Result[T]) -> String
   case result
@@ -85,9 +87,8 @@ def connect(setup: Broker.Setup, options: Amqp.Options = Amqp.Options()) -> Resu
   Amqp.connect(setup.url, options)
 end
 
-# Messages of 0 bytes, of 1, of what fills a frame, of one byte more and of three frames: each goes out as the
-# method, the
-# header and the bodies, in order, and reads back as what was given.
+# Messages of 0 bytes, of 1, of what fills a frame, of one byte more and of three frames: each goes out as the method,
+# the header and the bodies, in order, and reads back as what was given.
 def test_a_publish_goes_out_as_one_command_in_frames_of_every_size() -> Result[Void]
   sizes = [0, 1, SMALL_FRAME - 8, SMALL_FRAME - 7, 10_000]
   frames = sizes.map { |size| frames_of(size, SMALL_FRAME) }.sum
@@ -300,7 +301,11 @@ def publish_patiently(chan: Amqp.Chan, count: Int) -> Result[Void]
     tries = 0
     done = false
     while not done
-      case Session.publish(chan, publication(), message(100, "s#{n}"))
+      case Session.publish(
+        chan,
+        publication(),
+        Content.Content(body: "small".bytes, properties: Content.Properties(message_id: some("s#{n}"))),
+      )
         ok(_) -> done = true
         error(e) if e.kind == "amqp.timeout" ->
           tries += 1
@@ -315,27 +320,23 @@ end
 
 # The outbox of the writer holds a number of items besides the bytes: a producer of small messages used to fill it
 # before the room in bytes, and a full outbox ends the connection. The broker reads nothing at first, so the writer is
-# stuck on the big messages; 150 small ones (the outbox of one channel has 72 places) then wait for room, and none ends
-# the connection. The publish that timed out is not among what the broker reads, the others are, in order.
+# stuck on 24 MiB of messages; 480 small ones then wait for room, and none ends the connection. The outbox has 466
+# places (66 for the session and one channel, and the 400 of `room_items`, more than the 256 that a connection has by
+# default), so a publish that was let in past the room would find it full, and an outbox that did not follow
+# `room_items` would be full before the room. The broker reads every message once, in order.
 def test_a_burst_of_small_publishes_waits_for_the_writer_and_never_ends_the_connection() -> Result[Void]
   setup = Broker.begin(
     Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Sleep(2_500), Broker.Step.AnswerClose(15_000)],
   )
 
-  connection = try open_with(setup, 6, channel_max: 1, rpc_timeout_ms: 400)
+  connection = try open_with(setup, 400, channel_max: 1, rpc_timeout_ms: 400)
   chan = try Amqp.open(connection)
-  accepted = 0
-  last = "ok"
-  while last == "ok" and accepted < 60
-    last = outcome(Session.publish(chan, publication(), message(1_048_576, "big#{accepted}")))
-    if last == "ok"
-      accepted += 1
-    end
+  # More than a socket takes (some megabytes), so the writer is stuck on them.
+  for n in 0...BIG_MESSAGES
+    try Session.publish(chan, publication(), message(1_048_576, "big#{n}"))
   end
 
-  try Test.eq(last, "amqp.timeout none")
-  try Test.assert(accepted >= 1, "no big message went in")
-  worker = Task.spawn do publish_patiently(chan, 150) end
+  worker = Task.spawn do publish_patiently(chan, SMALL_BURST) end
   case Task.await(worker, 20_000)
     Await.Done(result) -> try result
     Await.TimedOut -> return error("the small publishes did not end")
@@ -344,7 +345,7 @@ def test_a_burst_of_small_publishes_waits_for_the_writer_and_never_ends_the_conn
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   ids = (try published(played)).map { |command| command.content.properties.message_id.unwrap_or("") }
-  expected = (0...accepted).map { |n| "big#{n}" } + (1..150).map { |n| "s#{n}" }
+  expected = (0...BIG_MESSAGES).map { |n| "big#{n}" } + (1..SMALL_BURST).map { |n| "s#{n}" }
   Test.eq(ids, expected)
 end
 
@@ -381,4 +382,26 @@ def publish_once(chan: Amqp.Chan, n: Int) -> Int
     error(e) if e.kind == "amqp.timeout" -> 0
     error(_) -> -1
   end
+end
+
+# The room of the writer is checked before a socket is opened: it is the size of the outbox, so it cannot be 0.
+def test_a_room_under_one_is_an_argument() -> Result[Void]
+  config = Handshake.Config()
+  for bad in [0, -1]
+    bytes = Session.Start(
+      host: "127.0.0.1",
+      port: 1,
+      config: config,
+      connect_timeout_ms: 100,
+      write_timeout_ms: 100,
+      rpc_timeout_ms: 100,
+      room_bytes: bad,
+    )
+
+    items = bytes.with(room_bytes: 1, room_items: bad)
+    try Test.eq(outcome(Session.open(bytes)), "amqp.argument none")
+    try Test.eq(outcome(Session.open(items)), "amqp.argument none")
+  end
+
+  ok()
 end

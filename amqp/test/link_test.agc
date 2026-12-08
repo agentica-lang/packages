@@ -505,9 +505,8 @@ def test_a_session_that_is_gone_ends_the_link_at_once() -> Result[Void]
   ok()
 end
 
-# The outbox is small (one channel and no place for publishes, so 66 frames), so that a writer that stops taking frames
-# shows in a send
-# that fails.
+# The outbox is small (one channel and no place for publishes, so 66 frames), so that a writer that stops taking
+# frames shows in a send that fails.
 def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() -> Result[Void]
   refused = Types.Close(code: 406, text: "PRECONDITION_FAILED", class_id: 0, method_id: 0)
   blocked = Types.Method.ConnectionBlocked("low on memory")

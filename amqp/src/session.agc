@@ -104,6 +104,8 @@ def open(start: Start) -> Result[Connection]
   try check_timeout("connect_timeout_ms", start.connect_timeout_ms)
   try check_timeout("write_timeout_ms", start.write_timeout_ms)
   try check_timeout("rpc_timeout_ms", start.rpc_timeout_ms)
+  try check_room("room_bytes", start.room_bytes)
+  try check_room("room_items", start.room_items)
   ready: Channel[Result[Types.Tune]] = Channel.new(1)
   notices: Channel[Types.Notice] = Channel.new(NOTICES)
   ended: ATS[String, Error] = ATS.new()
@@ -192,9 +194,10 @@ end
 ## made here, so a message that cannot be written (a header over `frame_max`) is `amqp.too_large` or `amqp.argument`
 ## with nothing sent. A channel that is closed is `amqp.closed.channel`. The writer holds at most `room_bytes` of
 ## commands that it has not written and `room_items` of them (a command of any size goes when nothing waits): a call
-## that finds no room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and is `amqp.timeout` when the
-## `timeout_ms` of the call (the `rpc_timeout_ms` of the connection when none) runs out. `amqp.timeout` means that nothing was queued: the session writes a
-## message only for a caller that still waits for its answer, so the call can be made again.
+## that finds no room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and is `amqp.timeout` when
+## the `timeout_ms` of the call (the `rpc_timeout_ms` of the connection when none) runs out. `amqp.timeout` means that
+## nothing was queued: the session writes a message only for a caller that still waits for its answer, so the call can
+## be made again.
 def publish(
   chan: Chan,
   publication: Types.Publication,
@@ -211,7 +214,7 @@ def publish(
 
     return Errors.timeout("the connection did not write the message in time") if Time.monotonic_ms() >= deadline
 
-    Task.sleep(pause)
+    Task.sleep([pause, deadline - Time.monotonic_ms()].min.unwrap!)
     pause = [pause * 2, ROOM_WAIT_MAX_MS].min.unwrap!
   end
 
@@ -275,6 +278,12 @@ struct State
   room_items: Int
 end
 
+def check_room(name: String, value: Int) -> Result[Void]
+  return ok() if value >= 1
+
+  Errors.argument("#{name} #{value} is not 1 or more")
+end
+
 def check_timeout(name: String, value: Int) -> Result[Void]
   return ok() if value > 0 and value <= MAX_TIMEOUT_MS
 
@@ -296,6 +305,7 @@ def begin(
     config: start.config,
     connect_timeout_ms: start.connect_timeout_ms,
     write_timeout_ms: start.write_timeout_ms,
+    publish_items: start.room_items,
     seen: seen,
     report: ->(event) { Actor.cast(address, Msg.FromLink(event)) },
   )

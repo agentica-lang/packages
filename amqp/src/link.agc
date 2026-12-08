@@ -23,7 +23,7 @@ import Wire from "wire"
 # The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
 MAX_CHANNELS = 4_096
 ## The publishes that may wait for the writer at once (`Session.Start` sets the room of a connection).
-PUBLISH_ITEMS = 1_024
+PUBLISH_ITEMS = 256
 # The frames that the opening reads may be this big: the broker has not told its frame-max yet (a `connection.start` of
 # RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since the specification
 # makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
