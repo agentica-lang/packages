@@ -102,6 +102,16 @@ def reply_text(message: String) -> String
   printable(text, MAX_REPLY_BYTES - ELLIPSIS_BYTES)
 end
 
+## The error of `result` with the reply code to tell the broker: an `amqp.protocol` error that has none gets `code`, and
+## any other result is as it was.
+def coded[T](result: Result[T], code: Int) -> Result[T]
+  case result
+    ok(value) -> ok(value)
+    error(e) if e.is_a?(Errors.PROTOCOL) -> error(e.message, kind: e.kind, code: e.code.unwrap_or(code))
+    error(e) -> error(e)
+  end
+end
+
 private
 
 MAX_SHOWN = 100
