@@ -702,3 +702,125 @@ def test_a_message_that_breaks_the_order_of_its_frames_ends_the_link_with_the_re
 
   ok()
 end
+
+def frame_at(channel: Int, kind: Types.FrameKind, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
+end
+
+def header_at(channel: Int, size: Int) -> Broker.Step
+  header = Content.Header(body_size: size, properties: Content.Properties())
+  frame_at(channel, Types.FrameKind.Header, Content.encode_header(header).unwrap!)
+end
+
+def whole_message(channel: Int, size: Int) -> List[Broker.Step]
+  half = size / 2
+  [
+    Broker.Step.SendMethodOn(channel, get_ok()),
+    header_at(channel, size),
+    frame_at(channel, Types.FrameKind.Body, ("x" * half).bytes),
+    frame_at(channel, Types.FrameKind.Body, ("x" * (size - half)).bytes),
+  ]
+end
+
+# A message is refused where it begins, before any byte of it is held: a `basic.publish` from the broker is not for a
+# client, and a channel above the limit cannot be open. Only the method is sent: a link that waited for the header of
+# the message would not end.
+def test_a_message_that_the_session_would_refuse_is_refused_at_its_method() -> Result[Void]
+  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
+  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  cases = [
+    Broken(name: "a basic.publish from the broker", steps: [Broker.Step.SendMethodOn(1, publish)], code: 503),
+    Broken(
+      name: "a return on a channel above the limit",
+      steps: [Broker.Step.SendMethodOn(3_000, Types.Method.BasicReturn(unroutable))],
+      code: 504,
+    ),
+    Broken(
+      name: "a get-ok on the last id that exists plus one",
+      steps: [Broker.Step.SendMethodOn(2_048, get_ok())],
+      code: 504,
+    ),
+  ]
+
+  for item in cases
+    run = start(Broker.opening() + item.steps + [Broker.Step.Eof(EVENT_MS)], config())
+    _ = try opened(run)
+    failed = try failure(run)
+    try Test.eq("#{item.name}: #{failed.kind} #{failed.code}", "#{item.name}: amqp.protocol some(#{item.code})")
+    _ = try finish(run)
+  end
+
+  ok()
+end
+
+# The bytes that the broker's messages hold at one time never pass `max_body` in all, not only each one: two channels
+# with 60 bytes each of a message of 80 are over a limit of 100, whichever channel gets there last. What a message
+# that is
+# whole held is given back first, so messages one after the other are not counted twice.
+def test_the_partial_messages_of_two_channels_together_are_bounded_by_max_body() -> Result[Void]
+  partial = [
+    Broker.Step.SendMethodOn(1, get_ok()),
+    header_at(1, 80),
+    frame_at(1, Types.FrameKind.Body, ("x" * 60).bytes),
+  ]
+
+  second = [
+    Broker.Step.SendMethodOn(2, get_ok()),
+    header_at(2, 80),
+    frame_at(2, Types.FrameKind.Body, ("y" * 60).bytes),
+  ]
+
+  steps = (
+    Broker.opening() +
+    whole_message(1, 80) +
+    whole_message(2, 80) +
+    partial +
+    second +
+    [Broker.Step.Eof(EVENT_MS)]
+  )
+
+  run = start(steps, config(), max_body: 100)
+  _ = try opened(run)
+  for channel in [1, 2]
+    case try next_event(run)
+      Link.Event.ChannelCommand(found, command) ->
+        try Test.eq(found, channel)
+        try Test.eq(command.content.body.size, 80)
+      _ -> return error("a message of channel #{channel} did not come whole")
+    end
+  end
+
+  failed = try failure(run)
+  try Test.eq("#{failed.kind} #{failed.code}", "amqp.protocol some(502)")
+  _ = try finish(run)
+  ok()
+end
+
+# Messages on two channels whose frames come one by one, in turn, are put together each on its own.
+def test_two_messages_whose_frames_interleave_come_whole_each_on_its_channel() -> Result[Void]
+  one = Content.Content(body: ("a" * 10_000).bytes, properties: Content.Properties(message_id: some("one")))
+  two = Content.Content(body: ("b" * 9_000).bytes, properties: Content.Properties(message_id: some("two")))
+  first = Content.command_frames(1, get_ok(), one, 4_096).unwrap!
+  other = Content.command_frames(2, get_ok(), two, 4_096).unwrap!
+  try Test.eq([first.size, other.size], [5, 5])
+  turns: List[Broker.Step] = []
+  for index in 0...5
+    turns = turns.push(Broker.Step.Send(first[index]))
+    turns = turns.push(Broker.Step.Send(other[index]))
+  end
+
+  run = start(Broker.opening() + turns + [Broker.Step.Eof(EVENT_MS)], config())
+  _ = try opened(run)
+  for channel in [1, 2]
+    expected = [one, two][channel - 1]
+    case try next_event(run)
+      Link.Event.ChannelCommand(found, command) ->
+        try Test.eq(found, channel)
+        try Test.eq(command.content, expected)
+      _ -> return error("a message did not come whole")
+    end
+  end
+
+  _ = try finish(run)
+  ok()
+end

@@ -140,10 +140,23 @@ struct Writer
   timeout_ms: Int
 end
 
-# What a frame came to: the event that it makes, if any, and the methods that still wait for their message.
+# The messages of the broker that are being put together: the methods that wait for their message by channel, and the
+# bytes of body that they hold together. A message is bounded by `max_body`, and so are all of them at once.
+struct Holding
+  pending: Map[Int, Content.Pending]
+  held: Int
+end
+
+# What the content of the broker may take: `max_body` bytes at a time in all, and the channels that can be open.
+struct Bounds
+  max_body: Int
+  channels: Int
+end
+
+# What a frame came to: the event that it makes, if any, and what is held for the messages that wait.
 struct Heard
   event: Optional[Event]
-  waiting: Map[Int, Content.Pending]
+  holding: Holding
 end
 
 def stamp(seen: ATS[String, Int]) -> Void
@@ -334,7 +347,7 @@ def serve(dial: Dial, open: Open) -> Void
   heard = dial.report(Event.Opened(open.tune, outbox)).ok?
   if heard
     reader = Reader(socket: open.socket, seen: dial.seen, deadline: none)
-    heard = tell_end(dial, failed, read_until_end(dial, reader, open.tune.frame_max))
+    heard = tell_end(dial, failed, read_until_end(dial, reader, open.tune))
   end
 
   # A session that is gone cannot close the channel, and there is nothing more to queue.
@@ -381,52 +394,48 @@ end
 
 # Reads and reports frames until one cannot be read or the session does not take it: always an error, the reason. The
 # methods that wait for their message are kept by channel until it is whole.
-def read_until_end(dial: Dial, reader: Reader, frame_max: Int) -> Result[Void]
-  waiting: Result[Map[Int, Content.Pending]] = ok({})
-  while waiting.ok?
-    waiting = read_one(dial, reader, frame_max, waiting.unwrap!)
+def read_until_end(dial: Dial, reader: Reader, tune: Types.Tune) -> Result[Void]
+  bounds = Bounds(max_body: dial.max_body, channels: channel_limit(tune))
+  holding: Result[Holding] = ok(Holding(pending: {}, held: 0))
+  while holding.ok?
+    holding = read_one(dial, reader, tune.frame_max, bounds, holding.unwrap!)
   end
 
-  case waiting
+  case holding
     error(e) -> error(e)
     ok(_) -> ok()
   end
 end
 
-def read_one(
-  dial: Dial,
-  reader: Reader,
-  frame_max: Int,
-  waiting: Map[Int, Content.Pending],
-) -> Result[Map[Int, Content.Pending]]
-  heard = try read_event(reader, frame_max, dial.max_body, waiting)
+def read_one(dial: Dial, reader: Reader, frame_max: Int, bounds: Bounds, holding: Holding) -> Result[Holding]
+  heard = try read_event(reader, frame_max, bounds, holding)
   case heard.event
     some(event) ->
       case dial.report(event)
-        ok(_) -> ok(heard.waiting)
+        ok(_) -> ok(heard.holding)
         error(e) -> Errors.closed_by("the session does not take frames", e)
       end
 
-    none -> ok(heard.waiting)
+    none -> ok(heard.holding)
   end
 end
 
 # A heartbeat is no event: its chunk was stamped. What breaks the protocol carries the code to tell the broker. The
 # broker that closes the socket between two frames ends the link.
-def read_event(reader: Reader, frame_max: Int, max_body: Int, waiting: Map[Int, Content.Pending]) -> Result[Heard]
+def read_event(reader: Reader, frame_max: Int, bounds: Bounds, holding: Holding) -> Result[Heard]
   case try with_code(read_frame(reader, frame_max), FRAME_ERROR)
-    some(frame) -> frame_event(frame, max_body, waiting)
+    some(frame) -> frame_event(frame, bounds, holding)
     none -> Errors.closed("the broker closed the connection")
   end
 end
 
 # The frames of channel 0 are never content: a heartbeat between the frames of a message is legal. On another channel,
 # the frames after a method that carries a message are its header and bodies; a method there is out of turn.
-def frame_event(frame: Types.Frame, max_body: Int, waiting: Map[Int, Content.Pending]) -> Result[Heard]
-  return ok(Heard(event: none, waiting: waiting)) if frame.kind == Types.FrameKind.Heartbeat
+def frame_event(frame: Types.Frame, bounds: Bounds, holding: Holding) -> Result[Heard]
+  return ok(Heard(event: none, holding: holding)) if frame.kind == Types.FrameKind.Heartbeat
 
-  if frame.channel != 0 and waiting.has_key?(frame.channel)
-    return continued(frame, waiting.get(frame.channel).unwrap!, max_body, waiting)
+  if frame.channel != 0 and holding.pending.has_key?(frame.channel)
+    return continued(frame, holding.pending.get(frame.channel).unwrap!, bounds, holding)
   end
 
   case frame.kind
@@ -434,32 +443,73 @@ def frame_event(frame: Types.Frame, max_body: Int, waiting: Map[Int, Content.Pen
       ok(
         Heard(
           event: some(Event.Command(try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))),
-          waiting: waiting,
+          holding: holding,
         ),
       )
-    Types.FrameKind.Method -> begun(frame, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR), waiting)
-    _ -> ok(Heard(event: some(Event.Other(frame)), waiting: waiting))
+    Types.FrameKind.Method -> begun(frame, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR), bounds, holding)
+    _ -> ok(Heard(event: some(Event.Other(frame)), holding: holding))
   end
 end
 
-# A method on a channel: it waits for its message, or it is the event.
-def begun(frame: Types.Frame, method: Types.Method, waiting: Map[Int, Content.Pending]) -> Result[Heard]
-  return ok(Heard(event: none, waiting: waiting.put(frame.channel, Content.begin(method)))) if Content.carries?(method)
+# A method on a channel: it waits for its message, or it is the event. A message is accepted only where the session
+# would take it, before any of its bytes are held: `basic.publish` is not for a client, and a channel above the limit
+# cannot be open.
+def begun(frame: Types.Frame, method: Types.Method, bounds: Bounds, holding: Holding) -> Result[Heard]
+  if not Content.carries?(method)
+    return ok(Heard(event: some(Event.ChannelMethod(frame.channel, method)), holding: holding))
+  end
 
-  ok(Heard(event: some(Event.ChannelMethod(frame.channel, method)), waiting: waiting))
+  case method
+    Types.Method.BasicPublish(_) ->
+      return Errors.breach("the broker sent a basic.publish, which only a client sends", Errors.COMMAND_INVALID)
+    _ -> nil
+  end
+
+  if frame.channel > bounds.channels
+    return Errors.breach("a message arrives on channel #{frame.channel}, which cannot be open", Errors.CHANNEL_ERROR)
+  end
+
+  waiting = holding.pending.put(frame.channel, Content.begin(method))
+  ok(Heard(event: none, holding: holding.with(pending: waiting)))
 end
 
-def continued(
-  frame: Types.Frame,
-  pending: Content.Pending,
-  max_body: Int,
-  waiting: Map[Int, Content.Pending],
-) -> Result[Heard]
-  case try with_code(Content.feed(pending, frame, max_body), SYNTAX_ERROR)
-    Content.Progress.Waiting(next) -> ok(Heard(event: none, waiting: waiting.put(frame.channel, next)))
+# A frame of the message of its channel. The bytes held in all channels never pass `max_body`: what this message
+# holds is replaced by what it holds now, and a message that is whole leaves what is held.
+def continued(frame: Types.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
+  case try with_code(Content.feed(pending, frame, bounds.max_body), SYNTAX_ERROR)
+    Content.Progress.Waiting(next) -> held(frame, next.have, some(next), none, bounds, holding)
     Content.Progress.Complete(command) ->
-      event = Event.ChannelCommand(frame.channel, command)
-      ok(Heard(event: some(event), waiting: waiting.delete(frame.channel)))
+      held(frame, command.content.body.size, none, some(Event.ChannelCommand(frame.channel, command)), bounds, holding)
+  end
+end
+
+def held(
+  frame: Types.Frame,
+  size: Int,
+  next: Optional[Content.Pending],
+  event: Optional[Event],
+  bounds: Bounds,
+  holding: Holding,
+) -> Result[Heard]
+  before = holding.pending.get(frame.channel).map { |pending| pending.have }.unwrap_or(0)
+  total = holding.held - before + size
+  if total > bounds.max_body
+    return Errors.breach(
+      "the messages of the broker hold #{total} bytes, over the limit of #{bounds.max_body}",
+      SYNTAX_ERROR,
+    )
+  end
+
+  case next
+    some(pending) ->
+      ok(Heard(event: none, holding: Holding(pending: holding.pending.put(frame.channel, pending), held: total)))
+    none ->
+      ok(
+        Heard(
+          event: event,
+          holding: Holding(pending: holding.pending.delete(frame.channel), held: holding.held - before),
+        ),
+      )
   end
 end
 

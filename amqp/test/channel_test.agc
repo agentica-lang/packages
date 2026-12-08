@@ -510,6 +510,14 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
       code: 503,
     ),
     Violation(
+      name: "a basic.publish from the broker",
+      step: Broker.Step.SendMethodOn(
+        1,
+        Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false)),
+      ),
+      code: 503,
+    ),
+    Violation(
       name: "a get-ok with its message when no get was made",
       step: Broker.command(
         1,

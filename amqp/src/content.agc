@@ -159,10 +159,14 @@ end
 
 ## What the next frame of the channel does to a command that waits. A header that has a body size of 0 makes the
 ## command whole at once, else it is whole with the last byte of the body. A header or a body out of turn (a second
-## header, a body before the header, more body than the header said, more than `MAX_EMPTY_BODIES` bodies with no bytes),
-## a method or a heartbeat in the middle are `amqp.protocol` with the reply code 505, which a connection tells the broker. A header over `max_body` is
-## `amqp.protocol`. The caller keeps the frames of the channel 0 away from it: a heartbeat between the frames of a
-## channel is legal, and is not content.
+## header, a body before the header, more body than the header said, more than `MAX_EMPTY_BODIES` bodies with no bytes)
+## and a method in the middle are `amqp.protocol` with the reply code 505, which a connection tells the broker. A header
+## over `max_body` is `amqp.protocol` with no code.
+##
+## A heartbeat is never given to `feed` by a caller that reads a connection: it is a frame of channel 0, which the link
+## skips before it looks for a command that waits (a heartbeat between the frames of a message is legal), and `Wire`
+## refuses a heartbeat on another channel. A heartbeat that does reach `feed` is out of turn too, so a caller that
+## forgets to skip it fails loudly.
 def feed(pending: Pending, frame: Types.Frame, max_body: Int = MAX_BODY) -> Result[Progress]
   case frame.kind
     Types.FrameKind.Header -> take_header(pending, frame.payload, max_body)
