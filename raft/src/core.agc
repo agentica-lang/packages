@@ -173,8 +173,8 @@ def start(config: Config, now: Int) -> Result[Node]
 end
 
 ## A node that comes back after a crash: a follower with what it had saved, and a new election timeout. An error of
-## kind `raft.corrupt` when what was saved cannot be: a vote for a node that is not a member, or a term below the last
-## term of the log.
+## kind `raft.corrupt` when what was saved cannot be: a vote for a node that is not a member, a term below the last
+## term of the log, or an entry that cannot be encoded.
 ##
 ## Its commit index is 0, so the shell applies the entries again from index 1 as they are committed (until there are
 ## snapshots), starting its state machine over.
@@ -251,6 +251,8 @@ def verify(config: Config, saved: Saved) -> Result[Void]
     error("raft: the saved vote #{saved.voted_for} is not a member of #{config.members}", kind: Types.CORRUPT)
   elsif saved.term < Log.last_term(saved.log)
     error("raft: the saved term #{saved.term} is below the last term of the log", kind: Types.CORRUPT)
+  elsif saved.log.entries.any?(->(entry) { not entry_bytes(entry).ok? })
+    error("raft: the saved log has an entry that cannot be encoded", kind: Types.CORRUPT)
   else
     ok()
   end
@@ -422,7 +424,7 @@ def batch(node: Node, start: Int) -> List[Types.Entry]
   taken: List[Types.Entry] = []
   used = 0
   for entry in Log.from(node.log, start).take(node.config.max_entries)
-    used = used + entry_bytes(entry)
+    used = used + entry_bytes(entry).unwrap_or(node.config.max_bytes + 1)
     break if used > node.config.max_bytes and not taken.empty?
 
     taken = taken.push(entry)
@@ -431,17 +433,21 @@ def batch(node: Node, start: Int) -> List[Types.Entry]
   taken
 end
 
-def entry_bytes(entry: Types.Entry) -> Int = Term.encode(entry).unwrap_or(Bytes.from_list([]).unwrap!).size
+# Encoding an entry of the log cannot fail unless the log is corrupt: `propose` refuses a command that would, and
+# `recover` a saved log that holds one. If it happens, the entry counts as over the limit and goes alone, and
+# `Rpc.append_frames` fails the send.
+def entry_bytes(entry: Types.Entry) -> Result[Int] = ok((try Term.encode(entry)).size)
 
 def propose(node: Node, data: Bytes) -> Stepped
   case node.role
     Role.Leader ->
       entry = next_entry(node, Types.EntryKind.Command, data)
-      if entry_bytes(entry) > node.config.max_bytes
-        Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
-      else
-        own = own_entry(node, entry)
-        Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
+      case entry_bytes(entry)
+        ok(size) if size <= node.config.max_bytes ->
+          own = own_entry(node, entry)
+          Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
+
+        _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
       end
 
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])

@@ -515,6 +515,17 @@ def test_a_command_over_the_limit_is_rejected_and_one_under_it_is_taken() -> Res
   Test.eq(small.effects[0], Core.Effect.Accepted(2, 1))
 end
 
+# `Term` writes at most 64 MiB: an entry past that has no size to compare with `max_bytes`, and is too large however
+# large the frames are.
+def test_a_command_that_cannot_be_encoded_is_rejected_even_when_the_limit_is_above_what_term_writes() -> Result[Void]
+  leader = leader_with(Cluster.config(["a", "b", "c"], "a", 3).with(max_bytes: 100_000_000))
+  huge = Core.step(leader, Core.Input.Propose(("x" * 67_108_864).bytes))
+  try Test.eq(huge.effects, [Core.Effect.Rejected(Types.TOO_LARGE)])
+  try Test.eq(huge.node.log, leader.log)
+  small = Core.step(leader, Core.Input.Propose(Cluster.command(1)))
+  Test.eq(small.effects[0], Core.Effect.Accepted(2, 1))
+end
+
 def test_a_follower_sends_its_reply_before_it_applies() -> Result[Void]
   first = Core.step(Cluster.voter(Cluster.fresh()), Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1)], 0)))
   durable = Core.step(first.node, Core.Input.Persisted(1, 1))

@@ -62,7 +62,8 @@ struct Forward
   ask: Ask
 end
 
-## What the leader answers: the reply of `apply` for a command, the read index for a read, or the kind of the error.
+## What the leader answers: the reply of `apply` for a command, the read index for a read, or the kind of the error
+## (`decode` turns a kind that is not one of `Types.KINDS` into `raft.unknown`).
 enum Answer
   Reply(Bytes)
   Index(Int)
@@ -93,8 +94,24 @@ def encode(envelope: Envelope) -> Result[Bytes] = Term.encode(envelope)
 
 def decode(bytes: Bytes) -> Result[Envelope]
   case Term.decode(bytes, Envelope)
-    ok(envelope) -> ok(envelope)
+    ok(envelope) -> ok(known_kind(envelope))
     error(e) -> error("raft: undecodable message: #{e.message}", kind: Types.CORRUPT)
+  end
+end
+
+# A peer chooses the kind of a failed answer, and the caller of the call gets it: only the kinds of this package go on.
+def known_kind(envelope: Envelope) -> Envelope
+  case envelope.message
+    Message.Forwarded(forwarded) ->
+      case forwarded.answer
+        Answer.Failed(kind) if not Types.KINDS.include?(kind) ->
+          answer = Answer.Failed(Types.UNKNOWN)
+          envelope.with(message: Message.Forwarded(forwarded.with(answer: answer)))
+
+        _ -> envelope
+      end
+
+    _ -> envelope
   end
 end
 

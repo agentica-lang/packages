@@ -320,7 +320,9 @@ def test_a_node_does_not_come_back_with_a_vote_or_a_term_that_cannot_be() -> Res
   try corrupt?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: some("z"), log: Log.empty())))
   try corrupt?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: none, log: Cluster.log_of([1, 2]))))
   try Test.ok?(Core.recover(config, 0, Core.Saved(term: 2, voted_for: some("b"), log: Cluster.log_of([1, 2]))))
-  Test.ok?(Core.recover(config, 0, Core.Saved(term: 0, voted_for: none, log: Log.empty())))
+  try Test.ok?(Core.recover(config, 0, Core.Saved(term: 0, voted_for: none, log: Log.empty())))
+  huge = Log.add(Log.empty(), 1, Types.EntryKind.Command, ("x" * 67_108_864).bytes)
+  corrupt?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: none, log: huge)))
 end
 
 def test_options_that_cannot_run_are_refused_with_the_argument_kind() -> Result[Void]

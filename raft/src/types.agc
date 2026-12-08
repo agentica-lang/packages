@@ -12,6 +12,8 @@ TIMEOUT = "raft.timeout"
 CLOSED = "raft.closed"
 UNKNOWN = "raft.unknown"
 BUSY = "raft.busy"
+# Every kind above, for the code that gets one from outside and keeps only the ones that it knows.
+KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY])
 
 enum EntryKind
   Command

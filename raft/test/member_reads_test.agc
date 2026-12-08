@@ -8,6 +8,12 @@ import Rpc from "../src/rpc"
 # timeouts are the ticks of the group, except the one of a caller that gives up, which is a few milliseconds.
 private
 
+# The kind that a leader sends in a failed answer, and the kind that the caller gets.
+struct Failure
+  sent: String
+  got: String
+end
+
 def kind_of[T](result: Result[T]) -> String
   case result
     ok(_) -> "ok"
@@ -118,6 +124,26 @@ def test_a_command_on_a_follower_goes_to_the_leader_and_its_reply_comes_back() -
 
   try Test.eq(try Group.add(small, other, 2), 2)
   try Group.finish(small)
+  leaves_no_tasks(before, group)
+end
+
+# The kind in the answer of a leader is a free string on the wire: a caller gets one of the kinds of the package.
+def test_a_caller_never_gets_a_kind_that_the_leader_made_up_for_a_forwarded_call() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3)
+  leader = try Group.elect(group)
+  follower = follower_of(group, leader)
+  Group.deafen(group, leader)
+  cases = [Failure(sent: Raft.BUSY, got: Raft.BUSY), Failure(sent: "db.constraint", got: Raft.UNKNOWN)]
+  for k in 1..cases.size
+    asking = Task.spawn(&add_one, group.members[follower])
+    try Group.wait_sent(group, follower, "forward:#{follower}", k)
+    failure = Rpc.Answer.Failed(cases[k - 1].sent)
+    id = Group.last_id(group, follower)
+    try Group.inject(group, leader, follower, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: failure)))
+    try Test.eq(Task.await(asking), cases[k - 1].got)
+  end
+
   leaves_no_tasks(before, group)
 end
 
@@ -295,4 +321,32 @@ def test_a_leader_that_cannot_answer_holds_a_bounded_number_of_reads_and_command
   # The commands stay in the log of the leader, and with them their callers, until it is deposed.
   try Test.eq(add_for_a_moment(group.members[leader]), Raft.BUSY)
   leaves_no_tasks(before, group)
+end
+
+# A read that the leader confirmed (the index is ahead of the state of the follower) waits in the member, and it counts
+# as one of the `max_pending` calls until it is answered.
+def test_reads_that_wait_for_the_state_to_reach_their_index_count_as_pending() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3, Memnet.FRAME_BYTES, "raft", none, 2)
+  leader = try Group.elect(group)
+  follower = follower_of(group, leader)
+  Group.deafen(group, leader)
+  waiting: List[Task[String]] = []
+  for k in 1..2
+    waiting = waiting.push(Task.spawn(&numbers_text, group.members[follower]))
+    try Group.wait_sent(group, follower, "forward:#{follower}", k)
+    answer = Rpc.Answer.Index(1_000)
+    id = Group.last_id(group, follower)
+    try Group.inject(group, leader, follower, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: answer)))
+    try Group.settle(group)
+  end
+
+  try Test.eq(ask_for_a_moment(group.members[follower]), Raft.BUSY)
+  try Test.eq(add_for_a_moment(group.members[follower]), Raft.BUSY)
+  try Group.finish(group)
+  for reading in waiting
+    try Test.eq(Task.await(reading), Raft.CLOSED)
+  end
+
+  Test.eq(Task.pending_count(), before)
 end
