@@ -126,7 +126,7 @@ Sends `channel.close` and waits for `close-ok`. The calls that wait on the chann
 
 ### What a call can say
 
-A call that the broker refuses is an error of the kind of its reply code: `amqp.closed.not_found` (404: a passive declare of something that does not exist), `amqp.closed.precondition_failed` (406: the same queue declared again with other arguments), `amqp.closed.resource_locked` (405: an exclusive queue of another connection) and `amqp.closed.access_refused` (403). The broker closes the channel with it, and only that channel: its other calls fail with `amqp.closed.channel` (the error that closed it is the `cause`), and the connection and the other channels go on. A call that is not answered in `rpc_timeout_ms` is `amqp.timeout`; it stays in flight, so a call behind it waits for its late answer. A request that cannot be written (a name over 255 bytes, a frame over the `frame_max`) is `amqp.argument` or `amqp.too_large` and nothing is sent. A call that is waiting when the connection ends gets the error of its end: at once when the session holds it, and within half a second when it is still in the inbox of the session (a caller looks at the connection between slices of 500 ms).
+A call that the broker refuses is an error of the kind of its reply code: `amqp.closed.not_found` (404: a passive declare of something that does not exist), `amqp.closed.precondition_failed` (406: the same queue declared again with other arguments), `amqp.closed.resource_locked` (405: an exclusive queue of another connection) and `amqp.closed.access_refused` (403: the default exchange in `bind`, `unbind` and `delete_exchange`, a system exchange such as `amq.direct` in `delete_exchange`, and a name that starts with `amq.` in a declare). The broker closes the channel with it, and only that channel: its other calls fail with `amqp.closed.channel` (the error that closed it is the `cause`), and the connection and the other channels go on. A call that is not answered in `rpc_timeout_ms` is `amqp.timeout`; it stays in flight, so a call behind it waits for its late answer. A request that cannot be written (a name over 255 bytes, a frame over the `frame_max`) is `amqp.argument` or `amqp.too_large` and nothing is sent. A call that is waiting when the connection ends gets the error of its end: at once when the session holds it, and within half a second when it is still in the inbox of the session (a caller looks at the connection between slices of 500 ms).
 
 The session takes its requests from an inbox of 1024 messages, which the link also writes to. A task that calls has one request in it and the session takes them in microseconds, so it fills only when more than a thousand tasks call at the same moment and the session does not drain it; a caller that cannot send in its time gets `amqp.timeout`, and a session that takes nothing from the link for 5 seconds ends the connection (`amqp.closed.connection`, "the session does not take frames").
 
@@ -140,23 +140,23 @@ Declares a queue and returns what the broker says of it: `QueueState(name, messa
 
 ### `purge(chan, queue) -> Result[Int]`
 
-Removes the messages ready in a queue and returns how many.
+Removes the messages ready in a queue and returns how many (0 for an empty one).
 
 ### `bind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
 
-Binds a queue to an exchange: the messages that the exchange routes with the routing key go to the queue. For a `headers` exchange the `arguments` are what the headers are matched with. Binding again is `ok`. A queue or an exchange that does not exist is `amqp.closed.not_found` (404) and closes the channel. A name or a routing key is at most 255 bytes (`amqp.argument` past that, with nothing sent).
+Binds a queue to an exchange: the messages that the exchange routes with the routing key go to the queue. For a `headers` exchange the `arguments` are what the headers are matched with. Binding again is `ok`. A queue or an exchange that does not exist is `amqp.closed.not_found` (404) and closes the channel. The default exchange (`""`) is refused: `amqp.closed.access_refused` (403), which closes the channel. A name or a routing key is at most 255 bytes (`amqp.argument` past that, with nothing sent).
 
 ### `unbind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
 
-Removes the binding made with the same queue, exchange, routing key and `arguments`.
+Removes the binding made with the same queue, exchange, routing key and `arguments`. RabbitMQ 4.2.9 answers `ok` when there is no such binding, also when the queue or the exchange does not exist, and refuses the default exchange with 403.
 
 ### `delete_queue(chan, name, if_unused = false, if_empty = false) -> Result[Int]`
 
-Deletes a queue and returns how many messages it had. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel.
+Deletes a queue and returns how many messages it had. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel. RabbitMQ 4.2.9 answers `ok` with 0 for a queue that is not there, with `if_empty` alone, with `if_unused` alone and with neither. An empty `name` is the last queue declared on the channel on RabbitMQ 4.2.9, and the delete removes that one; when none was declared on the channel it is `amqp.closed.not_found` (404).
 
 ### `delete_exchange(chan, name, if_unused = false) -> Result[Void]`
 
-Deletes an exchange and the bindings that it has. With `if_unused` the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes the channel.
+Deletes an exchange and the bindings that it has. With `if_unused` the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes the channel. RabbitMQ 4.2.9 answers `ok` for an exchange that is not there (also with `if_unused`), and refuses the default exchange and a system exchange such as `amq.direct` with 403, which closes the channel.
 
 ### `Chan` and `QueueState`
 

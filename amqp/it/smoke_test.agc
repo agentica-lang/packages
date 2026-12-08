@@ -1,7 +1,7 @@
 import Amqp from "../src/amqp"
 import Env from "env"
 
-# The three things that a broken broker, a broken image or a broken `connect` shows first. They run before the others,
+# The four things that a broken broker, a broken image or a broken `connect` shows first. They run before the others,
 # so a run fails in seconds when the broker is the problem.
 private
 
@@ -32,4 +32,14 @@ def test_a_wrong_password_is_an_auth_error_with_the_code_403() -> Result[Void]
   login = try Env.broker()
   wrong = login.with(password: Env.unique("wrong"))
   Test.eq(Env.outcome(Amqp.connect(Env.show(wrong))), "amqp.auth some(403)")
+end
+
+def test_open_a_channel_declare_a_queue_and_delete_it() -> Result[Void]
+  connection = try Amqp.connect(Env.show(try Env.broker()))
+  chan = try Amqp.open(connection)
+  name = Env.unique("amqp-smoke")
+  try Test.eq(try Amqp.declare_queue(chan, name), Amqp.QueueState(name: name, messages: 0, consumers: 0))
+  try Test.eq(try Amqp.delete_queue(chan, name), 0)
+  try Amqp.close_channel(chan)
+  Amqp.close(connection)
 end
