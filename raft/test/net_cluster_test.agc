@@ -1,0 +1,56 @@
+import Raft from "../src/raft"
+import Sites from "sites"
+
+# Raft over real sockets: three nodes of `cluster` in one program on 127.0.0.1 (port 0), a member on each. The
+# ticks are
+# manual and give an election the time it needs; where a message has to cross a socket the test waits for a condition
+# with a deadline, never for a time.
+private
+
+NAMES = ["n0", "n1", "n2"]
+
+def others(sites: Sites.Sites, name: String) -> List[String] = Sites.running(sites).select(->(n: String) { n != name })
+
+def read(sites: Sites.Sites, name: String) -> Result[List[Int]]
+  Raft.query(sites.running[name].member, ->(state: List[Int]) { state })
+end
+
+# A write on the leader and one on a follower (which forwards it), and a linearizable read on each member.
+def writes_and_reads(sites: Sites.Sites, leader: String) -> Result[Void]
+  try Test.eq(try Sites.add(sites, leader, 5), 5)
+  try Test.eq(try Sites.add(sites, leader, 7), 12)
+  follower = others(sites, leader)[0]
+  try Test.eq(try Sites.add(sites, follower, 1), 13)
+  for name in Sites.running(sites)
+    try Test.eq(try read(sites, name), [5, 7, 1])
+  end
+
+  Sites.converge(sites, [5, 7, 1])
+end
+
+def test_three_nodes_elect_a_leader_replicate_and_survive_the_loss_of_the_leader_and_its_return() -> Result[Void]
+  before = Task.pending_count()
+  sites = try Sites.start(NAMES)
+  first = try Sites.elect(sites)
+  try writes_and_reads(sites, first)
+
+  # The leader goes away with its node: the two that are left elect another, and what was committed is still there.
+  gone = try Sites.kill(sites, first)
+  second = try Sites.elect(gone, some(first))
+  try Test.eq(try Sites.add(gone, second, 2), 15)
+  try Sites.converge(gone, [5, 7, 1, 2])
+
+  # The node comes back on the log it had and gets its entries from the leader's heartbeat on the new link, without a
+  # tick: nobody moves the clock until it has them.
+  back = try Sites.boot(gone, first)
+  try Sites.eventually(
+    "the node that returned to apply what it missed",
+    -> { ok(try Sites.numbers(back, first) == [5, 7, 1, 2]) },
+  )
+
+  try Test.eq(try read(back, first), [5, 7, 1, 2])
+  try Test.eq(try Sites.add(back, first, 3), 18)
+  try Sites.finish(back)
+  try Sites.eventually("no task left", -> { ok(Task.pending_count() == before) })
+  ok()
+end
