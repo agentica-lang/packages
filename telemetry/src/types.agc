@@ -1,5 +1,7 @@
 ## The records and messages of the package.
 
+import Actor from "std/actor"
+
 ## What a handler receives. A key is in one map only: `ints` for counts, durations (`_ns`) and sizes (`_bytes`),
 ## `floats` for fractions and ratios. `time_ms` is the wall clock at `execute`, and `task` the id of the task that
 ## called it.
@@ -21,7 +23,7 @@ end
 ## before it was handled.
 enum Msg
   Deliver(Event)
-  Barrier(Channel[Bool])
+  Barrier(Actor.Reply[Bool])
 end
 
 ## One handler on the route of a pattern.
@@ -32,12 +34,12 @@ end
 
 ## What the hub takes: the attaches and detaches, what its handlers report, and the end.
 enum HubMsg
-  Attach(Attachment, Channel[Result[Void]])
-  Detach(String, Channel[Result[Void]])
+  Attach(Attachment, Actor.Reply[Result[Void]])
+  Detach(String, Actor.Reply[Result[Void]])
   Failed(Failure)
   Down(TaskDown)
-  Ping(Channel[Bool])
-  Stop(Channel[Result[Void]])
+  Ping(Actor.Reply[Bool])
+  Stop(Actor.Reply[Result[Void]])
 end
 
 struct Attachment

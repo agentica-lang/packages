@@ -77,6 +77,20 @@ Feature: Attaching and detaching handlers
     Given a flush of 300 ms meets a hub and a handler that do not answer
     Then the reply is "ok"
 
+  Scenario: Flush waits for a handler that answers its barrier late
+    Given the hub is started
+    When a flush meets a handler that answers its barrier late
+    Then the reply is "ok"
+
+  Scenario: Flush returns when the actor of a handler ends while the barrier waits
+    Given the hub is started
+    When a flush meets a handler whose actor ends while the barrier waits
+    Then the reply is "ok"
+
+  Scenario: Flush returns when the tables drop a handler whose actor is gone
+    When a flush meets a handler that has no actor and the tables drop it later
+    Then the reply is "ok"
+
   Scenario: Two hubs begun at once leave one hub and no task behind
     Given two hubs are begun, as two tasks that both hold the claim would
     Then the reply is "ok"
