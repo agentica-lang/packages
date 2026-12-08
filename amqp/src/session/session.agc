@@ -335,7 +335,7 @@ end
 ## has the `rpc_timeout_ms`; a message that comes after the caller gave up is lost to it.
 def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Content.Command]]
   case try call_reply(chan, Frames.Method.BasicGet(Frames.Get(queue: queue, no_ack: no_ack)))
-    Channels.Reply.Got(command) -> ok(some(stripped(command)))
+    Channels.Reply.Got(command) -> ok(some(command))
     Channels.Reply.Answered(Frames.Method.BasicGetEmpty) -> ok(none)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
@@ -755,20 +755,16 @@ def with_channels(state: State, reply: Who, decide: Fn[Channels.State[Who], Chan
   end
 end
 
-# A channel that a caller opened and gave up on before `open-ok` is closed at once, or its id would be lost. A write
-# that fails because the writer ended is not the end yet: the link tells it when it has read what the broker said.
+# An answer that its caller did not take is left to `Channels.untaken`. A write that fails because the writer ended is
+# not the end yet: the link tells it when it has read what the broker said.
 def apply(state: State, wires: Wires, step: Channels.Step[Who]) -> Actor.Step[State]
   channels = step.state
   frames = step.frames
   for answer in step.answers
-    taken = Actor.reply(answer.to, answer.outcome)
-    case answer.outcome
-      ok(Channels.Reply.Opened(id, serial)) if not taken ->
-        abandoned = Channels.close(channels, id, serial, none)
-        channels = abandoned.state
-        frames = frames + abandoned.frames
-      ok(Channels.Reply.SettledAll(id, found)) if not taken -> channels = Channels.give_back(channels, id, found)
-      _ -> nil
+    if not Actor.reply(answer.to, answer.outcome)
+      left = Channels.untaken(channels, answer)
+      channels = left.state
+      frames = frames + left.frames
     end
   end
 
@@ -1145,9 +1141,4 @@ def queued(chan: Chan, job: Job) -> Result[Sent]
   make = ->(reply: Actor.Reply[Result[Sent]]) { Msg.Publish(job, reply) }
   outcome = try Request.ask(chan.connection.callee, job.deadline, make)
   outcome
-end
-
-def stripped(command: Content.Command) -> Content.Command
-  content = command.content
-  command.with(content: content.with(properties: Confirms.without_number(content.properties)))
 end

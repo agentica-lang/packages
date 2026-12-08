@@ -364,3 +364,14 @@ def test_the_outcomes_that_a_caller_that_left_did_not_take_are_unread_again() ->
 
   ok()
 end
+
+# The outcomes that a caller that left did not take are given back through `untaken`, as the session does with them.
+def test_an_untaken_wait_for_all_the_confirms_gives_its_outcomes_back() -> Result[Void]
+  state = (try ack(published(selecting(true), 2), 2, true)).state
+  first = Channels.await_all(state, 1, 1, 7, LATER)
+  try Test.eq(answers(first), ["7: settled all [1, 2]"])
+  left = Channels.untaken(first.state, first.answers[0])
+  try Test.eq(answers(left), [])
+  try Test.eq(left.frames.size, 0)
+  Test.eq(answers(Channels.await_all(left.state, 1, 1, 9, LATER)), ["9: settled all [1, 2]"])
+end
