@@ -63,9 +63,28 @@ end
 def test_settle_waits_for_the_messages_on_their_way_and_gives_up_when_one_never_ends() -> Result[Void]
   clock = Raft.manual(50)
   try clock.settle.call()
-  Ticks.began(clock.ticks)
+  Ticks.began(clock.ticks, "a")
   try Test.eq(kind_of(clock.settle.call()), Raft.TIMEOUT)
-  Ticks.ended(clock.ticks)
+  Ticks.ended(clock.ticks, "a")
   try clock.settle.call()
   clock.advance.call(3)
+end
+
+def test_a_member_that_is_stopped_twice_gives_an_answer_the_second_time() -> Result[Void]
+  clock = Raft.manual()
+  machine = Raft.Machine(
+    init: -> { 0 },
+    apply: ->(state: Int, command: Bytes) { Raft.Applied(state: state, reply: command) },
+  )
+
+  member = try Raft.start(
+    Raft.Config(members: ["a"]),
+    machine,
+    Memnet.transport(Memnet.new(), "a"),
+    Memstore.storage(Memstore.new()),
+    clock.ticks,
+  )
+
+  try Raft.stop(member)
+  Test.eq(Raft.stop(member).ok?, true)
 end

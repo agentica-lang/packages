@@ -1,6 +1,6 @@
-## A disk that a test can slow down: after `pause`, a write is held until the test flushes the disk, and only then does
-## it reach the store and tell the member. A disk that was not paused writes at once. The vote is always saved at once.
-## The writes are flushed in the order they were made.
+## A disk that a test can slow down: after `pause`, a write is held until the test flushes the disk, and only then
+## does it reach the store and tell the member. A disk that was not paused writes at once. The vote is always saved
+## at once. The writes are flushed in the order they were made.
 
 import Memstore from "../src/memstore"
 import Raft from "../src/raft"

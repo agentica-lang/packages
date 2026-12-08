@@ -1,7 +1,7 @@
 ## The network of members in one program, for tests, examples and the first users of a group: each member has an
 ## address, and a message is handed to the member that listens at it, in the task that sends it. A message to an
-## address that nobody listens at, or to a member whose inbox is full, is lost, as on a real network (Raft repeats what
-## it needs). The network does not lose or delay messages by itself: the faults are the job of the simulator.
+## address that nobody listens at, or to a member whose inbox is full, is lost, as on a real network (Raft repeats
+## what it needs). The network does not lose or delay messages by itself: the faults are the job of the simulator.
 
 import Ports from "ports"
 import Registry from "registry"
@@ -41,7 +41,7 @@ end
 
 def deliver(net: Net, to: String, bytes: Bytes) -> Result[Void]
   if bytes.size > net.max_bytes
-    return error("raft: a message of #{bytes.size} bytes is over the limit of #{net.max_bytes}", kind: Types.TOO_LARGE)
+    return error("raft: #{bytes.size} bytes are over the limit of #{net.max_bytes}", kind: Types.TOO_LARGE)
   end
 
   case Registry.get(net.inboxes, to)

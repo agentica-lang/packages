@@ -1,6 +1,6 @@
-## The disk of a member, in memory: what `Raft.stop` and a crash leave is what the next member of the same store finds.
-## A write is whole and durable when `write` returns, and `done` is called then, so the reports of the writes are in
-## the order of the writes. For tests and for a group that does not need to survive its program.
+## The disk of a member, in memory: what `Raft.stop` and a crash leave is what the next member of the same store
+## finds. A write is whole and durable when `write` returns, and `done` is called then, so the reports of the writes
+## are in the order of the writes. For tests and for a group that does not need to survive its program.
 
 import Core from "core"
 import Log from "log"
@@ -26,7 +26,7 @@ def storage(store: Store) -> Ports.Storage
   Ports.Storage(
     load: -> { ok(saved(store)) },
     save_vote: ->(term: Int, vote: Optional[String]) { save_vote(store, term, vote) },
-    write: ->(after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) { write(store, after, entries, done) },
+    write: ->(cut: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) { write(store, cut, entries, done) },
   )
 end
 

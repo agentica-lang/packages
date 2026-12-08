@@ -2,20 +2,19 @@ import Prop from "pkg/prop/prop"
 import Group from "group"
 
 # The real members on a memory network against a model: random commands, stops of the leader or of a follower and
-# restarts, with no fault of the network (the simulator has those). Every acknowledged reply is the sum that a single
-# counter gives to the commands acknowledged before it, every member holds a prefix of the acknowledged commands at all
-# times, and when every member is back and has caught up, all hold exactly the commands that were acknowledged,
-# in order:
-# nothing acknowledged is lost, repeated or applied differently.
+# restarts, with no fault of the network (the simulator has those). Every acknowledged reply is the sum that a
+# single counter gives to the commands acknowledged before it, every member holds a prefix of the acknowledged
+# commands at all times, and when every member is back and has caught up, all hold exactly the commands that were
+# acknowledged, in order: nothing acknowledged is lost, repeated or applied differently.
 #
-# A run costs a good part of the step budget of the file (an election is some hundred steps of the core on
-# each member),
-# so there are few runs.
+# The plan has the seed of the election timeouts, so a plan that fails (it is printed, shrunk) gives the same
+# timeouts when it is run again, though not the same schedule of the tasks. A run costs a good part of the step
+# budget of the file (an election is some hundred steps of the core on each member), so there are few runs.
 private
 
 RUNS = 10
-# The numbers of the moves: a command (twice, to have more of them), the stop of the leader, the stop of a follower and
-# a restart.
+# The numbers of the moves: a command (twice, to have more of them), the stop of the leader, the stop of a follower
+# and a restart.
 ADD = 0
 STOP_LEADER = 2
 STOP_FOLLOWER = 3
@@ -23,12 +22,16 @@ RESTART = 4
 
 struct Plan
   size: Int
+  seed: Int
   moves: List[Prop.Pair[Int, Int]]
 end
 
 def plans() -> Prop.Gen[Plan]
   move = Prop.pair(Prop.int(0, 4), Prop.int(1, 9))
-  Prop.map(Prop.pair(Prop.one_of([3, 1, 5]), Prop.list(move, 8))) do |p| Plan(size: p.first, moves: p.second) end
+  head = Prop.pair(Prop.one_of([3, 1, 5]), Prop.int(0, 100_000))
+  Prop.map(Prop.pair(head, Prop.list(move, 8))) do |p|
+    Plan(size: p.first.first, seed: p.first.second, moves: p.second)
+  end
 end
 
 def majority(size: Int) -> Int = size / 2 + 1
@@ -76,7 +79,7 @@ end
 
 def play(plan: Plan) -> Result[Void]
   before = Task.pending_count()
-  group = try Group.start(plan.size)
+  group = try Group.start(plan.size, seed: some(plan.seed))
   acked: List[Int] = []
   for move in plan.moves
     if move.first <= 1

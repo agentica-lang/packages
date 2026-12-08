@@ -1,13 +1,14 @@
-## A replicated state machine on Raft: the same `Machine` runs on every member of a group, and a command that `command`
-## acknowledges is not lost while a majority of the members is alive. One group, one member of it in this program:
-## `start` takes the machine, the way to the other members (`Memnet` in one program), a disk (`Memstore`) and the ticks
-## that make the clock (`manual` for a test, `Raft.Ticks.Every(ms)` for real time).
+## A replicated state machine on Raft: the same `Machine` runs on every member of a group, and a command that
+## `command` acknowledges is not lost while a majority of the members is alive. One group, one member of it in this
+## program:
+## `start` takes the machine, the way to the other members (`Memnet` in one program), a disk (`Memstore`) and the
+## ticks that make the clock (`manual` for a test, `Raft.Ticks.Every(ms)` for real time).
 ##
-## Errors have a kind, a constant of `Raft` (`Raft.NOT_LEADER`, `Raft.TIMEOUT`, ...): tests assert the kind, never the
-## text. The page of the package has the table.
+## Errors have a kind, a constant of `Raft` (`Raft.NOT_LEADER`, `Raft.TIMEOUT`, ...): tests assert the kind, never
+## the text. The page of the package has the table.
 ##
-## Not yet: reads that are linearizable, commands to a follower that go to the leader, the cluster network, and a disk
-## that survives the program.
+## Not yet: reads that are linearizable, commands to a follower that go to the leader, the cluster network, and a
+## disk that survives the program.
 
 import Member from "member"
 import Ports from "ports"
@@ -33,8 +34,8 @@ export Types.UNKNOWN
 export Member.Ref
 
 ## Starts this member of the group, as a follower, with what its storage holds. The members of the group are
-## `config.members` and this one is the address of the transport. Start the members from the task that will stop them
-## (the actor is its child).
+## `config.members` and this one is the address of the transport. Start the members from the task that will stop
+## them (the actor is its child).
 def start[S](
   config: Ports.Config,
   machine: Ports.Machine[S],
@@ -46,10 +47,10 @@ def start[S](
 end
 
 ## Gives a command, bytes that `apply` reads, to the group and waits until it is applied; the answer is what `apply`
-## replied. The member must be the leader: on another it is `raft.not_leader` and `leader` says who to ask. A command
-## that timed out may still be applied later.
-def command[S](member: Member.Ref[S], command: Bytes, timeout_ms: Int = 5_000) -> Result[Bytes]
-  Member.command(member, command, timeout_ms)
+## replied. The member must be the leader: on another it is `raft.not_leader` and `leader` says who to ask. A
+## command that timed out may still be applied later.
+def command[S](member: Member.Ref[S], bytes: Bytes, timeout_ms: Int = 5_000) -> Result[Bytes]
+  Member.command(member, bytes, timeout_ms)
 end
 
 ## Reads the state of this member with `read`, whatever the member is: the state may be behind the group.
