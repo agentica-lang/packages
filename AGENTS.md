@@ -43,7 +43,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      src/protocol/wire.agc the frames, src/protocol/table.agc the field tables and strings with the type letters of
                      RabbitMQ, src/protocol/methods.agc the methods of connection, channel, exchange, queue, basic and
                      confirm, src/protocol/content.agc the content header, the split of a body into frames and the assembly of
-                     a command (pure), src/channels/confirms.agc the publisher confirms of a channel (pure: the numbers of the publishes,
+                     a command (pure), src/protocol/assembly.agc the frames of the broker put together into methods and messages (pure), src/channels/room.agc the room of the writer for publishes (pure), src/channels/confirms.agc the publisher confirms of a channel (pure: the numbers of the publishes,
                      acks, nacks, returns, who waits), src/channels/consumers.agc the consumers of a channel and the delivery tags that
                      wait for an ack (pure), src/channels/channels.agc the rules of the channels (pure: ids,
                      the call in flight of each, the tracker of each channel in confirm mode, what the broker's

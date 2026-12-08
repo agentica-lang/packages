@@ -14,6 +14,7 @@
 ## nothing else, so the reader goes on to the end of what the broker sent (a `connection.close` that crossed the
 ## failed write is not lost) and tells the end once, with the write failure as its cause.
 
+import Assembly from "../protocol/assembly"
 import Channels from "../channels/channels"
 import Content from "../protocol/content"
 import Errors from "../errors"
@@ -33,10 +34,10 @@ OPENING_FRAME_MAX = 131_072
 ## What the link tells the session, in order: the opening ended (`Opened` with the limits and the channel that the
 ## writer reads) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
 ## (`ChannelMethod`), each method of a channel that comes with a message once the message is whole (`ChannelCommand`:
-## the link assembles it, one frame at a time, and a heartbeat in the middle is not part of it) and each other frame that the broker sent (a header or a body with no method before it), then, once, the end of the link
-## (`Ended`) with the error that says why. A frame or a method that breaks the protocol ends the link with an
-## `amqp.protocol` error that has the reply code to tell the broker. A write that failed is the cause of an end that is
-## a lost socket.
+## `Assembly` puts it together, one frame at a time, and a heartbeat in the middle is not part of it) and each other
+## frame that the broker sent (a header or a body with no method before it), then, once, the end of the link (`Ended`)
+## with the error that says why. A frame or a method that breaks the protocol ends the link with an `amqp.protocol`
+## error that has the reply code to tell the broker. A write that failed is the cause of an end that is a lost socket.
 ##
 ## The writer goes on after `Ended`, so that a frame queued in answer (a `connection.close`) goes out: whoever heard
 ## `Ended` closes the channel of the writer when it has nothing more to queue, and the writer then closes the socket.
@@ -130,26 +131,6 @@ struct Writer
   failed: Channel[Error]
   ended: Channel[Bool]
   timeout_ms: Int
-end
-
-# The messages of the broker that are being put together: the methods that wait for their message by channel, and the
-# memory of their body frames that they hold together (`Pending.cost`). A message is bounded by `max_body`, and so are
-# all of them at once.
-struct Holding
-  pending: Map[Int, Content.Pending]
-  held: Int
-end
-
-# What the content of the broker may take: `max_body` bytes at a time in all, and the channels that can be open.
-struct Bounds
-  max_body: Int
-  channels: Int
-end
-
-# What a frame came to: the event that it makes, if any, and what is held for the messages that wait.
-struct Heard
-  event: Optional[Event]
-  holding: Holding
 end
 
 def stamp(seen: ATS[String, Int]) -> Void
@@ -369,142 +350,47 @@ def await_writer(dial: Dial, writer: Task[Void]) -> Void
 end
 
 # Reads and reports frames until one cannot be read or the session does not take it: always an error, the reason. The
-# methods that wait for their message are kept by channel until it is whole.
+# methods that wait for their message are kept by channel until it is whole (`Assembly`).
 def read_until_end(dial: Dial, reader: Reader, tune: Frames.Tune) -> Result[Void]
-  bounds = Bounds(max_body: dial.max_body, channels: Channels.limit_of(tune))
-  holding: Result[Holding] = ok(Holding(pending: {}, held: 0))
-  while holding.ok?
-    holding = read_one(dial, reader, tune.frame_max, bounds, holding.unwrap!)
+  assembling: Result[Assembly.State] = ok(Assembly.new(dial.max_body, Channels.limit_of(tune)))
+  while assembling.ok?
+    assembling = read_one(dial, reader, tune.frame_max, assembling.unwrap!)
   end
 
-  case holding
+  case assembling
     error(e) -> error(e)
     ok(_) -> ok()
   end
 end
 
-def read_one(dial: Dial, reader: Reader, frame_max: Int, bounds: Bounds, holding: Holding) -> Result[Holding]
-  heard = try read_event(reader, frame_max, bounds, holding)
-  case heard.event
-    some(event) ->
-      case dial.report(event)
-        ok(_) -> ok(heard.holding)
+def read_one(dial: Dial, reader: Reader, frame_max: Int, assembly: Assembly.State) -> Result[Assembly.State]
+  heard = try read_piece(reader, frame_max, assembly)
+  case heard.piece
+    some(piece) ->
+      case dial.report(event_of(piece))
+        ok(_) -> ok(heard.state)
         error(e) -> Errors.closed_by("the session does not take frames", e)
       end
 
-    none -> ok(heard.holding)
+    none -> ok(heard.state)
   end
 end
 
 # A heartbeat is no event: its chunk was stamped. What breaks the protocol carries the code to tell the broker. The
 # broker that closes the socket between two frames ends the link.
-def read_event(reader: Reader, frame_max: Int, bounds: Bounds, holding: Holding) -> Result[Heard]
-  case try with_code(read_frame(reader, frame_max), Failure.FRAME_ERROR)
-    some(frame) -> frame_event(frame, bounds, holding)
+def read_piece(reader: Reader, frame_max: Int, assembly: Assembly.State) -> Result[Assembly.Heard]
+  case try Failure.coded(read_frame(reader, frame_max), Failure.FRAME_ERROR)
+    some(frame) -> Assembly.feed(assembly, frame)
     none -> Errors.closed("the broker closed the connection")
   end
 end
 
-# The frames of channel 0 are never content: a heartbeat between the frames of a message is legal. On another channel,
-# the frames after a method that carries a message are its header and bodies; a method there is out of turn.
-def frame_event(frame: Frames.Frame, bounds: Bounds, holding: Holding) -> Result[Heard]
-  return ok(Heard(event: none, holding: holding)) if frame.kind == Frames.FrameKind.Heartbeat
-
-  if frame.channel != 0 and holding.pending.has_key?(frame.channel)
-    return continued(frame, holding.pending.get(frame.channel).unwrap!, bounds, holding)
-  end
-
-  case frame.kind
-    Frames.FrameKind.Method if frame.channel == 0 ->
-      ok(
-        Heard(
-          event: some(Event.Command(try with_code(Methods.decode(frame.payload), Failure.SYNTAX_ERROR))),
-          holding: holding,
-        ),
-      )
-    Frames.FrameKind.Method ->
-      begun(frame, try with_code(Methods.decode(frame.payload), Failure.SYNTAX_ERROR), bounds, holding)
-    _ -> ok(Heard(event: some(Event.Other(frame)), holding: holding))
-  end
-end
-
-# A method on a channel: it waits for its message, or it is the event. A message is accepted only where the session
-# would take it, before any of its bytes are held: `basic.publish` is not for a client, and a channel above the limit
-# cannot be open.
-def begun(frame: Frames.Frame, method: Frames.Method, bounds: Bounds, holding: Holding) -> Result[Heard]
-  if not Content.carries?(method)
-    return ok(Heard(event: some(Event.ChannelMethod(frame.channel, method)), holding: holding))
-  end
-
-  case method
-    Frames.Method.BasicPublish(_) ->
-      return Errors.breach("the broker sent a basic.publish, which only a client sends", Failure.COMMAND_INVALID)
-    _ -> nil
-  end
-
-  if frame.channel > bounds.channels
-    return Errors.breach("a message arrives on channel #{frame.channel}, which cannot be open", Failure.CHANNEL_ERROR)
-  end
-
-  waiting = holding.pending.put(frame.channel, Content.begin(method))
-  ok(Heard(event: none, holding: holding.with(pending: waiting)))
-end
-
-# A frame of the message of its channel. The memory held in all channels never passes `max_body`: it is counted as the
-# cost of the body frames that wait (`Content.part_cost`, at least `PART_COST` for each, so tiny frames count too).
-# What this message holds is replaced by what it holds now, and a message that is whole leaves what is held. The frame
-# that completes a message costs its payload only, since the parts are joined at once and given back: a message within
-# `max_body` is not refused for the shape of its last frame.
-def continued(frame: Frames.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
-  case try with_code(Content.feed(pending, frame, bounds.max_body), Failure.SYNTAX_ERROR)
-    Content.Progress.Waiting(next) -> held(frame, next.cost, some(next), none, bounds, holding)
-    Content.Progress.Complete(command) ->
-      event = Event.ChannelCommand(frame.channel, command)
-      held(frame, pending.cost + last_cost(frame), none, some(event), bounds, holding)
-  end
-end
-
-def last_cost(frame: Frames.Frame) -> Int
-  return 0 if frame.kind != Frames.FrameKind.Body
-
-  frame.payload.size
-end
-
-def held(
-  frame: Frames.Frame,
-  size: Int,
-  next: Optional[Content.Pending],
-  event: Optional[Event],
-  bounds: Bounds,
-  holding: Holding,
-) -> Result[Heard]
-  before = holding.pending.get(frame.channel).map { |pending| pending.cost }.unwrap_or(0)
-  total = holding.held - before + size
-  if total > bounds.max_body
-    return Errors.breach(
-      "the messages of the broker hold #{total} bytes, over the limit of #{bounds.max_body}",
-      Failure.SYNTAX_ERROR,
-    )
-  end
-
-  case next
-    some(pending) ->
-      ok(Heard(event: none, holding: Holding(pending: holding.pending.put(frame.channel, pending), held: total)))
-    none ->
-      ok(
-        Heard(
-          event: event,
-          holding: Holding(pending: holding.pending.delete(frame.channel), held: holding.held - before),
-        ),
-      )
-  end
-end
-
-def with_code[T](result: Result[T], code: Int) -> Result[T]
-  case result
-    ok(value) -> ok(value)
-    error(e) if e.is_a?(Errors.PROTOCOL) -> error(e.message, kind: e.kind, code: e.code.unwrap_or(code))
-    error(e) -> error(e)
+def event_of(piece: Assembly.Piece) -> Event
+  case piece
+    Assembly.Piece.Command(method) -> Event.Command(method)
+    Assembly.Piece.ChannelMethod(id, method) -> Event.ChannelMethod(id, method)
+    Assembly.Piece.ChannelCommand(id, command) -> Event.ChannelCommand(id, command)
+    Assembly.Piece.Other(frame) -> Event.Other(frame)
   end
 end
 
