@@ -115,7 +115,7 @@ enum Msg
   LinkDown(TaskDown)
   Close(Actor.Reply[Result[Void]], Int) # the deadline of the caller (monotonic ms)
   OpenChannel(Who)
-  Call(Int, Int, Channels.Call[Who]) # the id and the serial of the channel
+  Call(Int, Int, Who, Channels.Call[Who]) # the id and the serial of the channel, and who asked
   CloseChannel(Int, Int, Who)
   # A publish, for the channel that its job names: queued, or not yet.
   Publish(Job, Actor.Reply[Result[Sent]])
@@ -462,10 +462,10 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Close(reply, deadline) -> on_close(state, reply, deadline)
     Msg.OpenChannel(reply) ->
       with_channels(state, reply, ->(channels: Channels.State[Who]) { Channels.open(channels, reply) })
-    Msg.Call(id, serial, call) ->
+    Msg.Call(id, serial, who, call) ->
       with_channels(
         state,
-        call.reply,
+        who,
         ->(channels: Channels.State[Who]) { Channels.call(channels, id, serial, call, Time.monotonic_ms()) },
       )
     Msg.CloseChannel(id, serial, reply) ->
@@ -1107,7 +1107,12 @@ def terminate(state: State) -> Void
 end
 
 def call_message(chan: Chan, reply: Who, request: Frames.Method, frame: Bytes, deadline: Int) -> Msg
-  Msg.Call(chan.id, chan.serial, Channels.Call(request: request, frame: frame, reply: reply, deadline: deadline))
+  Msg.Call(
+    chan.id,
+    chan.serial,
+    reply,
+    Channels.Call(request: request, frame: frame, reply: some(reply), deadline: deadline),
+  )
 end
 
 # The answer of a call on the session, flattened: the error of the call, or the error of the wait.

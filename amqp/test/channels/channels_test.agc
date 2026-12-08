@@ -22,7 +22,7 @@ def request(name: String) -> Frames.Method = Frames.Method.QueuePurge(name)
 
 def call_on(id: Int, who: Int, method: Frames.Method, deadline: Int) -> Channels.Call[Int]
   frame = Methods.frame(id, method, Frames.DEFAULT_FRAME_MAX).unwrap!
-  Channels.Call(request: method, frame: frame, reply: who, deadline: deadline)
+  Channels.Call(request: method, frame: frame, reply: some(who), deadline: deadline)
 end
 
 def broker_close(code: Int) -> Frames.Method

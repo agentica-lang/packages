@@ -37,7 +37,7 @@ end
 
 def call_on(method: Frames.Method, who: Int, deadline: Int) -> Channels.Call[Int]
   frame = Methods.frame(1, method, Frames.DEFAULT_FRAME_MAX).unwrap!
-  Channels.Call(request: method, frame: frame, reply: who, deadline: deadline)
+  Channels.Call(request: method, frame: frame, reply: some(who), deadline: deadline)
 end
 
 # The channel with a consumer `tag` started: its consume written and its `consume-ok` read.
@@ -266,8 +266,9 @@ def test_a_cancel_of_ours_that_crosses_the_cancel_of_the_broker_ends_the_consume
 end
 
 # A `consume-ok` that comes when nobody waits for it any more starts a consumer that nobody takes: its caller is told
-# `amqp.timeout`, `basic.cancel` is written, and what the broker sent before it answers goes back to its queue (it is
-# lost with `no_ack`, which cannot be saved).
+# `amqp.timeout`, `basic.cancel` is written, and what the broker sent before it answers is held, and goes back to its
+# queue (`basic.reject` with `requeue`) when `cancel-ok` comes, so the broker cannot hand it to the same consumer
+# again (it is lost with `no_ack`, which cannot be saved). The consumer ends with no `Ended`: no caller knew it.
 def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_sends_its_messages_back() -> Result[Void]
   state = opened()
   acks = try Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, NOW)
@@ -275,17 +276,23 @@ def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_
   try Test.eq(answers(late), ["3: amqp.timeout"])
   try Test.eq(written(late), ["1 BasicCancel"])
 
-  back = try Channels.on_command(late.state, 1, deliver_of("acks", 5), NOW + 11)
-  try Test.eq(written(back), ["1 BasicReject 5 requeue true"])
+  first = try Channels.on_command(late.state, 1, deliver_of("acks", 5), NOW + 11)
+  back = try Channels.on_command(first.state, 1, deliver_of("acks", 6), NOW + 11)
+  try Test.eq(written(first) + written(back), [])
   try Test.eq(delivered(back), [])
   try Test.eq(
     kind_of(settle(back.state, Frames.Method.BasicAck(Frames.Ack(tag: 5, multiple: false)))),
     "amqp.argument none",
   )
 
+  # The channel ends with the consumer held: the broker puts its messages back, and no caller is told.
+  closed = Channels.close(back.state, 1, 1, none)
+  try Test.eq(ended(closed), [])
+
   done = try Channels.on_method(back.state, 1, Frames.Method.BasicCancelOk("acks"), NOW + 12)
-  try Test.eq(answers(done), ["3: answered BasicCancelOk"])
-  try Test.eq(ended(done), ["1 acks cancelled"])
+  try Test.eq(answers(done), [])
+  try Test.eq(ended(done), [])
+  try Test.eq(written(done), ["1 BasicReject 5 requeue true", "1 BasicReject 6 requeue true"])
   try Test.eq(kind_of(Channels.on_command(done.state, 1, deliver_of("acks", 6), NOW)), CLOSE_TO)
 
   # With `no_ack` the message is lost: nothing to write. A cancel behind another call waits for it.
@@ -303,8 +310,7 @@ def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_
 end
 
 # The same for a `consume-ok` that was in time but whose caller was gone when the session gave it (`untaken`), and
-# for a
-# `get-ok`: the message goes back, unless the get had `no_ack`.
+# for a `get-ok`: the message goes back, unless the get had `no_ack`.
 def test_an_answer_that_its_caller_did_not_take_leaves_nothing_with_the_broker() -> Result[Void]
   state = opened()
   consuming = try Channels.consume(state, 1, 1, consume_of("c1"), 3, LATER, NOW)
@@ -313,7 +319,9 @@ def test_an_answer_that_its_caller_did_not_take_leaves_nothing_with_the_broker()
   left = Channels.untaken(answered.state, answered.answers[0])
   try Test.eq(written(left), ["1 BasicCancel"])
   back = try Channels.on_command(left.state, 1, deliver_of("c1", 4), NOW)
-  try Test.eq(written(back), ["1 BasicReject 4 requeue true"])
+  try Test.eq(written(back), [])
+  cancelled = try Channels.on_method(back.state, 1, Frames.Method.BasicCancelOk("c1"), NOW)
+  try Test.eq(written(cancelled), ["1 BasicReject 4 requeue true"])
 
   asked = Channels.call(state, 1, 1, call_on(get_for(false), 3, LATER), NOW)
   got = try Channels.on_command(asked.state, 1, get_ok_command(21), NOW)

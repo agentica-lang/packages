@@ -53,7 +53,7 @@ CONFIRM_LIMIT = 10_000
 struct Call[W]
   request: Frames.Method
   frame: Bytes
-  reply: W
+  reply: Optional[W]
   deadline: Int
 end
 
@@ -157,7 +157,7 @@ def consume[W](
   chosen = try choose_tag(slot, request.consumer_tag)
   method = Frames.Method.BasicConsume(request.with(consumer_tag: chosen.tag))
   frame = try Methods.frame(id, method, state.frame_max)
-  call = Call(request: method, frame: frame, reply: reply, deadline: deadline)
+  call = Call(request: method, frame: frame, reply: some(reply), deadline: deadline)
   step = place(state, id, slot.with(consumers: chosen.state), call, now)
   ok(Consuming(step: step, tag: chosen.tag))
 end
@@ -183,7 +183,7 @@ def cancel[W](state: State[W], id: Int, serial: Int, tag: String, reply: W, dead
       end
 
       method = Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: tag, nowait: false))
-      call = Call(request: method, frame: method_frame(state, id, method), reply: reply, deadline: deadline)
+      call = Call(request: method, frame: method_frame(state, id, method), reply: some(reply), deadline: deadline)
       place(state, id, slot, call, now)
   end
 end
@@ -374,7 +374,7 @@ def untaken[W](state: State[W], answer: Replies.Answer[W]) -> Step[W]
   case answer.outcome
     ok(Replies.Reply.Opened(id, serial)) -> close(state, id, serial, none)
     ok(Replies.Reply.SettledAll(id, found)) -> Step(state: give_back(state, id, found), frames: [], answers: [])
-    ok(Replies.Reply.Started(id, serial, tag)) -> abandon_started(state, id, serial, tag, answer.to)
+    ok(Replies.Reply.Started(id, serial, tag)) -> abandon_started(state, id, serial, tag)
     ok(Replies.Reply.Got(id, serial, command)) -> reject_got(state, id, serial, command)
     _ -> Step(state: state, frames: [], answers: [])
   end
@@ -409,6 +409,12 @@ end
 struct Applied[W]
   slot: Slot[W]
   ended: List[String]
+  released: List[Int] = []
+end
+
+# `basic.reject` with `requeue` for each of the delivery tags: the messages go back to their queue.
+def put_back[W](state: State[W], id: Int, tags: List[Int]) -> List[Bytes]
+  tags.map { |tag| method_frame(state, id, Frames.Method.BasicReject(Frames.Reject(tag: tag, requeue: true))) }
 end
 
 # A method without a long argument fits in any frame the broker can have agreed to.
@@ -466,7 +472,7 @@ def release[W](state: State[W], id: Int, slot: Slot[W], cause: Optional[Error]) 
 end
 
 def refuse[W](state: State[W], call: Call[W], outcome: Result[Replies.Reply]) -> Step[W]
-  Step(state: state, frames: [], answers: [Replies.Answer(to: call.reply, outcome: outcome)])
+  Step(state: state, frames: [], answers: answers_to(call, outcome))
 end
 
 def closed_answer[W](waiter: Optional[W]) -> List[Replies.Answer[W]]
@@ -604,9 +610,18 @@ def fail_calls[W](
   head: Result[Replies.Reply],
   rest: Result[Replies.Reply],
 ) -> List[Replies.Answer[W]]
-  first = calls.take(1).map { |call| Replies.Answer(to: call.reply, outcome: head) }
-  others = calls.drop(1).map { |call| Replies.Answer(to: call.reply, outcome: rest) }
+  first = calls.take(1).flat_map { |call| answers_to(call, head) }
+  others = calls.drop(1).flat_map { |call| answers_to(call, rest) }
   first + others
+end
+
+# The answer of a call to its caller; a call with no caller (the `basic.cancel` of a consumer that nobody took)
+# has none.
+def answers_to[W](call: Call[W], outcome: Result[Replies.Reply]) -> List[Replies.Answer[W]]
+  case call.reply
+    some(to) -> [Replies.Answer(to: to, outcome: outcome)]
+    none -> []
+  end
 end
 
 def ended_answers[W](life: Life[W], e: Error) -> List[Replies.Answer[W]]
@@ -641,7 +656,7 @@ end
 
 # The caller of `open` is a call with no frame, for the answers of a broker close.
 def opener_call[W](reply: W) -> Call[W]
-  Call(request: Frames.Method.ChannelOpen, frame: "".bytes, reply: reply, deadline: 0)
+  Call(request: Frames.Method.ChannelOpen, frame: "".bytes, reply: some(reply), deadline: 0)
 end
 
 def on_open[W](
@@ -691,7 +706,8 @@ def answered[W](
       applied = try applying(state, id, slot, call.request, method, late)
       step = given(state, id, applied.slot, flight, call, answer_of(id, slot.serial, method, late), now)
       ended = applied.ended.map { |tag| Replies.Ended(id: id, tag: tag, reason: Replies.Reason.Cancelled) }
-      ok(abandoning(step.with(ended: ended), id, call, method, late, now))
+      released = step.with(ended: ended, frames: step.frames + put_back(state, id, applied.released))
+      ok(abandoning(released, id, method, late, now))
     _ -> Errors.breach("#{method.name} is not expected on channel #{id}", Failure.COMMAND_INVALID)
   end
 end
@@ -710,28 +726,29 @@ end
 
 # A consumer that started for a caller that had left: `basic.cancel` is queued, and what the broker sends for the
 # consumer before it answers goes back to its queue (the consumer is `Orphaned`).
-def abandoning[W](step: Step[W], id: Int, call: Call[W], method: Frames.Method, late: Bool, now: Int) -> Step[W]
+def abandoning[W](step: Step[W], id: Int, method: Frames.Method, late: Bool, now: Int) -> Step[W]
   case method
-    Frames.Method.BasicConsumeOk(tag) if late -> cancel_orphan(step, id, tag, call.reply, now)
+    Frames.Method.BasicConsumeOk(tag) if late -> cancel_orphan(step, id, tag, now)
     _ -> step
   end
 end
 
-def cancel_orphan[W](step: Step[W], id: Int, tag: String, reply: W, now: Int) -> Step[W]
+def cancel_orphan[W](step: Step[W], id: Int, tag: String, now: Int) -> Step[W]
   method = Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: tag, nowait: false))
-  cancel = Call(request: method, frame: method_frame(step.state, id, method), reply: reply, deadline: NEVER)
+  nobody: Optional[W] = none
+  cancel = Call(request: method, frame: method_frame(step.state, id, method), reply: nobody, deadline: NEVER)
   slot = step.state.slots.get(id).unwrap!
   queued = place(step.state, id, slot, cancel, now)
   step.with(state: queued.state, frames: step.frames + queued.frames)
 end
 
 # The consumer of a `consume-ok` that nobody took (`untaken`): nobody takes its messages, and it is cancelled.
-def abandon_started[W](state: State[W], id: Int, serial: Int, tag: String, reply: W) -> Step[W]
+def abandon_started[W](state: State[W], id: Int, serial: Int, tag: String) -> Step[W]
   case named(state, id, serial)
     some(slot) ->
       if Consumers.known?(slot.consumers, tag) and usable(slot).ok?
         orphaned = put(state, id, slot.with(consumers: Consumers.orphan(slot.consumers, tag)))
-        return cancel_orphan(Step(state: orphaned, frames: [], answers: []), id, tag, reply, 0)
+        return cancel_orphan(Step(state: orphaned, frames: [], answers: []), id, tag, 0)
       end
 
       Step(state: state, frames: [], answers: [])
@@ -750,10 +767,9 @@ def reject_got[W](state: State[W], id: Int, serial: Int, command: Content.Comman
         Frames.Method.BasicGetOk(found) ->
           case Consumers.settle(slot.consumers, found.tag, false)
             ok(settled) ->
-              back = Frames.Method.BasicReject(Frames.Reject(tag: found.tag, requeue: true))
               Step(
                 state: put(state, id, slot.with(consumers: settled)),
-                frames: [method_frame(state, id, back)],
+                frames: put_back(state, id, [found.tag]),
                 answers: [],
               )
             error(_) -> nothing
@@ -777,8 +793,7 @@ def given[W](
   now: Int,
 ) -> Step[W]
   next = advance(flight.waiting, now)
-  answer = Replies.Answer(to: call.reply, outcome: outcome)
-  Step(state: put(state, id, in_flight(slot, next)), frames: started(next), answers: [answer])
+  Step(state: put(state, id, in_flight(slot, next)), frames: started(next), answers: answers_to(call, outcome))
 end
 
 # The slot with `next` in flight: a `basic.cancel` that is written stops the deliveries to its consumer.
@@ -843,11 +858,11 @@ def ending_consumer[W](slot: Slot[W], request: Frames.Method, tag: String) -> Re
 
       finished = Consumers.finish(slot.consumers, tag)
       ended: List[String] = []
-      if finished.existed
+      if finished.taken
         ended = [tag]
       end
 
-      ok(Applied(slot: slot.with(consumers: finished.state), ended: ended))
+      ok(Applied(slot: slot.with(consumers: finished.state), ended: ended, released: finished.held))
     _ -> ok(Applied(slot: slot, ended: []))
   end
 end
@@ -1035,9 +1050,8 @@ def on_delivery[W](
       ok(
         Step(state: put(state, id, slot.with(consumers: consumers)), frames: [], answers: [], deliveries: [delivered]),
       )
-    Consumers.Route.Reject ->
-      back = Frames.Method.BasicReject(Frames.Reject(tag: deliver.tag, requeue: true))
-      ok(Step(state: state, frames: [method_frame(state, id, back)], answers: []))
+    Consumers.Route.Hold(consumers) ->
+      ok(Step(state: put(state, id, slot.with(consumers: consumers)), frames: [], answers: []))
     Consumers.Route.Drop -> ok(Step(state: state, frames: [], answers: []))
   end
 end
@@ -1052,11 +1066,16 @@ def cancelled_by_broker[W](state: State[W], id: Int, slot: Slot[W], cancel: Fram
   end
 
   ended: List[Replies.Ended] = []
-  if finished.existed
+  if finished.taken
     ended = [Replies.Ended(id: id, tag: cancel.consumer_tag, reason: Replies.Reason.CancelledByBroker)]
   end
 
-  Step(state: put(state, id, slot.with(consumers: finished.state)), frames: frames, answers: [], ended: ended)
+  Step(
+    state: put(state, id, slot.with(consumers: finished.state)),
+    frames: frames + put_back(state, id, finished.held),
+    answers: [],
+    ended: ended,
+  )
 end
 
 # The consumers of a channel that ends with `failed` (always an error): each is over with it.

@@ -49,7 +49,7 @@ def unroutable() -> Frames.Return = Frames.Return(code: 312, text: "NO_ROUTE", e
 
 def select_call() -> Channels.Call[Int]
   frame = Methods.frame(1, Frames.Method.ConfirmSelect, Frames.DEFAULT_FRAME_MAX).unwrap!
-  Channels.Call(request: Frames.Method.ConfirmSelect, frame: frame, reply: 0, deadline: LATER)
+  Channels.Call(request: Frames.Method.ConfirmSelect, frame: frame, reply: some(0), deadline: LATER)
 end
 
 # One channel, open, with the call of `confirm.select` in flight when `answer` is false.
@@ -293,7 +293,7 @@ def test_a_method_that_answers_another_request_is_a_breach() -> Result[Void]
 
   for pair in pairs
     frame = Methods.frame(1, pair[0], Frames.DEFAULT_FRAME_MAX).unwrap!
-    call = Channels.Call(request: pair[0], frame: frame, reply: 0, deadline: LATER)
+    call = Channels.Call(request: pair[0], frame: frame, reply: some(0), deadline: LATER)
     asked = Channels.call(selecting(true), 1, 1, call, NOW)
     try Test.eq(kind_of(Channels.on_method(asked.state, 1, pair[1], NOW)), "amqp.protocol some(503)")
   end
