@@ -15,9 +15,9 @@ There is no release yet, so there is no tag to add. It needs Agentica 0.42.0 or 
 
 A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, never by the message.
 
-- `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels.
-- `amqp.too_large`: a frame or a table over its limit, found before it is written.
-- `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, and a URL that `parse_url` cannot read.
+- `amqp.protocol`: the bytes of the broker break the format. A frame that is cut, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels. `connect` returns it when this happens while the connection opens; for a connection that was open it is the error of its `Notice.Closed`, and the `cause` of the `amqp.closed.connection` that its calls get.
+- `amqp.too_large`: a method, a content header or a table over the `frame_max` of the connection (the `arguments` of a declare, the headers of a message), found before anything is written.
+- `amqp.argument`: a value that cannot be written or used: a key of a table (`arguments`, `headers`) over 255 bytes, a `Decimal` that does not fit, a table nested past 32 levels, a field of `Options` or of the URL outside its range (a `frame_max` outside 4096 to 4294967295 and not 0, a `channel_max` over 65535), and a URL that `parse_url` cannot read.
 - `amqp.connect`: the socket could not be opened (the `cause` has the error of the system).
 - `amqp.timeout`: the connection did not open in `connect_timeout_ms`, the broker did not answer `connection.close` in the time that `close` was given, it did not answer a call on a channel in `rpc_timeout_ms`, or a publish found no room in the connection in that time (nothing was queued) or its confirm did not come in the `timeout_ms` of `await_confirm`.
 - `amqp.limit`: `open` found no free channel id: all of `channel_max` (at most 4096) are open; a channel has 10 000 publishes that wait for the broker; `await_confirm` is for a number whose outcome is gone; or `await_confirms` finds that outcomes were dropped unread.
