@@ -197,7 +197,7 @@ def push(net: Net, to: String, bytes: Bytes) -> Result[Void]
 
   case net.peers.get(to)
     some(peer) -> Outbox.push(peer.outbox, bytes)
-    none -> error("raft: #{to} is not a peer of #{net.node.name}", kind: Types.ARGUMENT)
+    none -> error("raft: #{to} is not a peer of #{net.node.name}", kind: Types.CLOSED)
   end
 end
 

@@ -76,13 +76,13 @@ def ask_of(read: Bool, bytes: Bytes) -> Rpc.Ask
   end
 end
 
-def answer_of(kind: Int, number: Int, name: String, bytes: Bytes) -> Rpc.Answer
+def answer_of(kind: Int, number: Int, bytes: Bytes) -> Rpc.Answer
   if kind == 0
     Rpc.Answer.Reply(bytes)
   elsif kind == 1
     Rpc.Answer.Index(number)
   else
-    Rpc.Answer.Failed(name)
+    Rpc.Answer.Failed(Types.KINDS.to_a[number % Types.KINDS.size])
   end
 end
 
@@ -117,12 +117,7 @@ def messages() -> Prop.Gen[Rpc.Message]
       4 ->
         Rpc.Message.Forward(Rpc.Forward(id: term, ask: ask_of(n.second.second.second, p.second.second.second.first)))
       _ ->
-        answer = answer_of(
-          p.second.second.second.second,
-          n.first.second,
-          n.second.second.first,
-          p.second.second.second.first,
-        )
+        answer = answer_of(p.second.second.second.second, n.first.second, p.second.second.second.first)
 
         Rpc.Message.Forwarded(Rpc.Forwarded(id: term, answer: answer))
     end
@@ -137,6 +132,23 @@ end
 
 def test_every_message_is_read_back_as_it_was_written() -> Result[Void]
   Prop.roundtrip(envelopes(), ->(e) { Rpc.encode(e).unwrap! }, Prop.Config(runs: 100), ->(bytes) { Rpc.decode(bytes) })
+end
+
+def failure_of(kind: String) -> Result[Rpc.Answer]
+  answer = Rpc.Message.Forwarded(Rpc.Forwarded(id: 1, answer: Rpc.Answer.Failed(kind)))
+  bytes = try Rpc.encode(Rpc.Envelope(group: "g", from: "a", message: answer))
+  case (try Rpc.decode(bytes)).message
+    Rpc.Message.Forwarded(forwarded) -> ok(forwarded.answer)
+    _ -> error("not a forwarded answer")
+  end
+end
+
+def test_a_failed_answer_keeps_the_kinds_of_the_package_and_any_other_kind_is_unknown() -> Result[Void]
+  try Test.eq(try failure_of(Types.BUSY), Rpc.Answer.Failed(Types.BUSY))
+  try Test.eq(try failure_of(Types.NOT_LEADER), Rpc.Answer.Failed(Types.NOT_LEADER))
+  try Test.eq(try failure_of("raft.invented"), Rpc.Answer.Failed(Types.UNKNOWN))
+  try Test.eq(try failure_of("db.constraint"), Rpc.Answer.Failed(Types.UNKNOWN))
+  Test.eq(try failure_of(""), Rpc.Answer.Failed(Types.UNKNOWN))
 end
 
 def test_bytes_that_are_not_a_message_are_a_corrupt_error() -> Result[Void]

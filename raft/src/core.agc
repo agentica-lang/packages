@@ -422,7 +422,7 @@ def batch(node: Node, start: Int) -> List[Types.Entry]
   taken: List[Types.Entry] = []
   used = 0
   for entry in Log.from(node.log, start).take(node.config.max_entries)
-    used = used + entry_bytes(entry)
+    used = used + entry_bytes(entry).unwrap!
     break if used > node.config.max_bytes and not taken.empty?
 
     taken = taken.push(entry)
@@ -431,17 +431,20 @@ def batch(node: Node, start: Int) -> List[Types.Entry]
   taken
 end
 
-def entry_bytes(entry: Types.Entry) -> Int = Term.encode(entry).unwrap_or(Bytes.from_list([]).unwrap!).size
+# An entry only fails to encode past the limits of `Term` (64 MiB): `propose` refuses such a command as too large, so
+# no entry in the log fails, and `batch` halts on one that does.
+def entry_bytes(entry: Types.Entry) -> Result[Int] = ok((try Term.encode(entry)).size)
 
 def propose(node: Node, data: Bytes) -> Stepped
   case node.role
     Role.Leader ->
       entry = next_entry(node, Types.EntryKind.Command, data)
-      if entry_bytes(entry) > node.config.max_bytes
-        Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
-      else
-        own = own_entry(node, entry)
-        Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
+      case entry_bytes(entry)
+        ok(size) if size <= node.config.max_bytes ->
+          own = own_entry(node, entry)
+          Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
+
+        _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
       end
 
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])

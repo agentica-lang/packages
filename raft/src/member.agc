@@ -408,7 +408,7 @@ end
 
 # The core takes the read under a number of its own, which maps to who waits for it.
 def read[S](held: Held[S], caller: Caller[S]) -> Result[Held[S]]
-  if held.reads.size >= held.max_pending
+  if full?(held, held.reads.size)
     fail_read(held, caller, Types.BUSY, BUSY_TEXT)
     return ok(held)
   end
@@ -417,6 +417,10 @@ def read[S](held: Held[S], caller: Caller[S]) -> Result[Held[S]]
   asked = Asked(caller: caller, until: lifetime(held.node))
   run(held.with(next_id: id + 1, reads: held.reads.put(id, asked)), Core.Input.Read(id), none)
 end
+
+# A read that was confirmed (or answered with an index) and waits to be applied in `parked` still counts, so the
+# reads of a member are bounded by `max_pending` from the ask to the answer.
+def full?[S](held: Held[S], asked: Int) -> Bool = asked + held.parked.size >= held.max_pending
 
 def fail_read[S](held: Held[S], caller: Caller[S], kind: String, message: String) -> Void
   case caller
@@ -432,7 +436,7 @@ end
 def forward[S](held: Held[S], leader: String, ask: Rpc.Ask, call: Call[S]) -> Held[S]
   id = held.next_id
   node = held.node
-  if held.outbound.size >= held.max_pending
+  if full?(held, held.outbound.size)
     refuse_call(call, Types.BUSY, BUSY_TEXT)
     return held
   end
