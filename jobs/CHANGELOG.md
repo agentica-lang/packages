@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** needs Agentica 0.42.0-beta.1, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: the messages of the memory backend and the waiters of `Parked` hold one. It also needs a `telemetry` release that builds on 0.42.
+
 ## [0.4.0] - 2026-11-30
 
 Needs Agentica 0.40.0.

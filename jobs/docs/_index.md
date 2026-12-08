@@ -7,7 +7,7 @@ keywords: [queue, background-jobs, retries]
 
 `jobs` is for work that runs later, or somewhere else: send an email, post a webhook, delete a room. A producer adds a job to a queue; a consumer fetches it, runs it and says it is done. The backend that keeps the queue is a value you pass around, so an app can use the memory backend in its tests and another backend elsewhere, with the same code.
 
-Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+Needs Agentica 0.42.0-beta.1 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
 agentica add jobs https://github.com/agentica-lang/packages --tag jobs-0.4.0 --subdir jobs

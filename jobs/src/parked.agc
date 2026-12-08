@@ -5,6 +5,7 @@
 ## dropped from `waiters` at once; its number stays in the heaps until it comes to the front there, where it is
 ## skipped.
 
+import Actor from "std/actor"
 import Heap from "std/heap"
 import Types from "types"
 
@@ -15,7 +16,7 @@ struct Waiter
   fetch: Types.Fetch
   until_ms: Int
   real_until_ms: Int
-  reply: Channel[Result[List[Types.Lease]]]
+  reply: Actor.Reply[Result[List[Types.Lease]]]
   looked: Optional[Looked]
 end
 
@@ -70,7 +71,7 @@ def empty() -> Parked
 end
 
 ## Adds a fetch that waits.
-def park(parked: Parked, fetch: Types.Fetch, until: Until, reply: Channel[Result[List[Types.Lease]]]) -> Parked
+def park(parked: Parked, fetch: Types.Fetch, until: Until, reply: Actor.Reply[Result[List[Types.Lease]]]) -> Parked
   seq = parked.next_seq
   waiter = Waiter(seq: seq, fetch: fetch, until_ms: until.ms, real_until_ms: until.real_ms, reply: reply, looked: none)
   line = parked.queues.get(fetch.queue, Heap.new(&ints_first))
