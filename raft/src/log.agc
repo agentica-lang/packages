@@ -1,11 +1,15 @@
 ## The log of one member, in memory, with the rules of section 5.3 of the Raft paper. Pure: values in, values out.
 ##
 ## Indexes start at 1, as in the paper. Index 0 is the empty prefix that precedes the first entry, and its term is 0, so
-## `prev_index: 0, prev_term: 0` always matches. The entries are kept dense: the entry at index i is at position i - 1.
+## `prev_index: 0, prev_term: 0` always matches. Only this module knows how the entries are
+## kept (today dense, the entry at index i at position i - 1): the rest reads with the functions below and writes with
+## `append` and `truncate_after`.
 
 import Types from "types"
 
 struct Log
+  private
+
   entries: List[Types.Entry]
 end
 
@@ -18,6 +22,9 @@ struct Merge
 end
 
 def empty() -> Log = Log(entries: [])
+
+## The entries that the log holds, in order of index.
+def to_list(log: Log) -> List[Types.Entry] = log.entries
 
 def last_index(log: Log) -> Int = log.entries.size
 
@@ -48,8 +55,14 @@ def from(log: Log, index: Int) -> List[Types.Entry] = log.entries.drop(index.cla
 ## The leader's own append: a new entry after the last one.
 def add(log: Log, term: Int, kind: Types.EntryKind, data: Bytes) -> Log
   entry = Types.Entry(index: last_index(log) + 1, term: term, kind: kind, data: data)
-  Log(entries: log.entries.push(entry))
+  append(log, [entry])
 end
+
+## The log with `entries` after its last one. They must carry the indexes that follow.
+def append(log: Log, entries: List[Types.Entry]) -> Log = Log(entries: log.entries + entries)
+
+## The log without the entries after `index`.
+def truncate_after(log: Log, index: Int) -> Log = Log(entries: log.entries.take(index))
 
 ## The consistency check of AppendEntries: the log has an entry at `prev_index` whose term is `prev_term`.
 def matches?(log: Log, prev_index: Int, prev_term: Int) -> Bool = term_at(log, prev_index) == some(prev_term)
@@ -69,9 +82,9 @@ def accept(log: Log, prev_index: Int, prev_term: Int, entries: List[Types.Entry]
     fresh = entries.drop_while(->(entry) { term_at(log, entry.index) == some(entry.term) })
     if not fresh.empty? and fresh[0].index <= last_index(log)
       cut = fresh[0].index - 1
-      some(Merge(log: Log(entries: log.entries.take(cut) + fresh), truncated_after: some(cut), added: fresh))
+      some(Merge(log: append(truncate_after(log, cut), fresh), truncated_after: some(cut), added: fresh))
     else
-      some(Merge(log: Log(entries: log.entries + fresh), truncated_after: none, added: fresh))
+      some(Merge(log: append(log, fresh), truncated_after: none, added: fresh))
     end
   end
 end

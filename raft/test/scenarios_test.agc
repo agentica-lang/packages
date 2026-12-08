@@ -36,7 +36,9 @@ end
 def leader_of(s: Sim.Sim) -> Int = Sim.leaders(s)[0]
 
 def has(node: Core.Node, command: Int) -> Bool
-  node.log.entries.any?(->(entry) { entry.kind == Types.EntryKind.Command and entry.data == Cluster.command(command) })
+  Log.to_list(node.log).any?(
+    ->(entry) { entry.kind == Types.EntryKind.Command and entry.data == Cluster.command(command) },
+  )
 end
 
 def test_a_leader_cut_off_from_the_majority_is_replaced_and_steps_down_when_the_cut_heals() -> Result[Void]

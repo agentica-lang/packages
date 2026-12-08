@@ -1,3 +1,4 @@
+import Log from "../src/log"
 import Memnet from "../src/memnet"
 import Memstore from "../src/memstore"
 import Raft from "../src/raft"
@@ -11,7 +12,7 @@ def entry(index: Int, term: Int) -> Types.Entry
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
 end
 
-def terms(store: Memstore.Store) -> List[Int] = Memstore.saved(store).log.entries.map(->(e) { e.term })
+def terms(store: Memstore.Store) -> List[Int] = Log.to_list(Memstore.saved(store).log).map(->(e) { e.term })
 
 def test_a_write_cuts_the_log_and_appends_in_one_step_and_reports_when_it_is_whole() -> Result[Void]
   store = Memstore.new()

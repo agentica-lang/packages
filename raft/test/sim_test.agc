@@ -135,7 +135,7 @@ def entry(index: Int, term: Int, data: Int) -> Types.Entry
 end
 
 def disk_with(entries: List[Types.Entry]) -> Core.Saved
-  Core.Saved(term: 3, voted_for: none, log: Log.Log(entries: entries))
+  Core.Saved(term: 3, voted_for: none, log: Log.append(Log.empty(), entries))
 end
 
 def node_with(entries: List[Types.Entry]) -> Core.Node
@@ -249,6 +249,10 @@ def test_logs_that_agree_on_a_term_agree_on_what_comes_before_it_and_a_leader_ke
   try refused(Invariants.log_matching([a, b], 0), "same term at 2")
   try Invariants.log_matching([a, a], 0)
   leader = leader_with([entry(1, 1, 7)])
-  try refused(Invariants.append_only(leader, leader.with(log: Log.Log(entries: [entry(1, 1, 9)]))), "changed its log")
-  Invariants.append_only(leader, leader.with(log: Log.Log(entries: [entry(1, 1, 7), entry(2, 1, 8)])))
+  try refused(
+    Invariants.append_only(leader, leader.with(log: Log.append(Log.empty(), [entry(1, 1, 9)]))),
+    "changed its log",
+  )
+
+  Invariants.append_only(leader, leader.with(log: Log.append(Log.empty(), [entry(1, 1, 7), entry(2, 1, 8)])))
 end

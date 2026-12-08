@@ -67,7 +67,7 @@ end
 def append_only(before: Core.Node, after: Core.Node) -> Result[Void]
   if before.role == Core.Role.Leader and after.term == before.term
     must(
-      after.log.entries.take(Log.last_index(before.log)) == before.log.entries,
+      Log.to_list(after.log).take(Log.last_index(before.log)) == Log.to_list(before.log),
       "#{after.config.me} changed its log as the leader of term #{after.term}",
     )
   else
@@ -88,7 +88,7 @@ def log_matching(nodes: List[Core.Node], i: Int) -> Result[Void]
     if not same.empty?
       top = same[same.size - 1]
       try must(
-        mine.entries.take(top) == theirs.entries.take(top),
+        Log.to_list(mine).take(top) == Log.to_list(theirs).take(top),
         "#{nodes[i].config.me} and #{nodes[j].config.me} have the same term at #{top} and different entries before",
       )
     end
@@ -122,7 +122,7 @@ def message(
   case message
     Rpc.Message.Appended(reply) if reply.success ->
       try must(
-        disk.log.entries.take(reply.match_index) == node.log.entries.take(reply.match_index) and
+        Log.to_list(disk.log).take(reply.match_index) == Log.to_list(node.log).take(reply.match_index) and
         Log.last_index(disk.log) >= reply.match_index,
         "#{node.config.me} acked up to #{reply.match_index} before its disk had it",
       )
@@ -182,7 +182,7 @@ def commits(
   # What a node has committed is cut only with its log, and a commit index that moves is a new check below.
   return ok(h) if node.commit_index == before.commit_index and node.log == before.log
 
-  prefix = node.log.entries.take(node.commit_index)
+  prefix = Log.to_list(node.log).take(node.commit_index)
   try must(
     prefix.size == node.commit_index,
     "#{name} committed #{node.commit_index} and does not have so many entries",
@@ -244,8 +244,8 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
     case effect
       Core.Effect.Apply(first, last) ->
         try must(first == mine.size + 1, "#{names[i]} was handed #{first} to #{last} after #{mine.size} entries")
-        try must(last <= stepped.node.log.entries.size, "#{names[i]} was handed #{last}, past its log")
-        mine = mine + stepped.node.log.entries.drop(first - 1).take(last - first + 1)
+        try must(last <= Log.to_list(stepped.node.log).size, "#{names[i]} was handed #{last}, past its log")
+        mine = mine + Log.to_list(stepped.node.log).drop(first - 1).take(last - first + 1)
       _ -> next
     end
   end
@@ -422,7 +422,7 @@ end
 def complete(h: History, leader: Core.Node) -> Result[Void]
   before = h.committed.take_while(->(entry) { entry.term < leader.term })
   must(
-    leader.log.entries.take(before.size) == before,
+    Log.to_list(leader.log).take(before.size) == before,
     "#{leader.config.me} leads term #{leader.term} without all that was committed",
   )
 end

@@ -60,7 +60,7 @@ def log_of(terms: List[Int]) -> Log.Log
     },
   )
 
-  Log.Log(entries: entries)
+  Log.append(Log.empty(), entries)
 end
 
 ## Persisted terms are at least the term of the last entry, as in a real node.
@@ -163,9 +163,9 @@ def flush(c: Cluster, i: Int) -> Result[Cluster]
   case c.writes[i][0]
     Core.Effect.Persist(cut, entries) ->
       disk = c.saved[i]
-      kept = Log.Log(entries: disk.log.entries.take(cut.unwrap_or(Log.last_index(disk.log))))
+      kept = Log.truncate_after(disk.log, cut.unwrap_or(Log.last_index(disk.log)))
       try must(entries[0].index == Log.last_index(kept) + 1, "#{c.names[i]} wrote entries that do not follow its disk")
-      written = c.saved[i].with(log: Log.Log(entries: kept.entries + entries))
+      written = c.saved[i].with(log: Log.append(kept, entries))
       last = entries[entries.size - 1]
       moved = c.with(saved: c.saved.set(i, written), writes: c.writes.set(i, c.writes[i].drop(1)))
       if cut.some?

@@ -2,8 +2,16 @@
 ## options of the group. A port is a record of functions that an adapter fills (`Memnet`, `Memstore`, and later the
 ## cluster and the disk) and a test replaces.
 
-import Core from "core"
+import Log from "log"
 import Types from "types"
+
+## What a node keeps across a crash: the term and the vote that `SaveVote` wrote, and the log that `Persist` wrote
+## (what the shell has made durable, not what it was asked to write).
+struct Saved
+  term: Int
+  voted_for: Optional[String]
+  log: Log.Log
+end
 
 ## What `apply` gives: the next state and the reply of the command, the bytes that its caller gets.
 struct Applied[S]
@@ -51,7 +59,7 @@ end
 ## cannot reach the member because its inbox stayed full ends the member, which a stalled follower would otherwise
 ## wait on for ever.
 struct Storage
-  load: Fn[Result[Core.Saved]]
+  load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]
   write: Fn[Optional[Int], List[Types.Entry], Fn[Void], Result[Void]]
 end

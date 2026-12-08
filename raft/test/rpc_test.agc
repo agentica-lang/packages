@@ -249,7 +249,7 @@ def test_a_follower_accepts_the_frames_one_after_another() -> Result[Void]
       },
     )
 
-    follower = Log.Log(entries: held)
+    follower = Log.append(Log.empty(), held)
     for frame in try decoded(frames)
       step = Log.accept(follower, frame.prev_index, frame.prev_term, frame.entries)
       try must(step.some?, "a frame was refused")

@@ -54,7 +54,7 @@ end
 
 def leader_of(c: Cluster.Cluster) -> Int = c.nodes.find_index(->(node) { node.role == Core.Role.Leader }).unwrap!
 
-def terms(c: Cluster.Cluster, i: Int) -> List[Int] = c.nodes[i].log.entries.map(->(entry) { entry.term })
+def terms(c: Cluster.Cluster, i: Int) -> List[Int] = Log.to_list(c.nodes[i].log).map(->(entry) { entry.term })
 
 def test_the_rules_of_replication_and_commit_hold_under_any_schedule() -> Result[Void]
   Prop.check(cases(), Prop.Config(runs: 30)) do |c|
@@ -79,12 +79,12 @@ def test_a_fair_network_commits_every_command_on_every_member() -> Result[Void]
     settled = try Cluster.fair(sent, 20)
     expected = settled.nodes[leader].log
     try Cluster.must(Log.last_index(expected) >= count, "the leader lost a command")
-    commands = expected.entries.drop(Log.last_index(expected) - count).map(->(entry) { entry.data })
+    commands = Log.to_list(expected).drop(Log.last_index(expected) - count).map(->(entry) { entry.data })
     try Test.eq(commands, (0...count).map(->(k) { Cluster.command(k) }))
     for node in settled.nodes
       try Cluster.must(
         node.log == expected,
-        "#{node.config.me} has #{node.log.entries.size} entries, not the leader's",
+        "#{node.config.me} has #{Log.to_list(node.log).size} entries, not the leader's",
       )
 
       try Cluster.must(
@@ -225,7 +225,7 @@ def test_a_new_leader_appends_a_noop_and_writes_it_while_it_sends_it() -> Result
   won = Core.step(stood, Core.Input.Received("b", voted))
   noop = Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
   try Test.eq(won.node.role, Core.Role.Leader)
-  try Test.eq(won.node.log.entries, [noop])
+  try Test.eq(Log.to_list(won.node.log), [noop])
   heartbeat = Rpc.AppendEntries(term: 1, leader: "a", prev_index: 0, prev_term: 0, entries: [noop], leader_commit: 0)
   # The disk write is told before the sends, and the sends do not wait for it.
   Test.eq(
@@ -242,7 +242,7 @@ def test_a_leader_counts_itself_only_for_what_its_disk_has_and_a_follower_replie
   leader = leader_a()
   accepted = Core.step(leader, Core.Input.Propose(Cluster.command(7)))
   try Test.eq(accepted.effects[0], Core.Effect.Accepted(2, 1))
-  try Test.eq(accepted.effects[1], Core.Effect.Persist(none, [accepted.node.log.entries[1]]))
+  try Test.eq(accepted.effects[1], Core.Effect.Persist(none, [Log.entry_at(accepted.node.log, 2).unwrap!]))
   # b has both entries on its disk, and a does not: two of three have index 2, but the leader is not one of them yet.
   ack = Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 2))
   waiting = Core.step(accepted.node, Core.Input.Received("b", ack))
@@ -324,7 +324,7 @@ def test_a_leader_goes_back_for_a_follower_that_is_behind_and_sends_what_fits() 
 
   size = Term.encode(big[0]).unwrap!.size
   config = Cluster.config(["a", "b"], "a", 3).with(max_bytes: size * 2 + 1)
-  saved = Core.Saved(term: 1, voted_for: none, log: Log.Log(entries: big))
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), big))
   node = Core.recover(config, 0, saved).unwrap!
   stood = Core.step(node, Core.Input.Tick(node.deadline)).node
   won = Core.step(stood, Core.Input.Received("b", Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true))))
@@ -491,7 +491,7 @@ def test_a_new_entry_goes_to_a_peer_with_nothing_in_flight_and_the_heartbeat_is_
   end
 
   try Test.eq(total.size, 2)
-  try Test.eq(current.log.entries.size, 6)
+  try Test.eq(Log.to_list(current.log).size, 6)
   # The heartbeat sends again to both, all they lack.
   beat = Core.step(current, Core.Input.Tick(current.heartbeat_at))
   try Test.eq(sends(beat.effects).size, 2)

@@ -229,14 +229,15 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      crash of the user's `apply` ends the member; a follower that knows the leader forwards a command or
                      a query to it, one hop: the leader answers with the reply of `apply` or with the read index, which
                      the follower waits for in its own state), src/ports.agc the records of the ports (Machine, Transport,
-                     Storage) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
+                     Storage, `Saved` what the storage holds; `Core.Saved` re-exports it) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
                      when no message is left on its way), src/memnet.agc the network of members in one program,
                      src/net.agc the transport on `cluster` (one mailbox for all the groups of a node, a task that routes a
                      delivery to the member of its group, a writer task for each peer on src/outbox.agc, a bounded queue that
                      drops its oldest message and counts it; a `NodeUp` makes a leader send that peer its heartbeat at once; the peers of `Net.start` are fixed until the membership changes of P3), src/memstore.agc the disk in memory, src/registry.agc a table of functions that tasks share. The
                      core, all pure: src/types.agc the
-                     entries and the error kinds, src/log.agc the log of a member (indexes from 1; append, the consistency
-                     check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2 and the forwarded
+                     entries and the error kinds, src/log.agc the log of a member (indexes from 1; `entries` is private: the
+                     only writers are `append` and `truncate_after`; the consistency check, the deletion of
+                     conflicting entries), src/rpc.agc the messages of Figure 2 and the forwarded
                      calls and their answers, their `Term` bytes and the frames of an AppendEntries cut under
                      `max_bytes`, src/core.agc the elections, the replication, the commit and the read-index reads of the
                      node (`Read` in, `ReadReady` or `ReadFailed` out; a round number in AppendEntries and its reply;
