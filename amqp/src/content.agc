@@ -81,8 +81,8 @@ enum Progress
   Complete(Command)
 end
 
-## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none, as
-## the broker takes it as transient), and a `headers` table with no entries is none.
+## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
+## as the broker takes it as transient), and a `headers` table with no entries is none.
 def of_message(message: Types.Message) -> Content
   headers: Optional[Map[String, Types.Value]] = none
   if message.headers.size > 0

@@ -270,22 +270,22 @@ def delete_exchange(chan: Session.Chan, name: String, if_unused: Bool = false) -
   end
 end
 
-## Puts a channel in confirm mode (`confirm.select`): from then on `publish` gives each message a number, and the broker
-## confirms it with an ack, a nack or, for a `mandatory` message that no queue took, a return before its ack. The mode
-## stays until the channel closes, and a second call changes nothing. A publish made while the call waits for its answer
-## waits too.
+## Puts a channel in confirm mode (`confirm.select`): from then on `publish` gives each message a number, and the
+## broker confirms it with an ack, a nack or, for a `mandatory` message that no queue took, a return before its ack.
+## The mode stays until the channel closes, and a second call changes nothing. A publish made while the call waits
+## for its answer waits too.
 def confirm_select(chan: Session.Chan) -> Result[Void] = Session.confirm_select(chan)
 
-## Publishes `message` to `exchange` with `routing_key` (the default exchange is `""`, and then the key is the name of a
-## queue). It returns when the message is queued for the connection, not when the broker has it: in confirm mode the
-## result is the number of the publish, to give to `await_confirm`, and outside it none. `mandatory` asks the broker to
-## return a message that no queue takes instead of dropping it: it needs confirm mode (else `amqp.argument`), and the
-## return is the `Returned` outcome of the number. A message, name or table that cannot be written is `amqp.too_large`
-## or `amqp.argument` with nothing sent; a channel that is closed is `amqp.closed.channel`; a connection that ended is
-## `amqp.closed.connection`. A connection whose writer is full makes the call wait for room, and it is `amqp.timeout`
-## after the `rpc_timeout_ms` of `Options`, which means that nothing was queued and the call can be made again. A channel
-## has at most 10 000 publishes that wait for the broker: past that the call is `amqp.limit` until the broker confirms
-## some.
+## Publishes `message` to `exchange` with `routing_key` (the default exchange is `""`, and then the key is the name
+## of a queue). It returns when the message is queued for the connection, not when the broker has it: in confirm mode
+## the result is the number of the publish, to give to `await_confirm`, and outside it none. `mandatory` asks the
+## broker to return a message that no queue takes instead of dropping it: it needs confirm mode (else
+## `amqp.argument`), and the return is the `Returned` outcome of the number. A message, name or table that cannot be
+## written is `amqp.too_large` or `amqp.argument` with nothing sent; a channel that is closed is
+## `amqp.closed.channel`; a connection that ended is `amqp.closed.connection`. A connection whose writer is full
+## makes the call wait for room, and it is `amqp.timeout` after the `rpc_timeout_ms` of `Options`, which means that
+## nothing was queued and the call can be made again. A channel has at most 10 000 publishes that wait for the
+## broker: past that the call is `amqp.limit` until the broker confirms some.
 def publish(
   chan: Session.Chan,
   exchange: String,
@@ -297,23 +297,26 @@ def publish(
   Session.publish(chan, publication, Content.of_message(message))
 end
 
-## What the broker said of the publish with `number`: `Acked`, `Nacked` or `Returned` (with the code, text, exchange and
-## routing key of the return), waiting for it at most `timeout_ms`. `amqp.timeout` leaves the number as it was, so the
-## confirm that comes later can be waited for again. A channel that closes fails the wait with `amqp.closed.channel`, a
-## connection that ends with `amqp.closed.connection`. A channel that is not in confirm mode, a number that was never
-## published and one that was read already are `amqp.argument`; a number whose outcome is gone (the last 10 000 are
-## kept) is `amqp.limit`: read the outcomes as you go. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
+## What the broker said of the publish with `number`: `Acked`, `Nacked` or `Returned` (with the code, text, exchange
+## and routing key of the return), waiting for it at most `timeout_ms` (30 s by default: a confirm is not an RPC, so it
+## does not take the `rpc_timeout_ms`). `amqp.timeout` leaves the number as it was: the confirm may come later, and a
+## wait that comes then gets it. A channel that closes fails the wait with `amqp.closed.channel`, a connection that
+## ends with `amqp.closed.connection`. A channel that is not in confirm mode, a number that was never published and one
+## that was read already are `amqp.argument`; a number whose outcome is gone (the last 10 000 are kept) is
+## `amqp.limit`: read the outcomes as you go. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
 def await_confirm(chan: Session.Chan, number: Int, timeout_ms: Int = 30_000) -> Result[Confirms.Outcome]
-  Session.await_confirm(chan, number, some(timeout_ms))
+  Session.await_confirm(chan, number, timeout_ms)
 end
 
 ## The outcomes of every publish of the channel that has one to wait for or to read, as a map from the number to the
-## outcome, lowest number first, waiting at most `timeout_ms` in all. The first error ends the call (`amqp.timeout` when
-## the broker did not confirm them all in time): the outcomes that were read before it are not returned, and the numbers
-## after it can be waited for again. A channel that is not in confirm mode is `amqp.argument`, and one with nothing to
-## wait for gives an empty map.
+## outcome, lowest number first, waiting at most `timeout_ms` in all (30 s by default). It is all or nothing: the call
+## waits until every one of those numbers has its outcome, without reading any, and then reads them all at once.
+## `amqp.timeout` (the broker did not confirm them all in time), a channel that closes and a connection that ends read
+## nothing, so a later call gets them all. A number that another task reads before the last one settles is left out of
+## the map, and is no error. A channel that is not in confirm mode is `amqp.argument`, and one with nothing to wait for
+## gives an empty map.
 def await_confirms(chan: Session.Chan, timeout_ms: Int = 30_000) -> Result[Map[Int, Confirms.Outcome]]
-  Session.await_confirms(chan, some(timeout_ms))
+  Session.await_confirms(chan, timeout_ms)
 end
 
 private

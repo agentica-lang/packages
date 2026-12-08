@@ -647,3 +647,61 @@ def test_a_delivery_gets_the_properties_without_the_header_of_publish() -> Resul
   try Test.eq(Confirms.without_number(with_headers), with_headers)
   Test.eq(Confirms.without_number(Content.Properties()), Content.Properties())
 end
+
+def gathered_text(step: Confirms.Step[Int]) -> List[String]
+  step.gathered.map do |told|
+    case told.outcomes
+      ok(found) ->
+        "#{told.to}: #{found.keys.map { |number| "#{number}:#{text(ok(found.get(number).unwrap!))}" }.join(" ")}"
+      error(e) -> "#{told.to}: #{e.kind} #{e.code}"
+    end
+  end
+end
+
+# A caller that waits for all the confirms is told when none waits for the broker any more, with every outcome read in
+# that one step (an ack and a nack, and a return that was acked); a timeout or the close of the channel read
+# nothing, so
+# every outcome is still there; and a number that another caller read meanwhile is left out of the map.
+def test_a_wait_for_all_the_confirms_reads_them_in_one_step_or_not_at_all() -> Result[Void]
+  state = publishes(4)
+  waits = Confirms.await_all(state, 9, 500)
+  try Test.eq(gathered_text(waits), [])
+  try Test.eq(Confirms.next_deadline(waits.state), some(500))
+  first = try ack(waits.state, 2, true)
+  try Test.eq(gathered_text(first), [])
+  second = try nack(first.state, 3)
+  try Test.eq(gathered_text(second), [])
+  try Test.eq(Confirms.numbers(second.state), [1, 2, 3, 4])
+
+  # The time is over before the last: nothing was read.
+  late = Confirms.expire(second.state, 500)
+  try Test.eq(gathered_text(late), ["9: amqp.timeout none"])
+  try Test.eq(Confirms.numbers(late.state), [1, 2, 3, 4])
+  try Test.eq(Confirms.next_deadline(late.state), none)
+
+  # The channel closes before the last: the caller is told, and nothing was read either.
+  failing = Confirms.await_all(second.state, 8, 5_000)
+  lost: Result[Void] = error("lost", kind: "amqp.closed.connection")
+  case lost
+    error(e) ->
+      ended = Confirms.close(failing.state, e)
+      try Test.eq(gathered_text(ended), ["9: amqp.closed.connection none", "8: amqp.closed.connection none"])
+      try Test.eq(Confirms.numbers(ended.state), [1, 2, 3, 4])
+    ok(_) -> return error("not an error")
+  end
+
+  # Somebody reads the number 1 while the caller waits, and the last settles: the caller gets the others.
+  read_by_another = (try read(late.state, 1)).state
+  waiting = Confirms.await_all(read_by_another, 7, 5_000)
+  try Test.eq(Confirms.numbers(waiting.state), [2, 3, 4])
+  whole = try ack(waiting.state, 4)
+  try Test.eq(gathered_text(whole), ["7: 2:A 3:N 4:A"])
+  try Test.eq(Confirms.numbers(whole.state), [])
+  # With nothing to wait for, the caller gets an empty map at once.
+  try Test.eq(gathered_text(Confirms.await_all(whole.state, 6, 5_000)), ["6: "])
+  # Everything is settled already: all at once, and all read.
+  settled = (try ack(publishes(2), 2, true)).state
+  all = Confirms.await_all(settled, 5, 5_000)
+  try Test.eq(gathered_text(all), ["5: 1:A 2:A"])
+  Test.eq(Confirms.numbers(all.state), [])
+end

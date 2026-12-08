@@ -145,7 +145,7 @@ def test_a_wait_that_times_out_leaves_the_confirm_for_a_later_wait() -> Result[V
   chan = try Amqp.open(connection)
   try Session.confirm_select(chan)
   try Test.eq(try Session.publish(chan, publication(), message("m1")), some(1))
-  try Test.eq(text(Session.await_confirm(chan, 1, some(100))), "amqp.timeout none")
+  try Test.eq(text(Session.await_confirm(chan, 1, 100)), "amqp.timeout none")
   try Test.eq(try Session.publish(chan, publication(), message("m2")), some(2))
   try Test.eq(text(Session.await_confirm(chan, 2)), "acked")
   try Test.eq(text(Session.await_confirm(chan, 1)), "acked")
@@ -170,7 +170,7 @@ def test_a_channel_that_closes_fails_the_confirms_that_wait_and_those_that_come_
   try Session.confirm_select(chan)
   try Test.eq(try Session.publish(chan, publication(), message("m1")), some(1))
   try Test.eq(try Session.publish(chan, publication(), message("m2")), some(2))
-  waiter = Task.spawn do Session.await_confirm(chan, 1, some(READ_MS)) end
+  waiter = Task.spawn do Session.await_confirm(chan, 1, READ_MS) end
   Task.sleep(100)
   try Session.close_channel(chan)
   try Test.eq(text(Task.await(waiter)), "amqp.closed.channel none")
@@ -281,7 +281,7 @@ def test_a_publish_that_fails_after_its_number_is_given_does_not_use_the_number(
   fat = Content.Content(body: "hello".bytes, properties: widest(4_096))
   try Test.eq(outcome(Session.publish(chan, publication(true), fat)), "amqp.too_large none")
   try Test.eq(try Session.publish(chan, publication(true), message("m1")), some(1))
-  try Test.eq(text(Session.await_confirm(chan, 1, some(1_000))), "acked")
+  try Test.eq(text(Session.await_confirm(chan, 1, 1_000)), "acked")
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   try Test.eq(headers_read(played).size, 1)
@@ -306,7 +306,7 @@ def test_a_publish_made_while_confirm_select_waits_for_its_answer_and_is_numbere
   Task.sleep(SELECT_MS / 5)
   try Test.eq(try Session.publish(chan, publication(), message("m1")), some(1))
   try Task.await(selecting)
-  try Test.eq(text(Session.await_confirm(chan, 1, some(1_000))), "acked")
+  try Test.eq(text(Session.await_confirm(chan, 1, 1_000)), "acked")
   try Amqp.close(connection)
   _ = try Broker.finish(setup)
   ok()
@@ -362,10 +362,10 @@ def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Re
   ok()
 end
 
-# `await_confirms` has `timeout_ms` for all the numbers together: the first that the broker does not confirm in time is
-# `amqp.timeout`. The number 1 was read before it, so it is lost to the caller (as the docs say), and the number 2 is
-# still there for the next call, which gets the late ack.
-def test_await_confirms_times_out_as_a_whole_and_keeps_the_numbers() -> Result[Void]
+# `await_confirms` has `timeout_ms` for all the numbers together, and it is all or nothing: when the second is not
+# confirmed in time the call is `amqp.timeout` and nothing was read, so the next call gets both, the first that was
+# acked and the second that came late.
+def test_await_confirms_times_out_as_a_whole_and_reads_nothing() -> Result[Void]
   steps = (
     Broker.opening() +
     [Broker.Step.Answer(2)] +
@@ -381,7 +381,60 @@ def test_await_confirms_times_out_as_a_whole_and_keeps_the_numbers() -> Result[V
   try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "two".bytes)), some(2))
   try Test.eq(outcome(Amqp.await_confirms(chan, 100)), "amqp.timeout none")
   found = try Amqp.await_confirms(chan)
-  try Test.eq(found.keys, [2])
+  try Test.eq(found.keys, [1, 2])
+  try Test.eq(text(ok(found.get(1).unwrap!)), "acked")
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+# A task that reads one number while `await_confirms` waits is no error for it: the number is left out of the map.
+def test_a_number_that_another_task_reads_is_left_out_of_await_confirms() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(2)] +
+    reads(9) +
+    [Broker.Step.Sleep(LATE_MS), ack(1), Broker.Step.Sleep(LATE_MS), ack(3, true), Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
+  for number in 1..3
+    try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "m".bytes)), some(number))
+  end
+
+  all = Task.spawn do Amqp.await_confirms(chan, READ_MS) end
+  Task.sleep(100)
+  try Test.eq(text(Amqp.await_confirm(chan, 1, READ_MS)), "acked")
+  found = try Task.await(all)
+  try Test.eq(found.keys, [2, 3])
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+# A channel that closes while `await_confirms` waits fails it with `amqp.closed.channel`.
+def test_a_channel_that_closes_fails_await_confirms() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(2)] +
+    reads(6) +
+    [ack(1), Broker.Step.Answer(1)] +
+    [Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
+  try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "one".bytes)), some(1))
+  try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "two".bytes)), some(2))
+  all = Task.spawn do Amqp.await_confirms(chan, READ_MS) end
+  Task.sleep(200)
+  try Amqp.close_channel(chan)
+  try Test.eq(outcome(Task.await(all)), "amqp.closed.channel none")
   try Amqp.close(connection)
   _ = try Broker.finish(setup)
   ok()

@@ -35,6 +35,7 @@ enum Reply
   Answered(Types.Method)
   Got(Content.Command)
   Settled(Confirms.Outcome)
+  SettledAll(Map[Int, Confirms.Outcome])
 end
 
 ## A call on a channel: the request (to know its answer), its frame, where the answer goes, and the time (monotonic
@@ -207,14 +208,15 @@ def await[W](state: State[W], id: Int, serial: Int, number: Int, who: W, deadlin
   end
 end
 
-## The numbers of the publishes of a channel that have an outcome to wait for or to read (the ones that wait for the
-## broker and the ones that it settled and nobody read), lowest first. A channel that is not open is
-## `amqp.closed.channel`, and one that is not in confirm mode is `amqp.argument`.
-def numbers[W](state: State[W], id: Int, serial: Int) -> Result[List[Int]]
-  try writable(state, id, serial)
-  case named(state, id, serial).unwrap!.confirms
-    some(tracker) -> ok(Confirms.numbers(tracker))
-    none -> Errors.argument("the channel is not in confirm mode")
+## A caller waits for the outcome of every publish of the channel that has one to wait for or to read, until
+## `deadline`: it is answered with all of them, by number, when all are settled (they are read in that one step), and
+## with `amqp.timeout` or the error that closed the channel when they are not, with nothing read. A number that
+## somebody else reads meanwhile is left out of the map. A channel that is not in confirm mode is `amqp.argument`,
+## and one that is not open `amqp.closed.channel`.
+def await_all[W](state: State[W], id: Int, serial: Int, who: W, deadline: Int) -> Step[W]
+  case named(state, id, serial)
+    some(slot) -> gathering(state, id, slot, who, deadline)
+    none -> answer_with(state, who, Errors.closed_channel("the channel is closed", none))
   end
 end
 
@@ -227,7 +229,7 @@ def expire[W](state: State[W], now: Int) -> Step[W]
     case slot.confirms
       some(tracker) ->
         expired = Confirms.expire(tracker, now)
-        answers = answers + expired.answers.map { |told| settled_answer(told) }
+        answers = answers + confirm_replies(expired)
         slots = slots.put(id, slot.with(confirms: some(expired.state)))
       none -> nil
     end
@@ -471,7 +473,7 @@ def on_confirm[W](state: State[W], id: Int, slot: Slot[W], method: Types.Method,
       expired = Confirms.expire(tracker, now)
       step = try Confirms.on_method(expired.state, method)
       kept = put(state, id, slot.with(confirms: some(step.state)))
-      ok(Step(state: kept, frames: [], answers: (expired.answers + step.answers).map { |told| settled_answer(told) }))
+      ok(Step(state: kept, frames: [], answers: confirm_replies(expired) + confirm_replies(step)))
     none -> Errors.breach("#{method.name} arrives on channel #{id}, which has no confirms", Errors.COMMAND_INVALID)
   end
 end
@@ -567,7 +569,7 @@ def awaiting_open[W](state: State[W], id: Int, slot: Slot[W], number: Int, who: 
       case Confirms.await(tracker, number, who, deadline)
         ok(step) ->
           kept = put(state, id, slot.with(confirms: some(step.state)))
-          Step(state: kept, frames: [], answers: step.answers.map { |told| settled_answer(told) })
+          Step(state: kept, frames: [], answers: confirm_replies(step))
         error(e) -> answer_with(state, who, error(e))
       end
 
@@ -577,6 +579,40 @@ end
 
 def answer_with[W](state: State[W], who: W, outcome: Result[Reply]) -> Step[W]
   Step(state: state, frames: [], answers: [Answer(to: who, outcome: outcome)])
+end
+
+def gathering[W](state: State[W], id: Int, slot: Slot[W], who: W, deadline: Int) -> Step[W]
+  case slot.life
+    Life.Open(_) -> gathering_open(state, id, slot, who, deadline)
+    Life.Opening(_) -> answer_with(state, who, Errors.closed_channel("the channel is not open yet", none))
+    Life.Closing(_) -> answer_with(state, who, Errors.closed_channel("the channel is closing", none))
+    Life.Closed(cause) -> answer_with(state, who, Errors.closed_channel("the channel is closed", cause))
+  end
+end
+
+def gathering_open[W](state: State[W], id: Int, slot: Slot[W], who: W, deadline: Int) -> Step[W]
+  case slot.confirms
+    some(tracker) ->
+      step = Confirms.await_all(tracker, who, deadline)
+      kept = put(state, id, slot.with(confirms: some(step.state)))
+      Step(state: kept, frames: [], answers: confirm_replies(step))
+    none -> answer_with(state, who, Errors.argument("the channel is not in confirm mode"))
+  end
+end
+
+# What the callers of a tracker step are told, as the answers of the channel.
+def confirm_replies[W](step: Confirms.Step[W]) -> List[Answer[W]]
+  gathered = step.gathered.map { |told| gathered_answer(told) }
+  step.answers.map { |told| settled_answer(told) } + gathered
+end
+
+def gathered_answer[W](told: Confirms.Gathered[W]) -> Answer[W]
+  outcome: Result[Reply] = case told.outcomes
+    ok(found) -> ok(Reply.SettledAll(found))
+    error(e) -> error(e)
+  end
+
+  Answer(to: told.to, outcome: outcome)
 end
 
 def settled_answer[W](told: Confirms.Answer[W]) -> Answer[W]
@@ -593,7 +629,7 @@ def confirm_answers[W](slot: Slot[W], failed: Result[Reply]) -> List[Answer[W]]
   case slot.confirms
     some(tracker) ->
       case failed
-        error(e) -> Confirms.close(tracker, e).answers.map { |told| settled_answer(told) }
+        error(e) -> confirm_replies(Confirms.close(tracker, e))
         ok(_) -> []
       end
 

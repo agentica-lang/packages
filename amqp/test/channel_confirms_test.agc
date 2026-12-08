@@ -31,6 +31,7 @@ def show(outcome: Result[Channels.Reply]) -> String
     ok(Channels.Reply.Settled(Confirms.Outcome.Acked)) -> "acked"
     ok(Channels.Reply.Settled(Confirms.Outcome.Nacked)) -> "nacked"
     ok(Channels.Reply.Settled(Confirms.Outcome.Returned(returned))) -> "returned #{returned.code}"
+    ok(Channels.Reply.SettledAll(all)) -> "settled all #{all.keys}"
     ok(_) -> "another reply"
     error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| cause.kind }.unwrap_or("none")}"
   end
@@ -300,17 +301,30 @@ def test_a_method_that_answers_another_request_is_a_breach() -> Result[Void]
   ok()
 end
 
-# The numbers that a channel has outcomes for, lowest first, with the ones that wait for the broker and the ones that
-# it settled and nobody read; a channel that is not in confirm mode is an argument, and one that is closed is not open.
-def test_a_channel_lists_the_numbers_that_have_an_outcome() -> Result[Void]
+# A caller that waits for all the confirms gets them together when the last one settles, with nothing read before; a
+# channel that is not in confirm mode is an argument, and one that is closed is not open.
+def test_a_caller_that_waits_for_all_the_confirms_gets_them_together() -> Result[Void]
   state = published(selecting(true), 3)
-  try Test.eq(try Channels.numbers(state, 1, 1), [1, 2, 3])
-  settled = (try ack(state, 2)).state
-  try Test.eq(try Channels.numbers(settled, 1, 1), [1, 2, 3])
-  read = Channels.await(settled, 1, 1, 2, 0, LATER).state
-  try Test.eq(try Channels.numbers(read, 1, 1), [1, 3])
+  waits = Channels.await_all(state, 1, 1, 7, LATER)
+  try Test.eq(answers(waits), [])
+  half = try ack(waits.state, 2, true)
+  try Test.eq(answers(half), [])
+  whole = try ack(half.state, 3)
+  try Test.eq(answers(whole), ["7: settled all [1, 2, 3]"])
+  try Test.eq(answers(Channels.await_all(whole.state, 1, 1, 8, LATER)), ["8: settled all []"])
   plain = Channels.on_method(Channels.open(fresh(), 0).state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
-  try Test.eq(kind_of(Channels.numbers(plain, 1, 1)), "amqp.argument none")
-  try Test.eq(kind_of(Channels.numbers(Channels.close(state, 1, 1, none).state, 1, 1)), "amqp.closed.channel none")
-  Test.eq(kind_of(Channels.numbers(state, 1, 9)), "amqp.closed.channel none")
+  try Test.eq(answers(Channels.await_all(plain, 1, 1, 9, LATER)), ["9: amqp.argument none cause none"])
+  closed = Channels.close(state, 1, 1, none)
+  try Test.eq(answers(Channels.await_all(closed.state, 1, 1, 9, LATER)), ["9: amqp.closed.channel none cause none"])
+  gone = Channels.await_all(waits.state, 1, 9, 9, LATER)
+  try Test.eq(answers(gone), ["9: amqp.closed.channel none cause none"])
+
+  # The time of the caller is over: `amqp.timeout`, and every outcome is still there for the next call.
+  late = Channels.expire(half.state, 3_000)
+  try Test.eq(answers(late), ["7: amqp.timeout none cause none"])
+  try Test.eq(Channels.next_deadline(waits.state), some(LATER))
+  try Test.eq(Channels.next_deadline(late.state), none)
+  again = Channels.await_all(late.state, 1, 1, 6, LATER)
+  try Test.eq(answers(again), [])
+  Test.eq(answers(try ack(again.state, 3)), ["6: settled all [1, 2, 3]"])
 end
