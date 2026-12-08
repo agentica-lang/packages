@@ -14,15 +14,15 @@
 ## (the peer broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and,
 ## under `amqp.closed`, the end of a connection or a channel by the broker or by a lost socket.
 
-import Confirms from "confirms"
-import Content from "content"
+import Confirms from "channels/confirms"
+import Content from "protocol/content"
 import Errors from "errors"
-import Handshake from "handshake"
-import Session from "session"
-import Table from "table"
+import Handshake from "connection/handshake"
+import Session from "session/session"
+import Table from "protocol/table"
 import Types from "types"
-import Uri from "uri"
-import Wire from "wire"
+import Uri from "connection/uri"
+import Wire from "protocol/wire"
 
 export Types.Value
 export Types.Frame

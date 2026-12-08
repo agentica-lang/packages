@@ -1,7 +1,7 @@
-import Content from "../src/content"
+import Content from "../src/protocol/content"
 import Hex from "hex"
 import Types from "../src/types"
-import Wire from "../src/wire"
+import Wire from "../src/protocol/wire"
 
 # The vectors are worked out from amqp0-9-1.xml (the class basic 60, a weight of 0, a body size of 8 bytes, a
 # flags word

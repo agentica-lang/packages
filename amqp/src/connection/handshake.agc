@@ -4,9 +4,9 @@
 ## is PLAIN: `connection.start` is answered with `start-ok`, `connection.tune` with `tune-ok` and `open`, and
 ## `open-ok` ends it. A `connection.close` at any step is an error with the reply code of the broker.
 
-import Errors from "errors"
-import Failure from "failure"
-import Types from "types"
+import Errors from "../errors"
+import Failure from "../protocol/failure"
+import Types from "../types"
 
 PRODUCT = "agentica-amqp"
 VERSION = "0.1.0"

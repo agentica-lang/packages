@@ -1,6 +1,6 @@
 import Amqp from "../src/amqp"
 import Broker from "broker"
-import Content from "../src/content"
+import Content from "../src/protocol/content"
 import Hex from "hex"
 import Types from "../src/types"
 

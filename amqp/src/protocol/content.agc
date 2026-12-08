@@ -8,10 +8,10 @@
 ## `amqp0-9-1.xml`). The lowest bit says that another word follows and the next one is unassigned: neither is read.
 
 import Binary from "std/binary"
-import Errors from "errors"
+import Errors from "../errors"
 import Methods from "methods"
 import Table from "table"
-import Types from "types"
+import Types from "../types"
 import Wire from "wire"
 
 BASIC_CLASS = 60

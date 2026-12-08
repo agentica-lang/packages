@@ -34,24 +34,25 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      unit tests in test/ and integration and smoke tests in it/ against a RabbitMQ in Docker
                      (`make -C amqp it`: 127.0.0.1, a random port, always removed; its own workflow amqp-rabbitmq.yml,
                      never part of `make test`).
+                     src/ has the contexts protocol/, connection/ and channels/ (pure) and session/ (the actor and the sockets).
                      So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, open, close_channel,
                      Chan, declare_exchange, declare_queue, bind, unbind, delete_queue, delete_exchange, purge,
                      QueueState, confirm_select, publish, await_confirm, await_confirms, Message, Outcome, Return,
                      encode_frame, decode_frame, encode_table, decode_table, Frame, FrameKind, Value,
                      parse_url, Url),
-                     src/wire.agc the frames, src/table.agc the field tables and strings with the type letters of
-                     RabbitMQ, src/methods.agc the methods of connection, channel, exchange, queue, basic and
-                     confirm, src/content.agc the content header, the split of a body into frames and the assembly of
-                     a command (pure), src/confirms.agc the publisher confirms of a channel (pure: the numbers of the publishes,
-                     acks, nacks, returns, who waits), src/channels.agc the rules of the channels (pure: ids,
+                     src/protocol/wire.agc the frames, src/protocol/table.agc the field tables and strings with the type letters of
+                     RabbitMQ, src/protocol/methods.agc the methods of connection, channel, exchange, queue, basic and
+                     confirm, src/protocol/content.agc the content header, the split of a body into frames and the assembly of
+                     a command (pure), src/channels/confirms.agc the publisher confirms of a channel (pure: the numbers of the publishes,
+                     acks, nacks, returns, who waits), src/channels/channels.agc the rules of the channels (pure: ids,
                      the call in flight of each, the table of what answers each request, the tracker of each
-                     channel in confirm mode, what the broker's methods do to them), src/failure.agc the errors
+                     channel in confirm mode, what the broker's methods do to them), src/protocol/failure.agc the errors
                      of a broker close by reply code,
-                     src/types.agc the records, src/handshake.agc the opening rules, src/heartbeat.agc the heartbeat
-                     rules, src/uri.agc the URLs,
-                     src/errors.agc the error kinds (all pure); src/link.agc the socket tasks (the link that opens
-                     and reads, the writer), src/session.agc the actor that owns a connection and does no I/O
-                     (connect, close, notices, the heartbeat, the calls on channels, `get`, the publish written as one block, with room counted in bytes and items), src/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
+                     src/types.agc the records, src/connection/handshake.agc the opening rules, src/connection/heartbeat.agc the heartbeat
+                     rules, src/connection/uri.agc the URLs,
+                     src/errors.agc the error kinds (all pure); src/session/link.agc the socket tasks (the link that opens
+                     and reads, the writer), src/session/session.agc the actor that owns a connection and does no I/O
+                     (connect, close, notices, the heartbeat, the calls on channels, `get`, the publish written as one block, with room counted in bytes and items), src/session/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
                      every malformed input, recorded.agc, the frames that a real RabbitMQ sent, and broker.agc, a scripted broker on
                      127.0.0.1 that the socket tests use; it/ has env.agc (the broker's URL) and the files that run on the real broker
 bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);

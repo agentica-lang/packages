@@ -1,6 +1,6 @@
-import Handshake from "../src/handshake"
+import Handshake from "../src/connection/handshake"
 import Hex from "hex"
-import Methods from "../src/methods"
+import Methods from "../src/protocol/methods"
 import Recorded from "recorded"
 import Types from "../src/types"
 

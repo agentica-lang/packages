@@ -2,7 +2,7 @@
 ## `amqp://user:password@host:port/vhost?heartbeat=30`. Everything here is pure. A bad URL is an `amqp.argument`
 ## error, and no message holds the text of the URL, which has a password in it.
 
-import Errors from "errors"
+import Errors from "../errors"
 import URI from "std/uri"
 
 AMQP_PORT = 5672

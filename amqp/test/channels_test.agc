@@ -1,9 +1,9 @@
-import Channels from "../src/channels"
-import Confirms from "../src/confirms"
-import Content from "../src/content"
-import Methods from "../src/methods"
+import Channels from "../src/channels/channels"
+import Confirms from "../src/channels/confirms"
+import Content from "../src/protocol/content"
+import Methods from "../src/protocol/methods"
 import Types from "../src/types"
-import Wire from "../src/wire"
+import Wire from "../src/protocol/wire"
 
 # The rules of the channels with no socket and no clock: the time is an argument. A step is read as text, so a test
 # says what was written (`1 ChannelOpen`: the channel and the method) and what each caller got. A caller is a number.

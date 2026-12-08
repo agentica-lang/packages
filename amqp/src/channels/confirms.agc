@@ -18,9 +18,9 @@
 ##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
-import Content from "content"
-import Errors from "errors"
-import Types from "types"
+import Content from "../protocol/content"
+import Errors from "../errors"
+import Types from "../types"
 
 ## The largest number of a publish: the delivery tag is a 64-bit unsigned field and an `Int` here.
 MAX_NUMBER = 9_223_372_036_854_775_807

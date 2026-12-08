@@ -1,5 +1,5 @@
 import Hex from "hex"
-import Methods from "../src/methods"
+import Methods from "../src/protocol/methods"
 import Types from "../src/types"
 
 # The expected bytes are worked out from amqp0-9-1.xml (classes connection 10, channel 20, exchange 40, queue 50 and

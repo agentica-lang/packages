@@ -10,8 +10,8 @@
 ## `at` and `stop` give an `amqp.argument` error when they do not fit the bytes (`at` below 0, `stop` past the end).
 
 import Binary from "std/binary"
-import Errors from "errors"
-import Types from "types"
+import Errors from "../errors"
+import Types from "../types"
 
 ## The type letters of the values, one for each variant of `Types.Value`.
 TAGS = "tbBsuIilfdDSATFVx"

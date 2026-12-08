@@ -1,6 +1,6 @@
 import Actor from "std/actor"
 import Errors from "../src/errors"
-import Request from "../src/request"
+import Request from "../src/session/request"
 import Types from "../src/types"
 
 # What a caller does to an actor that it asks, with a small actor of the tests: the time of the send and of the wait,

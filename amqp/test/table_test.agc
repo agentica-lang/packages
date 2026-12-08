@@ -1,6 +1,6 @@
 import Amqp from "../src/amqp"
 import Hex from "hex"
-import Table from "../src/table"
+import Table from "../src/protocol/table"
 import Types from "../src/types"
 
 # The expected bytes come from the layout of the specification (amqp0-9-1.xml, domain `table`, and 4.2.5.5) with the

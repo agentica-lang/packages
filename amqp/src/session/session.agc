@@ -30,18 +30,18 @@
 ## - the socket ended, a write failed or the broker was silent for two heartbeat intervals: `amqp.closed.connection`.
 
 import Actor from "std/actor"
-import Channels from "channels"
-import Confirms from "confirms"
-import Content from "content"
-import Errors from "errors"
-import Failure from "failure"
-import Handshake from "handshake"
-import Heartbeat from "heartbeat"
+import Channels from "../channels/channels"
+import Confirms from "../channels/confirms"
+import Content from "../protocol/content"
+import Errors from "../errors"
+import Failure from "../protocol/failure"
+import Handshake from "../connection/handshake"
+import Heartbeat from "../connection/heartbeat"
 import Link from "link"
-import Methods from "methods"
+import Methods from "../protocol/methods"
 import Request from "request"
-import Types from "types"
-import Wire from "wire"
+import Types from "../types"
+import Wire from "../protocol/wire"
 
 # The most a time given by the caller may be: it is added to a clock.
 MAX_TIMEOUT_MS = 3_600_000
