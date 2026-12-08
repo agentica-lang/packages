@@ -436,18 +436,24 @@ def test_only_the_methods_that_have_a_message_carry_content() -> Result[Void]
     Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false)),
     Types.Method.BasicReturn(unroutable),
     Types.Method.BasicGetOk(get_ok),
+    Types.Method.BasicDeliver(
+      Types.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "", routing_key: "q"),
+    ),
   ]
 
   others = [
     Types.Method.BasicGetEmpty,
+    Types.Method.BasicConsumeOk("c"),
+    Types.Method.BasicCancel(Types.Cancel(consumer_tag: "c", nowait: false)),
+    Types.Method.BasicReject(Types.Reject(tag: 1, requeue: true)),
     Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)),
     Types.Method.BasicAck(Types.Ack(tag: 1, multiple: false)),
     Types.Method.ConfirmSelectOk,
     Types.Method.ChannelOpenOk,
   ]
 
-  try Test.eq(carrying.map { |method| Content.carries?(method) }, [true, true, true])
-  Test.eq(others.map { |method| Content.carries?(method) }, [false, false, false, false, false])
+  try Test.eq(carrying.map { |method| Content.carries?(method) }, [true, true, true, true])
+  Test.eq(others.map { |method| Content.carries?(method) }, [false, false, false, false, false, false, false, false])
 end
 
 # A body frame with no bytes adds nothing, so the count of them is bounded: 16 follow a header, and a 17th is out
@@ -534,12 +540,12 @@ def test_a_message_goes_through_its_properties_and_the_codec_and_back() -> Resul
     correlation_id: some("c"),
     reply_to: some("r"),
     message_id: some("m"),
-    expiration: some("60000"),
+    expiration_ms: some(60_000),
   )
 
   messages = [full, Types.Message(body: "".bytes), Types.Message(body: "x".bytes, persistent: true)]
   for message in messages
-    content = Content.of_message(message)
+    content = Content.of_message(message).unwrap!
     header = Content.Header(body_size: content.body.size, properties: content.properties)
     again = Content.message_of(
       Content.Content(
@@ -551,10 +557,36 @@ def test_a_message_goes_through_its_properties_and_the_codec_and_back() -> Resul
     try Test.eq(again, message)
   end
 
-  try Test.eq(Content.of_message(full).properties.delivery_mode, some(2))
-  try Test.eq(Content.of_message(Types.Message(body: "".bytes)).properties, Content.Properties())
-  try Test.eq(Content.of_message(Types.Message(body: "".bytes, persistent: true)).properties.headers, none)
+  try Test.eq(Content.of_message(full).unwrap!.properties.delivery_mode, some(2))
+  try Test.eq(Content.of_message(Types.Message(body: "".bytes)).unwrap!.properties, Content.Properties())
+  try Test.eq(Content.of_message(Types.Message(body: "".bytes, persistent: true)).unwrap!.properties.headers, none)
+  try Test.eq(Content.of_message(full).unwrap!.properties.expiration, some("60000"))
   # A delivery mode that is not 2 is not persistent, and the properties that a message has not are dropped.
   odd = Content.Properties(delivery_mode: some(1), priority: some(5), app_id: some("a"))
   Test.eq(Content.message_of(Content.Content(body: "".bytes, properties: odd)), Types.Message(body: "".bytes))
+end
+
+# The time to live of a message is `expiration_ms`, sent as digits: 0 is allowed, a negative one is refused at
+# the edge,
+# and what a delivery has under `expiration` is milliseconds only when it is digits that fit (another client may send
+# any text, which is none and not an error).
+def test_the_expiration_of_a_message_is_milliseconds_as_digits() -> Result[Void]
+  zero = Types.Message(body: "".bytes, expiration_ms: some(0))
+  try Test.eq(Content.of_message(zero).unwrap!.properties.expiration, some("0"))
+  try Test.eq(Hex.outcome(Content.of_message(Types.Message(body: "".bytes, expiration_ms: some(-1)))), "amqp.argument")
+  for text in ["60000", "007"]
+    properties = Content.Properties(expiration: some(text))
+    expected = text.to_i.unwrap!
+    try Test.eq(
+      Content.message_of(Content.Content(body: "".bytes, properties: properties)).expiration_ms,
+      some(expected),
+    )
+  end
+
+  for odd in ["", "-5", "1.5", " 5", "5 ", "abc", "99999999999999999999"]
+    properties = Content.Properties(expiration: some(odd))
+    try Test.eq(Content.message_of(Content.Content(body: "".bytes, properties: properties)).expiration_ms, none)
+  end
+
+  ok()
 end

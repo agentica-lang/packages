@@ -296,7 +296,7 @@ def publish(
   mandatory: Bool = false,
 ) -> Result[Optional[Int]]
   publication = Types.Publication(exchange: exchange, routing_key: routing_key, mandatory: mandatory)
-  Session.publish(chan, publication, Content.of_message(message))
+  Session.publish(chan, publication, try Content.of_message(message))
 end
 
 ## What the broker said of the publish with `number`: `Acked`, `Nacked` or `Returned` (with the code, text, exchange

@@ -333,12 +333,16 @@ def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Re
   try Test.eq(outcome(Amqp.await_confirms(chan)), "amqp.argument none")
   try Amqp.confirm_select(chan)
   try Test.eq(try Amqp.await_confirms(chan), {})
+  # A negative time to live is refused before anything is sent or numbered.
+  late = Amqp.Message(body: "x".bytes, expiration_ms: some(-1))
+  try Test.eq(outcome(Amqp.publish(chan, "x", "k1", late)), "amqp.argument none")
   first = Amqp.Message(
     body: "one".bytes,
     content_type: some("text/plain"),
     persistent: true,
     headers: {"k": Amqp.Value.Text("v")},
     message_id: some("m1"),
+    expiration_ms: some(60_000),
   )
 
   try Test.eq(try Amqp.publish(chan, "x", "k1", first), some(1))
@@ -357,6 +361,7 @@ def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Re
   played = try Broker.finish(setup)
   heads = headers_read(played)
   try Test.eq(heads[0].delivery_mode, some(2))
+  try Test.eq(heads[0].expiration, some("60000"))
   try Test.eq(heads[0].headers, some({"k": Types.Value.Text("v")}))
   try Test.eq(heads[0].content_type, some("text/plain"))
   try Test.eq(heads[1], Content.Properties())

@@ -1,4 +1,4 @@
-## The methods of the `connection`, `channel`, `exchange`, `queue`, `basic` (publish, return, get, ack and nack) and
+## The methods of the `connection`, `channel`, `exchange`, `queue`, `basic` (qos, consume, cancel, deliver, publish, return, get, ack, reject and nack) and
 ## `confirm` classes as bytes: the payload of a method frame is the class (2 bytes), the method (2 bytes) and its
 ## arguments, in the layout of `amqp0-9-1.xml` and of the RabbitMQ extensions (`blocked` and `unblocked`, `basic.nack`
 ## and the `confirm` class, from `amqp-rabbitmq-0.9.1.json`). Every function is pure. A reader checks each length
@@ -86,6 +86,30 @@ def encode(method: Types.Method) -> Result[Bytes]
     Types.Method.BasicGetOk(g) ->
       payload(60, 71, [u64(g.tag), bits([g.redelivered]), short(g.exchange), short(g.routing_key), u32(g.messages)])
     Types.Method.BasicGetEmpty -> payload(60, 72, [short("")])
+    Types.Method.BasicQos(q) -> payload(60, 10, [u32(q.prefetch_size), u16(q.prefetch_count), bits([q.global])])
+    Types.Method.BasicQosOk -> payload(60, 11, [])
+    Types.Method.BasicConsume(c) ->
+      payload(
+        60,
+        20,
+        [
+          u16(0),
+          short(c.queue),
+          short(c.consumer_tag),
+          bits([c.no_local, c.no_ack, c.exclusive, c.nowait]),
+          table(c.arguments),
+        ],
+      )
+    Types.Method.BasicConsumeOk(consumer_tag) -> payload(60, 21, [short(consumer_tag)])
+    Types.Method.BasicCancel(c) -> payload(60, 30, [short(c.consumer_tag), bits([c.nowait])])
+    Types.Method.BasicCancelOk(consumer_tag) -> payload(60, 31, [short(consumer_tag)])
+    Types.Method.BasicDeliver(d) ->
+      payload(
+        60,
+        60,
+        [short(d.consumer_tag), u64(d.tag), bits([d.redelivered]), short(d.exchange), short(d.routing_key)],
+      )
+    Types.Method.BasicReject(r) -> payload(60, 90, [u64(r.tag), bits([r.requeue])])
     Types.Method.ConfirmSelect -> payload(85, 10, [bits([false])])
     Types.Method.ConfirmSelectOk -> payload(85, 11, [])
   end
@@ -242,6 +266,14 @@ def read_basic(method_id: Int, data: Bytes, at: Int) -> Result[Types.Method]
     70 -> read_get(data, at)
     71 -> read_get_ok(data, at)
     72 -> read_get_empty(data, at)
+    10 -> read_qos(data, at)
+    11 -> finish(data, at, Types.Method.BasicQosOk)
+    20 -> read_consume(data, at)
+    21 -> read_consumer_tag(data, at, ->(tag: String) { Types.Method.BasicConsumeOk(tag) })
+    30 -> read_cancel(data, at)
+    31 -> read_consumer_tag(data, at, ->(tag: String) { Types.Method.BasicCancelOk(tag) })
+    60 -> read_deliver(data, at)
+    90 -> read_reject(data, at)
     80 -> read_ack(data, at)
     120 -> read_nack(data, at)
     _ -> unknown(60, method_id)
@@ -303,6 +335,71 @@ end
 def read_get_empty(data: Bytes, at: Int) -> Result[Types.Method]
   cluster_id = try Table.read_short(data, at, data.size)
   finish(data, cluster_id.next, Types.Method.BasicGetEmpty)
+end
+
+def read_qos(data: Bytes, at: Int) -> Result[Types.Method]
+  size = try read_u32(data, at)
+  count = try read_u16(data, size.next)
+  flags = try read_bits(data, count.next, 1)
+  qos = Types.Qos(prefetch_size: size.value, prefetch_count: count.value, global: flags.value[0])
+  finish(data, flags.next, Types.Method.BasicQos(qos))
+end
+
+def read_consume(data: Bytes, at: Int) -> Result[Types.Method]
+  ticket = try read_u16(data, at)
+  queue = try Table.read_short(data, ticket.next, data.size)
+  consumer_tag = try Table.read_short(data, queue.next, data.size)
+  flags = try read_bits(data, consumer_tag.next, 4)
+  arguments = try Table.read_table(data, flags.next, data.size, data.size)
+  consume = Types.Consume(
+    queue: queue.value,
+    consumer_tag: consumer_tag.value,
+    no_local: flags.value[0],
+    no_ack: flags.value[1],
+    exclusive: flags.value[2],
+    nowait: flags.value[3],
+    arguments: arguments.value,
+  )
+
+  finish(data, arguments.next, Types.Method.BasicConsume(consume))
+end
+
+def read_consumer_tag(data: Bytes, at: Int, make: Fn[String, Types.Method]) -> Result[Types.Method]
+  consumer_tag = try Table.read_short(data, at, data.size)
+  finish(data, consumer_tag.next, make.call(consumer_tag.value))
+end
+
+def read_cancel(data: Bytes, at: Int) -> Result[Types.Method]
+  consumer_tag = try Table.read_short(data, at, data.size)
+  flags = try read_bits(data, consumer_tag.next, 1)
+  finish(
+    data,
+    flags.next,
+    Types.Method.BasicCancel(Types.Cancel(consumer_tag: consumer_tag.value, nowait: flags.value[0])),
+  )
+end
+
+def read_deliver(data: Bytes, at: Int) -> Result[Types.Method]
+  consumer_tag = try Table.read_short(data, at, data.size)
+  tag = try read_tag(data, consumer_tag.next)
+  flags = try read_bits(data, tag.next, 1)
+  exchange = try Table.read_short(data, flags.next, data.size)
+  routing_key = try Table.read_short(data, exchange.next, data.size)
+  deliver = Types.Deliver(
+    consumer_tag: consumer_tag.value,
+    tag: tag.value,
+    redelivered: flags.value[0],
+    exchange: exchange.value,
+    routing_key: routing_key.value,
+  )
+
+  finish(data, routing_key.next, Types.Method.BasicDeliver(deliver))
+end
+
+def read_reject(data: Bytes, at: Int) -> Result[Types.Method]
+  tag = try read_tag(data, at)
+  flags = try read_bits(data, tag.next, 1)
+  finish(data, flags.next, Types.Method.BasicReject(Types.Reject(tag: tag.value, requeue: flags.value[0])))
 end
 
 def read_ack(data: Bytes, at: Int) -> Result[Types.Method]
