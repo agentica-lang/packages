@@ -9,17 +9,17 @@ keywords: [fetch, html, ssrf, llm, agent]
 
 ## Install
 
-The tag `web-fetch-0.4.1` needs Agentica 0.40.0 and http-client 0.7.0; `main` and the next release need Agentica 0.42.0-beta.2 and http-client 0.9.0. Add it in a project with an `agentica.toml`:
+This version needs Agentica 0.42.0-beta.2 or later and http-client 0.9.0; `web-fetch-0.4.1` is the last tag for Agentica 0.40 and 0.41. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.4.1 --subdir web-fetch
+agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.5.0 --subdir web-fetch
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-web-fetch = { git = "https://github.com/agentica-lang/packages", tag = "web-fetch-0.4.1", subdir = "web-fetch" }
+web-fetch = { git = "https://github.com/agentica-lang/packages", tag = "web-fetch-0.5.0", subdir = "web-fetch" }
 ```
 
 ## Example

@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-08
 
 - **Breaking:** needs Agentica 0.42.0-beta.2 and http-client 0.9.0.
 - **Breaking:** with `follow_redirects`, a redirect to another origin keeps only the headers that name no one (`Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent`, `Range`, `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range` and `Last-Event-ID`); before, only `Authorization` and `Cookie` stayed behind, so a header such as `X-Api-Key` went to the other origin.
