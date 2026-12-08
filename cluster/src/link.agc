@@ -272,16 +272,13 @@ end
 # Whether the node keeps this link: it may already have another link to the same peer (a connection of the same two
 # nodes made at the same moment from both sides).
 def register(config: Types.Config, peer: Types.Peer, opening: Opening) -> Bool
-  reply: Channel[Bool] = Channel.new(1)
-  case Actor.cast(config.node, Types.Msg.Linked(peer, opening.opened, reply))
-    ok(_) ->
-      case reply.recv(REGISTER_MS)
-        ok(kept) -> kept
-        error(_) -> false
-      end
+  kept: Result[Bool] = Actor.call(
+    config.node,
+    REGISTER_MS,
+    ->(reply) { Types.Msg.Linked(peer, opening.opened, reply) },
+  )
 
-    error(_) -> false
-  end
+  kept.unwrap_or(false)
 end
 
 # After the welcome a link is read: a bye ends it, a mail goes to the node, a ping is answered with a pong and
