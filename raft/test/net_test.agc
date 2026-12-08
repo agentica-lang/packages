@@ -19,6 +19,10 @@ def delivery(from: String, body: Bytes) -> Cluster.Delivery
   Cluster.Delivery(from: from, mailbox: Net.MAILBOX, body: body)
 end
 
+def held(heard: ATS[String, Int], name: String, answer: Result[Void]) -> Net.Inbox
+  Net.Inbox(owner: 0, deliver: inbox(heard, name, answer))
+end
+
 # An inbox that counts what it is given, by the name `heard`.
 def inbox(heard: ATS[String, Int], name: String, answer: Result[Void]) -> Fn[Bytes, Result[Void]]
   ->(_bytes: Bytes) {
@@ -29,10 +33,10 @@ end
 
 def test_a_delivery_goes_to_the_member_of_its_group_and_to_no_one_else() -> Result[Void]
   heard: ATS[String, Int] = ATS.new()
-  groups: Registry.Registry[Fn[Bytes, Result[Void]]] = Registry.new()
-  _ = Registry.put_new(groups, "one", inbox(heard, "one", ok()))
-  _ = Registry.put_new(groups, "two", inbox(heard, "two", ok()))
-  _ = Registry.put_new(groups, "full", inbox(heard, "full", error("full", kind: Raft.BUSY)))
+  groups: Registry.Registry[Net.Inbox] = Registry.new()
+  _ = Registry.put_new(groups, "one", held(heard, "one", ok()))
+  _ = Registry.put_new(groups, "two", held(heard, "two", ok()))
+  _ = Registry.put_new(groups, "full", held(heard, "full", error("full", kind: Raft.BUSY)))
 
   try Net.route(groups, delivery("a", envelope("two", "a")))
   try Test.eq(heard.to_map, {"two": 1})
@@ -81,11 +85,11 @@ def test_close_may_be_called_twice_and_after_the_member_is_gone_and_a_member_sta
   try Test.eq(Sites.kind_of(transport.send.call("b", "late".bytes)), Raft.CLOSED)
   try Test.eq(Sites.kind_of(transport.listen.call(->(_bytes: Bytes) { ok() })), Raft.CLOSED)
   try Cluster.stop(node, 5_000)
-  try Sites.eventually("no task left", -> { ok(Task.pending_count() == before) })
-  ok()
+  Sites.quiet(before)
 end
 
 def test_a_message_of_the_largest_size_fits_a_frame_and_a_larger_one_is_refused() -> Result[Void]
+  before = Task.pending_count()
   sender = try Sites.node("a", 1_024)
   taker = try Sites.node("b", 1_024)
   inbox: Channel[Cluster.Delivery] = Channel.new(8)
@@ -103,13 +107,15 @@ def test_a_message_of_the_largest_size_fits_a_frame_and_a_larger_one_is_refused(
   try Test.eq(inbox.recv(Sites.WAIT_MS).unwrap!.body.size, transport.max_bytes)
   try Test.eq(String.from_bytes(inbox.recv(Sites.WAIT_MS).unwrap!.body).unwrap!, "last")
   try Test.eq(Sites.kind_of(transport.send.call("b", over)), Raft.TOO_LARGE)
-  try Test.eq(Sites.kind_of(transport.send.call("nobody", "x".bytes)), Raft.CLOSED)
+  try Test.eq(Sites.kind_of(transport.send.call("nobody", "x".bytes)), Raft.ARGUMENT)
   Net.stop(net)
   try Cluster.stop(sender, 5_000)
-  Cluster.stop(taker, 5_000)
+  try Cluster.stop(taker, 5_000)
+  Sites.quiet(before)
 end
 
 def test_a_peer_that_is_not_there_never_holds_the_sender_and_every_message_is_counted_once() -> Result[Void]
+  before = Task.pending_count()
   node = try Sites.node("a")
   net = try Net.start(node, ["b"], 4)
   transport = Net.transport(net, "raft")
@@ -125,11 +131,15 @@ def test_a_peer_that_is_not_there_never_holds_the_sender_and_every_message_is_co
     },
   )
 
+  try Test.eq(Net.alive?(net), true)
   Net.stop(net)
-  Cluster.stop(node, 5_000)
+  try Test.eq(Net.alive?(net), false)
+  try Cluster.stop(node, 5_000)
+  Sites.quiet(before)
 end
 
 def test_a_delivery_over_the_wire_reaches_the_member_of_its_group_and_a_peer_that_comes_up_is_announced() -> Result[Void]
+  before = Task.pending_count()
   receiver = try Sites.node("a")
   sender = try Sites.node("b")
   net = try Net.start(receiver, ["b"])
@@ -148,5 +158,27 @@ def test_a_delivery_over_the_wire_reaches_the_member_of_its_group_and_a_peer_tha
   transport.close.call()
   Net.stop(net)
   try Cluster.stop(sender, 5_000)
-  Cluster.stop(receiver, 5_000)
+  try Cluster.stop(receiver, 5_000)
+  Sites.quiet(before)
+end
+
+def test_the_close_of_a_member_that_is_gone_leaves_the_member_that_took_its_place() -> Result[Void]
+  before = Task.pending_count()
+  node = try Sites.node("a")
+  net = try Net.start(node, ["b"])
+  taker = ->(_bytes: Bytes) { ok() }
+  old = Net.transport(net, "raft")
+  try old.listen.call(taker)
+  old.close.call()
+  fresh = Net.transport(net, "raft")
+  try fresh.listen.call(taker)
+  # The old transport closes again, late: the group is still held by the new one.
+  old.close.call()
+  try Test.eq(Sites.kind_of(Net.transport(net, "raft").listen.call(taker)), Raft.ARGUMENT)
+  fresh.close.call()
+  try Net.transport(net, "raft").listen.call(taker)
+  try Test.eq(Sites.kind_of(old.send.call("c", "x".bytes)), Raft.ARGUMENT)
+  Net.stop(net)
+  try Cluster.stop(node, 5_000)
+  Sites.quiet(before)
 end

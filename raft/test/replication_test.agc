@@ -521,3 +521,24 @@ def test_a_follower_sends_its_reply_before_it_applies() -> Result[Void]
   committed = Core.step(durable.node, Core.Input.Received("a", appended(1, "a", 1, 1, [], 1)))
   Test.eq(committed.effects, [Core.Effect.Send("a", success(1, 1)), Core.Effect.Apply(1, 1)])
 end
+
+def test_a_leader_sends_a_peer_whose_link_came_up_what_it_lacks_and_moves_no_other_time() -> Result[Void]
+  leader = leader_a()
+  reached = Core.step(leader, Core.Input.Reached("c"))
+  try Test.eq(reached.effects.size, 1)
+  case reached.effects[0]
+    Core.Effect.Send("c", Rpc.Message.Append(append)) ->
+      try Test.eq(append.term, leader.term)
+      try Test.eq(append.entries.map(->(e) { e.index }), [1])
+    _ -> return error("the leader did not send to c alone")
+  end
+
+  # The next heartbeat is where it was, and the other peer is not sent a thing.
+  try Test.eq(reached.node.heartbeat_at, leader.heartbeat_at)
+  # A peer that is not a member, a follower and a candidate send nothing.
+  try Test.eq(Core.step(leader, Core.Input.Reached("z")).effects, [])
+  follower = Core.recover(Cluster.config(["a", "b", "c"], "a", 3), 0, Cluster.fresh()).unwrap!
+  try Test.eq(Core.step(follower, Core.Input.Reached("b")).effects, [])
+  candidate = Core.step(follower, Core.Input.Tick(follower.deadline)).node
+  Test.eq(Core.step(candidate, Core.Input.Reached("b")).effects, [])
+end

@@ -143,7 +143,9 @@ A port is a record of functions, so that a test or another adapter takes its pla
 
 ## A group on cluster
 
-The members of a group can be on different nodes of a `cluster`, which carries the messages over TCP. `Net.start(node, peers)` makes the transport of a node: it registers the mailbox `raft` in the node, and starts a task that gives each delivery to the member of its group and one writer task for each peer. `Net.transport(net, group)` is the `Transport` of the member of that group on the node. The names of the members of the group are the names of the nodes, and `peers` are the names of the others; start the transport from the task that stops it, as the tasks end with it, and stop it with `Net.stop(net)` once the members are stopped (the node is yours to stop).
+The members of a group can be on different nodes of a `cluster`, which carries the messages over TCP. `Net.start(node, peers)` makes the transport of a node: it registers the mailbox `raft` in the node, and starts a task that gives each delivery to the member of its group and one writer task for each peer. `Net.transport(net, group)` is the `Transport` of the member of that group on the node. The names of the members of the group are the names of the nodes, and `peers` are the names of the others (they are fixed for the life of the `Net`: changing the members comes with the membership changes of a later phase). Start the transport from the task that stops it, as the tasks end with it, and stop it with `Net.stop(net)` once the members are stopped (the node is yours to stop).
+
+To miss no `NodeUp`, use this order: make the node with `Cluster.new`, start the `Net` and the members, and only then call `Cluster.listen`. `cluster` does not tell a `NodeUp` for a link that is there when the watch starts, so a peer that links first would not make the leader heartbeat at once (the next heartbeat would still reach it).
 
 ```agentica
 import Cluster from "pkg/cluster/cluster"
@@ -166,7 +168,8 @@ def apply(total: Int, command: Bytes) -> Raft.Applied[Int]
 end
 
 def start(name: String, names: List[String]) -> Site
-  node = Cluster.start(Cluster.Options(name: name, cookie: COOKIE)).unwrap!
+  # The node listens last, once the transport watches it: a peer that links before would not be announced.
+  node = Cluster.new(Cluster.Options(name: name, cookie: COOKIE)).unwrap!
   net = Net.start(node, names).unwrap!
   member = Raft.start(
     Raft.Config(members: names),
@@ -176,6 +179,7 @@ def start(name: String, names: List[String]) -> Site
     Raft.Ticks.Every(20),
   ).unwrap!
 
+  Cluster.listen(node).unwrap!
   Site(node: node, net: net, member: member)
 end
 
@@ -221,7 +225,9 @@ ok(12)
 - A node that registers the transport of a group registers one mailbox for all its groups. A delivery that names a group with no member on the node, that does not decode, or that says it is from another node than the one that sent it is dropped and counted (`Net.stats(net).lost`).
 - A member never waits for a peer. Its messages go into a queue of each peer (32 messages, `Net.start(node, peers, capacity)`) that a task writes to the link. When a peer is slow or its link is down and the queue is full, the oldest message is dropped, which Raft sends again, and counted: `Net.stats(net).dropped` counts what the queues dropped and `failed` what `cluster` refused (no link, a link that broke). Delivery is at most once, as in `cluster`.
 - When a link to a peer comes up (`Cluster.watch` tells a `NodeUp`) a leader sends its heartbeat at once, so a node that returns catches up without waiting for the next one.
-- The largest message is the frame of the node (`max_frame_bytes`, the same on every node) less what `cluster` adds. The nodes keep their cookie secret and their network trusted: `cluster` has no TLS yet, so use it on one machine or a network that you trust.
+- The largest message is the frame of the node (`max_frame_bytes`) less what `cluster` adds. **Every node must use the same `max_frame_bytes`**: a frame over the limit of the receiver ends the whole link there, and `cluster` does not check the value in the handshake. Keep the cookie secret and the network trusted: `cluster` has no TLS yet, so use it on one machine or a network that you trust.
+- The memory of the transport is bounded by a count of messages, not by bytes: 1024 deliveries wait for the task that routes them and `capacity` messages for each peer, and each can be as large as `max_bytes` (about a megabyte by default). Lower `capacity` or `max_frame_bytes` on a node with little memory.
+- The tasks of a `Net` are not supervised. A writer or the router that ends while the `Net` is not being stopped is logged (`raft: a task of the transport ended`, with the node, the task and the peer), and `Net.alive?(net)` says whether all of them run.
 - `Net.stop` leaves the node as it is, with its mailbox registered: `cluster` has no way to unregister a mailbox or to stop a watch.
 
 ## Errors

@@ -2,12 +2,28 @@ import Outbox from "../src/outbox"
 import Prop from "pkg/prop/prop"
 
 # The outbox of a peer against a list that follows the same rules: it holds at most `capacity` messages, keeps their
-# order, and when a message comes to a full one the oldest goes and is counted.
+# order, and when a message comes to a full one the oldest goes and is counted. With many pushers every push goes in
+# (the newest message is never the one that is lost), and what stays of each is a run with no gap.
 private
+
+# A pusher sends its number and the number of each message in its order (`stamped`).
+PUSHERS = 4
+EACH = 3_000
+CAPACITY = 8
 
 struct Model
   held: List[Int]
   dropped: Int
+end
+
+struct Pusher
+  outbox: Outbox.Outbox
+  who: Int
+end
+
+struct Taker
+  outbox: Outbox.Outbox
+  pushing: ATS[String, Int]
 end
 
 def message(number: Int) -> Bytes = Bytes.from_list([number]).unwrap!
@@ -72,4 +88,90 @@ def test_a_closed_outbox_refuses_messages_and_gives_what_it_held() -> Result[Voi
   try Test.eq(Outbox.done?(outbox), false)
   try Test.eq(drain(outbox), [1])
   Test.eq(Outbox.done?(outbox), true)
+end
+
+def stamped(who: Int, seq: Int) -> Bytes = Bytes.from_list([who, seq / 256, seq % 256]).unwrap!
+
+def seen(bytes: Bytes) -> Int = bytes[0] * 1_000_000 + bytes[1] * 256 + bytes[2]
+
+def push_all(job: Pusher) -> Result[Void]
+  for seq in 0...EACH
+    try Outbox.push(job.outbox, stamped(job.who, seq))
+  end
+
+  ok()
+end
+
+# Takes what is there until the pushers are done and nothing is left.
+def take_all(job: Taker) -> List[Int]
+  taken: List[Int] = []
+  while true
+    case Outbox.take(job.outbox, 0)
+      ok(bytes) -> taken = taken.push(seen(bytes))
+      error(_) -> break if job.pushing.get("done").unwrap_or(0) == 1
+    end
+  end
+
+  taken
+end
+
+def leave(outbox: Outbox.Outbox) -> List[Int]
+  left: List[Int] = []
+  while true
+    case Outbox.take(outbox, 0)
+      ok(bytes) -> left = left.push(seen(bytes))
+      error(_) -> break
+    end
+  end
+
+  left
+end
+
+def of_pusher(numbers: List[Int], who: Int) -> List[Int]
+  numbers.select(->(n: Int) { n / 1_000_000 == who }).map(->(n: Int) { n % 1_000_000 })
+end
+
+def ascending?(numbers: List[Int]) -> Bool = (1...numbers.size).all?(->(i: Int) { numbers[i] > numbers[i - 1] })
+
+def run_pushers(outbox: Outbox.Outbox) -> Result[Void]
+  pushers = (0...PUSHERS).map(->(who: Int) { Task.spawn(&push_all, Pusher(outbox: outbox, who: who)) })
+  for pusher in pushers
+    try Task.await(pusher)
+  end
+
+  ok()
+end
+
+def test_many_pushers_leave_the_newest_messages_in_order_with_no_gap_and_the_drops_exact() -> Result[Void]
+  outbox = Outbox.new(CAPACITY)
+  try run_pushers(outbox)
+  left = leave(outbox)
+  try Test.eq(left.size, CAPACITY)
+  try Test.eq(Outbox.dropped(outbox), PUSHERS * EACH - CAPACITY)
+  # Each pusher's messages are dropped from the oldest: what stays of one is a run with no gap.
+  for who in 0...PUSHERS
+    mine = of_pusher(left, who)
+    try Test.assert(
+      (1...mine.size).all?(->(i: Int) { mine[i] == mine[i - 1] + 1 }),
+      "pusher #{who} kept #{mine}, which has a gap",
+    )
+  end
+
+  ok()
+end
+
+def test_a_reader_and_many_pushers_lose_nothing_but_what_is_counted_and_keep_the_order() -> Result[Void]
+  outbox = Outbox.new(CAPACITY)
+  pushing: ATS[String, Int] = ATS.new()
+  taker = Task.spawn(&take_all, Taker(outbox: outbox, pushing: pushing))
+  try run_pushers(outbox)
+  pushing.put("done", 1)
+  everything = Task.await(taker) + leave(outbox)
+  try Test.eq(everything.size + Outbox.dropped(outbox), PUSHERS * EACH)
+  try Test.eq(everything.uniq.size, everything.size)
+  for who in 0...PUSHERS
+    try Test.assert(ascending?(of_pusher(everything, who)), "pusher #{who} was taken out of order")
+  end
+
+  ok()
 end

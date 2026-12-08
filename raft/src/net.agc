@@ -4,10 +4,15 @@
 ## on, so a peer that is slow or gone never holds the actor of a member, and a full outbox drops its oldest message,
 ## which Raft sends again. Delivery is at most once, as in `cluster`.
 ##
-## Make a `Net` from the task that stops it, as its tasks end with the task that started them, after the node is made
-## (`Cluster.start`, or `Cluster.new` and `listen` after this, so that no `NodeUp` is missed).
+## Make a `Net` from the task that stops it, as its tasks end with the task that started them. To miss no `NodeUp`, make
+## the node with `Cluster.new`, start the `Net` and the members, and only then `Cluster.listen` it: a peer that links
+## before is not announced (`cluster` tells no `NodeUp` for a link that is there when the watch starts).
+##
+## The memory that the transport holds is bounded by a count of messages, not by bytes: 1024 deliveries wait for the
+## pump and `capacity` messages for each peer, and each can be as large as `max_bytes`.
 
 import Cluster from "pkg/cluster/cluster"
+import Logger from "std/logger"
 import Outbox from "outbox"
 import Ports from "ports"
 import Registry from "registry"
@@ -28,15 +33,22 @@ struct Stats
   lost: Int
 end
 
+## A member that listens for the messages of a group, and who put it there: a `close` of another owner leaves it.
+struct Inbox
+  owner: Int
+  deliver: Fn[Bytes, Result[Void]]
+end
+
 struct Net
   node: Cluster.Node
   max_bytes: Int
-  groups: Registry.Registry[Fn[Bytes, Result[Void]]]
-  watchers: Registry.Registry[Fn[String, Void]]
+  groups: Registry.Registry[Inbox]
+  watchers: Registry.Registry[Watcher]
   peers: Map[String, Peer]
   mail: Channel[Inbound]
   pump: Task[Result[Void]]
   counts: ATS[String, Int]
+  owners: ATS[String, Int]
 end
 
 ## Starts the transport on `node` for the members `peers`, the names of the other nodes of the groups. An error when
@@ -50,15 +62,16 @@ def start(node: Cluster.Node, peers: List[String], capacity: Int = QUEUE) -> Res
   try Cluster.register(node, MAILBOX, mail.address, ->(delivery: Cluster.Delivery) { Inbound.Mail(delivery) })
   try Cluster.watch(node, mail.address, ->(event: Cluster.Event) { Inbound.Event(event) })
   counts: ATS[String, Int] = ATS.new()
-  groups: Registry.Registry[Fn[Bytes, Result[Void]]] = Registry.new()
-  watchers: Registry.Registry[Fn[String, Void]] = Registry.new()
-  pump = Task.spawn(&run_pump, Pump(mail: mail, groups: groups, watchers: watchers, counts: counts))
+  groups: Registry.Registry[Inbox] = Registry.new()
+  watchers: Registry.Registry[Watcher] = Registry.new()
+  pump = Task.spawn(&run_pump, Pump(mail: mail, groups: groups, watchers: watchers, counts: counts, name: node.name))
   writers: Map[String, Peer] = {}
   for peer in peers.uniq
     next if peer == node.name
 
     outbox = Outbox.new(capacity)
     task = Task.spawn(&run_writer, Writer(node: node, peer: peer, outbox: outbox, counts: counts))
+    Task.monitor(task, mail) do |_down| Inbound.Ended(peer) end
     writers = writers.put(peer, Peer(outbox: outbox, task: task))
   end
 
@@ -72,37 +85,44 @@ def start(node: Cluster.Node, peers: List[String], capacity: Int = QUEUE) -> Res
       mail: mail,
       pump: pump,
       counts: counts,
+      owners: ATS.new(),
     ),
   )
 end
 
 ## The transport of the member of `group` on this node: `me` is the name of the node, and a message of the group goes to
-## the member that listens for it. Two members of one group on a node would share a name, so a node has one.
+## the member that listens for it. A node has one member of a group. Each transport made here is its own owner, so the
+## `close` of the transport of a member that is gone never removes the member that took its place.
 def transport(net: Net, group: String) -> Ports.Transport
+  owner = net.owners.add("owner", 1)
   Ports.Transport(
     me: net.node.name,
     max_bytes: net.max_bytes,
     send: ->(to: String, bytes: Bytes) { push(net, to, bytes) },
-    listen: ->(inbox: Fn[Bytes, Result[Void]]) { claim(net, group, inbox) },
-    watch: ->(up: Fn[String, Void]) { _ = Registry.put_new(net.watchers, group, up) },
-    close: -> { release(net, group) },
+    listen: ->(deliver: Fn[Bytes, Result[Void]]) { claim(net, group, Inbox(owner: owner, deliver: deliver)) },
+    watch: ->(up: Fn[String, Void]) { _ = Registry.put_new(net.watchers, group, Watcher(owner: owner, up: up)) },
+    close: -> { release(net, group, owner) },
   )
 end
 
 ## Gives the bytes of a delivery to the member of its group. An error says why they went no further: they do not decode
 ## (`raft.corrupt`), they name another sender than the node that sent them (`raft.argument`), no member of the group
 ## listens here (`raft.closed`), or the member took none (its error).
-def route(groups: Registry.Registry[Fn[Bytes, Result[Void]]], delivery: Cluster.Delivery) -> Result[Void]
+def route(groups: Registry.Registry[Inbox], delivery: Cluster.Delivery) -> Result[Void]
   envelope = try Rpc.decode(delivery.body)
   if envelope.from != delivery.from
     return error("raft: #{delivery.from} sent a message from #{envelope.from}", kind: Types.ARGUMENT)
   end
 
   case Registry.get(groups, envelope.group)
-    some(inbox) -> inbox.call(delivery.body)
+    some(inbox) -> inbox.deliver.call(delivery.body)
     none -> error("raft: no member of the group #{envelope.group} listens here", kind: Types.CLOSED)
   end
 end
+
+## Whether the pump and every writer run: false once the transport is stopped, or when one of them ended on its own
+## (which is logged).
+def alive?(net: Net) -> Bool = net.pump.alive? and net.peers.values.all?(->(peer: Peer) { peer.task.alive? })
 
 ## What the transport lost so far.
 def stats(net: Net) -> Stats
@@ -113,6 +133,7 @@ end
 ## Stops the tasks of the transport and refuses what the members send after it. The node is not stopped, and its
 ## mailbox stays registered: what comes to it is dropped, and counted by `Cluster.dropped`. Stopping twice does nothing.
 def stop(net: Net) -> Void
+  net.counts.put(STOPPING, 1)
   net.mail.close
   Task.cancel(net.pump)
   _ = Task.await(net.pump)
@@ -129,6 +150,7 @@ private
 MAIL = 1_024
 FAILED = "failed"
 LOST = "lost"
+STOPPING = "stopping"
 POLL_MS = 1_000
 # A write that takes longer than this closes the link in `cluster`: the peer is down.
 SEND_MS = 2_000
@@ -136,9 +158,16 @@ SEND_MS = 2_000
 # with room.
 FRAME_MARGIN = 64
 
+# `Ended` is the end of the writer for a peer, which the monitor of its task tells the pump.
 enum Inbound
   Mail(Cluster.Delivery)
   Event(Cluster.Event)
+  Ended(String)
+end
+
+struct Watcher
+  owner: Int
+  up: Fn[String, Void]
 end
 
 struct Peer
@@ -148,9 +177,10 @@ end
 
 struct Pump
   mail: Channel[Inbound]
-  groups: Registry.Registry[Fn[Bytes, Result[Void]]]
-  watchers: Registry.Registry[Fn[String, Void]]
+  groups: Registry.Registry[Inbox]
+  watchers: Registry.Registry[Watcher]
   counts: ATS[String, Int]
+  name: String
 end
 
 struct Writer
@@ -167,11 +197,11 @@ def push(net: Net, to: String, bytes: Bytes) -> Result[Void]
 
   case net.peers.get(to)
     some(peer) -> Outbox.push(peer.outbox, bytes)
-    none -> error("raft: #{to} is not a peer of #{net.node.name}", kind: Types.CLOSED)
+    none -> error("raft: #{to} is not a peer of #{net.node.name}", kind: Types.ARGUMENT)
   end
 end
 
-def claim(net: Net, group: String, inbox: Fn[Bytes, Result[Void]]) -> Result[Void]
+def claim(net: Net, group: String, inbox: Inbox) -> Result[Void]
   return error("raft: the transport is stopped", kind: Types.CLOSED) if net.mail.closed?
 
   if Registry.put_new(net.groups, group, inbox)
@@ -181,9 +211,9 @@ def claim(net: Net, group: String, inbox: Fn[Bytes, Result[Void]]) -> Result[Voi
   end
 end
 
-def release(net: Net, group: String) -> Void
-  Registry.delete(net.groups, group)
-  Registry.delete(net.watchers, group)
+def release(net: Net, group: String, owner: Int) -> Void
+  Registry.delete_when(net.groups, group, ->(held: Inbox) { held.owner == owner })
+  Registry.delete_when(net.watchers, group, ->(held: Watcher) { held.owner == owner })
 end
 
 # The deliveries and the events of the node, one at a time and in order.
@@ -198,17 +228,26 @@ def run_pump(pump: Pump) -> Result[Void]
       ok(Inbound.Event(Cluster.Event.NodeUp(name))) -> announce(pump.watchers, name)
       ok(Inbound.Event(Cluster.Event.NodeDown(_))) -> nil
       ok(Inbound.Event(Cluster.Event.NodeLeft(_))) -> nil
+      ok(Inbound.Ended(peer)) -> ended(pump.counts, pump.name, "writer", peer)
       error(_) -> break if pump.mail.closed? and pump.mail.empty?
     end
   end
 
+  ended(pump.counts, pump.name, "pump", "")
   ok()
 end
 
-def announce(watchers: Registry.Registry[Fn[String, Void]], name: String) -> Void
+# A task that ends while the transport is not being stopped is a fault that nobody else would see.
+def ended(counts: ATS[String, Int], node: String, task: String, peer: String) -> Void
+  if not counts.has_key?(STOPPING)
+    Logger.err("raft: a task of the transport ended", {"node": node, "task": task, "peer": peer})
+  end
+end
+
+def announce(watchers: Registry.Registry[Watcher], name: String) -> Void
   for group in Registry.names(watchers)
     case Registry.get(watchers, group)
-      some(up) -> up.call(name)
+      some(watcher) -> watcher.up.call(name)
       none -> nil
     end
   end

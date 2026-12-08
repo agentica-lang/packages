@@ -354,19 +354,7 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
       _ = Actor.reply(reply, leader_of(held.node))
       Actor.continue(held)
 
-    Msg.Reached(peer) -> go_on(held, reached(held, peer))
-  end
-end
-
-# The way to a member came up: a leader does not wait for its next heartbeat to tell it who leads. The heartbeat goes
-# to every peer, which costs one more round of messages and no state.
-def reached[S](held: Held[S], peer: String) -> Result[Held[S]]
-  case held.node.role
-    Core.Role.Leader if held.node.peers.include?(peer) ->
-      due = held.node.with(heartbeat_at: held.node.now)
-      run(held.with(node: due), Core.Input.Tick(due.now), none)
-
-    _ -> ok(held)
+    Msg.Reached(peer) -> go_on(held, run(held, Core.Input.Reached(peer), none))
   end
 end
 

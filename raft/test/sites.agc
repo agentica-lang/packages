@@ -53,6 +53,13 @@ def node(name: String, max_frame_bytes: Int = Cluster.MAX_FRAME_BYTES) -> Result
   Cluster.start(Cluster.Options(name: name, cookie: COOKIE, max_frame_bytes: max_frame_bytes))
 end
 
+## A node that does not listen yet: make the transport and the members first, then `Cluster.listen`, so that no `NodeUp`
+## is missed.
+def made(name: String) -> Result[Cluster.Node] = Cluster.new(Cluster.Options(name: name, cookie: COOKIE))
+
+## Waits until the tasks that the test started are gone.
+def quiet(before: Int) -> Result[Void] = eventually("no task left", -> { ok(Task.pending_count() == before) })
+
 def link(from: Cluster.Node, to: Cluster.Node) -> Result[Void]
   try Cluster.connect(from, "127.0.0.1:#{Cluster.port(to)}")
   ok()
@@ -70,7 +77,7 @@ end
 
 ## Starts the node and the member `name`, on the log it had, and links its node to the nodes that run.
 def boot(sites: Sites, name: String) -> Result[Sites]
-  node = try node(name)
+  node = try made(name)
   net = try Net.start(node, sites.names)
   member = try Raft.start(
     Raft.Config(members: sites.names),
@@ -80,6 +87,7 @@ def boot(sites: Sites, name: String) -> Result[Sites]
     sites.clock.ticks,
   )
 
+  try Cluster.listen(node)
   for other in sites.running.keys
     try link(node, sites.running[other].node)
   end

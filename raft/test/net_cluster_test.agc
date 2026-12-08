@@ -51,6 +51,5 @@ def test_three_nodes_elect_a_leader_replicate_and_survive_the_loss_of_the_leader
   try Test.eq(try read(back, first), [5, 7, 1, 2])
   try Test.eq(try Sites.add(back, first, 3), 18)
   try Sites.finish(back)
-  try Sites.eventually("no task left", -> { ok(Task.pending_count() == before) })
-  ok()
+  Sites.quiet(before)
 end

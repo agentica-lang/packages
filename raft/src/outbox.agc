@@ -6,31 +6,30 @@ import Types from "types"
 struct Outbox
   queue: Channel[Bytes]
   counts: ATS[String, Int]
+  lock: Channel[Bool]
 end
 
 ## An outbox that holds `capacity` messages, from 1.
 def new(capacity: Int) -> Outbox
   queue: Channel[Bytes] = Channel.new(capacity)
-  Outbox(queue: queue, counts: ATS.new())
+  lock: Channel[Bool] = Channel.new(1)
+  _ = lock.send(true, 0)
+  Outbox(queue: queue, counts: ATS.new(), lock: lock)
 end
 
 ## Queues `bytes` after the ones that wait. A message that does not fit takes the place of the oldest, which is counted
-## as dropped. An error says the outbox is closed.
+## as dropped, so the newest message always stays in. Many tasks may push: one at a time makes room and fills it. An
+## error says the outbox is closed.
 def push(outbox: Outbox, bytes: Bytes) -> Result[Void]
-  for _ in 1..ATTEMPTS
-    case outbox.queue.send(bytes, 0)
-      ok(_) -> return ok()
-      error(_) -> return closed() if outbox.queue.closed?
-    end
-
-    if outbox.queue.recv(0).ok?
-      _ = outbox.counts.add(DROPPED, 1)
-    end
+  if not outbox.lock.recv(LOCK_MS).ok?
+    # Only a pusher that was cancelled while it held the lock leaves it taken: the message is lost and counted.
+    _ = outbox.counts.add(DROPPED, 1)
+    return error("raft: the outbox is stuck", kind: Types.BUSY)
   end
 
-  # Other senders took the room again and again: this message is the one that is lost.
-  _ = outbox.counts.add(DROPPED, 1)
-  ok()
+  pushed = place(outbox, bytes)
+  _ = outbox.lock.send(true, 0)
+  pushed
 end
 
 ## The oldest message, waiting up to `wait_ms` for one. An error is a timeout, or the end: `done?` tells them apart.
@@ -50,8 +49,27 @@ def dropped(outbox: Outbox) -> Int = outbox.counts.get(DROPPED).unwrap_or(0)
 private
 
 DROPPED = "dropped"
-# A push that loses the room to another sender this many times gives up: the senders are in the same actor or few, so
-# it is rare.
-ATTEMPTS = 4
+# The wait for the lock is for the time of a pusher that is not run for a moment: what it holds takes no wait.
+LOCK_MS = 1_000
 
 def closed() -> Result[Void] = error("raft: the outbox is closed", kind: Types.CLOSED)
+
+# With the lock the only other task that touches the queue is its reader, which only takes: after the oldest message
+# is dropped there is room, so the second attempt is the last that is ever needed.
+def place(outbox: Outbox, bytes: Bytes) -> Result[Void]
+  for _ in 1..2
+    case outbox.queue.send(bytes, 0)
+      ok(_) -> return ok()
+      error(_) -> return closed() if outbox.queue.closed?
+    end
+
+    if outbox.queue.recv(0).ok?
+      _ = outbox.counts.add(DROPPED, 1)
+    end
+  end
+
+  # Not reached, as the queue has room for what it just made room for. If it ever is, the newest message is the one
+  # that is lost, which the sender is told.
+  _ = outbox.counts.add(DROPPED, 1)
+  error("raft: the outbox could not take a message", kind: Types.BUSY)
+end
