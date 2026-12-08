@@ -169,6 +169,7 @@ def open_channel(connection: Connection) -> Result[Chan]
     Channels.Reply.Opened(id, serial) -> ok(Chan(connection: connection, id: id, serial: serial))
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a channel.open")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a channel.open")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a channel.open")
   end
 end
 
@@ -185,6 +186,7 @@ def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
     Channels.Reply.Answered(method) -> ok(method)
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers #{request.name}")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers #{request.name}")
   end
 end
 
@@ -231,6 +233,7 @@ def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Conte
     Channels.Reply.Answered(Types.Method.BasicGetEmpty) -> ok(none)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a basic.get")
   end
 end
 
@@ -410,9 +413,14 @@ def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
     Link.Event.Opened(tune, outbox) ->
       beat = Heartbeat.start(tune.heartbeat, Time.monotonic_ms())
       _ = state.ready.send(ok(tune), 0)
-      channels: Channels.State[Who] = Channels.new(Link.channel_limit(tune), tune.frame_max)
-      wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, queued: 0, items: 0)
-      Actor.continue(state.with(phase: Phase.Open(wires)))
+      made: Result[Channels.State[Who]] = Channels.new(Link.channel_limit(tune), tune.frame_max)
+      case made
+        ok(channels) ->
+          wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, queued: 0, items: 0)
+          Actor.continue(state.with(phase: Phase.Open(wires)))
+        error(e) -> lost(state, e)
+      end
+
     Link.Event.Failed(e) -> lost(state, e)
     Link.Event.Ended(e) -> lost(state, e)
     Link.Event.Command(_) -> Actor.continue(state)
