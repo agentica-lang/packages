@@ -36,9 +36,8 @@ SYNTAX_ERROR = 502
 
 ## What the link tells the session, in order: the opening ended (`Opened` with the limits and the channel that the
 ## writer reads) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
-## (`ChannelMethod`), each method of a channel that comes with a message once the message is whole
-## (`ChannelCommand`: the link assembles it, one frame at a time, and a heartbeat in the middle is not part of it) and
-## each other frame that the broker sent (a header or a body with no method before it), then, once, the end of the link
+## (`ChannelMethod`), each method of a channel that comes with a message once the message is whole (`ChannelCommand`:
+## the link assembles it, one frame at a time, and a heartbeat in the middle is not part of it) and each other frame that the broker sent (a header or a body with no method before it), then, once, the end of the link
 ## (`Ended`) with the error that says why. A frame or a method that breaks the protocol ends the link with an
 ## `amqp.protocol` error that has the reply code to tell the broker. A write that failed is the cause of an end that is
 ## a lost socket.
@@ -475,22 +474,23 @@ def begun(frame: Types.Frame, method: Types.Method, bounds: Bounds, holding: Hol
 end
 
 # A frame of the message of its channel. The memory held in all channels never passes `max_body`: it is counted as the
-# cost of the body frames that wait (`Content.part_cost`, at least `PART_COST` for each, so tiny frames count
-# too), what
-# this message holds is replaced by what it holds now, and a message that is whole leaves what is held.
+# cost of the body frames that wait (`Content.part_cost`, at least `PART_COST` for each, so tiny frames count too).
+# What this message holds is replaced by what it holds now, and a message that is whole leaves what is held. The frame
+# that completes a message costs its payload only, since the parts are joined at once and given back: a message within
+# `max_body` is not refused for the shape of its last frame.
 def continued(frame: Types.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
   case try with_code(Content.feed(pending, frame, bounds.max_body), SYNTAX_ERROR)
     Content.Progress.Waiting(next) -> held(frame, next.cost, some(next), none, bounds, holding)
     Content.Progress.Complete(command) ->
       event = Event.ChannelCommand(frame.channel, command)
-      held(frame, pending.cost + frame_cost(frame), none, some(event), bounds, holding)
+      held(frame, pending.cost + last_cost(frame), none, some(event), bounds, holding)
   end
 end
 
-def frame_cost(frame: Types.Frame) -> Int
+def last_cost(frame: Types.Frame) -> Int
   return 0 if frame.kind != Types.FrameKind.Body
 
-  Content.part_cost(frame.payload)
+  frame.payload.size
 end
 
 def held(

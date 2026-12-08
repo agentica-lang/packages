@@ -489,9 +489,8 @@ def waiting_after(progress: Result[Content.Progress]) -> Result[Content.Pending]
   end
 end
 
-# The cost of the parts is not the payload: a body of 4 bytes in frames of one byte holds 4 bytes and costs 4
-# parts, and
-# the message is whole at the 4th byte, as before.
+# The cost of the parts is not the payload: a body of 4 bytes in frames of one byte holds 4 bytes and costs 4 parts,
+# and the message is whole at the 4th byte, as before.
 def test_a_body_frame_costs_at_least_the_part_cost_and_the_body_is_whole_at_its_size() -> Result[Void]
   publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
   header = Types.Frame(

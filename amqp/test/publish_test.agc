@@ -558,9 +558,8 @@ def test_a_heartbeat_between_the_header_and_the_body_does_not_break_the_message(
   ok()
 end
 
-# A header that promises bytes and is followed by bodies with none, for ever: the 17th ends the connection with
-# the reply
-# code 505, which the broker is told, and the call that waits gets the error of the end.
+# A header that promises bytes and is followed by bodies with none, for ever: the 17th ends the connection with the
+# reply code 505, which the broker is told, and the call that waits gets the error of the end.
 def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Result[Void]
   empty = raw_frame(Types.FrameKind.Body, 1, "".bytes)
   steps = (
@@ -589,9 +588,7 @@ def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Resu
 end
 
 # A `get` whose caller gave up stays in flight, so the `get-ok` that comes late is the answer to it, not to the next
-# call: that one waits behind it and gets its own message. The late message goes to nobody. With `no_ack` it is
-# gone for
-# good, as the broker counts it delivered; without it the broker keeps it unacknowledged until the channel closes.
+# call: that one waits behind it and gets its own message. The late message goes to nobody: the client drops it.
 def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get() -> Result[Void]
   late = Content.Content(body: "late".bytes, properties: Content.Properties(message_id: some("a")))
   next = Content.Content(body: "next".bytes, properties: Content.Properties(message_id: some("b")))

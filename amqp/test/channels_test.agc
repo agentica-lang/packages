@@ -355,9 +355,8 @@ def test_a_get_is_answered_by_get_empty_or_by_get_ok_with_its_message() -> Resul
   Test.eq(kind_of(Channels.on_method(purge.state, 1, Types.Method.BasicGetEmpty, NOW)), "amqp.protocol some(503)")
 end
 
-# A method with a message that no call waits for, or that is not the answer of the call in flight, is a breach, and
-# so is
-# one on a channel that does not exist.
+# A method with a message that no call waits for, or that is not the answer of the call in flight, is a breach, and so
+# is one on a channel that does not exist.
 def test_a_message_that_no_call_asked_for_is_a_breach() -> Result[Void]
   get = Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true))
   unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")

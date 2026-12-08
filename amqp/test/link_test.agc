@@ -787,10 +787,10 @@ def test_the_partial_messages_of_two_channels_together_are_bounded_by_max_body()
   ok()
 end
 
-# A body frame costs at least `PART_COST` bytes, whatever it carries: with a limit of 1000, a header of 1000 bytes and
-# frames of one byte end the link after 16 frames (16 * 64 is over it), not after 1000, so the memory of the
-# frames that
-# wait is bounded and not only their payload. The frames that the broker has not sent yet are never read.
+# A body frame that waits costs at least `PART_COST` bytes, whatever it carries: with a limit of 1000, a header of 1000
+# bytes and frames of one byte end the link at the 16th frame (16 * 64 is over it), when 16 bytes have come and
+# not 1000,
+# so the memory of the frames that wait is bounded and not only their payload.
 def test_body_frames_of_one_byte_end_the_link_by_their_cost_and_not_by_their_payload() -> Result[Void]
   tiny = frame_at(1, Types.FrameKind.Body, "x".bytes)
   steps = Broker.opening() + [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 1_000)] + (1..16).map { |_| tiny }
@@ -825,6 +825,39 @@ def test_two_messages_whose_frames_interleave_come_whole_each_on_its_channel() -
         try Test.eq(command.content, expected)
       _ -> return error("a message did not come whole")
     end
+  end
+
+  _ = try finish(run)
+  ok()
+end
+
+# A message within `max_body` is never refused for its shape: the frame that completes it costs its payload only (the
+# parts are joined at once and given back). A message of 5 bytes in one frame under a limit of 10 comes, and so
+# does one
+# of exactly 1000 bytes under a limit of 1000 whose last frame has 20 bytes (980 and 20: the cost of a 64-byte floor
+# would be 1044).
+def test_a_message_within_max_body_comes_whatever_the_size_of_its_frames() -> Result[Void]
+  small = [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 5), frame_at(1, Types.FrameKind.Body, "small".bytes)]
+  run = start(Broker.opening() + small + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 10)
+  _ = try opened(run)
+  case try next_event(run)
+    Link.Event.ChannelCommand(_, command) -> try Test.eq(command.content.body.size, 5)
+    _ -> return error("a message of 5 bytes did not come under a limit of 10")
+  end
+
+  _ = try finish(run)
+  exact = [
+    Broker.Step.SendMethodOn(1, get_ok()),
+    header_at(1, 1_000),
+    frame_at(1, Types.FrameKind.Body, ("x" * 980).bytes),
+    frame_at(1, Types.FrameKind.Body, ("x" * 20).bytes),
+  ]
+
+  run = start(Broker.opening() + exact + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 1_000)
+  _ = try opened(run)
+  case try next_event(run)
+    Link.Event.ChannelCommand(_, command) -> try Test.eq(command.content.body.size, 1_000)
+    _ -> return error("a message of exactly max_body did not come")
   end
 
   _ = try finish(run)
