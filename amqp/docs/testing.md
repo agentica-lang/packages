@@ -8,7 +8,7 @@ weight: 2
 
 - **Unit tests** of the pure code, in `test/`. They need no broker and no socket. They check each byte vector against the layout of the specification and its [errata](https://www.rabbitmq.com/amqp-0-9-1-errata), round trips, and every malformed input. This is the only tier of the codec release.
 - **Integration tests** against a real RabbitMQ in Docker, in `it/`. The broker is a container on `127.0.0.1` with a random port, which the run starts and always removes, so it is hermetic as the other packages are. It runs in a workflow of its own, and `make test` never needs Docker.
-- **A few smoke tests** against the same broker, in `it/smoke_test.agc`, which run first: connect and close, a heartbeat that holds an idle connection open, and a wrong password.
+- **A few smoke tests** against the same broker, in `it/smoke_test.agc`, which run first: connect and close, a heartbeat that holds an idle connection open, a wrong password, and a channel that declares a queue and deletes it.
 
 Run the unit tests from the repository root with `make test PACKAGES=amqp`.
 
@@ -26,8 +26,9 @@ A test that finds no `AMQP_TEST_URL` fails and says how to run it. There is no s
 
 The files of `it/`:
 
-- `smoke_test.agc`: the three smoke tests. The heartbeat test uses an interval of 1 second and stays idle for 3.5 seconds. A client that sends nothing is cut by RabbitMQ after about 3 seconds, so the test fails if the client does not send its heartbeats.
+- `smoke_test.agc`: the four smoke tests. The heartbeat test uses an interval of 1 second and stays idle for 3.5 seconds. A client that sends nothing is cut by RabbitMQ after about 3 seconds, so the test fails if the client does not send its heartbeats.
 - `connection_test.agc`: a vhost that does not exist is `amqp.closed.connection` with the code 530, and `amqps://` is still `amqp.argument`.
+- `channels_test.agc`: the calls of the channels on the real broker, each test with names of its own: a queue declared again, a queue named by the broker and a passive declare; a missing queue closes only its channel; other arguments for the same queue; an exclusive queue of another connection; exchanges, queues and bindings made and removed; what the broker answers to an unbind or a delete of what is not there; `if_empty` and `if_unused` on a queue with a message, and `purge`; an empty queue name; the default exchange and the `amq.` names; the arguments that #254 needs; `channel_max`; ten tasks on ten channels. A message gets into a queue through `raw.agc`, which publishes on a plain socket with the codec and the opening of the package, since the package cannot publish before phase 6.
 - `wire_test.agc`: what the broker does before the tune, read with the codec on a plain socket, for what the fast tier assumes. The `connection.start` is the one of `test/recorded.agc`, except the name of the cluster and the order of the mechanisms, which changes from run to run; a broker that is not told `authentication_failure_close` closes the socket after a wrong login; and a `start-ok` of exactly 4096 bytes, the least that the specification makes a peer read before the tune, is read and answered.
 
 The frames of the fast tier come from this broker: `test/recorded.agc` holds the `connection.start`, `connection.tune`, `connection.open-ok` and two `connection.close` that `rabbitmq:4.2.9-alpine` sent, and the scripted broker of `test/broker.agc` plays that `connection.start`. When the image changes (a new 4.x minor, by hand), record them again: the first test of `it/wire_test.agc` fails to say so.
@@ -42,6 +43,14 @@ The first run of these tests against RabbitMQ 4.2.9 checked the assumptions of t
 - The limit of what RabbitMQ reads before the tune is not 4096 bytes but a payload of 8192 (a larger frame ends the socket, with `frame_too_large` in the broker log). The client keeps to 4096, which is what the specification makes a peer read.
 - A table with a repeated key is accepted by the broker, which keeps both entries in the order sent, as the codec keeps the first.
 - With a heartbeat of 1 second, the broker sends one every half second and ends a connection that sent nothing after about 3 seconds.
+
+The channel tests (`it/channels_test.agc`) agreed with the fast tier and told what the broker answers where the docs had said nothing:
+
+- An unbind of a binding, a queue or an exchange that is not there is `ok`; a delete of a queue that is not there is `ok` with 0, and a delete of an exchange that is not there is `ok` (also with `if_empty` and `if_unused`). The docs did not say so before, and now they do.
+- An empty queue name in `bind`, `unbind` and `delete_queue` is the last queue declared on the channel (the delete removes it); with none declared, `delete_queue` is `amqp.closed.not_found` (404).
+- The default exchange in `bind`, `unbind` and `delete_exchange`, a system exchange (`amq.direct`) in `delete_exchange`, and an `amq.` name in a declare of an exchange or a queue are `amqp.closed.access_refused` (403).
+- `if_empty` on a queue with a message is 406 and the queue keeps its message; `if_unused` alone deletes it and returns 1 (no consumers), which is also what shows that the two flags are two different bits.
+- The count of messages that `queue.declare-ok` gives is 1 only after a moment when the message came from another connection, so a test polls for it.
 
 The tests of the socket (`test/link_test.agc`) run against `test/broker.agc`, a broker written in Agentica for them. It listens on `127.0.0.1` with a port that the system picks, accepts one connection and plays a script: send these bytes or this method, send it one byte at a time, read a frame, wait, expect the client to close, close. The frames it reads are recorded, so a test checks exactly what the client sent. Its `connection.start` is the one recorded from RabbitMQ 4.2.9 (`test/recorded.agc`). The `agentica test` harness fails a test that returns with a task still running, which is how these tests check that a close or a cancel leaves no task behind. Two things a broker on `127.0.0.1` cannot do are not tested at all: a write that times out during the opening (its frames have under 4096 bytes, which the kernel buffers whatever the broker does) and a connect that times out on a host that drops packets (the test of the connect time uses a time of 0).
 
