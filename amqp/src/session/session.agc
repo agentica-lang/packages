@@ -11,11 +11,11 @@
 ##
 ## It also holds the channels (`Channels`, pure rules): a caller of `open_channel`, `call`, `close_channel` or `close`
 ## (the functions of `client.agc`) sends it a request and waits for the answer for its time. The session writes what
-## the rules say and answers who they say with `Actor.reply`, which is false for a caller that gave up or ended: a channel that opened
-## for such a caller is closed at once, so its id is free again. (A caller that ends in the moment between the answer
-## and its read leaves the channel open until the connection ends.) Every caller that waits is answered when the
-## connection ends, and the ones that the session could not answer (it was cancelled) find the end by themselves within
-## half a second, since the channel of the notices closes in any end.
+## the rules say and answers who they say with `Actor.reply`, which is false for a caller that gave up or ended: a
+## channel that opened for such a caller is closed at once, so its id is free again. (A caller that ends in the moment
+## between the answer and its read leaves the channel open until the connection ends.) Every caller that waits is
+## answered when the connection ends, and the ones that the session could not answer (it was cancelled) find the end by
+## themselves within half a second, since the channel of the notices closes in any end.
 ##
 ## The inbox of the session holds 1024 messages (the default of `std/actor`), which the callers and the link share. A
 ## task that calls has one request in it and the session takes them in microseconds, so it fills only when more than a
