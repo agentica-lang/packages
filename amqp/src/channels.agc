@@ -80,9 +80,11 @@ struct State[W]
 end
 
 ## No channel is open. `limit` is the most ids (1 to `limit`) and `frame_max` the size of the frames made here;
-## `confirm_limit` is the `limit` of the tracker of each channel that goes into confirm mode.
-def new[W](limit: Int, frame_max: Int, confirm_limit: Int = CONFIRM_LIMIT) -> State[W]
-  State(slots: {}, limit: limit, frame_max: frame_max, serial: 0, lowest: 1, confirm_limit: confirm_limit)
+## `confirm_limit` is the `limit` of the tracker of each channel that goes into confirm mode: under 1 is `amqp.argument`.
+def new[W](limit: Int, frame_max: Int, confirm_limit: Int = CONFIRM_LIMIT) -> Result[State[W]]
+  return Errors.argument("the limit of confirms is #{confirm_limit}, and it must be over 0") if confirm_limit < 1
+
+  ok(State(slots: {}, limit: limit, frame_max: frame_max, serial: 0, lowest: 1, confirm_limit: confirm_limit))
 end
 
 ## Opens the lowest free id: its `channel.open` is the frame, and `reply` gets `Reply.Opened` at `open-ok`. No free id
@@ -159,7 +161,9 @@ end
 ## written. A channel that is not open is `amqp.closed.channel`; a `mandatory` publish on a channel that is not in confirm
 ## mode is `amqp.argument` (a return could not be joined to its publish), and `limit` publishes that wait for the broker
 ## are `amqp.limit`. While a `confirm.select` is in flight the answer is none, for the publish to come later: the broker
-## numbers what it reads after that call, so a message that is written then must have a number.
+## numbers what it reads after that call, so a message that is written then must have a number. The number is given
+## and the message queued in one step of the caller: whoever fails after this (a write, a header over `frame_max`)
+## must drop the returned state, or the number would be used and never published.
 def publish[W](
   state: State[W],
   id: Int,
@@ -184,9 +188,7 @@ def publish[W](
       kept = put(state, id, slot.with(confirms: some(published.state)))
       ok(some(Numbered(state: kept, number: some(published.number), properties: published.properties)))
     none ->
-      if publication.mandatory
-        return Errors.argument("a mandatory publish needs the channel in confirm mode: call confirm_select first")
-      end
+      return Errors.argument("a mandatory publish needs the channel in confirm mode") if publication.mandatory
 
       ok(some(Numbered(state: state, number: none, properties: properties)))
   end
@@ -518,19 +520,18 @@ end
 def selected[W](state: State[W], slot: Slot[W], request: Types.Method) -> Slot[W]
   return slot if slot.confirms.some? or request.name != "ConfirmSelect"
 
+  # `new` checked the limit, so the tracker begins.
   begun: Result[Confirms.State[W]] = Confirms.begin(state.confirm_limit)
-  case begun
-    ok(tracker) -> slot.with(confirms: some(tracker))
-    error(_) -> slot
-  end
+  slot.with(confirms: some(begun.unwrap!))
 end
 
-# A `confirm.select` is in flight when it was written and has no answer yet.
+# The first `confirm.select` is in flight when it was written and has no answer yet: a second one, on a channel that is
+# in confirm mode already, does not stop the publishes, since the numbers go on.
 def selecting?[W](slot: Slot[W]) -> Bool
   case slot.life
     Life.Open(flight) ->
       case flight.current
-        some(call) -> call.request.name == "ConfirmSelect"
+        some(call) -> call.request.name == "ConfirmSelect" and slot.confirms.none?
         none -> false
       end
 

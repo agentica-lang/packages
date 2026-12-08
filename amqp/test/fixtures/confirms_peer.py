@@ -9,19 +9,27 @@ k1 or k2). A message with a key can be routed (no return) or not (a return) as t
 number in the header, not the lowest one with the key. For each event it prints `ok` or `err`, and
 the outcomes that the event settled (n:A, n:N or n:R for a returned message that was acked), one line for each event,
 and then a line `end` with the numbers that are still outstanding. A line `--` closes a sequence.
+
+A sequence that starts with `L<k>:` has a limit of k (the rule of the docs): a publish while k numbers wait for the
+broker is an error, nothing is read while it runs (an event prints `ok` or `err` only), and an outcome is kept for the
+last k numbers, so after the line `end` a line `kept` has what could still be read: n:A, n:N or n:R for each settled
+number n over the last published number minus k.
 """
 
 import sys
 
 
-def run(events):
+def run(events, limit=None):
     last = 0
     outstanding = {}
+    outcomes = {}
     lines = []
     for event in events:
         settled = []
         ok = True
-        if event == "P":
+        if event in ("P", "M1", "M2") and limit is not None and len(outstanding) >= limit:
+            ok = False
+        elif event == "P":
             last += 1
             outstanding[last] = {"mandatory": False, "key": "k1", "returned": False}
         elif event in ("M1", "M2"):
@@ -49,13 +57,23 @@ def run(events):
             if ok:
                 for n in covered:
                     returned = outstanding.pop(n)["returned"]
-                    settled.append("%d:%s" % (n, "N" if event[0] == "N" else "R" if returned else "A"))
+                    letter = "N" if event[0] == "N" else "R" if returned else "A"
+                    settled.append("%d:%s" % (n, letter))
+                    outcomes[n] = letter
+        if limit is not None:
+            settled = []
         lines.append(("ok " if ok else "err ") + " ".join(settled))
     lines.append("end " + ",".join(str(n) for n in sorted(outstanding)))
+    if limit is not None:
+        lines.append("kept " + " ".join("%d:%s" % (n, outcomes[n]) for n in sorted(outcomes) if n > last - limit))
     return lines
 
 
 for argument in sys.argv[1:]:
-    for line in run(argument.split(",")):
+    limit = None
+    if argument.startswith("L"):
+        head, argument = argument.split(":", 1)
+        limit = int(head[1:])
+    for line in run(argument.split(","), limit):
         print(line.rstrip())
     print("--")

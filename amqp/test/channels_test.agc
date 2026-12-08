@@ -13,7 +13,10 @@ LIMIT = 3
 NOW = 1_000
 LATER = 2_000
 
-def fresh() -> Channels.State[Int] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX)
+def fresh(confirm_limit: Int = 10) -> Channels.State[Int]
+  made: Result[Channels.State[Int]] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX, confirm_limit)
+  made.unwrap!
+end
 
 def request(name: String) -> Types.Method = Types.Method.QueuePurge(name)
 

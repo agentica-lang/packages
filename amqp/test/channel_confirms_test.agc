@@ -4,9 +4,9 @@ import Content from "../src/content"
 import Methods from "../src/methods"
 import Types from "../src/types"
 
-# The confirms of a channel inside the rules of the channels, with no socket and no clock: the time is an argument. A
-# caller is a number. The tracker itself is proven in confirms_test.agc; these tests prove how the channel routes what
-# the broker says to it and what its callers are told.
+# The confirms of a channel inside the rules of the channels, with no socket and no clock: the time is an
+# argument. A caller is a number. The tracker itself is proven in confirms_test.agc; these tests prove how
+# the channel routes what the broker says to it and what its callers are told.
 private
 
 LIMIT = 3
@@ -14,7 +14,10 @@ NOW = 1_000
 LATER = 2_000
 BROKER_BAD = Types.Close(code: 404, text: "NOT_FOUND - no exchange 'x'", class_id: 60, method_id: 40)
 
-def fresh() -> Channels.State[Int] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX)
+def fresh(confirm_limit: Int = 10) -> Channels.State[Int]
+  made: Result[Channels.State[Int]] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX, confirm_limit)
+  made.unwrap!
+end
 
 def kind_of[T](result: Result[T]) -> String
   case result
@@ -43,13 +46,16 @@ end
 
 def unroutable() -> Types.Return = Types.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1")
 
-# One channel, open, with the call of `confirm.select` in flight when `answer` is false.
-def selecting(answer: Bool) -> Channels.State[Int]
-  state = Channels.open(fresh(), 0).state
-  state = Channels.on_method(state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+def select_call() -> Channels.Call[Int]
   frame = Methods.frame(1, Types.Method.ConfirmSelect, Types.DEFAULT_FRAME_MAX).unwrap!
-  select = Channels.Call(request: Types.Method.ConfirmSelect, frame: frame, reply: 0, deadline: LATER)
-  state = Channels.call(state, 1, 1, select, NOW).state
+  Channels.Call(request: Types.Method.ConfirmSelect, frame: frame, reply: 0, deadline: LATER)
+end
+
+# One channel, open, with the call of `confirm.select` in flight when `answer` is false.
+def selecting(answer: Bool, confirm_limit: Int = 10) -> Channels.State[Int]
+  state = Channels.open(fresh(confirm_limit), 0).state
+  state = Channels.on_method(state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+  state = Channels.call(state, 1, 1, select_call(), NOW).state
   return state if not answer
 
   Channels.on_method(state, 1, Types.Method.ConfirmSelectOk, NOW).unwrap!.state
@@ -63,6 +69,10 @@ def published(state: Channels.State[Int], count: Int) -> Channels.State[Int]
   end
 
   state
+end
+
+def published2(state: Channels.State[Int]) -> Channels.State[Int]
+  Channels.publish(state, 1, 1, publication(), Content.Properties()).unwrap!.unwrap!.state
 end
 
 def waiting(state: Channels.State[Int], number: Int, who: Int, deadline: Int = LATER) -> Channels.State[Int]
@@ -90,10 +100,11 @@ def returned(number: Int) -> Content.Command
   returned_with(some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(number)}))
 end
 
-# A publish has no number until the channel is in confirm mode, and no `mandatory` publish is possible before it. While
-# the call of `confirm.select` has no answer the publish waits (none): the broker numbers what it reads after
-# that call,
-# so a message written then needs its number. The number of a `mandatory` publish goes into its headers.
+# A publish has no number until the channel is in confirm mode, and no `mandatory` publish is possible
+# before it. While the call of `confirm.select` has no answer the publish waits (none): the broker numbers
+# what it reads after that call, so a message written then needs its number. A second `confirm.select`, on a
+# channel in confirm mode, does not stop the publishes. The number of a `mandatory` publish goes into its
+# headers.
 def test_a_channel_numbers_its_publishes_after_confirm_select_and_a_mandatory_one_needs_it() -> Result[Void]
   state = selecting(false)
   early = Channels.publish(
@@ -122,12 +133,39 @@ def test_a_channel_numbers_its_publishes_after_confirm_select_and_a_mandatory_on
   try Test.eq(first.properties, Content.Properties())
   try Test.eq(second.properties.headers, some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(2)}))
 
-  # `limit` publishes that wait for the broker are the most.
-  third = (try Channels.publish(second.state, 1, 1, publication(), Content.Properties())).unwrap!
-  Test.eq(kind_of(Channels.publish(third.state, 1, 1, publication(), Content.Properties())), "ok")
+  again = Channels.call(second.state, 1, 1, select_call(), NOW).state
+  third = (try Channels.publish(again, 1, 1, publication(), Content.Properties())).unwrap!
+  Test.eq(third.number, some(3))
 end
 
-# Acks out of order, a `multiple` nack, and a return that is acked: each caller gets the outcome of its number.
+# The limit of confirms is a limit of the tracker of each channel: a value under 1 is refused at the start.
+# With 2, a third publish that waits for the broker is `amqp.limit` until the broker answers one. An outcome
+# is kept for the last 2 numbers: the number 2 is dropped by the 4th publish, and waiting for it is
+# `amqp.limit` too (a number that was published and has no outcome), where one that was never published is
+# `amqp.argument`. A number that still waits can be awaited however old it is.
+def test_the_confirm_limit_bounds_the_waiting_publishes_and_an_outcome_that_was_dropped_is_not_a_bad_number() -> Result[Void]
+  refused: Result[Channels.State[Int]] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX, 0)
+  try Test.eq(kind_of(refused), "amqp.argument none")
+
+  full = published(selecting(true, 2), 2)
+  try Test.eq(kind_of(Channels.publish(full, 1, 1, publication(), Content.Properties())), "amqp.limit none")
+  state = (try ack(full, 2)).state
+  state = published2(state)
+  state = (try ack(state, 3)).state
+  state = published2(state)
+  try Test.eq(answers(Channels.await(state, 1, 1, 2, 7, LATER)), ["7: amqp.limit none cause none"])
+  try Test.eq(answers(Channels.await(state, 1, 1, 9, 7, LATER)), ["7: amqp.argument none cause none"])
+  try Test.eq(answers(Channels.await(state, 1, 1, 0, 7, LATER)), ["7: amqp.argument none cause none"])
+
+  # The number 1 waits since the start, and is older than the last 2.
+  old = waiting(state, 1, 8)
+  try Test.eq(answers(try ack(old, 1)), ["8: acked"])
+  try Test.eq(answers(Channels.await(state, 1, 1, 4, 9, LATER)), [])
+  ok()
+end
+
+# Acks out of order, a `multiple` nack, and a return that is acked: each caller gets the outcome of its
+# number.
 def test_acks_out_of_order_a_multiple_nack_and_a_return_then_its_ack_settle_each_number() -> Result[Void]
   state = published(selecting(true), 3)
   for number in 1..3
@@ -149,9 +187,8 @@ def test_acks_out_of_order_a_multiple_nack_and_a_return_then_its_ack_settle_each
   Test.eq(kind_of(ack(settled.state, 4)), "amqp.protocol some(406)")
 end
 
-# A caller whose time is over is told `amqp.timeout`, the number stays, and the tracker goes on: the ack that
-# comes late
-# is kept for the next wait, and the later numbers settle as before.
+# A caller whose time is over is told `amqp.timeout`, the number stays, and the tracker goes on: the ack
+# that comes late is kept for the next wait, and the later numbers settle as before.
 def test_a_wait_that_times_out_leaves_the_number_and_the_tracker_settles_the_later_ones() -> Result[Void]
   state = published(selecting(true), 2)
   state = waiting(state, 1, 7, 1_500)
@@ -172,8 +209,8 @@ def test_a_wait_that_times_out_leaves_the_number_and_the_tracker_settles_the_lat
   Test.eq(answers(Channels.await(after.state, 1, 1, 1, 5, LATER)), ["5: acked"])
 end
 
-# A channel that closes, in any way, tells every caller that waits with the error of its end, once; a number that
-# nobody waits for fails at its next wait, and so does a number whose channel is gone.
+# A channel that closes, in any way, tells every caller that waits with the error of its end, once; a number
+# that nobody waits for fails at its next wait, and so does a number whose channel is gone.
 def test_a_channel_that_closes_fails_every_confirm_that_waits() -> Result[Void]
   state = published(selecting(true), 3)
   state = waiting(waiting(state, 1, 1), 2, 2)
@@ -210,9 +247,9 @@ def test_a_channel_that_closes_fails_every_confirm_that_waits() -> Result[Void]
 end
 
 # A return whose header is missing or is not an `Int64`, or that nobody published, a return and an ack on a
-# channel that
-# is not in confirm mode, and a return for a number that was returned already are breaches: the connection is told 503.
-# A return that arrives while we close the channel is dropped, with the channel's own ack and nack.
+# channel that is not in confirm mode, and a return for a number that was returned already are breaches: the
+# connection is told 503. A return that arrives while we close the channel is dropped, with the channel's
+# own ack and nack.
 def test_what_the_confirms_of_a_channel_do_not_expect_is_a_breach_and_a_closing_channel_drops_it() -> Result[Void]
   state = published(selecting(true), 2)
   text = some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Text("2")})
@@ -240,7 +277,8 @@ def test_what_the_confirms_of_a_channel_do_not_expect_is_a_breach_and_a_closing_
   Test.eq(kind_of(ack(closing, 1)), "ok")
 end
 
-# The answer to a request is the one its table row names: another method that has the same shape is a breach.
+# The answer to a request is the one its table row names: another method that has the same shape is a
+# breach.
 def test_a_method_that_answers_another_request_is_a_breach() -> Result[Void]
   pairs = [
     [Types.Method.ConfirmSelect, Types.Method.QueuePurgeOk(1)],

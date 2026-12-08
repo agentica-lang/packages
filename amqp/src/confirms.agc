@@ -152,15 +152,16 @@ def on_return[W](state: State[W], returned: Types.Return, properties: Content.Pr
 end
 
 ## Waits for the confirm of `number` until `deadline`: an outcome that came already is answered at once (and read), one
-## that has not comes with the ack. A number that was never published, or whose outcome was read, is `amqp.argument`.
+## that has not comes with the ack, also for a number older than `limit` that still waits. A number that was never
+## published, or one among the last `limit` whose outcome was read, is `amqp.argument`; an older one that has no outcome
+## to read (it was read, or it was dropped because `limit` more publishes came after it) is `amqp.limit`: read the
+## outcomes as you go, the last `limit` are kept.
 ## On a channel that is closed an outstanding number is answered at once with the error that closed it.
 def await[W](state: State[W], number: Int, who: W, deadline: Int) -> Result[Step[W]]
   settled = state.settled.get(number)
   return ok(read(state, number, who, settled.unwrap!)) if settled.some?
 
-  if not state.outstanding.has_key?(number)
-    return Errors.argument("no publish waits for a confirm with the number #{number}")
-  end
+  return not_kept(state, number) if not state.outstanding.has_key?(number)
 
   waiting(state, number, who, deadline)
 end
@@ -214,6 +215,14 @@ def with_number(properties: Content.Properties, number: Int) -> Content.Properti
 end
 
 def failed(e: Error) -> Result[Outcome] = error(e)
+
+def not_kept[T](state: State[T], number: Int) -> Result[Step[T]]
+  return Errors.argument("no publish with the number #{number} was made") if number < 1 or number > state.last
+
+  return Errors.argument("the outcome of the publish #{number} was read already") if number > state.last - state.limit
+
+  Errors.limit("the outcome of the publish #{number} was read or dropped: the last #{state.limit} outcomes are kept")
+end
 
 def timed_out(number: Int) -> Result[Outcome]
   Errors.timeout("the confirm of the publish #{number} did not come in time")

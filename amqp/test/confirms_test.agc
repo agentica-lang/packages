@@ -11,6 +11,7 @@ LIMIT = 100
 PEER_MS = 20_000
 FIXTURES = "test/fixtures"
 MAX_NUMBER = 9_223_372_036_854_775_807
+KEEP = 6
 
 struct Ran
   state: Confirms.State[Int]
@@ -392,7 +393,8 @@ def test_an_outcome_that_nobody_reads_is_dropped_after_limit_more_publishes() ->
   end
 
   try Test.eq(Confirms.numbers(state), [1, 3, 4, 5])
-  try Test.eq(kind_of(read(state, 2)), "amqp.argument none")
+  try Test.eq(kind_of(read(state, 2)), "amqp.limit none")
+  try Test.eq(kind_of(read(state, 99)), "amqp.argument none")
   late = (try ack(state, 1)).state
   try Test.eq(Confirms.numbers(late), [3, 4, 5])
   Test.eq(try outcomes(late, [3, 4, 5]), "3:A 4:A 5:A")
@@ -437,6 +439,47 @@ def events(seed: Int, length: Int) -> List[String]
   found
 end
 
+# The events of a sequence for a limit: the generator follows which numbers wait, so most acks name one that does and
+# the outcomes pile up for the window to cut. A publish while `limit` numbers wait is still sent (the tracker refuses
+# it, as the model does), and a return is sent for any number.
+def limited_events(seed: Int, length: Int, limit: Int) -> List[String]
+  found: List[String] = []
+  waiting: List[Int] = []
+  last = 0
+  for _ in 0...length
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    pick = (seed / 65_536) % 100
+    target = [waiting.size, 1].max.unwrap!
+    named = last
+    if waiting.size > 0
+      named = waiting[(seed / 256) % target]
+    end
+
+    if pick < 45
+      found = found.push(["P", "M1", "M2"][pick % 3])
+      if waiting.size < limit
+        last += 1
+        waiting = waiting.push(last)
+      end
+    elsif pick < 85
+      multiple = pick % 4 == 0
+      letter = ["A", "N"][pick % 2]
+      found = found.push("#{letter}#{choose_text(multiple, "M", "")}#{named}")
+      waiting = waiting.select { |number| number != named and not (multiple and number < named) }
+    else
+      found = found.push("R#{named}")
+    end
+  end
+
+  found
+end
+
+def choose_text(usual: Bool, first: String, second: String) -> String
+  return first if usual
+
+  second
+end
+
 def event_of(pick: Int, number: Int) -> String
   case pick
     _ if pick < 25 -> "P"
@@ -464,13 +507,19 @@ def settled_text(state: Confirms.State[Int]) -> Result[Ran]
   ok(Ran(state: current, line: found.join(" ")))
 end
 
-# The effect of an event, as the line that the peer prints for it: `ok` or `err`, and what it settled.
-def run_event(state: Confirms.State[Int], event: String) -> Result[Ran]
+def publish_event(state: Confirms.State[Int], mandatory: Bool, key: String) -> Result[Confirms.Step[Int]]
+  made = try Confirms.publish(state, "x", key, mandatory)
+  ok(Confirms.Step(state: made.state, answers: []))
+end
+
+# The effect of an event, as the line that the peer prints for it: `ok` or `err`, and what it settled (nothing is read
+# while a sequence runs with a limit, so the outcomes are what the window kept).
+def run_event(state: Confirms.State[Int], event: String, read: Bool = true) -> Result[Ran]
   stepped: Result[Confirms.Step[Int]] = ok(Confirms.Step(state: state, answers: []))
   case event
-    "P" -> stepped = ok(Confirms.Step(state: published(state), answers: []))
-    "M1" -> stepped = ok(Confirms.Step(state: published(state, true, "k1"), answers: []))
-    "M2" -> stepped = ok(Confirms.Step(state: published(state, true, "k2"), answers: []))
+    "P" -> stepped = publish_event(state, false, "k1")
+    "M1" -> stepped = publish_event(state, true, "k1")
+    "M2" -> stepped = publish_event(state, true, "k2")
     _ if event.start_with?("R") -> stepped = returned(state, event.replace("R", "").to_i.unwrap!, "k1")
     _ if event.start_with?("S") -> stepped = returned(state, event.replace("S", "").to_i.unwrap!, "k2")
     _ -> stepped = settle_event(state, event)
@@ -478,6 +527,8 @@ def run_event(state: Confirms.State[Int], event: String) -> Result[Ran]
 
   case stepped
     ok(step) ->
+      return ok(Ran(state: step.state, line: "ok")) if not read
+
       ran = try settled_text(step.state)
       ok(Ran(state: ran.state, line: "ok #{ran.line}".strip()))
     error(_) -> ok(Ran(state: state, line: "err"))
@@ -492,22 +543,35 @@ def settle_event(state: Confirms.State[Int], event: String) -> Result[Confirms.S
   nack(state, number, multiple)
 end
 
-def run_sequence(events: List[String]) -> Result[List[String]]
+def run_sequence(events: List[String], limit: Int = 0) -> Result[List[String]]
   state = fresh()
+  if limit > 0
+    state = begun(limit)
+  end
+
   lines: List[String] = []
   for event in events
-    ran = try run_event(state, event)
+    ran = try run_event(state, event, limit == 0)
     state = ran.state
     lines = lines.push(ran.line)
   end
 
   lines = lines.push("end #{Confirms.outstanding(state).map { |number| "#{number}" }.join(",")}".strip())
+  if limit > 0
+    lines = lines.push("kept #{(try settled_text(state)).line}".strip())
+  end
+
   ok(lines)
 end
 
-def peer_lines(sequences: List[List[String]]) -> Result[List[List[String]]]
+def peer_lines(sequences: List[List[String]], limit: Int = 0) -> Result[List[List[String]]]
   options = Process.Options(timeout_ms: PEER_MS)
-  arguments = sequences.map { |events| events.join(",") }
+  prefix = ""
+  if limit > 0
+    prefix = "L#{limit}:"
+  end
+
+  arguments = sequences.map { |events| prefix + events.join(",") }
   process = try Process.spawn_captured("python3", ["-I", "#{FIXTURES}/confirms_peer.py"] + arguments, options)
   output = try Process.output(process, PEER_MS)
   _ = Process.wait(process, PEER_MS)
@@ -537,6 +601,28 @@ def test_the_tracker_and_an_independent_model_agree_on_generated_sequences() -> 
     try Test.eq(try run_sequence(sequences[index]), expected[index])
   end
 
+  ok()
+end
+
+# The same with a limit of 6 (`KEEP`): nothing is read while the sequence runs, a publish while 6 numbers wait is
+# refused, and an outcome is kept for the last 6 numbers only, so the model, which keeps them all and cuts at
+# the end by the rule of the docs, has the same ones left (and the same refusals) as the tracker that drops
+# them as it goes.
+def test_the_tracker_and_the_model_agree_on_the_outcomes_that_a_limit_keeps() -> Result[Void]
+  sequences = [limited_events(3, 300, KEEP), limited_events(11, 300, KEEP), limited_events(5_150, 300, KEEP)]
+  expected = try peer_lines(sequences, KEEP)
+  try Test.eq(expected.size, sequences.size)
+  kept = 0
+  refused = 0
+  for index in 0...sequences.size
+    got = try run_sequence(sequences[index], KEEP)
+    try Test.eq(got, expected[index])
+    kept += got.last.split(" ").size - 1
+    refused += got.select { |line| line == "err" }.size
+  end
+
+  try Test.assert(kept > 4, "the sequences kept #{kept} outcomes")
+  try Test.assert(refused > 4, "the sequences refused almost nothing")
   ok()
 end
 
