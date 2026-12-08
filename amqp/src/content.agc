@@ -89,8 +89,9 @@ def encode_header(header: Header) -> Result[Bytes]
 end
 
 ## The content header in a payload. Another class, a weight that is not 0, a body size that is not an `Int`, the flag
-## that says that another flags word follows, a flag that no property has, a cut property, bytes after the last one
-## and a short string that is not UTF-8 are `amqp.protocol`.
+## that says that another flags word follows, a flag that no property has, a cut property and bytes after the last one
+## are `amqp.protocol`. A text property that is not UTF-8 reads with replacement characters, as the text of a close:
+## RabbitMQ does not check it, so a message from another publisher must not fail its delivery. Writing is strict.
 def decode_header(data: Bytes) -> Result[Header]
   class_id = try read_u16(data, 0)
   return Errors.protocol("a content header of the class #{class_id.value}, not #{BASIC_CLASS}") if class_id.value != 60
@@ -146,7 +147,8 @@ def begin(method: Types.Method) -> Pending = Pending(method: method, header: non
 ## command whole at once, else it is whole with the last byte of the body. A header or a body out of turn (a second
 ## header, a body before the header, more body than the header said), a method or a heartbeat in the middle are
 ## `amqp.protocol` with the reply code 505, which a connection tells the broker. A header over `max_body` is
-## `amqp.protocol`.
+## `amqp.protocol`. The caller keeps the frames of the channel 0 away from it: a heartbeat between the frames of a
+## channel is legal, and is not content.
 def feed(pending: Pending, frame: Types.Frame, max_body: Int = MAX_BODY) -> Result[Progress]
   case frame.kind
     Types.FrameKind.Header -> take_header(pending, frame.payload, max_body)
@@ -304,8 +306,9 @@ def absent[T](at: Int) -> Result[Types.Read[Optional[T]]] = ok(Types.Read(value:
 def read_text(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Types.Read[Optional[String]]]
   return absent(at) if not present?(flags, bit)
 
-  found = try Table.read_short(data, at, data.size)
-  ok(Types.Read(value: some(found.value), next: found.next))
+  size = try read_u8(data, at)
+  try need(data, size.next, size.value, "a text property")
+  ok(Types.Read(value: some(data.slice(size.next, size.value).scrub()), next: size.next + size.value))
 end
 
 def read_headers(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Optional[Map[String, Types.Value]]]]
