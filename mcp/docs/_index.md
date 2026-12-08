@@ -19,7 +19,7 @@ Not yet: the client lists and calls tools only (no resources or prompts), offers
 
 ## Install
 
-This version needs Agentica 0.42.0-beta.2 or later; `mcp-0.4.1` is the last tag for Agentica 0.40 and 0.41. Add it in a project with an `agentica.toml`:
+This version needs Agentica 0.42.0 or later; `mcp-0.4.1` is the last tag for Agentica 0.40 and 0.41. Add it in a project with an `agentica.toml`:
 
 ```sh
 agentica add mcp https://github.com/agentica-lang/packages --tag mcp-0.5.0 --subdir mcp
