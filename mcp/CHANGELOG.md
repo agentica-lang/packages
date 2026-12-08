@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-08
+
+- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: the client actor's messages (`tools` and `call`) are the only change inside the package. No behaviour changes: `Client.tools` and `Client.call` still send with `Actor.call`, and a failed wait is still `mcp.unavailable` with the actor error as its cause.
+
 ## [0.4.1] - 2026-12-07
 
 - The client goes on with a server that answers `initialize` with MCP 2024-11-05, on stdio and on Streamable HTTP, as many servers of older SDKs do; it still asks for 2025-11-25 and refuses any other version it does not speak. The old HTTP+SSE transport of 2024-11-05 is not spoken. `Lifecycle.accepted?` and `Lifecycle.OLDER` name these versions; the server answers and checks the same versions as before.

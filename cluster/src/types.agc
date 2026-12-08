@@ -196,27 +196,27 @@ end
 ## makes a join wait for the members of a seed, `Unawait` drops the waits that gave up, and `Answered` is what the seed
 ## handed.
 enum Msg
-  Linked(Peer, Opened, Channel[Bool])
-  Opening(Channel[Said])
+  Linked(Peer, Opened, Actor.Reply[Bool])
+  Opening(Actor.Reply[Said])
   Closed(String, Int)
   Left(String, Int)
-  Depart(Channel[Bool])
-  Dial(Endpoint, Channel[Result[String]])
+  Depart(Actor.Reply[Bool])
+  Dial(Endpoint, Actor.Reply[Result[String]])
   Dialed(String, Result[String])
   Refused
-  Names(Channel[List[String]])
-  Refusals(Channel[Int])
+  Names(Actor.Reply[List[String]])
+  Refusals(Actor.Reply[Int])
   Deliver(String, String, Bytes)
-  Register(String, Fn[Delivery, Bool], Channel[Bool])
-  Route(String, Channel[Optional[TCP.Socket]])
-  Watch(Fn[Event, Bool], Channel[Bool])
+  Register(String, Fn[Delivery, Bool], Actor.Reply[Bool])
+  Route(String, Actor.Reply[Optional[TCP.Socket]])
+  Watch(Fn[Event, Bool], Actor.Reply[Bool])
   Keep(List[Endpoint])
   Remember(List[Endpoint])
   Discover(Endpoint)
   Found(List[Endpoint])
-  Join(String, String, Channel[Result[Void]])
-  Leave(String, String, Channel[Bool])
-  Members(String, Channel[List[Member]])
+  Join(String, String, Actor.Reply[Result[Void]])
+  Leave(String, String, Actor.Reply[Bool])
+  Members(String, Actor.Reply[List[Member]])
   Groups(String, Int, Int, List[Membership])
   Own(String)
   Redial(String)
@@ -224,14 +224,14 @@ enum Msg
   Addressed(String, Int, String)
   AskedMembers(String)
   Unawait(String)
-  Await(String, Channel[List[Contact]], Channel[Bool])
+  Await(String, Channel[List[Contact]], Actor.Reply[Bool])
   Answered(String, List[Contact])
 end
 
 ## A caller of `connect` that waits for a dial: where the answer goes, and the name that the address must answer under
 ## (empty when the caller did not say one).
 struct Waiter
-  reply: Channel[Result[String]]
+  reply: Optional[Actor.Reply[Result[String]]]
   name: String
 end
 
