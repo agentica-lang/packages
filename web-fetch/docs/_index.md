@@ -9,7 +9,7 @@ keywords: [fetch, html, ssrf, llm, agent]
 
 ## Install
 
-Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
+The tag `web-fetch-0.4.1` needs Agentica 0.40.0 and http-client 0.7.0; `main` and the next release need Agentica 0.42.0-beta.2 and http-client 0.9.0. Add it in a project with an `agentica.toml`:
 
 ```sh
 agentica add web-fetch https://github.com/agentica-lang/packages --tag web-fetch-0.4.1 --subdir web-fetch
@@ -150,7 +150,7 @@ The limits of a call: `timeout_ms` (10 s; the whole request gets three times tha
 
 ### `WebFetch.FetchArgs`
 
-A request: `url`, and optional `method`, `headers`, `body` (text) and `json` (all `none` by default) (the text of a JSON value, not with `body`). A header that the client sets itself (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`), a name that is not an HTTP token, or a value with a control character is refused before any connection.
+A request: `url`, and optional `method`, `headers`, `body` (text) and `json` (all `none` by default) (the text of a JSON value, not with `body`). A header that the client sets itself (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`), a name that is not an HTTP token, or a value with a control character is refused before any connection. With `follow_redirects`, a redirect to another origin keeps only the headers that name no one (`Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent`, `Range`, the `If-*` headers): any other header of the call, such as `Authorization`, `Cookie` or `X-Api-Key`, stays with the first origin. A redirect that would send a body to another origin (a 307 or 308, or a 301 or 302 of a method other than `POST`) fails with `web_fetch_failed`.
 
 ### `WebFetch.Page`
 

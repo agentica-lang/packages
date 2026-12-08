@@ -109,6 +109,12 @@ def route(request: HTTP.Request, gate: Channel[Bool]) -> HTTP.Response
     "/to" ->
       location = request.target.split("?").drop(1).join("?")
       HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: location)], body: "".bytes)
+    "/to307" ->
+      location = request.target.split("?").drop(1).join("?")
+      HTTP.Response(status: 307, headers: [HTTP.Header(name: "location", value: location)], body: "".bytes)
+    "/echo-headers" ->
+      names = request.headers.map { |header| header.name.downcase }.select { |name| name.start_with?("x-") }
+      text_reply("text/plain", names.join(","))
     "/loop" -> HTTP.Response(status: 302, headers: [HTTP.Header(name: "location", value: "/loop")], body: "".bytes)
     "/slow" ->
       _ = gate.recv(5000)
@@ -450,6 +456,60 @@ def test_redirects_are_followed_only_when_asked() -> Result[Void]
   try Test.eq(looped.error_code, WebFetch.FAILED)
   try Test.assert(not looped.error.empty?, "an empty reason")
   stop_peer(peer)
+end
+
+# A redirect to another origin (another port here) keeps only the headers that name no one: `X-Token` stays with the
+# first origin, and the other one gets only what is not the caller's.
+def test_a_redirect_to_another_origin_drops_the_callers_own_headers() -> Result[Void]
+  first = try start_peer()
+  second = try start_peer()
+  following = local().with(follow_redirects: true)
+  target = "http://127.0.0.1:#{second.port}/echo-headers"
+  call = args("http://127.0.0.1:#{first.port}/to?#{target}").with(headers: some({"X-Token": "secret"}))
+  page = try WebFetch.fetch(following, call)
+  try Test.eq(page.body, "")
+  same = try WebFetch.fetch(
+    following,
+    args("http://127.0.0.1:#{first.port}/echo-headers").with(headers: some({"X-Token": "secret"})),
+  )
+
+  try Test.eq(same.body, "x-token")
+  try stop_peer(first)
+  stop_peer(second)
+end
+
+# A redirect that would send the body to another origin is a failure, and the other origin is never contacted.
+def test_a_redirect_that_would_send_a_body_to_another_origin_fails() -> Result[Void]
+  first = try start_peer()
+  second = try start_peer()
+  following = local().with(follow_redirects: true)
+  target = "http://127.0.0.1:#{second.port}/text"
+  call = args("http://127.0.0.1:#{first.port}/to307?#{target}").with(method: some("POST"), body: some("payload"))
+  failed = try failure(following, call)
+  try Test.eq(failed.error_code, WebFetch.FAILED)
+  try Test.eq(seen(second), [])
+  try stop_peer(first)
+  stop_peer(second)
+end
+
+# A body that the peer cuts short is the failure that closed the stream, not the end of the page.
+def test_a_body_cut_by_the_peer_is_a_failure() -> Result[Void]
+  listener = try silent()
+  url = "http://127.0.0.1:#{TCP.local_port(listener)}/cut"
+  call = Task.spawn do failure(local(), args(url)) end
+  socket = try TCP.accept(listener, 5000)
+  while try TCP.read_line(socket, 5000) != ""
+  end
+
+  head = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nshort"
+  try TCP.send_bytes(socket, head.bytes, 2000)
+  TCP.close(socket)
+  case Task.await(call, 5000)
+    Await.Done(done) ->
+      TCP.close_listener(listener)
+      Test.eq((try done).error_code, WebFetch.FAILED)
+    Await.TimedOut -> error("the call did not end")
+  end
 end
 
 # A peer that does not answer in time is a failure that says timeout, not an empty one.
