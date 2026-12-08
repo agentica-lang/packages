@@ -44,10 +44,10 @@ struct Rates
 end
 
 ## What a plan does at a time: give a command to the leader (the one of the number modulo the leaders, or the node of
-## that number when there is none), ask every leader for a read (or the node of the number when there is none), crash a node or the leader for some ticks, cut a set of nodes (the bits of a
-## number) off from the rest for some ticks, or cut the leader alone. `Mute` loses what the nodes of the first set
-## send to the nodes of the second (a node that hears and cannot answer), and `Deafen` what the leader would hear, so
-## that it still sends.
+## that number when there is none), ask every leader for a read (or the node of the number when there is none), crash
+## a node or the leader for some ticks, cut a set of nodes (the bits of a number) off from the rest for some ticks, or
+## cut the leader alone. `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
+## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 enum Act
   Propose(Int)
   Read(Int)

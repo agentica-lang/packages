@@ -117,13 +117,15 @@ end
 ## an index and term. The shell reports each `Persist` with the index and term of its last entry, in the order it wrote
 ## them, and drops the reports that are still to come when it calls `recover` (a node that came back has what the disk
 ## has, and nothing else is on the way). A report for an entry that the log has since replaced changes nothing.
-## `Read(id)` is a read that a caller asks for, whose `id` the shell chooses and keeps apart from the others.
+## `Read(id)` is a read that a caller asks for, whose `id` the shell chooses and keeps apart from the others, and
+## `Abandon(ids)` drops the reads that nobody waits for any more, without an effect.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
   Propose(Bytes)
   Persisted(Int, Int)
   Read(Int)
+  Abandon(List[Int])
 end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
@@ -215,6 +217,7 @@ def step(node: Node, input: Input) -> Stepped
     Input.Propose(data) -> propose(node, data)
     Input.Persisted(index, term) -> written(node, index, term)
     Input.Read(id) -> read(node, id)
+    Input.Abandon(ids) -> abandoned(node, ids)
   end
 
   Stepped(node: stepped.node, effects: saving(node, stepped.node) + stepped.effects)
@@ -672,7 +675,9 @@ def matched(node: Node, peer: String, index: Int) -> Stepped
   leader = node.with(progress: node.progress.put(peer, progress))
   counted = committing(leader)
   # A peer that moved and is still behind gets the next entries at once; a repeated reply is not an answer to resend.
-  more = match > before.match_index and match < Log.last_index(leader.log)
+  behind = match > before.match_index and match < Log.last_index(leader.log)
+  # A round of heartbeats that the commit started has sent the entries to the peer already.
+  more = behind and not progress_of(counted.node, peer).inflight
   if more
     sent = send_to(counted.node, peer)
     Stepped(node: sent.node, effects: sent.effects + counted.effects)
@@ -713,6 +718,16 @@ def read(node: Node, id: Int) -> Stepped
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.ReadFailed(id, leader)])
     Role.Candidate(_) -> Stepped(node: node, effects: [Effect.ReadFailed(id, none)])
   end
+end
+
+def abandoned(node: Node, ids: List[Int]) -> Stepped
+  # The next round, if reads wait for it, starts with the next ack: the heartbeats are answered every time.
+  idle(
+    node.with(
+      queued: node.queued.select(->(id) { not ids.include?(id) }),
+      reads: node.reads.select(->(read) { not ids.include?(read.id) }),
+    ),
+  )
 end
 
 # What the reads of a leader can do now: those that wait for the entry of its term get their read index once one is

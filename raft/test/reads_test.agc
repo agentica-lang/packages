@@ -153,9 +153,8 @@ def test_a_follower_echoes_the_round_in_its_reply_whether_it_agrees_or_not_and_a
   )
 end
 
-# A leader in a minority hears nothing, so a read that is asked of it is not answered, and it is failed when it
-# hears of
-# the term of the new leader.
+# A leader in a minority hears nothing, so a read that is asked of it is not answered, and it is failed when it hears
+# of the term of the new leader.
 def test_a_leader_cut_off_answers_no_read_and_fails_it_when_it_hears_of_the_new_term() -> Result[Void]
   quiet = Sim.Plan(
     size: 3,
@@ -183,4 +182,72 @@ def test_a_leader_cut_off_answers_no_read_and_fails_it_when_it_hears_of_the_new_
   try Test.eq(settled.cluster.history.reads.keys.select(->(at) { at.start_with?("#{old}/") }).size, 2)
   healed = try Sim.until(settled, settled.clock + 200, ->(x) { x.cluster.history.reads.empty? }, "never failed")
   Test.eq(healed.cluster.nodes[old].role == Core.Role.Leader, false)
+end
+
+def test_reads_that_are_abandoned_are_dropped_from_the_leader_and_the_queue() -> Result[Void]
+  waiting = Core.step(leader(), Core.Input.Read(1)).node
+  try Test.eq(waiting.queued, [1])
+  try Test.eq(Core.step(waiting, Core.Input.Abandon([1])).node.queued, [])
+  asked = Core.step(Core.step(committed(), Core.Input.Read(2)).node, Core.Input.Read(3)).node
+  try Test.eq(asked.reads.size, 2)
+  dropped = Core.step(asked, Core.Input.Abandon([2, 9])).node
+  Test.eq(dropped.reads, [Core.Read(id: 3, index: 1, round: 2)])
+end
+
+# Delivers the messages that are in flight among the nodes `up`, and the writes of those nodes, until none is left.
+def quiet(c: Cluster.Cluster, up: List[Int]) -> Result[Cluster.Cluster]
+  current = c
+  for _ in 0...400
+    flight = current.wire.find_index(->(f) { up.include?(f.to) and up.include?(f.from) })
+    waiting = up.select(->(i) { not current.writes[i].empty? })
+    if flight.some?
+      current = try Cluster.deliver(current, flight.unwrap!)
+    elsif not waiting.empty?
+      current = try Cluster.flush(current, waiting[0])
+    else
+      return ok(current)
+    end
+  end
+
+  error("the nodes never went quiet")
+end
+
+# The replies to a round of heartbeats are late: the followers sent them, and then elected a leader that committed
+# commands the old leader does not know. A read that the old leader is asked for after that must not be confirmed by
+# those replies (they answer a message that was sent before the read), while the read that they do answer is ready.
+def test_a_reply_to_a_round_that_was_sent_before_a_read_does_not_confirm_it() -> Result[Void]
+  start = try Cluster.elected(Cluster.cluster(3, 5, [[], [], []]), 100)
+  found = try Cluster.fair(start, 6)
+  old = found.names.find_index(->(name) { name == Cluster.leaders_now(found)[0] }).unwrap!
+  others = (0...3).select(->(i) { i != old })
+  asked = try Cluster.apply(found, Cluster.Op.Read(old))
+  # The followers get the round and reply; the replies are held back.
+  heard = asked
+  for _ in 1..2
+    heard = try Cluster.deliver(heard, heard.wire.find_index(->(f) { f.from == old }).unwrap!)
+  end
+
+  try Test.eq(heard.wire.select(->(f) { f.to == old }).size, 2)
+  # They elect a leader without the old one and commit a command that the old one does not know.
+  elected = try quiet(try Cluster.apply(heard, Cluster.Op.Tick(others[0], 15)), others)
+  try Test.eq(elected.nodes[others[0]].role, Core.Role.Leader)
+  given = try quiet(try Cluster.apply(elected, Cluster.Op.Propose(others[0])), others)
+  try Test.assert(given.history.committed.size > found.nodes[old].commit_index, "the new leader committed nothing")
+  second = try Cluster.apply(given, Cluster.Op.Read(old))
+  try Test.eq(second.history.reads.size, 2)
+  # The late replies reach the old leader: they confirm the read that they answer, and not the one that came after.
+  late = second
+  for _ in 1..2
+    late = try Cluster.deliver(late, late.wire.find_index(->(f) { f.to == old and reply?(f.message) }).unwrap!)
+  end
+
+  try Test.eq(late.nodes[old].reads.size, 1)
+  Test.eq(late.history.reads.size, 1)
+end
+
+def reply?(message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Appended(_) -> true
+    _ -> false
+  end
 end

@@ -16,6 +16,7 @@ import Slow from "slow"
 struct Group
   name: String
   seed: Optional[Int]
+  pending: Int
   faults: ATS[String, Int]
   net: Memnet.Net
   names: List[String]
@@ -53,6 +54,7 @@ def start(
   max_bytes: Int = Memnet.FRAME_BYTES,
   group_name: String = "raft",
   seed: Optional[Int] = none,
+  pending: Int = 1_024,
 ) -> Result[Group]
   names = (0...size).map(->(i) { "n#{i}" })
   stores: Map[String, Memstore.Store] = {}
@@ -66,6 +68,7 @@ def start(
   group = Group(
     name: group_name,
     seed: seed,
+    pending: pending,
     faults: ATS.new(),
     net: Memnet.new(max_bytes),
     names: names,
@@ -102,7 +105,7 @@ def boot(group: Group, name: String) -> Result[Group]
   end
 
   member = try Raft.start(
-    Raft.Config(members: group.names, group: group.name, seed: seed),
+    Raft.Config(members: group.names, group: group.name, seed: seed, max_pending: group.pending),
     machine(),
     audited(group, name),
     storage_of(group, name),
@@ -180,7 +183,9 @@ def audit(group: Group, name: String, to: String, bytes: Bytes) -> Void
         _ = group.faults.add("round:#{name}", 1)
       end
 
-    Rpc.Message.Forward(_) -> _ = group.faults.add("forward:#{name}", 1)
+    Rpc.Message.Forward(call) ->
+      _ = group.faults.add("forward:#{name}", 1)
+      group.faults.put("id:#{name}", call.id)
     Rpc.Message.Forwarded(reply) ->
       case reply.answer
         Rpc.Answer.Failed(kind) -> _ = group.faults.add("failed:#{name}:#{kind}", 1)
@@ -195,12 +200,12 @@ def broke(group: Group, broken: Bool) -> Void
   end
 end
 
-## What a member has sent, by the key "WHAT:NAME": "forward" (a call handed to a leader), "round" (an AppendEntries of a
-## round that confirms a read) and "failed:NAME:KIND" (an answer to a forwarded call that failed).
+## What a member has sent, by the key "WHAT:NAME": "forward" (a call handed to a leader), "round" (an AppendEntries
+## of a round that confirms a read) and "failed:NAME:KIND" (an answer to a forwarded call that failed).
 def sent_count(group: Group, key: String) -> Int = group.faults.get(key).unwrap_or(0)
 
-## Calls the member `name` until `want` messages of the kind `key` were sent (see `sent_count`): a call that another task
-## gave is then on its way.
+## Calls the member `name` until `want` messages of the kind `key` were sent (see `sent_count`): a call that another
+## task gave is then on its way.
 def wait_sent(group: Group, name: String, key: String, want: Int = 1) -> Result[Void]
   for _ in 1..20_000
     return ok() if sent_count(group, key) >= want
@@ -210,6 +215,9 @@ def wait_sent(group: Group, name: String, key: String, want: Int = 1) -> Result[
 
   error("#{name} did not send #{want} of #{key}")
 end
+
+## The id of the last call that the member `name` forwarded.
+def last_id(group: Group, name: String) -> Int = group.faults.get("id:#{name}").unwrap_or(0)
 
 ## A message from the member `from`, which need not run, to `to`, as if `from` sent it.
 def inject(group: Group, from: String, to: String, message: Rpc.Message) -> Result[Void]

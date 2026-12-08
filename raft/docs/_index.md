@@ -127,8 +127,9 @@ A **follower that knows the leader forwards** a `command` or a `query` to it, ov
 - A leader that is cut off from a majority never confirms a read, so the call waits and times out (`raft.timeout`); when it hears of the later term it steps down and fails the reads it holds with `raft.not_leader`. A stale leader never answers a read.
 - When the leader changes while a forwarded call waits (the term of the follower moved on), a command fails with `raft.unknown`, as for a leader that is deposed (it may or may not take effect), and a read with `raft.not_leader`: it has no effect, so asking again is safe.
 - A forwarded call that the leader does not answer in five election timeouts, counted in ticks, is `raft.timeout`; the call may still have been done.
-- A reply of `apply` that does not fit a message of the transport cannot go back to the follower: the command was applied and the caller of the follower gets `raft.too_large`. A command that does not fit the message that forwards it is `raft.too_large` and was not taken.
-- The leader keeps the callers of its reads and commands until it answers them or steps down, so a caller that gave up holds a small entry until then.
+- A reply of `apply` that does not fit a message of the transport cannot go back to the follower: the command was applied and the caller of the follower gets `raft.unknown`. A command that does not fit the message that forwards it is `raft.too_large` and was not taken.
+- A member holds at most `max_pending` (`Raft.Config`, 1024) commands and as many reads that wait for an answer, counting those that followers forward; one more is refused at once with `raft.busy` and nothing is done. The leader keeps the callers of its commands until they are applied or it steps down. It drops a read that was not confirmed in five election timeouts (in ticks) with `raft.timeout`, whether or not its caller still waits, so a leader that is cut off does not collect the reads of callers that gave up.
+- A read is confirmed by the replies of a majority, and a follower replies once the entries that it has just been sent are on its disk: while a follower's disk is slow and entries are pending, a read can wait for it. This costs time and never correctness.
 - The group has no client sessions, so a call that is repeated can be done twice: a command that a caller sends again after `raft.timeout` or `raft.unknown` may be applied twice, forwarded or not, and a transport must give a message at most once, as a duplicate of a forwarded command would apply it twice. Reads can be repeated freely.
 
 ## The ports
@@ -147,7 +148,8 @@ The kind of an error is a constant of `Raft`; branch on it, never on the text.
 | Kind | When |
 |---|---|
 | `raft.not_leader` | no leader is known, or the one that was asked does not lead; a read that was held by a leader that stepped down or whose leader changed (ask again) |
-| `raft.too_large` | the command does not fit a message of the transport |
+| `raft.too_large` | the command does not fit a message of the transport; it was not taken |
+| `raft.busy` | the member holds `max_pending` calls already; nothing was done, ask again later |
 | `raft.timeout` | no answer in `timeout_ms`, or none from the leader of a forwarded call in time; the command may still be applied |
 | `raft.unknown` | the leader was deposed, or replaced while the command was forwarded, before it was applied: it may or may not take effect |
 | `raft.closed` | the member ended |

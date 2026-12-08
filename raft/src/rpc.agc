@@ -35,6 +35,7 @@ struct AppendEntries
   prev_term: Int
   entries: List[Types.Entry]
   leader_commit: Int
+  # The default is for the code that makes the message: the bytes of a message always have the field.
   round: Int = 0
 end
 

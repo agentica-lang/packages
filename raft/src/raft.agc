@@ -24,6 +24,7 @@ export Clock.Ticks
 export Clock.manual
 export Types.Entry
 export Types.ARGUMENT
+export Types.BUSY
 export Types.CLOSED
 export Types.CORRUPT
 export Types.NOT_LEADER

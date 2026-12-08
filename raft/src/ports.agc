@@ -57,7 +57,8 @@ end
 ## names the messages and bounds their size; it does not separate members on one network, which are known by their
 ## names, so members of two groups on one `Memnet` need different names. `seed` is for tests: with none the member
 ## draws fresh entropy on each start, as the contract of the core asks, and with a number its election timeouts
-## repeat.
+## repeat. A member holds at most `max_pending` commands and as many reads that wait for an answer (those of its
+## callers, and those that followers forward to it); one more is refused with `raft.busy` and nothing is done.
 struct Config
   members: List[String]
   group: String = "raft"
@@ -65,4 +66,5 @@ struct Config
   election_max: Int = 20
   heartbeat: Int = 2
   seed: Optional[Int] = none
+  max_pending: Int = 1_024
 end

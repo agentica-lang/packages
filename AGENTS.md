@@ -233,7 +233,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2 and the forwarded
                      calls and their answers, their `Term` bytes and the frames of an AppendEntries cut under
                      `max_bytes`, src/core.agc the elections, the replication, the commit and the read-index reads of the
-                     node (`Read` in, `ReadReady` or `ReadFailed` out; a round number in AppendEntries and its reply) (`Core.step`: ticks, messages, commands and `Persisted`
+                     node (`Read` in, `ReadReady` or `ReadFailed` out; a round number in AppendEntries and its reply;
+                     `Core.step`: ticks, messages, commands and `Persisted`
                      reports in, the next node and the effects out: `SaveVote` first, then `Persist`, `Send`,
                      `Apply`, so a slow state machine never delays a reply; a follower replies after its disk, a
                      leader counts itself up to its disk; `recover` takes fresh
@@ -252,14 +253,17 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      `Invariants.reading` checks that an answer shows what the run had committed when it was asked and
                      that a deposed leader answers none).
                      A test file has a budget of a million steps per test and a million more, and a simulator run costs
-                     0.3 million of it (0.8 at most): size the `prop` runs for the file (5 a property; RAFT_SIM_RUNS and
+                     0.3 million of it (0.8 at most; with the reads, a test of sim_test.agc at 5 runs stays under 0.8
+                     million, 25 runs of the file passed at `--max-steps 800000`): size the `prop` runs for the file
+                     (5 a property; RAFT_SIM_RUNS and
                      the nightly workflow raise them, with `--max-steps unlimited`; `--max-steps 2000000` runs one test
                      alone with `--only`). `prop` cannot be imported by a module that is not a `*_test.agc`, so the
                      generators of plans are in sim_test.agc; the member is tested on real actors with no
                      sleep: test/group.agc a group on memnet and a manual clock (it checks every message that a
                      member sends against its storage and counts the forwarded calls), test/slow.agc a disk that holds
-                     its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the integration tests, group_prop_test.agc a property of commands, stops and restarts against a
-                     model, ports_test.agc the memory network, disk and ticks alone
+                     its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the integration tests,
+                     group_prop_test.agc a property of commands, stops and restarts against a model, ports_test.agc the
+                     memory network, disk and ticks alone
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc

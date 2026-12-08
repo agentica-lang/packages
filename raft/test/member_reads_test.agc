@@ -1,4 +1,5 @@
 import Group from "group"
+import Memnet from "../src/memnet"
 import Raft from "../src/raft"
 import Rpc from "../src/rpc"
 
@@ -68,10 +69,9 @@ def test_a_query_on_a_follower_asks_the_leader_and_waits_for_its_own_state_to_re
   leaves_no_tasks(before, group)
 end
 
-# The read index that the leader gives is ahead of what the follower has applied (as when the heartbeat that
-# carried the
-# commit index was lost): the follower holds the read until its state gets there. The answer of the leader is made by
-# hand, for an index that the leader reaches later.
+# The read index that the leader gives is ahead of what the follower has applied (as when the heartbeat that carried
+# the commit index was lost): the follower holds the read until its state gets there. The answer of the leader is made
+# by hand, for an index that the leader reaches later.
 def test_a_follower_holds_a_read_until_its_state_has_applied_up_to_the_read_index() -> Result[Void]
   before = Task.pending_count()
   group = try Group.start(3)
@@ -80,8 +80,9 @@ def test_a_follower_holds_a_read_until_its_state_has_applied_up_to_the_read_inde
   Group.deafen(group, leader)
   reading = Task.spawn(&numbers_text, group.members[follower])
   try Group.wait_sent(group, follower, "forward:#{follower}")
-  # The first call of a member has the id 1. The log will be the no-op, 5 and 7.
-  try Group.inject(group, leader, follower, Rpc.Message.Forwarded(Rpc.Forwarded(id: 1, answer: Rpc.Answer.Index(3))))
+  # The log will be the no-op, 5 and 7.
+  id = Group.last_id(group, follower)
+  try Group.inject(group, leader, follower, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: Rpc.Answer.Index(3))))
   try Group.settle(group)
   Group.heal(group, leader)
   try Group.add(group, leader, 5)
@@ -231,5 +232,67 @@ def test_calls_that_a_follower_forwarded_to_a_leader_that_is_replaced_fail_by_wh
   try Test.eq(Task.await(command), Raft.UNKNOWN)
   try Test.eq(Task.await(query), Raft.NOT_LEADER)
   Group.heal(group, old)
+  leaves_no_tasks(before, group)
+end
+
+# The ids of the calls that a member forwards start somewhere else on each start: the answer of the leader that comes
+# late for a read of the member before it restarted does not answer the read that it asks now.
+def test_a_member_that_restarts_ignores_an_answer_for_a_call_of_its_earlier_start() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3)
+  leader = try Group.elect(group)
+  follower = follower_of(group, leader)
+  Group.deafen(group, leader)
+  old = Task.spawn(&numbers_text, group.members[follower])
+  try Group.wait_sent(group, follower, "forward:#{follower}")
+  stale = Group.last_id(group, follower)
+  stopped = try Group.kill(group, follower)
+  try Test.eq(Task.await(old), Raft.CLOSED)
+  again = try Group.boot(stopped, follower)
+  try again.clock.advance.call(3)
+  reading = Task.spawn(&numbers_text, again.members[follower])
+  try Group.wait_sent(again, follower, "forward:#{follower}", 2)
+  try Test.assert(Group.last_id(again, follower) != stale, "the new start reuses the id #{stale}")
+  # The leader answers the old call, late: index 0 would let the read answer at once, with the state that it has.
+  try Group.inject(
+    again,
+    leader,
+    follower,
+    Rpc.Message.Forwarded(Rpc.Forwarded(id: stale, answer: Rpc.Answer.Index(0))),
+  )
+
+  try Group.settle(again)
+  try again.clock.advance.call(110)
+  try Test.eq(Task.await(reading), Raft.TIMEOUT)
+  leaves_no_tasks(before, again)
+end
+
+def ask_for_a_moment(member: Raft.Ref[List[Int]]) -> String = kind_of(Raft.query(member, ->(s: List[Int]) { s }, 5))
+
+def add_for_a_moment(member: Raft.Ref[List[Int]]) -> String = kind_of(Raft.command(member, Group.command(1), 5))
+
+# A leader that is cut off holds what it is asked for until its callers' answers, which never come: it takes only
+# `max_pending` of them, refuses the rest with `raft.busy`, and drops the reads that nobody waits for any more when
+# their time (in ticks) is over.
+def test_a_leader_that_cannot_answer_holds_a_bounded_number_of_reads_and_commands_and_drops_old_reads() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3, Memnet.FRAME_BYTES, "raft", none, 3)
+  leader = try Group.elect(group)
+  Group.mute(group, leader)
+  Group.deafen(group, leader)
+  for _ in 1..3
+    try Test.eq(ask_for_a_moment(group.members[leader]), Raft.TIMEOUT)
+  end
+
+  try Test.eq(ask_for_a_moment(group.members[leader]), Raft.BUSY)
+  # Their time is over: the leader drops them, and takes new ones.
+  try group.clock.advance.call(110)
+  try Test.eq(ask_for_a_moment(group.members[leader]), Raft.TIMEOUT)
+  for _ in 1..3
+    try Test.eq(add_for_a_moment(group.members[leader]), Raft.TIMEOUT)
+  end
+
+  # The commands stay in the log of the leader, and with them their callers, until it is deposed.
+  try Test.eq(add_for_a_moment(group.members[leader]), Raft.BUSY)
   leaves_no_tasks(before, group)
 end

@@ -87,7 +87,8 @@ def start[S](
     node: node,
     state: machine.init.call(),
     applied: 0,
-    next_id: 1,
+    next_id: Random.int(0, ID_MAX),
+    max_pending: config.max_pending,
     waiting: {},
     reads: {},
     parked: [],
@@ -173,9 +174,13 @@ TICK_MS = 5_000
 REPORT_MS = 5_000
 WATCH_MS = 60_000
 SEED_MAX = 2_147_483_647
+# The ids of the calls that a member forwards, and of its reads, start at a random number on each start, so that an
+# answer that comes late for a call of an earlier start matches none of this one.
+ID_MAX = 4_611_686_018_427_387_904
 # A forwarded call, or a read that waits for the state to reach its index, is given up after this many election
 # timeouts (in ticks) without an answer.
 FORWARD_TICKS = 5
+BUSY_TEXT = "raft: too many calls wait for an answer"
 LOST = "lost"
 GONE = ["channel.gone", "channel.closed"]
 
@@ -192,8 +197,9 @@ struct Held[S]
   state: S
   applied: Int
   next_id: Int
+  max_pending: Int
   waiting: Map[Int, Caller[Bytes]]
-  reads: Map[Int, Caller[S]]
+  reads: Map[Int, Asked[S]]
   parked: List[Parked[S]]
   outbound: Map[Int, Outbound[S]]
   lost: ATS[String, Int]
@@ -203,6 +209,12 @@ end
 enum Caller[T]
   Local(Actor.Reply[Result[T]])
   Remote(String, Int)
+end
+
+# A read that the core holds, whose caller is given up on at tick `until`.
+struct Asked[S]
+  caller: Caller[S]
+  until: Int
 end
 
 struct Parked[S]
@@ -353,6 +365,10 @@ end
 def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]) -> Actor.Step[Held[S]]
   case follows(held)
     some(leader) -> Actor.continue(forward(held, leader, Rpc.Ask.Command(bytes), Call.Command(reply)))
+    none if held.waiting.size >= held.max_pending ->
+      _ = Actor.reply(reply, error(BUSY_TEXT, kind: Types.BUSY))
+      Actor.continue(held)
+
     none ->
       case run(held, Core.Input.Propose(bytes), some(Caller.Local(reply)))
         ok(next) -> Actor.continue(next)
@@ -378,8 +394,23 @@ end
 
 # The core takes the read under a number of its own, which maps to who waits for it.
 def read[S](held: Held[S], caller: Caller[S]) -> Result[Held[S]]
+  if held.reads.size >= held.max_pending
+    fail_read(held, caller, Types.BUSY, BUSY_TEXT)
+    return ok(held)
+  end
+
   id = held.next_id
-  run(held.with(next_id: id + 1, reads: held.reads.put(id, caller)), Core.Input.Read(id), none)
+  asked = Asked(caller: caller, until: lifetime(held.node))
+  run(held.with(next_id: id + 1, reads: held.reads.put(id, asked)), Core.Input.Read(id), none)
+end
+
+def fail_read[S](held: Held[S], caller: Caller[S], kind: String, message: String) -> Void
+  case caller
+    Caller.Local(reply) -> _ = Actor.reply(reply, error(message, kind: kind))
+    Caller.Remote(from, remote) ->
+      failure = Rpc.Answer.Failed(kind)
+      _ = post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: remote, answer: failure)))
+  end
 end
 
 # The call goes to the leader as a message, and its caller waits in `outbound`. A message that did not go leaves
@@ -387,6 +418,11 @@ end
 def forward[S](held: Held[S], leader: String, ask: Rpc.Ask, call: Call[S]) -> Held[S]
   id = held.next_id
   node = held.node
+  if held.outbound.size >= held.max_pending
+    refuse_call(call, Types.BUSY, BUSY_TEXT)
+    return held
+  end
+
   case post(held, leader, Rpc.Message.Forward(Rpc.Forward(id: id, ask: ask)))
     ok(_) ->
       out = Outbound(to: leader, term: node.term, until: lifetime(node), call: call)
@@ -442,7 +478,7 @@ def terminate[S](held: Held[S]) -> Void
   end
 
   for id in held.reads.keys
-    case held.reads[id]
+    case held.reads[id].caller
       Caller.Local(reply) -> _ = Actor.reply(reply, error(closed, kind: Types.CLOSED))
       Caller.Remote(_, _) -> nil
     end
@@ -496,7 +532,12 @@ def forwarded[S](held: Held[S], from: String, call: Rpc.Forward) -> Result[Held[
   case call.ask
     Rpc.Ask.Command(bytes) ->
       caller: Caller[Bytes] = Caller.Remote(from, call.id)
-      run(held, Core.Input.Propose(bytes), some(caller))
+      if held.waiting.size >= held.max_pending
+        reply_command(held, caller, error(BUSY_TEXT, kind: Types.BUSY))
+        ok(held)
+      else
+        run(held, Core.Input.Propose(bytes), some(caller))
+      end
 
     Rpc.Ask.Read ->
       caller: Caller[S] = Caller.Remote(from, call.id)
@@ -591,7 +632,7 @@ def refuse[S](held: Held[S], client: Optional[Caller[Bytes]], message: String, k
 end
 
 # The answer to the caller of a command: its own, or the member that forwarded it. A reply that no message can carry
-# is `raft.too_large` for that member, though the command was applied.
+# is `raft.unknown` for that member: the command was applied, and the answer is lost.
 def reply_command[S](held: Held[S], caller: Caller[Bytes], result: Result[Bytes]) -> Void
   case caller
     Caller.Local(reply) -> _ = Actor.reply(reply, result)
@@ -604,7 +645,7 @@ def reply_command[S](held: Held[S], caller: Caller[Bytes], result: Result[Bytes]
       if post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: answer))).ok?
         nil
       else
-        _ = post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: Rpc.Answer.Failed(Types.TOO_LARGE))))
+        _ = post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: Rpc.Answer.Failed(Types.UNKNOWN))))
       end
   end
 end
@@ -613,13 +654,16 @@ end
 # once it has applied up to it (`released`).
 def ready[S](held: Held[S], id: Int, index: Int) -> Held[S]
   case held.reads.get(id)
-    some(Caller.Local(reply)) ->
-      parked = Parked(index: index, reply: reply, until: lifetime(held.node))
-      held.with(reads: held.reads.delete(id), parked: held.parked.push(parked))
+    some(asked) ->
+      case asked.caller
+        Caller.Local(reply) ->
+          parked = Parked(index: index, reply: reply, until: lifetime(held.node))
+          held.with(reads: held.reads.delete(id), parked: held.parked.push(parked))
 
-    some(Caller.Remote(from, remote)) ->
-      _ = post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: remote, answer: Rpc.Answer.Index(index))))
-      held.with(reads: held.reads.delete(id))
+        Caller.Remote(from, remote) ->
+          _ = post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: remote, answer: Rpc.Answer.Index(index))))
+          held.with(reads: held.reads.delete(id))
+      end
 
     none -> held
   end
@@ -627,11 +671,7 @@ end
 
 def unread[S](held: Held[S], id: Int, message: String) -> Held[S]
   case held.reads.get(id)
-    some(Caller.Local(reply)) -> _ = Actor.reply(reply, error(message, kind: Types.NOT_LEADER))
-    some(Caller.Remote(from, remote)) ->
-      failure = Rpc.Answer.Failed(Types.NOT_LEADER)
-      _ = post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: remote, answer: failure)))
-
+    some(asked) -> fail_read(held, asked.caller, Types.NOT_LEADER, message)
     none -> nil
   end
 
@@ -641,7 +681,7 @@ end
 # The reads whose index the state has reached are answered with the state, and the calls that cannot be answered any
 # more are failed.
 def settled[S](held: Held[S]) -> Held[S]
-  if held.parked.empty? and held.outbound.empty?
+  if held.parked.empty? and held.outbound.empty? and held.reads.empty?
     held
   else
     expired(released(held))
@@ -678,7 +718,18 @@ def expired[S](held: Held[S]) -> Held[S]
     _ = Actor.reply(read.reply, error("raft: the state did not reach the read index in time", kind: Types.TIMEOUT))
   end
 
-  held.with(outbound: kept, parked: held.parked.select(->(read) { now < read.until }))
+  abandoned = held.reads.keys.select(->(id) { now >= held.reads[id].until })
+  for id in abandoned
+    fail_read(held, held.reads[id].caller, Types.TIMEOUT, "raft: the read was not confirmed in time")
+  end
+
+  # The core drops what it holds for them: a cut-off leader would otherwise keep every read that was asked of it.
+  held.with(
+    node: Core.step(held.node, Core.Input.Abandon(abandoned)).node,
+    reads: abandoned.reduce(held.reads, ->(table, id) { table.delete(id) }),
+    outbound: kept,
+    parked: held.parked.select(->(read) { now < read.until }),
+  )
 end
 
 def moved_kind[S](call: Call[S]) -> String
