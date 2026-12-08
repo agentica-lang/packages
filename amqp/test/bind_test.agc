@@ -2,12 +2,10 @@ import Amqp from "../src/amqp"
 import Broker from "broker"
 import Types from "../src/types"
 
-# `bind`, `unbind`, `delete_queue` and `delete_exchange` against the broker of the tests (broker.agc). The machinery
-# of a
-# call (the channel in flight, the time, the end of the connection) is proven in channel_test.agc with the calls of 5c;
-# these tests prove that the four new calls meet what every call meets, and what is their own: what is written,
-# a refusal
-# of the broker, a name at its limit and a table of arguments.
+# `bind`, `unbind`, `delete_queue` and `delete_exchange` against the broker of the tests (broker.agc). The machinery of
+# a call (the channel in flight, the time, the end of the connection) is proven in channel_test.agc with the calls of
+# 5c; these tests prove that the four new calls meet what every call meets, and what is their own: what is written, a
+# refusal of the broker, a name at its limit and a table of arguments.
 private
 
 CLOSE_ANSWER_MS = 2_000
@@ -18,6 +16,8 @@ struct Case
   label: String
   run: Fn[Amqp.Chan, String]
   answer: Types.Method
+  class_id: Int
+  method_id: Int
 end
 
 def connect(setup: Broker.Setup, options: Amqp.Options = Amqp.Options()) -> Result[Amqp.Connection]
@@ -31,8 +31,10 @@ def outcome[T](result: Result[T]) -> String
   end
 end
 
-def broker_close(code: Int) -> Types.Method
-  Types.Method.ChannelClose(Types.Close(code: code, text: "refused", class_id: 50, method_id: 20))
+def broker_close(code: Int, item: Case) -> Types.Method
+  Types.Method.ChannelClose(
+    Types.Close(code: code, text: "refused", class_id: item.class_id, method_id: item.method_id),
+  )
 end
 
 def cases() -> List[Case]
@@ -41,21 +43,29 @@ def cases() -> List[Case]
       label: "bind",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.bind(chan, "q", "ex", "key")) },
       answer: Types.Method.QueueBindOk,
+      class_id: 50,
+      method_id: 20,
     ),
     Case(
       label: "unbind",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.unbind(chan, "q", "ex", "key")) },
       answer: Types.Method.QueueUnbindOk,
+      class_id: 50,
+      method_id: 50,
     ),
     Case(
       label: "delete_queue",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.delete_queue(chan, "q")) },
       answer: Types.Method.QueueDeleteOk(0),
+      class_id: 50,
+      method_id: 40,
     ),
     Case(
       label: "delete_exchange",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.delete_exchange(chan, "ex")) },
       answer: Types.Method.ExchangeDeleteOk,
+      class_id: 40,
+      method_id: 20,
     ),
   ]
 end
@@ -63,12 +73,13 @@ end
 # A refusal of the broker is the error of its code and closes the channel: the next call says so, with the refusal as
 # the cause, and the connection and the other channel go on.
 def test_a_delete_that_the_broker_refuses_closes_the_channel_with_its_code() -> Result[Void]
+  delete_queue = cases()[2]
   steps = (
     Broker.opening() +
     [
       Broker.Step.Answer(2),
       Broker.Step.Read(CLOSE_ANSWER_MS),
-      Broker.Step.SendMethodOn(1, broker_close(406)),
+      Broker.Step.SendMethodOn(1, broker_close(406, delete_queue)),
       Broker.Step.Read(CLOSE_ANSWER_MS),
       Broker.Step.Answer(1),
       Broker.Step.AnswerClose(CLOSE_ANSWER_MS),
@@ -142,7 +153,7 @@ def test_a_channel_closed_by_the_broker_in_the_middle_of_a_call_fails_each_call(
       [
         Broker.Step.Answer(1),
         Broker.Step.Read(CLOSE_ANSWER_MS),
-        Broker.Step.SendMethodOn(1, broker_close(404)),
+        Broker.Step.SendMethodOn(1, broker_close(404, item)),
         Broker.Step.Read(CLOSE_ANSWER_MS),
         Broker.Step.AnswerClose(CLOSE_ANSWER_MS),
       ]

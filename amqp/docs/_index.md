@@ -148,15 +148,15 @@ Binds a queue to an exchange: the messages that the exchange routes with the rou
 
 ### `unbind(chan, queue, exchange, routing_key, arguments = {}) -> Result[Void]`
 
-Removes the binding made with the same queue, exchange, routing key and `arguments`. A binding that is not there is `ok` on RabbitMQ.
+Removes the binding made with the same queue, exchange, routing key and `arguments`.
 
 ### `delete_queue(chan, name, if_unused = false, if_empty = false) -> Result[Int]`
 
-Deletes a queue and returns how many messages it had. A queue that is not there is `ok` with 0 on RabbitMQ. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel.
+Deletes a queue and returns how many messages it had. With `if_unused` (the queue has no consumers) or `if_empty` (it has no messages) the broker refuses the delete when that is not so: `amqp.closed.precondition_failed` (406), which closes the channel.
 
 ### `delete_exchange(chan, name, if_unused = false) -> Result[Void]`
 
-Deletes an exchange and the bindings that it has. An exchange that is not there is `ok` on RabbitMQ. With `if_unused` the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes the channel.
+Deletes an exchange and the bindings that it has. With `if_unused` the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes the channel.
 
 ### `Chan` and `QueueState`
 

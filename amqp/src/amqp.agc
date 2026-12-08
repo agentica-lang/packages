@@ -211,8 +211,7 @@ def bind(
   end
 end
 
-## Removes a binding made with the same queue, exchange, routing key and `arguments`. A binding that is not there is
-## `ok` on RabbitMQ.
+## Removes a binding made with the same queue, exchange, routing key and `arguments`.
 def unbind(
   chan: Session.Chan,
   queue: String,
@@ -228,9 +227,9 @@ def unbind(
   end
 end
 
-## Deletes a queue and says how many messages it had. A queue that is not there is `ok` with 0 on RabbitMQ.
-## `if_unused` (it has no consumers) and `if_empty` (it has no messages) make the broker refuse the delete when that is
-## not so: `amqp.closed.precondition_failed` (406), which closes the channel.
+## Deletes a queue and says how many messages it had. `if_unused` (it has no consumers) and `if_empty` (it has no
+## messages) make the broker refuse the delete when that is not so: `amqp.closed.precondition_failed` (406), which
+## closes the channel.
 def delete_queue(chan: Session.Chan, name: String, if_unused: Bool = false, if_empty: Bool = false) -> Result[Int]
   removal = Types.QueueRemoval(queue: name, if_unused: if_unused, if_empty: if_empty)
   answer = try Session.call(chan, Types.Method.QueueDelete(removal))
@@ -240,9 +239,8 @@ def delete_queue(chan: Session.Chan, name: String, if_unused: Bool = false, if_e
   end
 end
 
-## Deletes an exchange, and the bindings that it has. An exchange that is not there is `ok` on RabbitMQ. With `if_unused`
-## the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes
-## the channel.
+## Deletes an exchange, and the bindings that it has. With `if_unused` the broker refuses the delete
+## while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes the channel.
 def delete_exchange(chan: Session.Chan, name: String, if_unused: Bool = false) -> Result[Void]
   answer = try Session.call(
     chan,
