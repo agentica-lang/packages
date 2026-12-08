@@ -129,9 +129,9 @@ end
 ## follow it, so a message never leaves before the term and vote it depends on are safe. `Persist` is the entries to
 ## write to the disk after cutting the log after an index, when there is one: the shell does not wait for it to carry
 ## out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to send to a
-## member, at most once. `Apply(first, last)` are the entries that are now committed and that the state machine applies
-## in order: the shell reads them from the log of the node that the same step returns, and does it after the sends, so a
-## slow state machine never delays a reply. `Accepted(index, term)` is where a command went in the log of the leader
+## member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine applies in
+## order, none empty and the indexes consecutive: the shell does it after the sends, so a slow state machine never
+## delays a reply. `Accepted(index, term)` is where a command went in the log of the leader
 ## that took it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and
 ## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
 ## `max_bytes`. `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has
@@ -146,7 +146,7 @@ enum Effect
   SaveVote(Int, Optional[String])
   Persist(Optional[Int], List[Types.Entry])
   Send(String, Rpc.Message)
-  Apply(Int, Int)
+  Apply(List[Types.Entry])
   Accepted(Int, Int)
   NotLeader(Optional[String])
   Rejected(String)
@@ -205,6 +205,51 @@ end
 
 ## What `recover` needs to bring the node back.
 def saved(node: Node) -> Ports.Saved = Ports.Saved(term: node.term, voted_for: node.voted_for, log: node.log)
+
+## The name of the node in its group.
+def me(node: Node) -> String = node.config.me
+
+def term(node: Node) -> Int = node.term
+
+## The tick that the node has reached.
+def now(node: Node) -> Int = node.now
+
+## Whether `peer` is a member of the group other than the node itself.
+def knows?(node: Node, peer: String) -> Bool = node.peers.include?(peer)
+
+## The tick at which `timeouts` election timeouts (the longest) have passed since now.
+def expiry(node: Node, timeouts: Int) -> Int = node.now + timeouts * node.config.election_max
+
+## What the node is in the group, without the data that its `Role` keeps.
+def role(node: Node) -> Types.Role
+  case node.role
+    Role.Follower(_) -> Types.Role.Follower
+    Role.Candidate(_) -> Types.Role.Candidate
+    Role.Leader -> Types.Role.Leader
+  end
+end
+
+## The leader that the node knows: itself when it leads, none during an election.
+def leader(node: Node) -> Optional[String]
+  case node.role
+    Role.Leader -> some(node.config.me)
+    Role.Follower(known) -> known
+    Role.Candidate(_) -> none
+  end
+end
+
+## The leader that a call would be forwarded to: the one a follower follows, never the node itself.
+def forward_to(node: Node) -> Optional[String]
+  case node.role
+    Role.Follower(known) -> known
+    _ -> none
+  end
+end
+
+## A look at the node for an operator, with the last index that the state machine of the shell applied.
+def status(node: Node, applied: Int) -> Types.Status
+  Types.Status(role: role(node), term: node.term, leader: leader(node), commit: node.commit_index, applied: applied)
+end
 
 ## The next node and the effects of one input.
 def step(node: Node, input: Input) -> Stepped
@@ -455,14 +500,15 @@ def received(node: Node, from: String, message: Rpc.Message) -> Stepped
   Stepped(node: stepped.node, effects: stepped.effects + failures(node, current))
 end
 
-# The forwarded calls are the shell's: they carry no term, and the core does not see them.
 def dispatch(node: Node, from: String, message: Rpc.Message) -> Stepped
   case message
     Rpc.Message.Request(request) -> vote(node, from, request)
     Rpc.Message.Voted(reply) -> counted(node, from, reply)
     Rpc.Message.Append(append) -> heard(node, from, append)
     Rpc.Message.Appended(reply) -> acked(node, from, reply)
-    _ -> idle(node)
+    # The forwarded calls are the shell's: it handles them before they reach the core.
+    Rpc.Message.Forward(_) -> idle(node)
+    Rpc.Message.Forwarded(_) -> idle(node)
   end
 end
 
@@ -472,7 +518,9 @@ def message_term(message: Rpc.Message) -> Int
     Rpc.Message.Voted(reply) -> reply.term
     Rpc.Message.Append(append) -> append.term
     Rpc.Message.Appended(reply) -> reply.term
-    _ -> 0
+    # The forwarded calls are the shell's and carry no term.
+    Rpc.Message.Forward(_) -> 0
+    Rpc.Message.Forwarded(_) -> 0
   end
 end
 
@@ -600,13 +648,17 @@ def accepted(node: Node, leader: String, append: Rpc.AppendEntries, merge: Log.M
 
   Stepped(
     node: follower,
-    effects: writes(merge) + replies(follower, leader, match, append.round) + applies(node.commit_index, committed),
+    effects: (
+      writes(merge) +
+      replies(follower, leader, match, append.round) +
+      applies(follower.log, node.commit_index, committed)
+    ),
   )
 end
 
-def applies(before: Int, after: Int) -> List[Effect]
+def applies(log: Log.Log, before: Int, after: Int) -> List[Effect]
   if after > before
-    [Effect.Apply(before + 1, after)]
+    [Effect.Apply(Log.from(log, before + 1).take(after - before))]
   else
     []
   end
@@ -715,7 +767,7 @@ def committing(node: Node) -> Stepped
   held = node.peers.map(->(peer) { progress_of(node, peer).match_index }) + [node.persisted]
   agreed = held.sort[held.size - majority(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
-    serving(Stepped(node: node.with(commit_index: agreed), effects: [Effect.Apply(node.commit_index + 1, agreed)]))
+    serving(Stepped(node: node.with(commit_index: agreed), effects: applies(node.log, node.commit_index, agreed)))
   else
     serving(idle(node))
   end

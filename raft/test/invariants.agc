@@ -161,14 +161,14 @@ def commits(
   applied = stepped.effects.select(
     ->(effect) {
       case effect
-        Core.Effect.Apply(_, _) -> true
+        Core.Effect.Apply(_) -> true
         _ -> false
       end
     },
   )
 
   try must(
-    applied == expected_applies(before.commit_index, node.commit_index),
+    applied == expected_applies(node.log, before.commit_index, node.commit_index),
     "#{name} applied #{applied} for the commit from #{before.commit_index} to #{node.commit_index}",
   )
 
@@ -236,16 +236,19 @@ def accepting(h: History, data: Bytes, stepped: Core.Stepped) -> History
   h.with(accepted: taken)
 end
 
-## What the state machine of node `i` has been handed: `Apply` is read from the log of the node of the same step, in
-## order from where the machine was, and the sequences of two nodes are always one a prefix of the other.
+## What the state machine of node `i` has been handed: the entries of `Apply` are those of the log of the node of the
+## same step, in order from where the machine was, and the sequences of two nodes are always one a prefix of the other.
 def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> Result[History]
   mine = h.applied[i]
   for effect in stepped.effects
     case effect
-      Core.Effect.Apply(first, last) ->
-        try must(first == mine.size + 1, "#{names[i]} was handed #{first} to #{last} after #{mine.size} entries")
-        try must(last <= Log.to_list(stepped.node.log).size, "#{names[i]} was handed #{last}, past its log")
-        mine = mine + Log.to_list(stepped.node.log).drop(first - 1).take(last - first + 1)
+      Core.Effect.Apply(entries) ->
+        try must(
+          Log.to_list(stepped.node.log).drop(mine.size).take(entries.size) == entries,
+          "#{names[i]} was handed #{entries.map(->(entry) { entry.index })} after #{mine.size} entries",
+        )
+
+        mine = mine + entries
       _ -> next
     end
   end
@@ -401,9 +404,11 @@ def max(a: Int, b: Int) -> Int
   end
 end
 
-def expected_applies(before: Int, after: Int) -> List[Core.Effect]
+# It is built from the log of the node itself, so it checks the span of the commit; the real guard on the entries is
+# `applying`, which compares them with the log of the node.
+def expected_applies(log: Log.Log, before: Int, after: Int) -> List[Core.Effect]
   if after > before
-    [Core.Effect.Apply(before + 1, after)]
+    [Core.Effect.Apply(Log.to_list(log).drop(before).take(after - before))]
   else
     []
   end

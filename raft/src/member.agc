@@ -36,7 +36,6 @@
 import Actor from "std/actor"
 import Logger from "std/logger"
 import Core from "core"
-import Log from "log"
 import Ports from "ports"
 import Rpc from "rpc"
 import Ticks from "ticks"
@@ -327,9 +326,9 @@ end
 def handle[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
   step = serve_or_end(held, message)
   case message
-    Msg.Rpc(_) -> Ticks.ended(held.ticks, held.node.config.me)
-    Msg.Persisted(_, _) -> Ticks.ended(held.ticks, held.node.config.me)
-    Msg.Tick -> Ticks.ended(held.ticks, held.node.config.me)
+    Msg.Rpc(_) -> Ticks.ended(held.ticks, Core.me(held.node))
+    Msg.Persisted(_, _) -> Ticks.ended(held.ticks, Core.me(held.node))
+    Msg.Tick -> Ticks.ended(held.ticks, Core.me(held.node))
     _ -> nil
   end
 
@@ -338,7 +337,7 @@ end
 
 def serve_or_end[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
   if held.lost.has_key?(LOST)
-    Logger.err("raft: the member ends, a report of its storage was lost", {"member": held.node.config.me})
+    Logger.err("raft: the member ends, a report of its storage was lost", {"member": Core.me(held.node)})
     Actor.done(held)
   else
     serve(held, message)
@@ -357,7 +356,7 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
       Actor.continue(held)
 
     Msg.Leader(reply) ->
-      _ = Actor.reply(reply, leader_of(held.node))
+      _ = Actor.reply(reply, Core.leader(held.node))
       Actor.continue(held)
 
     Msg.Status(reply) ->
@@ -368,16 +367,8 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
   end
 end
 
-# The leader that a follower knows, which is not itself.
-def follows[S](held: Held[S]) -> Optional[String]
-  case held.node.role
-    Core.Role.Follower(leader) -> leader
-    _ -> none
-  end
-end
-
 def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]) -> Actor.Step[Held[S]]
-  case follows(held)
+  case Core.forward_to(held.node)
     some(leader) -> Actor.continue(forward(held, leader, Rpc.Ask.Command(bytes), Call.Command(reply)))
     none if held.waiting.size >= held.max_pending ->
       _ = Actor.reply(reply, error(BUSY_TEXT, kind: Types.BUSY))
@@ -394,7 +385,7 @@ def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]
 end
 
 def query_of[S](held: Held[S], reply: Actor.Reply[Result[S]]) -> Actor.Step[Held[S]]
-  case follows(held)
+  case Core.forward_to(held.node)
     some(leader) -> Actor.continue(forward(held, leader, Rpc.Ask.Read, Call.Query(reply)))
     none ->
       case read(held, Caller.Local(reply))
@@ -414,7 +405,7 @@ def read[S](held: Held[S], caller: Caller[S]) -> Result[Held[S]]
   end
 
   id = held.next_id
-  asked = Asked(caller: caller, until: lifetime(held.node))
+  asked = Asked(caller: caller, until: Core.expiry(held.node, FORWARD_TICKS))
   run(held.with(next_id: id + 1, reads: held.reads.put(id, asked)), Core.Input.Read(id), none)
 end
 
@@ -443,7 +434,7 @@ def forward[S](held: Held[S], leader: String, ask: Rpc.Ask, call: Call[S]) -> He
 
   case post(held, leader, Rpc.Message.Forward(Rpc.Forward(id: id, ask: ask)))
     ok(_) ->
-      out = Outbound(to: leader, term: node.term, until: lifetime(node), call: call)
+      out = Outbound(to: leader, term: Core.term(node), until: Core.expiry(node, FORWARD_TICKS), call: call)
       held.with(next_id: id + 1, outbound: held.outbound.put(id, out))
 
     error(e) ->
@@ -460,8 +451,6 @@ def unsent_kind(e: Error) -> String
   end
 end
 
-def lifetime(node: Core.Node) -> Int = node.now + FORWARD_TICKS * node.config.election_max
-
 def refuse_call[S](call: Call[S], kind: String, message: String) -> Void
   case call
     Call.Command(reply) -> _ = Actor.reply(reply, error(message, kind: kind))
@@ -469,7 +458,9 @@ def refuse_call[S](call: Call[S], kind: String, message: String) -> Void
   end
 end
 
-def beat[S](held: Held[S]) -> Actor.Step[Held[S]] = go_on(held, run(held, Core.Input.Tick(held.node.now + 1), none))
+def beat[S](held: Held[S]) -> Actor.Step[Held[S]]
+  go_on(held, run(held, Core.Input.Tick(Core.now(held.node) + 1), none))
+end
 
 def go_on[S](held: Held[S], next: Result[Held[S]]) -> Actor.Step[Held[S]]
   case next
@@ -478,10 +469,10 @@ def go_on[S](held: Held[S], next: Result[Held[S]]) -> Actor.Step[Held[S]]
   end
 end
 
-# What the member cannot go on after (its storage failed, or its log has no entry that it was told to apply): it
-# ends, as a member that went on could break what it promised.
+# What the member cannot go on after (its storage failed): it ends, as a member that went on could break what it
+# promised.
 def failed[S](held: Held[S], e: Error) -> Actor.Step[Held[S]]
-  Logger.err("raft: the member ends", {"member": held.node.config.me, "kind": e.kind})
+  Logger.err("raft: the member ends", {"member": Core.me(held.node), "kind": e.kind})
   Actor.done(held)
 end
 
@@ -511,29 +502,7 @@ def terminate[S](held: Held[S]) -> Void
   end
 end
 
-def status_of[S](held: Held[S]) -> Types.Status
-  role = case held.node.role
-    Core.Role.Follower(_) -> Types.Role.Follower
-    Core.Role.Candidate(_) -> Types.Role.Candidate
-    Core.Role.Leader -> Types.Role.Leader
-  end
-
-  Types.Status(
-    role: role,
-    term: held.node.term,
-    leader: leader_of(held.node),
-    commit: held.node.commit_index,
-    applied: held.applied,
-  )
-end
-
-def leader_of(node: Core.Node) -> Optional[String]
-  case node.role
-    Core.Role.Leader -> some(node.config.me)
-    Core.Role.Follower(leader) -> leader
-    Core.Role.Candidate(_) -> none
-  end
-end
+def status_of[S](held: Held[S]) -> Types.Status = Core.status(held.node, held.applied)
 
 def receive[S](held: Held[S], bytes: Bytes) -> Result[Held[S]]
   case Rpc.decode(bytes)
@@ -545,7 +514,7 @@ def receive[S](held: Held[S], bytes: Bytes) -> Result[Held[S]]
       end
 
     error(_) ->
-      Logger.warning("raft: dropped a message that does not decode", {"member": held.node.config.me})
+      Logger.warning("raft: dropped a message that does not decode", {"member": Core.me(held.node)})
       ok(held)
   end
 end
@@ -554,14 +523,17 @@ def relay[S](held: Held[S], from: String, message: Rpc.Message) -> Result[Held[S
   case message
     Rpc.Message.Forward(call) -> forwarded(held, from, call)
     Rpc.Message.Forwarded(reply) -> answered_call(held, from, reply)
-    _ -> run(held, Core.Input.Received(from, message), none)
+    Rpc.Message.Request(_) -> run(held, Core.Input.Received(from, message), none)
+    Rpc.Message.Voted(_) -> run(held, Core.Input.Received(from, message), none)
+    Rpc.Message.Append(_) -> run(held, Core.Input.Received(from, message), none)
+    Rpc.Message.Appended(_) -> run(held, Core.Input.Received(from, message), none)
   end
 end
 
 # A call that a member handed to this one: it is taken as a call of its own, so a node that does not lead refuses it
 # with `NotLeader`, and the call never goes further.
 def forwarded[S](held: Held[S], from: String, call: Rpc.Forward) -> Result[Held[S]]
-  return ok(held) if not held.node.peers.include?(from)
+  return ok(held) if not Core.knows?(held.node, from)
 
   case call.ask
     Rpc.Ask.Command(bytes) ->
@@ -599,7 +571,11 @@ def finish[S](held: Held[S], out: Outbound[S], answer: Rpc.Answer) -> Held[S]
     Call.Query(client) ->
       case answer
         Rpc.Answer.Index(index) ->
-          held.with(parked: held.parked.push(Parked(index: index, reply: client, until: lifetime(held.node))))
+          held.with(
+            parked: held.parked.push(
+              Parked(index: index, reply: client, until: Core.expiry(held.node, FORWARD_TICKS)),
+            ),
+          )
 
         Rpc.Answer.Failed(kind) ->
           _ = Actor.reply(client, error("raft: the leader refused the read", kind: kind))
@@ -643,7 +619,7 @@ def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Caller[Bytes]]
       transmit(held, to, message)
       ok(held)
 
-    Core.Effect.Apply(first, last) -> apply_range(held, first, last)
+    Core.Effect.Apply(entries) -> ok(apply_all(held, entries))
     Core.Effect.Accepted(index, _term) -> ok(accepted(held, index, client))
     Core.Effect.NotLeader(leader) ->
       refuse(held, client, not_leader(leader), Types.NOT_LEADER)
@@ -691,7 +667,7 @@ def ready[S](held: Held[S], id: Int, index: Int) -> Held[S]
     some(asked) ->
       case asked.caller
         Caller.Local(reply) ->
-          parked = Parked(index: index, reply: reply, until: lifetime(held.node))
+          parked = Parked(index: index, reply: reply, until: Core.expiry(held.node, FORWARD_TICKS))
           held.with(reads: held.reads.delete(id), parked: held.parked.push(parked))
 
         Caller.Remote(from, remote) ->
@@ -735,11 +711,11 @@ end
 # caller is told so, as for a command that the leader was deposed with. A read is told to ask again. A call that is
 # too old is a timeout.
 def expired[S](held: Held[S]) -> Held[S]
-  now = held.node.now
+  now = Core.now(held.node)
   kept = held.outbound
   for id in held.outbound.keys
     out = held.outbound[id]
-    if held.node.term != out.term or follows(held) != some(out.to)
+    if Core.term(held.node) != out.term or Core.forward_to(held.node) != some(out.to)
       refuse_call(out.call, moved_kind(out.call), "raft: the leader changed before it answered")
       kept = kept.delete(id)
     elsif now >= out.until
@@ -793,7 +769,7 @@ def persist[S](held: Held[S], after: Optional[Int], entries: List[Types.Entry]) 
 
   last = entries[entries.size - 1]
   inbox: Channel[Msg[S]] = Actor.inbox
-  box = Mailbox(address: inbox.address, ticks: held.ticks, name: held.node.config.me)
+  box = Mailbox(address: inbox.address, ticks: held.ticks, name: Core.me(held.node))
   lost = held.lost
   done = -> { report(box, lost, last) }
   try held.storage.write.call(after, entries, done)
@@ -816,7 +792,7 @@ def report[S](box: Mailbox[S], lost: ATS[String, Int], last: Types.Entry) -> Voi
 end
 
 def transmit[S](held: Held[S], to: String, message: Rpc.Message) -> Void
-  me = held.node.config.me
+  me = Core.me(held.node)
   case message
     Rpc.Message.Append(append) ->
       case Rpc.append_frames(held.group, me, append, held.transport.max_bytes)
@@ -824,13 +800,17 @@ def transmit[S](held: Held[S], to: String, message: Rpc.Message) -> Void
         error(e) -> Logger.warning("raft: an append does not fit a frame", {"member": me, "kind": e.kind})
       end
 
-    _ -> _ = post(held, to, message)
+    Rpc.Message.Request(_) -> _ = post(held, to, message)
+    Rpc.Message.Voted(_) -> _ = post(held, to, message)
+    Rpc.Message.Appended(_) -> _ = post(held, to, message)
+    Rpc.Message.Forward(_) -> _ = post(held, to, message)
+    Rpc.Message.Forwarded(_) -> _ = post(held, to, message)
   end
 end
 
 # A message that is not an AppendEntries, in one frame.
 def post[S](held: Held[S], to: String, message: Rpc.Message) -> Result[Void]
-  me = held.node.config.me
+  me = Core.me(held.node)
   case Rpc.encode(Rpc.Envelope(group: held.group, from: me, message: message))
     ok(bytes) -> held.transport.send.call(to, bytes)
     error(e) ->
@@ -839,16 +819,13 @@ def post[S](held: Held[S], to: String, message: Rpc.Message) -> Result[Void]
   end
 end
 
-def apply_range[S](held: Held[S], first: Int, last: Int) -> Result[Held[S]]
+def apply_all[S](held: Held[S], entries: List[Types.Entry]) -> Held[S]
   current = held
-  for index in first..last
-    case Log.entry_at(held.node.log, index)
-      some(entry) -> current = apply_entry(current, entry)
-      none -> return error("raft: no entry at #{index} to apply", kind: Types.CORRUPT)
-    end
+  for entry in entries
+    current = apply_entry(current, entry).with(applied: entry.index)
   end
 
-  ok(current.with(applied: last))
+  current
 end
 
 # A command goes to the state machine; the other entries only move the index. The caller that waits for an entry
@@ -877,7 +854,7 @@ end
 # A member that is not the leader holds no caller's command: the one that it took may be committed by its successor,
 # or lost, and nobody here will learn which.
 def deposed[S](held: Held[S]) -> Held[S]
-  if held.node.role == Core.Role.Leader or held.waiting.empty?
+  if Core.role(held.node) == Types.Role.Leader or held.waiting.empty?
     held
   else
     for index in held.waiting.keys
