@@ -169,7 +169,7 @@ def test_a_leader_does_not_commit_an_entry_of_an_earlier_term_by_counting_it() -
   try Test.eq(terms(window, 1), [1, 2, 4])
   try Test.eq(terms(window, 2), [1, 2])
   try Test.eq(window.nodes[0].commit_index, 0)
-  try Test.eq(window.committed.size, 0)
+  try Test.eq(window.history.committed.size, 0)
   # (d) S1 dies, S5 is back and wins in term 5 with S3 and S4, and its index 2, of term 3, replaces the one of term 2.
   up = [1, 2, 3, 4]
   back = try Cluster.apply(window, Cluster.Op.Restart(4))
@@ -190,7 +190,7 @@ def test_an_entry_of_the_term_of_the_leader_commits_the_earlier_ones_and_keeps_t
   # (e) S1 gives S3 its entry of term 4 as well: it is committed, and index 2 with it.
   committed = try quiet(window, [0, 1, 2, 3])
   try Test.eq(committed.nodes[0].commit_index, 3)
-  try Test.eq(committed.committed.size, 3)
+  try Test.eq(committed.history.committed.size, 3)
   # S1 dies. S5 comes back and stands in term 5 and 6, and the others have a later term in their logs: it is refused.
   up = [1, 2, 3, 4]
   back = try Cluster.apply(committed, Cluster.Op.Restart(4))
