@@ -17,7 +17,7 @@
 import Confirms from "channels/confirms"
 import Errors from "errors"
 import Handshake from "connection/handshake"
-import Session from "session/session"
+import Client from "session/client"
 import Frames from "protocol/frames"
 import Messages from "message"
 import Connect from "connect"
@@ -30,8 +30,8 @@ export Connect.Options
 export Frames.QueueState
 export Frames.Return
 export Confirms.Outcome
-export Session.Chan
-export Session.Connection
+export Client.Chan
+export Client.Connection
 export Uri.Url
 
 ## The parts of an `amqp://` or `amqps://` URL (`Url`), so an app can check one early. A bad URL is `amqp.argument`,
@@ -46,7 +46,7 @@ def parse_url(text: String) -> Result[Uri.Url] = Uri.parse(text)
 ## the vhost and the options that cannot be sent are `amqp.argument` too, found before the socket is opened. A socket
 ## that cannot be opened is `amqp.connect`, a broker that does not answer in `connect_timeout_ms` is `amqp.timeout`,
 ## and a refused login is `amqp.auth`.
-def connect(url: String, options: Connect.Options = Connect.Options()) -> Result[Session.Connection]
+def connect(url: String, options: Connect.Options = Connect.Options()) -> Result[Client.Connection]
   parsed = try Uri.parse(url)
   return Errors.argument("amqps:// needs TLS, which this version does not have") if parsed.tls
 
@@ -55,8 +55,8 @@ def connect(url: String, options: Connect.Options = Connect.Options()) -> Result
   _ = try Handshake.begin(config)
   try Connect.validate(merged)
 
-  Session.open(
-    Session.Start(
+  Client.open(
+    Client.Start(
       host: parsed.host,
       port: parsed.port,
       config: config,
@@ -76,8 +76,8 @@ end
 ## call in `timeout_ms` (a full inbox) is `amqp.timeout` too, and then nothing was asked. The tasks of the connection
 ## are stopped after the answer and `close` returns when they have ended, within `timeout_ms`. A `timeout_ms` outside 1
 ## to 3600000 is `amqp.argument`.
-def close(connection: Session.Connection, timeout_ms: Int = 5_000) -> Result[Void]
-  Session.close(connection, timeout_ms)
+def close(connection: Client.Connection, timeout_ms: Int = 5_000) -> Result[Void]
+  Client.close(connection, timeout_ms)
 end
 
 ## Opens a channel, the lowest free id of the connection. Open one channel for each task that works with a broker at
@@ -85,11 +85,11 @@ end
 ## 4096) is `amqp.limit`. A call waits for the broker at most the `rpc_timeout_ms` of `Options`, and then is
 ## `amqp.timeout`; an `open` that times out because the broker never sent `open-ok` keeps its id until the connection
 ## ends, so repeated ones end in `amqp.limit`.
-def open(connection: Session.Connection) -> Result[Session.Chan] = Session.open_channel(connection)
+def open(connection: Client.Connection) -> Result[Client.Chan] = Client.open_channel(connection)
 
 ## Closes a channel and frees its id when the broker answers. A channel that is closed already (also by the broker),
 ## and a connection that is closed, are `ok`; the calls that wait on the channel fail with `amqp.closed.channel`.
-def close_channel(chan: Session.Chan) -> Result[Void] = Session.close_channel(chan)
+def close_channel(chan: Client.Chan) -> Result[Void] = Client.close_channel(chan)
 
 ## Declares an exchange of the type `kind` (`direct`, `fanout`, `topic`, `headers`). Declaring one again with the same
 ## arguments is `ok`; with other arguments the broker answers 406, which is `amqp.closed.precondition_failed` and
@@ -97,7 +97,7 @@ def close_channel(chan: Session.Chan) -> Result[Void] = Session.close_channel(ch
 ## missing one is `amqp.closed.not_found` (404) and closes the channel. A call that fails with a code of the broker
 ## closes the channel, so the calls after it are `amqp.closed.channel` with that error as the `cause`.
 def declare_exchange(
-  chan: Session.Chan,
+  chan: Client.Chan,
   name: String,
   kind: String,
   durable: Bool = false,
@@ -115,7 +115,7 @@ def declare_exchange(
     arguments: arguments,
   )
 
-  answer = try Session.call(chan, Frames.Method.ExchangeDeclare(spec))
+  answer = try Client.call(chan, Frames.Method.ExchangeDeclare(spec))
   case answer
     Frames.Method.ExchangeDeclareOk -> ok()
     _ -> unexpected(answer)
@@ -129,7 +129,7 @@ end
 ## counts of a queue that exists. A queue that is exclusive to another connection is `amqp.closed.resource_locked`
 ## (405).
 def declare_queue(
-  chan: Session.Chan,
+  chan: Client.Chan,
   name: String,
   durable: Bool = false,
   exclusive: Bool = false,
@@ -148,7 +148,7 @@ def declare_queue(
     arguments: arguments,
   )
 
-  answer = try Session.call(chan, Frames.Method.QueueDeclare(spec))
+  answer = try Client.call(chan, Frames.Method.QueueDeclare(spec))
   case answer
     Frames.Method.QueueDeclareOk(state) -> ok(state)
     _ -> unexpected(answer)
@@ -156,8 +156,8 @@ def declare_queue(
 end
 
 ## Removes the messages that are ready in a queue and says how many. Messages that wait for an ack stay.
-def purge(chan: Session.Chan, queue: String) -> Result[Int]
-  answer = try Session.call(chan, Frames.Method.QueuePurge(queue))
+def purge(chan: Client.Chan, queue: String) -> Result[Int]
+  answer = try Client.call(chan, Frames.Method.QueuePurge(queue))
   case answer
     Frames.Method.QueuePurgeOk(messages) -> ok(messages)
     _ -> unexpected(answer)
@@ -169,14 +169,14 @@ end
 ## not exist is `amqp.closed.not_found` (404) and closes the channel. The default exchange is refused by RabbitMQ with
 ## `amqp.closed.access_refused` (403), which closes the channel too.
 def bind(
-  chan: Session.Chan,
+  chan: Client.Chan,
   queue: String,
   exchange: String,
   routing_key: String,
   arguments: Map[String, Frames.Value] = {},
 ) -> Result[Void]
   binding = Frames.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
-  answer = try Session.call(chan, Frames.Method.QueueBind(binding))
+  answer = try Client.call(chan, Frames.Method.QueueBind(binding))
   case answer
     Frames.Method.QueueBindOk -> ok()
     _ -> unexpected(answer)
@@ -187,14 +187,14 @@ end
 ## `ok` when there is no such binding, also when the queue or the exchange does not exist; the default exchange is
 ## `amqp.closed.access_refused` (403).
 def unbind(
-  chan: Session.Chan,
+  chan: Client.Chan,
   queue: String,
   exchange: String,
   routing_key: String,
   arguments: Map[String, Frames.Value] = {},
 ) -> Result[Void]
   binding = Frames.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
-  answer = try Session.call(chan, Frames.Method.QueueUnbind(binding))
+  answer = try Client.call(chan, Frames.Method.QueueUnbind(binding))
   case answer
     Frames.Method.QueueUnbindOk -> ok()
     _ -> unexpected(answer)
@@ -205,9 +205,9 @@ end
 ## (it has no consumers) and `if_empty` (it has no messages) make the broker refuse the delete when that is not so:
 ## `amqp.closed.precondition_failed` (406), which closes the channel. An empty `name` is the last queue declared on the
 ## channel on RabbitMQ 4.2.9, and with none declared it is `amqp.closed.not_found` (404).
-def delete_queue(chan: Session.Chan, name: String, if_unused: Bool = false, if_empty: Bool = false) -> Result[Int]
+def delete_queue(chan: Client.Chan, name: String, if_unused: Bool = false, if_empty: Bool = false) -> Result[Int]
   removal = Frames.QueueRemoval(queue: name, if_unused: if_unused, if_empty: if_empty)
-  answer = try Session.call(chan, Frames.Method.QueueDelete(removal))
+  answer = try Client.call(chan, Frames.Method.QueueDelete(removal))
   case answer
     Frames.Method.QueueDeleteOk(messages) -> ok(messages)
     _ -> unexpected(answer)
@@ -218,8 +218,8 @@ end
 ## has bindings: `amqp.closed.precondition_failed` (406), which closes the channel. An exchange that is not there is `ok`
 ## on RabbitMQ 4.2.9; the default exchange and a system exchange such as `amq.direct` are `amqp.closed.access_refused`
 ## (403).
-def delete_exchange(chan: Session.Chan, name: String, if_unused: Bool = false) -> Result[Void]
-  answer = try Session.call(
+def delete_exchange(chan: Client.Chan, name: String, if_unused: Bool = false) -> Result[Void]
+  answer = try Client.call(
     chan,
     Frames.Method.ExchangeDelete(Frames.ExchangeRemoval(exchange: name, if_unused: if_unused)),
   )
@@ -234,7 +234,7 @@ end
 ## broker confirms it with an ack, a nack or, for a `mandatory` message that no queue took, a return before its ack.
 ## The mode stays until the channel closes, and a second call changes nothing. A publish made while the call waits
 ## for its answer waits too.
-def confirm_select(chan: Session.Chan) -> Result[Void] = Session.confirm_select(chan)
+def confirm_select(chan: Client.Chan) -> Result[Void] = Client.confirm_select(chan)
 
 ## Publishes `message` to `exchange` with `routing_key` (the default exchange is `""`, and then the key is the name of
 ## a queue). It returns when the message is queued for the connection, not when the broker has it: in confirm mode the
@@ -248,14 +248,14 @@ def confirm_select(chan: Session.Chan) -> Result[Void] = Session.confirm_select(
 ## can be made again. A channel has at most 10 000 publishes that wait for the broker: past that the call is
 ## `amqp.limit` until the broker confirms some.
 def publish(
-  chan: Session.Chan,
+  chan: Client.Chan,
   exchange: String,
   routing_key: String,
   message: Messages.Message,
   mandatory: Bool = false,
 ) -> Result[Optional[Int]]
   publication = Frames.Publication(exchange: exchange, routing_key: routing_key, mandatory: mandatory)
-  Session.publish(chan, publication, try Messages.of_message(message))
+  Client.publish(chan, publication, try Messages.of_message(message))
 end
 
 ## What the broker said of the publish with `number`: `Acked`, `Nacked` or `Returned` (with the code, text, exchange
@@ -265,12 +265,8 @@ end
 ## ends with `amqp.closed.connection`. A channel that is not in confirm mode, a number that was never published and one
 ## that was read already are `amqp.argument`; a number whose outcome is gone (the last 10 000 are kept) is
 ## `amqp.limit`: read the outcomes as you go. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
-def await_confirm(
-  chan: Session.Chan,
-  number: Int,
-  timeout_ms: Int = Session.CONFIRM_WAIT_MS,
-) -> Result[Confirms.Outcome]
-  Session.await_confirm(chan, number, timeout_ms)
+def await_confirm(chan: Client.Chan, number: Int, timeout_ms: Int = Client.CONFIRM_WAIT_MS) -> Result[Confirms.Outcome]
+  Client.await_confirm(chan, number, timeout_ms)
 end
 
 ## The outcomes of every publish of the channel that has one to wait for or to read, as a map from the number to the
@@ -284,8 +280,8 @@ end
 ## were dropped unread the map would lack them without a sign, so the call is `amqp.limit` (the count is in the
 ## message) and reads nothing, once, and the next call gives the kept ones. Read the outcomes as you go, and flush
 ## batches under 10 000 publishes.
-def await_confirms(chan: Session.Chan, timeout_ms: Int = Session.CONFIRM_WAIT_MS) -> Result[Map[Int, Confirms.Outcome]]
-  Session.await_confirms(chan, timeout_ms)
+def await_confirms(chan: Client.Chan, timeout_ms: Int = Client.CONFIRM_WAIT_MS) -> Result[Map[Int, Confirms.Outcome]]
+  Client.await_confirms(chan, timeout_ms)
 end
 
 private

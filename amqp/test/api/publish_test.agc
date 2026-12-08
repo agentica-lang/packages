@@ -3,7 +3,7 @@ import Broker from "../support/broker"
 import Content from "../../src/protocol/content"
 import Handshake from "../../src/connection/handshake"
 import Methods from "../../src/protocol/methods"
-import Session from "../../src/session/session"
+import Client from "../../src/session/client"
 import Frames from "../../src/protocol/frames"
 import Wire from "../../src/protocol/wire"
 
@@ -105,7 +105,7 @@ def test_a_publish_goes_out_as_one_command_in_frames_of_every_size() -> Result[V
   connection = try connect(setup, Amqp.Options(frame_max: SMALL_FRAME))
   chan = try Amqp.open(connection)
   for size in sizes
-    try Session.publish(chan, publication(), message(size, "m#{size}"))
+    try Client.publish(chan, publication(), message(size, "m#{size}"))
   end
 
   try Amqp.close(connection)
@@ -137,7 +137,7 @@ def test_messages_of_three_mebibytes_go_out_in_frames_that_read_back_whole() -> 
   connection = try connect(setup)
   chan = try Amqp.open(connection)
   for _ in 1..count
-    try Session.publish(chan, publication(), message(THREE_MIB))
+    try Client.publish(chan, publication(), message(THREE_MIB))
   end
 
   try Amqp.close(connection)
@@ -164,10 +164,10 @@ def test_a_message_that_cannot_be_written_or_a_channel_that_is_closed_fails_befo
     properties: Content.Properties(headers: some({"k": Frames.Value.Text("x" * 5_000)})),
   )
 
-  try Test.eq(outcome(Session.publish(chan, publication(), wide)), "amqp.too_large none")
-  try Test.eq(outcome(Session.publish(chan, publication("k" * 300), message(1))), "amqp.argument none")
+  try Test.eq(outcome(Client.publish(chan, publication(), wide)), "amqp.too_large none")
+  try Test.eq(outcome(Client.publish(chan, publication("k" * 300), message(1))), "amqp.argument none")
   try Amqp.close_channel(chan)
-  try Test.eq(outcome(Session.publish(chan, publication(), message(1))), "amqp.closed.channel none")
+  try Test.eq(outcome(Client.publish(chan, publication(), message(1))), "amqp.closed.channel none")
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   try Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 ChannelClose", "0 ConnectionClose"])
@@ -190,7 +190,7 @@ def test_a_publish_does_not_wait_behind_a_call_in_flight() -> Result[Void]
   chan = try Amqp.open(connection)
   declare = Task.spawn do Amqp.declare_queue(chan, "q") end
   Task.sleep(100)
-  try Session.publish(chan, publication(), message(5))
+  try Client.publish(chan, publication(), message(5))
   case Task.await(declare, 3_000)
     Await.Done(result) -> try Test.eq(result, ok(state))
     Await.TimedOut -> return error("the declare did not end")
@@ -244,7 +244,7 @@ end
 
 def publish_many(chan: Amqp.Chan, name: Int, count: Int) -> Result[Void]
   for n in 1..count
-    try Session.publish(chan, publication(), message(10_000, "t#{name}-#{n}"))
+    try Client.publish(chan, publication(), message(10_000, "t#{name}-#{n}"))
   end
 
   ok()
@@ -260,7 +260,7 @@ def test_a_publish_waits_for_room_in_the_writer_and_gives_up_in_its_time() -> Re
   accepted = 0
   last = "ok"
   while last == "ok" and accepted < 40
-    last = outcome(Session.publish(chan, publication(), message(THREE_MIB)))
+    last = outcome(Client.publish(chan, publication(), message(THREE_MIB)))
     if last == "ok"
       accepted += 1
     end
@@ -282,8 +282,8 @@ def open_with(
 ) -> Result[Amqp.Connection]
   url = try Amqp.parse_url(setup.url)
   config = Handshake.Config(user: url.user, password: url.password, vhost: url.vhost, channel_max: channel_max)
-  Session.open(
-    Session.Start(
+  Client.open(
+    Client.Start(
       host: url.host,
       port: url.port,
       config: config,
@@ -302,7 +302,7 @@ def publish_patiently(chan: Amqp.Chan, count: Int) -> Result[Void]
     tries = 0
     done = false
     while not done
-      case Session.publish(
+      case Client.publish(
         chan,
         publication(),
         Content.Content(body: "small".bytes, properties: Content.Properties(message_id: some("s#{n}"))),
@@ -334,7 +334,7 @@ def test_a_burst_of_small_publishes_waits_for_the_writer_and_never_ends_the_conn
   chan = try Amqp.open(connection)
   # More than a socket takes (some megabytes), so the writer is stuck on them.
   for n in 0...BIG_MESSAGES
-    try Session.publish(chan, publication(), message(1_048_576, "big#{n}"))
+    try Client.publish(chan, publication(), message(1_048_576, "big#{n}"))
   end
 
   worker = Task.spawn do publish_patiently(chan, SMALL_BURST) end
@@ -378,7 +378,7 @@ end
 
 # The number of the message if it was queued, 0 when it timed out, and -1 for any other error.
 def publish_once(chan: Amqp.Chan, n: Int) -> Int
-  case Session.publish(chan, publication(), message(10, "p#{n}"), some(3))
+  case Client.publish(chan, publication(), message(10, "p#{n}"), some(3))
     ok(_) -> n
     error(e) if e.kind == "amqp.timeout" -> 0
     error(_) -> -1
@@ -389,7 +389,7 @@ end
 def test_a_room_under_one_is_an_argument() -> Result[Void]
   config = Handshake.Config()
   for bad in [0, -1]
-    bytes = Session.Start(
+    bytes = Client.Start(
       host: "127.0.0.1",
       port: 1,
       config: config,
@@ -400,8 +400,8 @@ def test_a_room_under_one_is_an_argument() -> Result[Void]
     )
 
     items = bytes.with(room_bytes: 1, room_items: bad)
-    try Test.eq(outcome(Session.open(bytes)), "amqp.argument none")
-    try Test.eq(outcome(Session.open(items)), "amqp.argument none")
+    try Test.eq(outcome(Client.open(bytes)), "amqp.argument none")
+    try Test.eq(outcome(Client.open(items)), "amqp.argument none")
   end
 
   ok()
@@ -437,7 +437,7 @@ def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_e
   setup = Broker.begin(steps)
   connection = try connect(setup)
   chan = try Amqp.open(connection)
-  got = try Session.get(chan, "q", false)
+  got = try Client.get(chan, "q", false)
   expected = Content.Command(
     method: get_ok(),
     content: Content.Content(
@@ -447,7 +447,7 @@ def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_e
   )
 
   try Test.eq(got, some(expected))
-  try Test.eq(try Session.get(chan, "q"), none)
+  try Test.eq(try Client.get(chan, "q"), none)
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   asked = Broker.methods(played).filter { |method| method.name == "BasicGet" }
@@ -479,7 +479,7 @@ def test_a_get_of_a_message_with_only_the_header_of_publish_has_no_headers() -> 
   setup = Broker.begin(steps)
   connection = try connect(setup)
   chan = try Amqp.open(connection)
-  got = (try Session.get(chan, "q")).unwrap!
+  got = (try Client.get(chan, "q")).unwrap!
   try Test.eq(got.content.properties, Content.Properties())
   try Amqp.close(connection)
   _ = try Broker.finish(setup)
@@ -504,13 +504,13 @@ def test_a_message_over_max_body_ends_the_connection_and_the_option_is_checked()
   setup = Broker.begin(steps)
   connection = try connect(setup, Amqp.Options(max_body: 100))
   chan = try Amqp.open(connection)
-  try Test.eq(outcome(Session.get(chan, "q")), "amqp.closed.connection none")
+  try Test.eq(outcome(Client.get(chan, "q")), "amqp.closed.connection none")
   case try connection.notices.recv(READ_MS)
     Amqp.Notice.Closed(e) -> try Test.eq("#{e.kind} #{e.code}", "amqp.protocol some(502)")
     _ -> return error("the first notice is not Closed")
   end
 
-  try Test.eq(outcome(Session.publish(chan, publication(), message(1))), "amqp.closed.connection none")
+  try Test.eq(outcome(Client.publish(chan, publication(), message(1))), "amqp.closed.connection none")
   _ = try Broker.finish(setup)
   for bad in [0, -1, Content.MAX_BODY + 1]
     try Test.eq(outcome(Amqp.connect("amqp://127.0.0.1:1", Amqp.Options(max_body: bad))), "amqp.argument none")
@@ -571,7 +571,7 @@ def test_a_heartbeat_between_the_header_and_the_body_does_not_break_the_message(
   setup = Broker.begin(steps)
   connection = try connect(setup)
   chan = try Amqp.open(connection)
-  got = (try Session.get(chan, "q")).unwrap!
+  got = (try Client.get(chan, "q")).unwrap!
   try Test.eq(got.content.body, "hello".bytes)
   try Test.eq(got.method, get_ok())
   try Amqp.close(connection)
@@ -593,7 +593,7 @@ def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Resu
   setup = Broker.begin(steps)
   connection = try connect(setup)
   chan = try Amqp.open(connection)
-  try Test.eq(outcome(Session.get(chan, "q")), "amqp.closed.connection none")
+  try Test.eq(outcome(Client.get(chan, "q")), "amqp.closed.connection none")
   case try connection.notices.recv(READ_MS)
     Amqp.Notice.Closed(e) -> try Test.eq("#{e.kind} #{e.code}", "amqp.protocol some(505)")
     _ -> return error("the first notice is not Closed")
@@ -629,8 +629,8 @@ def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get() -> Res
   setup = Broker.begin(steps)
   connection = try connect(setup, Amqp.Options(rpc_timeout_ms: 400))
   chan = try Amqp.open(connection)
-  try Test.eq(outcome(Session.get(chan, "q")), "amqp.timeout none")
-  got = (try Session.get(chan, "q")).unwrap!
+  try Test.eq(outcome(Client.get(chan, "q")), "amqp.timeout none")
+  got = (try Client.get(chan, "q")).unwrap!
   try Test.eq(got.content.body, "next".bytes)
   try Test.eq(got.content.properties.message_id, some("b"))
   try Amqp.close(connection)
