@@ -14,6 +14,7 @@
 ## nothing else, so the reader goes on to the end of what the broker sent (a `connection.close` that crossed the
 ## failed write is not lost) and tells the end once, with the write failure as its cause.
 
+import Content from "content"
 import Errors from "errors"
 import Handshake from "handshake"
 import Methods from "methods"
@@ -35,7 +36,9 @@ SYNTAX_ERROR = 502
 
 ## What the link tells the session, in order: the opening ended (`Opened` with the limits and the channel that the
 ## writer reads) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
-## (`ChannelMethod`) and each other frame that the broker sent (a header or a body), then, once, the end of the link
+## (`ChannelMethod`), each method of a channel that comes with a message once the message is whole
+## (`ChannelCommand`: the link assembles it, one frame at a time, and a heartbeat in the middle is not part of it) and
+## each other frame that the broker sent (a header or a body with no method before it), then, once, the end of the link
 ## (`Ended`) with the error that says why. A frame or a method that breaks the protocol ends the link with an
 ## `amqp.protocol` error that has the reply code to tell the broker. A write that failed is the cause of an end that is
 ## a lost socket.
@@ -50,6 +53,7 @@ enum Event
   Failed(Error)
   Command(Types.Method)
   ChannelMethod(Int, Types.Method)
+  ChannelCommand(Int, Content.Command)
   Other(Types.Frame)
   Ended(Error)
 end
@@ -63,6 +67,7 @@ struct Dial
   config: Handshake.Config
   connect_timeout_ms: Int
   write_timeout_ms: Int
+  max_body: Int = Content.MAX_BODY
   publish_items: Int = PUBLISH_ITEMS
   seen: ATS[String, Int]
   report: Fn[Event, Result[Void]]
@@ -133,6 +138,12 @@ struct Writer
   failed: Channel[Error]
   ended: Channel[Bool]
   timeout_ms: Int
+end
+
+# What a frame came to: the event that it makes, if any, and the methods that still wait for their message.
+struct Heard
+  event: Optional[Event]
+  waiting: Map[Int, Content.Pending]
 end
 
 def stamp(seen: ATS[String, Int]) -> Void
@@ -368,45 +379,87 @@ def await_writer(dial: Dial, writer: Task[Void]) -> Void
   end
 end
 
-# Reads and reports frames until one cannot be read or the session does not take it: always an error, the reason.
+# Reads and reports frames until one cannot be read or the session does not take it: always an error, the reason. The
+# methods that wait for their message are kept by channel until it is whole.
 def read_until_end(dial: Dial, reader: Reader, frame_max: Int) -> Result[Void]
-  result = ok()
-  while result.ok?
-    result = read_one(dial, reader, frame_max)
+  waiting: Result[Map[Int, Content.Pending]] = ok({})
+  while waiting.ok?
+    waiting = read_one(dial, reader, frame_max, waiting.unwrap!)
   end
 
-  result
+  case waiting
+    error(e) -> error(e)
+    ok(_) -> ok()
+  end
 end
 
-def read_one(dial: Dial, reader: Reader, frame_max: Int) -> Result[Void]
-  case try read_event(reader, frame_max)
+def read_one(
+  dial: Dial,
+  reader: Reader,
+  frame_max: Int,
+  waiting: Map[Int, Content.Pending],
+) -> Result[Map[Int, Content.Pending]]
+  heard = try read_event(reader, frame_max, dial.max_body, waiting)
+  case heard.event
     some(event) ->
       case dial.report(event)
-        ok(_) -> ok()
+        ok(_) -> ok(heard.waiting)
         error(e) -> Errors.closed_by("the session does not take frames", e)
       end
 
-    none -> ok()
+    none -> ok(heard.waiting)
   end
 end
 
 # A heartbeat is no event: its chunk was stamped. What breaks the protocol carries the code to tell the broker. The
 # broker that closes the socket between two frames ends the link.
-def read_event(reader: Reader, frame_max: Int) -> Result[Optional[Event]]
+def read_event(reader: Reader, frame_max: Int, max_body: Int, waiting: Map[Int, Content.Pending]) -> Result[Heard]
   case try with_code(read_frame(reader, frame_max), FRAME_ERROR)
-    some(frame) -> frame_event(frame)
+    some(frame) -> frame_event(frame, max_body, waiting)
     none -> Errors.closed("the broker closed the connection")
   end
 end
 
-def frame_event(frame: Types.Frame) -> Result[Optional[Event]]
+# The frames of channel 0 are never content: a heartbeat between the frames of a message is legal. On another channel,
+# the frames after a method that carries a message are its header and bodies; a method there is out of turn.
+def frame_event(frame: Types.Frame, max_body: Int, waiting: Map[Int, Content.Pending]) -> Result[Heard]
+  return ok(Heard(event: none, waiting: waiting)) if frame.kind == Types.FrameKind.Heartbeat
+
+  if frame.channel != 0 and waiting.has_key?(frame.channel)
+    return continued(frame, waiting.get(frame.channel).unwrap!, max_body, waiting)
+  end
+
   case frame.kind
-    Types.FrameKind.Heartbeat -> ok(none)
     Types.FrameKind.Method if frame.channel == 0 ->
-      ok(some(Event.Command(try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))))
-    Types.FrameKind.Method ->
-      ok(some(Event.ChannelMethod(frame.channel, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))))
-    _ -> ok(some(Event.Other(frame)))
+      ok(
+        Heard(
+          event: some(Event.Command(try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))),
+          waiting: waiting,
+        ),
+      )
+    Types.FrameKind.Method -> begun(frame, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR), waiting)
+    _ -> ok(Heard(event: some(Event.Other(frame)), waiting: waiting))
+  end
+end
+
+# A method on a channel: it waits for its message, or it is the event.
+def begun(frame: Types.Frame, method: Types.Method, waiting: Map[Int, Content.Pending]) -> Result[Heard]
+  return ok(Heard(event: none, waiting: waiting.put(frame.channel, Content.begin(method)))) if Content.carries?(method)
+
+  ok(Heard(event: some(Event.ChannelMethod(frame.channel, method)), waiting: waiting))
+end
+
+def continued(
+  frame: Types.Frame,
+  pending: Content.Pending,
+  max_body: Int,
+  waiting: Map[Int, Content.Pending],
+) -> Result[Heard]
+  case try with_code(Content.feed(pending, frame, max_body), SYNTAX_ERROR)
+    Content.Progress.Waiting(next) -> ok(Heard(event: none, waiting: waiting.put(frame.channel, next)))
+    Content.Progress.Complete(command) ->
+      event = Event.ChannelCommand(frame.channel, command)
+      ok(Heard(event: some(event), waiting: waiting.delete(frame.channel)))
   end
 end
 

@@ -5,6 +5,7 @@ import Handshake from "../src/handshake"
 import Methods from "../src/methods"
 import Session from "../src/session"
 import Types from "../src/types"
+import Wire from "../src/wire"
 
 # `publish` and `get` of the session against the broker of the tests (broker.agc). The bytes of the content are proven
 # in content_test.agc and the rules of the channels in channels_test.agc; these tests prove the wiring: the frames that
@@ -403,5 +404,219 @@ def test_a_room_under_one_is_an_argument() -> Result[Void]
     try Test.eq(outcome(Session.open(items)), "amqp.argument none")
   end
 
+  ok()
+end
+
+def properties_of_get() -> Content.Properties
+  Content.Properties(
+    message_id: some("g1"),
+    headers: some({"k": Types.Value.Text("v"), "x-amqp-publish-number": Types.Value.Int64(3)}),
+  )
+end
+
+def get_ok() -> Types.Method
+  Types.Method.BasicGetOk(Types.GetOk(tag: 5, redelivered: true, exchange: "x", routing_key: "k1", messages: 2))
+end
+
+# `get` gives the message with what the broker said of it, and none for an empty queue; the header of `publish` is not
+# part of what the application gets, and the other headers are. The call behind it goes on.
+def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_empty_queue() -> Result[Void]
+  content = Content.Content(body: body_of(9_000), properties: properties_of_get())
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(READ_MS),
+      Broker.command(1, get_ok(), content),
+      Broker.Step.Read(READ_MS),
+      Broker.Step.SendMethodOn(1, Types.Method.BasicGetEmpty),
+      Broker.Step.AnswerClose(CLOSE_MS),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  got = try Session.get(chan, "q", false)
+  expected = Content.Command(
+    method: get_ok(),
+    content: Content.Content(
+      body: body_of(9_000),
+      properties: Content.Properties(message_id: some("g1"), headers: some({"k": Types.Value.Text("v")})),
+    ),
+  )
+
+  try Test.eq(got, some(expected))
+  try Test.eq(try Session.get(chan, "q"), none)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  asked = Broker.methods(played).filter { |method| method.name == "BasicGet" }
+  try Test.eq(
+    asked,
+    [
+      Types.Method.BasicGet(Types.Get(queue: "q", no_ack: false)),
+      Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)),
+    ],
+  )
+
+  ok()
+end
+
+# The header of `publish` and nothing else in the table is no table, as a message published with no headers.
+def test_a_get_of_a_message_with_only_the_header_of_publish_has_no_headers() -> Result[Void]
+  properties = Content.Properties(headers: some({"x-amqp-publish-number": Types.Value.Int64(1)}))
+  content = Content.Content(body: "hi".bytes, properties: properties)
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(READ_MS),
+      Broker.command(1, get_ok(), content),
+      Broker.Step.AnswerClose(CLOSE_MS),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  got = (try Session.get(chan, "q")).unwrap!
+  try Test.eq(got.content.properties, Content.Properties())
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+# `max_body` of the options reaches the link: a message over it ends the connection, and the call that waits gets the
+# error of its end. The option is checked before the socket is opened.
+def test_a_message_over_max_body_ends_the_connection_and_the_option_is_checked() -> Result[Void]
+  content = Content.Content(body: body_of(101), properties: Content.Properties())
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(READ_MS),
+      Broker.command(1, get_ok(), content),
+      Broker.Step.Read(READ_MS),
+      Broker.Step.Eof(1_000),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(max_body: 100))
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Session.get(chan, "q")), "amqp.closed.connection none")
+  case try connection.notices.recv(READ_MS)
+    Amqp.Notice.Closed(e) -> try Test.eq("#{e.kind} #{e.code}", "amqp.protocol some(502)")
+    _ -> return error("the first notice is not Closed")
+  end
+
+  try Test.eq(outcome(Session.publish(chan, publication(), message(1))), "amqp.closed.connection none")
+  _ = try Broker.finish(setup)
+  for bad in [0, -1, Content.MAX_BODY + 1]
+    try Test.eq(outcome(Amqp.connect("amqp://127.0.0.1:1", Amqp.Options(max_body: bad))), "amqp.argument none")
+  end
+
+  ok()
+end
+
+def raw_frame(kind: Types.FrameKind, channel: Int, payload: Bytes) -> Broker.Step
+  Broker.Step.Send(Wire.encode(Types.Frame(kind: kind, channel: channel, payload: payload), 131_072).unwrap!)
+end
+
+def header_step(size: Int) -> Broker.Step
+  header = Content.Header(body_size: size, properties: Content.Properties())
+  raw_frame(Types.FrameKind.Header, 1, Content.encode_header(header).unwrap!)
+end
+
+# A heartbeat on channel 0 may come anywhere between the frames of a message, also between its header and its body: it
+# is no part of the content, so the message is whole.
+def test_a_heartbeat_between_the_header_and_the_body_does_not_break_the_message() -> Result[Void]
+  beat = raw_frame(Types.FrameKind.Heartbeat, 0, "".bytes)
+  body = raw_frame(Types.FrameKind.Body, 1, "hello".bytes)
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(READ_MS),
+      Broker.Step.SendMethodOn(1, get_ok()),
+      beat,
+      header_step(5),
+      beat,
+      body,
+      Broker.Step.AnswerClose(CLOSE_MS),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  got = (try Session.get(chan, "q")).unwrap!
+  try Test.eq(got.content.body, "hello".bytes)
+  try Test.eq(got.method, get_ok())
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+# A header that promises bytes and is followed by bodies with none, for ever: the 17th ends the connection with
+# the reply
+# code 505, which the broker is told, and the call that waits gets the error of the end.
+def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Result[Void]
+  empty = raw_frame(Types.FrameKind.Body, 1, "".bytes)
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(1), Broker.Step.Read(READ_MS), Broker.Step.SendMethodOn(1, get_ok()), header_step(10)] +
+    (1..17).map { |_| empty } +
+    [Broker.Step.Read(READ_MS), Broker.Step.Eof(1_000)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Session.get(chan, "q")), "amqp.closed.connection none")
+  case try connection.notices.recv(READ_MS)
+    Amqp.Notice.Closed(e) -> try Test.eq("#{e.kind} #{e.code}", "amqp.protocol some(505)")
+    _ -> return error("the first notice is not Closed")
+  end
+
+  played = try Broker.finish(setup)
+  case Broker.methods(played).last
+    Types.Method.ConnectionClose(close) -> try Test.eq(close.code, 505)
+    _ -> return error("the broker was not told with connection.close")
+  end
+
+  ok()
+end
+
+# A `get` whose caller gave up stays in flight, so the `get-ok` that comes late is the answer to it, not to the next
+# call: that one waits behind it and gets its own message. The late message goes to nobody. With `no_ack` it is
+# gone for
+# good, as the broker counts it delivered; without it the broker keeps it unacknowledged until the channel closes.
+def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get() -> Result[Void]
+  late = Content.Content(body: "late".bytes, properties: Content.Properties(message_id: some("a")))
+  next = Content.Content(body: "next".bytes, properties: Content.Properties(message_id: some("b")))
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(READ_MS),
+      Broker.Step.Sleep(600),
+      Broker.command(1, get_ok(), late),
+      Broker.Step.Read(READ_MS),
+      Broker.command(1, get_ok(), next),
+      Broker.Step.AnswerClose(CLOSE_MS),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(rpc_timeout_ms: 400))
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Session.get(chan, "q")), "amqp.timeout none")
+  got = (try Session.get(chan, "q")).unwrap!
+  try Test.eq(got.content.body, "next".bytes)
+  try Test.eq(got.content.properties.message_id, some("b"))
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  try Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 BasicGet", "1 BasicGet", "0 ConnectionClose"])
   ok()
 end

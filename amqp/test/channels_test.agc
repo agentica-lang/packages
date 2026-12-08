@@ -1,4 +1,5 @@
 import Channels from "../src/channels"
+import Content from "../src/content"
 import Methods from "../src/methods"
 import Types from "../src/types"
 import Wire from "../src/wire"
@@ -36,6 +37,7 @@ def show(outcome: Result[Channels.Reply]) -> String
   case outcome
     ok(Channels.Reply.Opened(id, serial)) -> "opened #{id} #{serial}"
     ok(Channels.Reply.Answered(method)) -> "answered #{method.name}"
+    ok(Channels.Reply.Got(command)) -> "got #{command.method.name}"
     error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| cause.kind }}"
   end
 end
@@ -318,11 +320,63 @@ def test_the_end_of_the_connection_fails_every_waiting_caller_and_closes_every_c
   end
 end
 
+def get_ok() -> Types.Method
+  Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "x", routing_key: "k", messages: 0))
+end
+
+def message(method: Types.Method) -> Content.Command
+  Content.Command(method: method, content: Content.Content(body: "hi".bytes, properties: Content.Properties()))
+end
+
 def kind_of[T](result: Result[T]) -> String
   case result
     ok(_) -> "ok"
     error(e) -> "#{e.kind} #{e.code}"
   end
+end
+
+# A `basic.get` is answered by `get-empty` or by `get-ok` with its message, and by nothing else.
+def test_a_get_is_answered_by_get_empty_or_by_get_ok_with_its_message() -> Result[Void]
+  get = Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true))
+  state = try opened(1)
+  asked = Channels.call(state, 1, 1, call_on(1, 0, get, LATER), NOW)
+  behind = Channels.call(asked.state, 1, 1, call_on(1, 1, get, LATER), NOW)
+  try Test.eq(written(asked), ["1 BasicGet"])
+  empty = try Channels.on_method(behind.state, 1, Types.Method.BasicGetEmpty, NOW)
+  try Test.eq(answers(empty), ["0: answered BasicGetEmpty"])
+  try Test.eq(written(empty), ["1 BasicGet"])
+  full = try Channels.on_command(empty.state, 1, message(get_ok()), NOW)
+  try Test.eq(answers(full), ["1: got BasicGetOk"])
+  try Test.eq(written(full), [])
+
+  # `get-ok` is not an answer without its message, and `get-empty` answers only a get.
+  try Test.eq(kind_of(Channels.on_method(asked.state, 1, get_ok(), NOW)), "amqp.protocol some(503)")
+  purge = Channels.call(state, 1, 1, call_on(1, 0, request("q"), LATER), NOW)
+  Test.eq(kind_of(Channels.on_method(purge.state, 1, Types.Method.BasicGetEmpty, NOW)), "amqp.protocol some(503)")
+end
+
+# A method with a message that no call waits for, or that is not the answer of the call in flight, is a breach, and
+# so is
+# one on a channel that does not exist.
+def test_a_message_that_no_call_asked_for_is_a_breach() -> Result[Void]
+  get = Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true))
+  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  state = try opened(1)
+  asked = Channels.call(state, 1, 1, call_on(1, 0, get, LATER), NOW)
+  bad = [
+    Channels.on_command(state, 1, message(get_ok()), NOW),
+    Channels.on_command(asked.state, 1, message(Types.Method.BasicReturn(unroutable)), NOW),
+    Channels.on_command(asked.state, 2, message(get_ok()), NOW),
+  ]
+
+  try Test.eq(
+    bad.map { |result| kind_of(result) },
+    ["amqp.protocol some(503)", "amqp.protocol some(503)", "amqp.protocol some(504)"],
+  )
+
+  # After our close the message that was on its way is dropped.
+  closing = Channels.close(asked.state, 1, 1, none)
+  Test.eq(answers(try Channels.on_command(closing.state, 1, message(get_ok()), NOW)), [])
 end
 
 # A publish is written on an open channel only.

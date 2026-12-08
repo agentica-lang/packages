@@ -428,3 +428,63 @@ def test_the_header_is_the_same_as_the_one_an_independent_peer_writes() -> Resul
 
   ok()
 end
+
+def test_only_the_methods_that_have_a_message_carry_content() -> Result[Void]
+  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  get_ok = Types.GetOk(tag: 1, redelivered: false, exchange: "", routing_key: "q", messages: 0)
+  carrying = [
+    Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false)),
+    Types.Method.BasicReturn(unroutable),
+    Types.Method.BasicGetOk(get_ok),
+  ]
+
+  others = [
+    Types.Method.BasicGetEmpty,
+    Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)),
+    Types.Method.BasicAck(Types.Ack(tag: 1, multiple: false)),
+    Types.Method.ConfirmSelectOk,
+    Types.Method.ChannelOpenOk,
+  ]
+
+  try Test.eq(carrying.map { |method| Content.carries?(method) }, [true, true, true])
+  Test.eq(others.map { |method| Content.carries?(method) }, [false, false, false, false, false])
+end
+
+# A body frame with no bytes adds nothing, so the count of them is bounded: 16 follow a header, and a 17th is out
+# of turn.
+def test_a_header_followed_by_endless_empty_bodies_is_out_of_turn() -> Result[Void]
+  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
+  header = Types.Frame(
+    kind: Types.FrameKind.Header,
+    channel: 1,
+    payload: Content.encode_header(Content.Header(body_size: 4, properties: Content.Properties())).unwrap!,
+  )
+
+  empty = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: "".bytes)
+  state = try waiting_after(Content.feed(Content.begin(publish), header))
+  for _ in 1..Content.MAX_EMPTY_BODIES
+    state = try waiting_after(Content.feed(state, empty))
+  end
+
+  case Content.feed(state, empty)
+    error(e) -> try Test.eq("#{e.kind} #{e.code}", "amqp.protocol some(505)")
+    ok(_) -> return error("a body with no bytes past the limit was taken")
+  end
+
+  # The bytes that come after the empty ones still complete the message.
+  last = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: "abcd".bytes)
+  case try Content.feed(state, last)
+    Content.Progress.Complete(command) -> try Test.eq(command.content.body, "abcd".bytes)
+    _ -> return error("the body did not complete the message")
+  end
+
+  ok()
+end
+
+def waiting_after(progress: Result[Content.Progress]) -> Result[Content.Pending]
+  case progress
+    ok(Content.Progress.Waiting(next)) -> ok(next)
+    ok(_) -> error("the message was whole too soon")
+    error(e) -> error(e.message, kind: e.kind)
+  end
+end

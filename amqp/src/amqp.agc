@@ -12,6 +12,7 @@
 ## broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and, under
 ## `amqp.closed`, the end of a connection or a channel by the broker or by a lost socket.
 
+import Content from "content"
 import Errors from "errors"
 import Handshake from "handshake"
 import Session from "session"
@@ -85,6 +86,10 @@ def connect(url: String, options: Types.Options = Types.Options()) -> Result[Ses
   )
 
   _ = try Handshake.begin(config)
+  if options.max_body < 1 or options.max_body > Content.MAX_BODY
+    return Errors.argument("max_body #{options.max_body} is not in 1 to #{Content.MAX_BODY}")
+  end
+
   Session.open(
     Session.Start(
       host: parsed.host,
@@ -93,6 +98,7 @@ def connect(url: String, options: Types.Options = Types.Options()) -> Result[Ses
       connect_timeout_ms: parsed.connect_timeout_ms.unwrap_or(options.connect_timeout_ms),
       write_timeout_ms: options.write_timeout_ms,
       rpc_timeout_ms: options.rpc_timeout_ms,
+      max_body: options.max_body,
     ),
   )
 end

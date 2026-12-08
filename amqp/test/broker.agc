@@ -4,6 +4,7 @@
 ## a real broker).
 ## The script ends with the task of the broker, which closes the socket.
 
+import Content from "../src/content"
 import Methods from "../src/methods"
 import Recorded from "recorded"
 import Types from "../src/types"
@@ -84,6 +85,11 @@ def say(method: Types.Method, slow: Bool = false) -> Step
   return Step.Dribble(frame_of(method)) if slow
 
   Step.SendMethod(method)
+end
+
+## A method of `channel` with its message, as the frames of one command (in frames of at most `frame_max` bytes).
+def command(channel: Int, method: Types.Method, content: Content.Content, frame_max: Int = 131_072) -> Step
+  Step.Send(Bytes.concat(Content.command_frames(channel, method, content, frame_max).unwrap!))
 end
 
 ## The `connection.start` that RabbitMQ 4.2.9 sent (recorded.agc).

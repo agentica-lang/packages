@@ -525,3 +525,25 @@ def test_the_tracker_and_an_independent_model_agree_on_generated_sequences() -> 
 
   ok()
 end
+
+# What a consumer gets is what the publisher gave: the number that `publish` put in the headers is taken out again, and
+# with it nothing else.
+def test_a_delivery_gets_the_properties_without_the_header_of_publish() -> Result[Void]
+  with_headers = Content.Properties(content_type: some("a/b"), headers: some({"k": Types.Value.Text("v")}))
+  for original in [with_headers, Content.Properties(), Content.Properties(headers: some({}))]
+    sent = stamped(fresh(), original).properties
+    try Test.assert(sent != original, "the publish did not stamp")
+    back = Confirms.without_number(sent)
+    # A table that had no entry but the number was none before it, so a table of no entries is none after.
+    expected = Content.Properties(content_type: original.content_type, headers: original.headers)
+    if original.headers == some({})
+      expected = original.with(headers: none)
+    end
+
+    try Test.eq(back, expected)
+  end
+
+  # A message that has no such header, or no headers, is not touched.
+  try Test.eq(Confirms.without_number(with_headers), with_headers)
+  Test.eq(Confirms.without_number(Content.Properties()), Content.Properties())
+end

@@ -31,6 +31,7 @@
 
 import Actor from "std/actor"
 import Channels from "channels"
+import Confirms from "confirms"
 import Content from "content"
 import Errors from "errors"
 import Failure from "failure"
@@ -53,6 +54,7 @@ struct Start
   connect_timeout_ms: Int
   write_timeout_ms: Int
   rpc_timeout_ms: Int
+  max_body: Int = Content.MAX_BODY
   room_bytes: Int = 8_388_608
   room_items: Int = Link.PUBLISH_ITEMS
 end
@@ -166,6 +168,7 @@ def open_channel(connection: Connection) -> Result[Chan]
   case try await(connection, deadline, ->(reply: Who) { Msg.OpenChannel(reply) })
     Channels.Reply.Opened(id, serial) -> ok(Chan(connection: connection, id: id, serial: serial))
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a channel.open")
+    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a channel.open")
   end
 end
 
@@ -178,13 +181,10 @@ end
 ## The caller waits until the `deadline` of the call (one value for both), so a call that the caller left is the one
 ## that the channel drops when it still waits behind another.
 def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
-  frame = try Methods.frame(chan.id, request, chan.connection.frame_max)
-  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
-  make = ->(reply: Who) { call_message(chan, reply, request, frame, deadline) }
-
-  case try await(chan.connection, deadline, make)
+  case try call_reply(chan, request)
     Channels.Reply.Answered(method) -> ok(method)
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
+    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers #{request.name}")
   end
 end
 
@@ -219,6 +219,19 @@ def publish(
   end
 
   ok()
+end
+
+## One message of a queue, or none when it is empty (`basic.get`). The properties come without the header that
+## `Confirms.publish` puts in a message. With `no_ack` false the broker keeps the message as unacknowledged until the
+## channel closes: there is no `ack` yet. The call is a call of the channel, so it waits behind the one in flight and
+## has the `rpc_timeout_ms`; a message that comes after the caller gave up is lost to it.
+def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Content.Command]]
+  case try call_reply(chan, Types.Method.BasicGet(Types.Get(queue: queue, no_ack: no_ack)))
+    Channels.Reply.Got(command) -> ok(some(stripped(command)))
+    Channels.Reply.Answered(Types.Method.BasicGetEmpty) -> ok(none)
+    Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
+    Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
+  end
 end
 
 ## Closes a channel: `channel.close` goes out and the call ends at `close-ok`, when the id is free again. A channel
@@ -305,6 +318,7 @@ def begin(
     config: start.config,
     connect_timeout_ms: start.connect_timeout_ms,
     write_timeout_ms: start.write_timeout_ms,
+    max_body: start.max_body,
     publish_items: start.room_items,
     seen: seen,
     report: ->(event) { Actor.cast(address, Msg.FromLink(event)) },
@@ -403,6 +417,7 @@ def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
     Link.Event.Ended(e) -> lost(state, e)
     Link.Event.Command(_) -> Actor.continue(state)
     Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
+    Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
   end
 end
@@ -411,6 +426,7 @@ def while_open(state: State, wires: Wires, event: Link.Event) -> Actor.Step[Stat
   case event
     Link.Event.Command(method) -> on_method(state, wires, method)
     Link.Event.ChannelMethod(id, method) -> on_channel_method(state, wires, id, method)
+    Link.Event.ChannelCommand(id, command) -> on_channel_command(state, wires, id, command)
     Link.Event.Other(frame) -> unexpected(state, wires, frame)
     Link.Event.Ended(e) -> told_if_protocol(state, wires, e)
     Link.Event.Opened(_, _) -> Actor.continue(state)
@@ -433,6 +449,7 @@ def while_closing(
     Link.Event.Ended(_) -> closed_clean(state, closers)
     Link.Event.Command(_) -> Actor.continue(state)
     Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
+    Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
     Link.Event.Opened(_, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
@@ -446,6 +463,7 @@ def while_draining(state: State, closers: List[Actor.Reply[Result[Void]]], event
     Link.Event.Ended(_) -> closed_clean(state, closers)
     Link.Event.Command(_) -> Actor.continue(state)
     Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
+    Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
     Link.Event.Opened(_, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
@@ -465,7 +483,7 @@ def on_method(state: State, wires: Wires, method: Types.Method) -> Actor.Step[St
   end
 end
 
-# A header or a body is content, which no call of this version waits for: it is out of turn on any channel, and on one
+# A header or a body with no method before it: it is out of turn on any channel, and on one
 # that is not open it is also a channel that does not exist.
 def unexpected(state: State, wires: Wires, frame: Types.Frame) -> Actor.Step[State]
   if frame.channel == 0 or Channels.open?(wires.channels, frame.channel)
@@ -482,6 +500,13 @@ end
 
 def on_channel_method(state: State, wires: Wires, id: Int, method: Types.Method) -> Actor.Step[State]
   case Channels.on_method(wires.channels, id, method, Time.monotonic_ms())
+    ok(step) -> apply(state, wires, step)
+    error(e) -> told_if_protocol(state, wires, e)
+  end
+end
+
+def on_channel_command(state: State, wires: Wires, id: Int, command: Content.Command) -> Actor.Step[State]
+  case Channels.on_command(wires.channels, id, command, Time.monotonic_ms())
     ok(step) -> apply(state, wires, step)
     error(e) -> told_if_protocol(state, wires, e)
   end
@@ -896,9 +921,22 @@ def await(connection: Connection, deadline: Int, make: Fn[Who, Msg]) -> Result[C
   outcome
 end
 
+# The call of a channel and what answered it.
+def call_reply(chan: Chan, request: Types.Method) -> Result[Channels.Reply]
+  frame = try Methods.frame(chan.id, request, chan.connection.frame_max)
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  make = ->(reply: Who) { call_message(chan, reply, request, frame, deadline) }
+  await(chan.connection, deadline, make)
+end
+
 # Whether the session queued the block (it may have no room yet).
 def queued(chan: Chan, block: Bytes, deadline: Int) -> Result[Bool]
   make = ->(reply: Actor.Reply[Result[Bool]]) { Msg.Publish(chan.id, chan.serial, block, deadline, reply) }
   outcome = try Request.ask(chan.connection.callee, deadline, make)
   outcome
+end
+
+def stripped(command: Content.Command) -> Content.Command
+  content = command.content
+  command.with(content: content.with(properties: Confirms.without_number(content.properties)))
 end

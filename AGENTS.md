@@ -48,7 +48,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      rules, src/uri.agc the URLs,
                      src/errors.agc the error kinds (all pure); src/link.agc the socket tasks (the link that opens
                      and reads, the writer), src/session.agc the actor that owns a connection and does no I/O
-                     (connect, close, notices, the heartbeat, the calls on channels, the publish written as one block, with room counted in bytes and items), src/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
+                     (connect, close, notices, the heartbeat, the calls on channels, `get`, the publish written as one block, with room counted in bytes and items), src/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
                      every malformed input, recorded.agc, the frames that a real RabbitMQ sent, and broker.agc, a scripted broker on
                      127.0.0.1 that the socket tests use; it/ has env.agc (the broker's URL), raw.agc (a publish on a plain socket, for the
                      cases that need a message in a queue) and the files that run on the real broker

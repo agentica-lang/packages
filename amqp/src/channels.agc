@@ -13,15 +13,18 @@
 ##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
+import Content from "content"
 import Errors from "errors"
 import Failure from "failure"
 import Methods from "methods"
 import Types from "types"
 
-## What a caller gets back: the channel it opened (its id and its serial) or the method that answered.
+## What a caller gets back: the channel it opened (its id and its serial), the method that answered, or the method that
+## answered with its message (`get-ok`).
 enum Reply
   Opened(Int, Int)
   Answered(Types.Method)
+  Got(Content.Command)
 end
 
 ## A call on a channel: the request (to know its answer), its frame, where the answer goes, and the time (monotonic
@@ -102,6 +105,15 @@ def on_method[W](state: State[W], id: Int, method: Types.Method, now: Int) -> Re
   case state.slots.get(id)
     some(slot) -> on_slot(state, id, slot, method, now)
     none -> Errors.breach("a method arrives on channel #{id}, which is not open", Errors.CHANNEL_ERROR)
+  end
+end
+
+## A method of the broker that comes with a message, once the message is whole: the answer of a `basic.get` that is in
+## flight. Any other is a breach, with the same codes as a method with no place there.
+def on_command[W](state: State[W], id: Int, command: Content.Command, now: Int) -> Result[Step[W]]
+  case state.slots.get(id)
+    some(slot) -> on_command_slot(state, id, slot, command, now)
+    none -> Errors.breach("a message arrives on channel #{id}, which is not open", Errors.CHANNEL_ERROR)
   end
 end
 
@@ -344,11 +356,57 @@ def answered[W](
   now: Int,
 ) -> Result[Step[W]]
   case flight.current
-    some(call) if method.name == "#{call.request.name}Ok" ->
-      next = advance(flight.waiting, now)
-      given = Answer(to: call.reply, outcome: ok(Reply.Answered(method)))
-      ok(Step(state: put(state, id, slot.with(life: Life.Open(next))), frames: started(next), answers: [given]))
+    some(call) if answers?(call.request, method) ->
+      ok(given(state, id, slot, flight, call, Reply.Answered(method), now))
     _ -> Errors.breach("#{method.name} is not expected on channel #{id}", Errors.COMMAND_INVALID)
+  end
+end
+
+# The call in flight is over: its caller gets `reply`, and the next call that is still waited for goes out.
+def given[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  flight: Flight[W],
+  call: Call[W],
+  reply: Reply,
+  now: Int,
+) -> Step[W]
+  next = advance(flight.waiting, now)
+  answer = Answer(to: call.reply, outcome: ok(reply))
+  Step(state: put(state, id, slot.with(life: Life.Open(next))), frames: started(next), answers: [answer])
+end
+
+# A method that is not the one that a request names after itself is the answer too when it is the other end of a
+# `basic.get`: `get-empty`. `get-ok` comes with its message, so it is not an answer as a method alone.
+def answers?(request: Types.Method, method: Types.Method) -> Bool
+  case method
+    Types.Method.BasicGetEmpty -> request.name == "BasicGet"
+    _ -> not Content.carries?(method) and method.name == "#{request.name}Ok"
+  end
+end
+
+def on_command_slot[W](state: State[W], id: Int, slot: Slot[W], command: Content.Command, now: Int) -> Result[Step[W]]
+  case slot.life
+    Life.Open(flight) -> command_answered(state, id, slot, flight, command, now)
+    Life.Closing(_) -> ok(Step(state: state, frames: [], answers: []))
+    Life.Opening(_) -> Errors.breach("a message arrives while channel #{id} opens", Errors.COMMAND_INVALID)
+    Life.Closed(_) -> Errors.breach("a message arrives on channel #{id}, which is closed", Errors.CHANNEL_ERROR)
+  end
+end
+
+def command_answered[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  flight: Flight[W],
+  command: Content.Command,
+  now: Int,
+) -> Result[Step[W]]
+  case flight.current
+    some(call) if command.method.name == "#{call.request.name}Ok" ->
+      ok(given(state, id, slot, flight, call, Reply.Got(command), now))
+    _ -> Errors.breach("#{command.method.name} is not expected on channel #{id}", Errors.COMMAND_INVALID)
   end
 end
 
