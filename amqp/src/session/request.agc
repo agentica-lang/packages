@@ -4,13 +4,13 @@
 
 import Actor from "std/actor"
 import Errors from "../errors"
-import Types from "../types"
+import Connect from "../connect"
 
 ## The actor that is asked, and how a caller knows that it ended: `watch` closes when the actor ends in any way (it
 ## cannot be answered then), and `ended` holds the error of its end, when it had one.
 struct Callee[M]
   address: Address[M]
-  watch: Channel[Types.Notice]
+  watch: Channel[Connect.Notice]
   ended: ATS[String, Error]
 end
 

@@ -1,6 +1,6 @@
 import Amqp from "../src/amqp"
 import Broker from "broker"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # `bind`, `unbind`, `delete_queue` and `delete_exchange` against the broker of the tests (broker.agc). The machinery of
 # a call (the channel in flight, the time, the end of the connection) is proven in channel_test.agc with the calls of
@@ -15,7 +15,7 @@ QUICK_MS = 1_500
 struct Case
   label: String
   run: Fn[Amqp.Chan, String]
-  answer: Types.Method
+  answer: Frames.Method
   class_id: Int
   method_id: Int
 end
@@ -31,9 +31,9 @@ def outcome[T](result: Result[T]) -> String
   end
 end
 
-def broker_close(code: Int, item: Case) -> Types.Method
-  Types.Method.ChannelClose(
-    Types.Close(code: code, text: "refused", class_id: item.class_id, method_id: item.method_id),
+def broker_close(code: Int, item: Case) -> Frames.Method
+  Frames.Method.ChannelClose(
+    Frames.Close(code: code, text: "refused", class_id: item.class_id, method_id: item.method_id),
   )
 end
 
@@ -42,28 +42,28 @@ def cases() -> List[Case]
     Case(
       label: "bind",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.bind(chan, "q", "ex", "key")) },
-      answer: Types.Method.QueueBindOk,
+      answer: Frames.Method.QueueBindOk,
       class_id: 50,
       method_id: 20,
     ),
     Case(
       label: "unbind",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.unbind(chan, "q", "ex", "key")) },
-      answer: Types.Method.QueueUnbindOk,
+      answer: Frames.Method.QueueUnbindOk,
       class_id: 50,
       method_id: 50,
     ),
     Case(
       label: "delete_queue",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.delete_queue(chan, "q")) },
-      answer: Types.Method.QueueDeleteOk(0),
+      answer: Frames.Method.QueueDeleteOk(0),
       class_id: 50,
       method_id: 40,
     ),
     Case(
       label: "delete_exchange",
       run: ->(chan: Amqp.Chan) { outcome(Amqp.delete_exchange(chan, "ex")) },
-      answer: Types.Method.ExchangeDeleteOk,
+      answer: Frames.Method.ExchangeDeleteOk,
       class_id: 40,
       method_id: 20,
     ),
@@ -112,11 +112,11 @@ def test_names_at_their_limit_and_arguments_that_round_trip() -> Result[Void]
   longest = "k" * 255
   too_long = "k" * 256
   arguments = {
-    "x-match": Types.Value.Text("any"),
-    "count": Types.Value.Int32(7),
-    "big": Types.Value.Int64(9_000_000_000),
-    "flag": Types.Value.Flag(true),
-    "nested": Types.Value.Table({"inner": Types.Value.List([Types.Value.Text("a"), Types.Value.Void])}),
+    "x-match": Frames.Value.Text("any"),
+    "count": Frames.Value.Int32(7),
+    "big": Frames.Value.Int64(9_000_000_000),
+    "flag": Frames.Value.Flag(true),
+    "nested": Frames.Value.Table({"inner": Frames.Value.List([Frames.Value.Text("a"), Frames.Value.Void])}),
   }
 
   try Amqp.bind(chan, longest, longest, longest, arguments: arguments)
@@ -130,14 +130,14 @@ def test_names_at_their_limit_and_arguments_that_round_trip() -> Result[Void]
   try Test.eq(outcome(Amqp.delete_exchange(chan, too_long)), "amqp.argument none")
   try Amqp.close(connection)
   played = try Broker.finish(setup)
-  binding = Types.Binding(queue: longest, exchange: longest, routing_key: longest, arguments: arguments)
+  binding = Frames.Binding(queue: longest, exchange: longest, routing_key: longest, arguments: arguments)
   try Test.eq(
     Broker.methods(played).drop(4).take(4),
     [
-      Types.Method.QueueBind(binding),
-      Types.Method.QueueUnbind(binding),
-      Types.Method.QueueDelete(Types.QueueRemoval(queue: longest, if_unused: false, if_empty: false)),
-      Types.Method.ExchangeDelete(Types.ExchangeRemoval(exchange: longest, if_unused: false)),
+      Frames.Method.QueueBind(binding),
+      Frames.Method.QueueUnbind(binding),
+      Frames.Method.QueueDelete(Frames.QueueRemoval(queue: longest, if_unused: false, if_empty: false)),
+      Frames.Method.ExchangeDelete(Frames.ExchangeRemoval(exchange: longest, if_unused: false)),
     ],
   )
 
@@ -219,12 +219,12 @@ end
 # There is no recovery in this version: a channel of a connection that ended is refused on it, also when the app has
 # connected again, and the new connection and its channels work.
 def test_a_channel_of_an_ended_connection_stays_refused_after_a_reconnect() -> Result[Void]
-  refused = Types.Close(code: 320, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0)
+  refused = Frames.Close(code: 320, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0)
   lost = Broker.begin(
     Broker.opening() +
     [
       Broker.Step.Answer(1),
-      Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)),
+      Broker.Step.SendMethod(Frames.Method.ConnectionClose(refused)),
       Broker.Step.Read(CLOSE_ANSWER_MS),
       Broker.Step.Eof(CLOSE_ANSWER_MS),
     ],

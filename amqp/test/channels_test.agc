@@ -2,7 +2,7 @@ import Channels from "../src/channels/channels"
 import Confirms from "../src/channels/confirms"
 import Content from "../src/protocol/content"
 import Methods from "../src/protocol/methods"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 # The rules of the channels with no socket and no clock: the time is an argument. A step is read as text, so a test
@@ -14,25 +14,25 @@ NOW = 1_000
 LATER = 2_000
 
 def fresh(confirm_limit: Int = 10) -> Channels.State[Int]
-  made: Result[Channels.State[Int]] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX, confirm_limit)
+  made: Result[Channels.State[Int]] = Channels.new(LIMIT, Frames.DEFAULT_FRAME_MAX, confirm_limit)
   made.unwrap!
 end
 
-def request(name: String) -> Types.Method = Types.Method.QueuePurge(name)
+def request(name: String) -> Frames.Method = Frames.Method.QueuePurge(name)
 
-def call_on(id: Int, who: Int, method: Types.Method, deadline: Int) -> Channels.Call[Int]
-  frame = Methods.frame(id, method, Types.DEFAULT_FRAME_MAX).unwrap!
+def call_on(id: Int, who: Int, method: Frames.Method, deadline: Int) -> Channels.Call[Int]
+  frame = Methods.frame(id, method, Frames.DEFAULT_FRAME_MAX).unwrap!
   Channels.Call(request: method, frame: frame, reply: who, deadline: deadline)
 end
 
-def broker_close(code: Int) -> Types.Method
-  Types.Method.ChannelClose(Types.Close(code: code, text: "NOT_FOUND - no queue", class_id: 50, method_id: 10))
+def broker_close(code: Int) -> Frames.Method
+  Frames.Method.ChannelClose(Frames.Close(code: code, text: "NOT_FOUND - no queue", class_id: 50, method_id: 10))
 end
 
 # `id Method` for each frame of the step.
 def written(step: Channels.Step[Int]) -> List[String]
   step.frames.map do |bytes|
-    frame = Wire.decode(bytes, Types.DEFAULT_FRAME_MAX).unwrap!
+    frame = Wire.decode(bytes, Frames.DEFAULT_FRAME_MAX).unwrap!
     "#{frame.channel} #{Methods.decode(frame.payload).unwrap!.name}"
   end
 end
@@ -66,7 +66,7 @@ def opened(count: Int) -> Result[Channels.State[Int]]
   state = fresh()
   for id in 1..count
     state = Channels.open(state, 0).state
-    state = (try Channels.on_method(state, id, Types.Method.ChannelOpenOk, NOW)).state
+    state = (try Channels.on_method(state, id, Frames.Method.ChannelOpenOk, NOW)).state
   end
 
   ok(state)
@@ -76,7 +76,7 @@ def test_ids_are_the_lowest_free_one_and_a_closed_id_is_free_again_with_a_new_se
   first = 0
   step = Channels.open(fresh(), first)
   try Test.eq(written(step), ["1 ChannelOpen"])
-  state = (try Channels.on_method(step.state, 1, Types.Method.ChannelOpenOk, NOW)).state
+  state = (try Channels.on_method(step.state, 1, Frames.Method.ChannelOpenOk, NOW)).state
   try Test.eq(Channels.open?(state, 1), true)
   try Test.eq(Channels.open?(step.state, 1), false)
   state = try opened(3)
@@ -88,12 +88,12 @@ def test_ids_are_the_lowest_free_one_and_a_closed_id_is_free_again_with_a_new_se
   closing = Channels.close(state, 2, 2, none)
   try Test.eq(written(closing), ["2 ChannelClose"])
   try Test.eq(written(Channels.open(closing.state, first)), [])
-  closed = (try Channels.on_method(closing.state, 2, Types.Method.ChannelCloseOk, NOW)).state
+  closed = (try Channels.on_method(closing.state, 2, Frames.Method.ChannelCloseOk, NOW)).state
   again = Channels.open(closed, first)
   try Test.eq(written(again), ["2 ChannelOpen"])
 
   # The handle of the old channel 2 (serial 2) does not reach the new one (serial 4).
-  open_again = (try Channels.on_method(again.state, 2, Types.Method.ChannelOpenOk, NOW)).state
+  open_again = (try Channels.on_method(again.state, 2, Frames.Method.ChannelOpenOk, NOW)).state
   old = Channels.call(open_again, 2, 2, call_on(2, first, request("q"), LATER), NOW)
   try Test.eq(answers(old), ["0: amqp.closed.channel none cause none"])
   current = Channels.call(open_again, 2, 4, call_on(2, first, request("q"), LATER), NOW)
@@ -113,12 +113,12 @@ def test_a_channel_has_one_call_in_flight_and_the_others_wait_in_order() -> Resu
   try Test.eq(answers(third), [])
 
   # Each answer releases the next call, in the order they came.
-  answered_one = try Channels.on_method(third.state, 1, Types.Method.QueuePurgeOk(7), NOW)
+  answered_one = try Channels.on_method(third.state, 1, Frames.Method.QueuePurgeOk(7), NOW)
   try Test.eq(answers(answered_one), ["0: answered QueuePurgeOk"])
   try Test.eq(written(answered_one), ["1 QueuePurge"])
-  answered_two = try Channels.on_method(answered_one.state, 1, Types.Method.QueuePurgeOk(0), NOW)
+  answered_two = try Channels.on_method(answered_one.state, 1, Frames.Method.QueuePurgeOk(0), NOW)
   try Test.eq(answers(answered_two), ["1: answered QueuePurgeOk"])
-  answered_three = try Channels.on_method(answered_two.state, 1, Types.Method.QueuePurgeOk(0), NOW)
+  answered_three = try Channels.on_method(answered_two.state, 1, Frames.Method.QueuePurgeOk(0), NOW)
   try Test.eq(answers(answered_three), ["2: answered QueuePurgeOk"])
   try Test.eq(written(answered_three), [])
 
@@ -139,10 +139,10 @@ def test_a_call_that_nobody_waits_for_is_still_answered_and_the_expired_ones_beh
   first = Channels.call(state, 1, 1, call_on(1, gave_up, request("one"), NOW + 10), NOW)
   expiring = Channels.call(first.state, 1, 1, call_on(1, late, request("two"), NOW + 10), NOW)
   waiting = Channels.call(expiring.state, 1, 1, call_on(1, patient, request("three"), LATER), NOW)
-  answered = try Channels.on_method(waiting.state, 1, Types.Method.QueuePurgeOk(1), NOW + 500)
+  answered = try Channels.on_method(waiting.state, 1, Frames.Method.QueuePurgeOk(1), NOW + 500)
   try Test.eq(answers(answered), ["0: answered QueuePurgeOk"])
   try Test.eq(written(answered), ["1 QueuePurge"])
-  next = try Channels.on_method(answered.state, 1, Types.Method.QueuePurgeOk(2), NOW + 500)
+  next = try Channels.on_method(answered.state, 1, Frames.Method.QueuePurgeOk(2), NOW + 500)
   try Test.eq(answers(next), ["1: answered QueuePurgeOk"])
 
   # A call that comes behind a stuck one drops the expired calls that wait there.
@@ -210,7 +210,7 @@ def test_a_broker_close_with_the_code_200_is_a_closed_channel_and_a_late_answer_
   )
 
   try Test.eq(Channels.open?(closed.state, 1), false)
-  late = Channels.on_method(closed.state, 1, Types.Method.QueuePurgeOk(0), NOW)
+  late = Channels.on_method(closed.state, 1, Frames.Method.QueuePurgeOk(0), NOW)
   Test.eq(code_of(late), "amqp.protocol some(504)")
 end
 
@@ -224,14 +224,14 @@ def test_a_channel_that_we_close_ignores_the_broker_until_close_ok_or_its_own_cl
   closing = Channels.close(flight.state, 1, 1, some(closer))
   try Test.eq(written(closing), ["1 ChannelClose"])
   try Test.eq(answers(closing), ["0: amqp.closed.channel none cause none"])
-  late = try Channels.on_method(closing.state, 1, Types.Method.QueuePurgeOk(3), NOW)
+  late = try Channels.on_method(closing.state, 1, Frames.Method.QueuePurgeOk(3), NOW)
   try Test.eq(written(late) + answers(late), [])
-  flow = try Channels.on_method(late.state, 1, Types.Method.ChannelFlow(false), NOW)
+  flow = try Channels.on_method(late.state, 1, Frames.Method.ChannelFlow(false), NOW)
   try Test.eq(written(flow) + answers(flow), [])
   try Test.eq(answers(Channels.close(flow.state, 1, 1, some(one))), ["0: answered ChannelCloseOk"])
   try Test.eq(written(Channels.call(flow.state, 1, 1, call_on(1, one, request("q"), LATER), NOW)), [])
 
-  done = try Channels.on_method(flow.state, 1, Types.Method.ChannelCloseOk, NOW)
+  done = try Channels.on_method(flow.state, 1, Frames.Method.ChannelCloseOk, NOW)
   try Test.eq(answers(done), ["1: answered ChannelCloseOk"])
   try Test.eq(written(Channels.open(done.state, one)), ["1 ChannelOpen"])
 
@@ -261,19 +261,19 @@ end
 def test_a_method_with_no_place_is_a_breach_and_flow_is_answered() -> Result[Void]
   state = try opened(1)
   one = 0
-  flow = try Channels.on_method(state, 1, Types.Method.ChannelFlow(true), NOW)
+  flow = try Channels.on_method(state, 1, Frames.Method.ChannelFlow(true), NOW)
   try Test.eq(written(flow), ["1 ChannelFlowOk"])
   flight = Channels.call(state, 1, 1, call_on(1, one, request("q"), LATER), NOW)
   opening = Channels.open(fresh(), one)
   closed = (try Channels.on_method(state, 1, broker_close(404), NOW)).state
   breaches = [
-    Channels.on_method(state, 2, Types.Method.QueueBindOk, NOW),
-    Channels.on_method(state, 1, Types.Method.QueuePurgeOk(0), NOW),
-    Channels.on_method(flight.state, 1, Types.Method.QueueBindOk, NOW),
-    Channels.on_method(state, 1, Types.Method.ChannelCloseOk, NOW),
-    Channels.on_method(state, 1, Types.Method.ChannelOpenOk, NOW),
-    Channels.on_method(opening.state, 1, Types.Method.QueueBindOk, NOW),
-    Channels.on_method(closed, 1, Types.Method.QueueBindOk, NOW),
+    Channels.on_method(state, 2, Frames.Method.QueueBindOk, NOW),
+    Channels.on_method(state, 1, Frames.Method.QueuePurgeOk(0), NOW),
+    Channels.on_method(flight.state, 1, Frames.Method.QueueBindOk, NOW),
+    Channels.on_method(state, 1, Frames.Method.ChannelCloseOk, NOW),
+    Channels.on_method(state, 1, Frames.Method.ChannelOpenOk, NOW),
+    Channels.on_method(opening.state, 1, Frames.Method.QueueBindOk, NOW),
+    Channels.on_method(closed, 1, Frames.Method.QueueBindOk, NOW),
   ]
 
   Test.eq(
@@ -334,11 +334,11 @@ def test_the_end_of_the_connection_fails_every_waiting_caller_and_closes_every_c
   end
 end
 
-def get_ok() -> Types.Method
-  Types.Method.BasicGetOk(Types.GetOk(tag: 1, redelivered: false, exchange: "x", routing_key: "k", messages: 0))
+def get_ok() -> Frames.Method
+  Frames.Method.BasicGetOk(Frames.GetOk(tag: 1, redelivered: false, exchange: "x", routing_key: "k", messages: 0))
 end
 
-def message(method: Types.Method) -> Content.Command
+def message(method: Frames.Method) -> Content.Command
   Content.Command(method: method, content: Content.Content(body: "hi".bytes, properties: Content.Properties()))
 end
 
@@ -351,12 +351,12 @@ end
 
 # A `basic.get` is answered by `get-empty` or by `get-ok` with its message, and by nothing else.
 def test_a_get_is_answered_by_get_empty_or_by_get_ok_with_its_message() -> Result[Void]
-  get = Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true))
+  get = Frames.Method.BasicGet(Frames.Get(queue: "q", no_ack: true))
   state = try opened(1)
   asked = Channels.call(state, 1, 1, call_on(1, 0, get, LATER), NOW)
   behind = Channels.call(asked.state, 1, 1, call_on(1, 1, get, LATER), NOW)
   try Test.eq(written(asked), ["1 BasicGet"])
-  empty = try Channels.on_method(behind.state, 1, Types.Method.BasicGetEmpty, NOW)
+  empty = try Channels.on_method(behind.state, 1, Frames.Method.BasicGetEmpty, NOW)
   try Test.eq(answers(empty), ["0: answered BasicGetEmpty"])
   try Test.eq(written(empty), ["1 BasicGet"])
   full = try Channels.on_command(empty.state, 1, message(get_ok()), NOW)
@@ -366,19 +366,19 @@ def test_a_get_is_answered_by_get_empty_or_by_get_ok_with_its_message() -> Resul
   # `get-ok` is not an answer without its message, and `get-empty` answers only a get.
   try Test.eq(kind_of(Channels.on_method(asked.state, 1, get_ok(), NOW)), "amqp.protocol some(503)")
   purge = Channels.call(state, 1, 1, call_on(1, 0, request("q"), LATER), NOW)
-  Test.eq(kind_of(Channels.on_method(purge.state, 1, Types.Method.BasicGetEmpty, NOW)), "amqp.protocol some(503)")
+  Test.eq(kind_of(Channels.on_method(purge.state, 1, Frames.Method.BasicGetEmpty, NOW)), "amqp.protocol some(503)")
 end
 
 # A method with a message that no call waits for, or that is not the answer of the call in flight, is a breach, and so
 # is one on a channel that does not exist.
 def test_a_message_that_no_call_asked_for_is_a_breach() -> Result[Void]
-  get = Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true))
-  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  get = Frames.Method.BasicGet(Frames.Get(queue: "q", no_ack: true))
+  unroutable = Frames.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
   state = try opened(1)
   asked = Channels.call(state, 1, 1, call_on(1, 0, get, LATER), NOW)
   bad = [
     Channels.on_command(state, 1, message(get_ok()), NOW),
-    Channels.on_command(asked.state, 1, message(Types.Method.BasicReturn(unroutable)), NOW),
+    Channels.on_command(asked.state, 1, message(Frames.Method.BasicReturn(unroutable)), NOW),
     Channels.on_command(asked.state, 2, message(get_ok()), NOW),
   ]
 

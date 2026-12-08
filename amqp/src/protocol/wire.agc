@@ -5,7 +5,7 @@
 
 import Binary from "std/binary"
 import Errors from "../errors"
-import Types from "../types"
+import Frames from "../protocol/frames"
 
 ## The bytes of the head of a frame: type, channel and payload size.
 HEAD_BYTES = 7
@@ -20,7 +20,7 @@ def protocol_header() -> Bytes = "AMQP".bytes + Bytes.from_list([0, 0, 9, 1]).un
 ## The frame as bytes. A payload over `frame_max` minus 8 is `amqp.too_large`; a channel outside 0 to 65535, a
 ## heartbeat that is not on channel 0 or has a payload, and a `frame_max` that cannot be negotiated are
 ## `amqp.argument`.
-def encode(frame: Types.Frame, frame_max: Int) -> Result[Bytes]
+def encode(frame: Frames.Frame, frame_max: Int) -> Result[Bytes]
   try check_frame_max(frame_max)
   if frame.channel < 0 or frame.channel > MAX_CHANNEL
     return Errors.argument("the channel #{frame.channel} is not in 0 to #{MAX_CHANNEL}")
@@ -28,7 +28,7 @@ def encode(frame: Types.Frame, frame_max: Int) -> Result[Bytes]
 
   size = frame.payload.size
   return Errors.too_large("a frame", size + OVERHEAD, frame_max) if size > frame_max - OVERHEAD
-  if frame.kind == Types.FrameKind.Heartbeat and (frame.channel != 0 or size != 0)
+  if frame.kind == Frames.FrameKind.Heartbeat and (frame.channel != 0 or size != 0)
     return Errors.argument("a heartbeat is on channel 0 and has no payload")
   end
 
@@ -60,7 +60,7 @@ end
 
 ## One whole frame from a buffer that holds exactly that frame. A short buffer, bytes after the frame, a last octet
 ## that is not 0xCE, a heartbeat with a channel or a payload and everything `rest_size` refuses are `amqp.protocol`.
-def decode(buffer: Bytes, frame_max: Int) -> Result[Types.Frame]
+def decode(buffer: Bytes, frame_max: Int) -> Result[Frames.Frame]
   rest = try rest_size(buffer, frame_max)
   total = HEAD_BYTES + rest
   return Errors.protocol("a frame of #{total} bytes was cut after #{buffer.size}") if buffer.size < total
@@ -72,17 +72,17 @@ def decode(buffer: Bytes, frame_max: Int) -> Result[Types.Frame]
   kind = try kind_of(buffer[0])
   channel = (try Binary.read_u16_be(buffer, 1)).to_i
   payload = buffer.slice(HEAD_BYTES, rest - 1)
-  if kind == Types.FrameKind.Heartbeat and (channel != 0 or not payload.empty?)
+  if kind == Frames.FrameKind.Heartbeat and (channel != 0 or not payload.empty?)
     return Errors.protocol("a heartbeat on channel #{channel} with #{payload.size} bytes of payload")
   end
 
-  ok(Types.Frame(kind: kind, channel: channel, payload: payload))
+  ok(Frames.Frame(kind: kind, channel: channel, payload: payload))
 end
 
 ## `ok` for a `frame_max` that a connection can agree on (4096 to 2^32 - 1), else `amqp.argument`.
 def check_frame_max(frame_max: Int) -> Result[Void]
-  if frame_max < Types.MIN_FRAME_MAX or frame_max > Types.MAX_FRAME_MAX
-    return Errors.argument("the frame-max #{frame_max} is not in #{Types.MIN_FRAME_MAX} to #{Types.MAX_FRAME_MAX}")
+  if frame_max < Frames.MIN_FRAME_MAX or frame_max > Frames.MAX_FRAME_MAX
+    return Errors.argument("the frame-max #{frame_max} is not in #{Frames.MIN_FRAME_MAX} to #{Frames.MAX_FRAME_MAX}")
   end
 
   ok()
@@ -95,21 +95,21 @@ TYPE_HEADER = 2
 TYPE_BODY = 3
 TYPE_HEARTBEAT = 8
 
-def type_octet(kind: Types.FrameKind) -> Int
+def type_octet(kind: Frames.FrameKind) -> Int
   case kind
-    Types.FrameKind.Method -> TYPE_METHOD
-    Types.FrameKind.Header -> TYPE_HEADER
-    Types.FrameKind.Body -> TYPE_BODY
-    Types.FrameKind.Heartbeat -> TYPE_HEARTBEAT
+    Frames.FrameKind.Method -> TYPE_METHOD
+    Frames.FrameKind.Header -> TYPE_HEADER
+    Frames.FrameKind.Body -> TYPE_BODY
+    Frames.FrameKind.Heartbeat -> TYPE_HEARTBEAT
   end
 end
 
-def kind_of(octet: Int) -> Result[Types.FrameKind]
+def kind_of(octet: Int) -> Result[Frames.FrameKind]
   case octet
-    _ if octet == TYPE_METHOD -> ok(Types.FrameKind.Method)
-    _ if octet == TYPE_HEADER -> ok(Types.FrameKind.Header)
-    _ if octet == TYPE_BODY -> ok(Types.FrameKind.Body)
-    _ if octet == TYPE_HEARTBEAT -> ok(Types.FrameKind.Heartbeat)
+    _ if octet == TYPE_METHOD -> ok(Frames.FrameKind.Method)
+    _ if octet == TYPE_HEADER -> ok(Frames.FrameKind.Header)
+    _ if octet == TYPE_BODY -> ok(Frames.FrameKind.Body)
+    _ if octet == TYPE_HEARTBEAT -> ok(Frames.FrameKind.Heartbeat)
     _ -> Errors.protocol("unknown frame type #{Errors.hex(octet)}")
   end
 end

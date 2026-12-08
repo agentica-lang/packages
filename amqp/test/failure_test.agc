@@ -1,6 +1,6 @@
 import Errors from "../src/errors"
 import Failure from "../src/protocol/failure"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # The reply codes and their kinds are the constants of amqp0-9-1.xml (and 312 of RabbitMQ); the kinds are the table of
 # errors of the package.
@@ -40,7 +40,7 @@ end
 def test_the_message_of_a_close_holds_no_byte_of_the_broker_as_it_came() -> Result[Void]
   escape = String.from_code(27)
   text = "bad#{escape}[31m\né" + "x" * 200
-  close = Types.Close(code: 403, text: text, class_id: 0, method_id: 0)
+  close = Frames.Close(code: 403, text: text, class_id: 0, method_id: 0)
   failed: Result[Void] = Failure.of_close(close, Failure.Scope.Channel)
   case failed
     error(e) ->
@@ -77,7 +77,7 @@ end
 def test_every_kind_of_a_close_is_under_amqp_closed() -> Result[Void]
   for code in [311, 320, 403, 404, 405, 406, 530, 9999]
     for scope in [Failure.Scope.Connection, Failure.Scope.Channel]
-      failed: Result[Void] = Failure.of_close(Types.Close(code: code, text: "", class_id: 0, method_id: 0), scope)
+      failed: Result[Void] = Failure.of_close(Frames.Close(code: code, text: "", class_id: 0, method_id: 0), scope)
       case failed
         error(e) -> try Test.assert(e.is_a?("amqp.closed"), "#{e.kind} is not under amqp.closed")
         ok(_) -> return error("a close is not an error")

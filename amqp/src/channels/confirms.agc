@@ -20,7 +20,7 @@
 
 import Content from "../protocol/content"
 import Errors from "../errors"
-import Types from "../types"
+import Frames from "../protocol/frames"
 
 ## The largest number of a publish: the delivery tag is a 64-bit unsigned field and an `Int` here.
 MAX_NUMBER = 9_223_372_036_854_775_807
@@ -32,7 +32,7 @@ PUBLISH_NUMBER_HEADER = "x-amqp-publish-number"
 enum Outcome
   Acked
   Nacked
-  Returned(Types.Return)
+  Returned(Frames.Return)
 end
 
 ## A publish that waits for its confirm.
@@ -40,7 +40,7 @@ struct Entry
   exchange: String
   routing_key: String
   mandatory: Bool
-  returned: Optional[Types.Return]
+  returned: Optional[Frames.Return]
 end
 
 ## A caller that waits for a number until `deadline` (monotonic ms).
@@ -165,10 +165,10 @@ def without_number(properties: Content.Properties) -> Content.Properties
 end
 
 ## What `ack` and `nack` of the broker do. A return comes with its message: it is `on_return`.
-def on_method[W](state: State[W], method: Types.Method) -> Result[Step[W]]
+def on_method[W](state: State[W], method: Frames.Method) -> Result[Step[W]]
   case method
-    Types.Method.BasicAck(ack) -> settle(state, ack.tag, ack.multiple, Outcome.Acked)
-    Types.Method.BasicNack(nack) -> settle(state, nack.tag, nack.multiple, Outcome.Nacked)
+    Frames.Method.BasicAck(ack) -> settle(state, ack.tag, ack.multiple, Outcome.Acked)
+    Frames.Method.BasicNack(nack) -> settle(state, nack.tag, nack.multiple, Outcome.Nacked)
     _ -> Errors.breach("#{method.name} is not an ack or a nack", Errors.COMMAND_INVALID)
   end
 end
@@ -176,7 +176,7 @@ end
 ## A message that the broker returns, with the properties that came with it: it is the publish that its header names,
 ## which is acked later as `Returned`. The header must be an `Int64` that names an unreturned `mandatory` publish with
 ## this exchange and routing key, else it is a breach (503) and nothing changes.
-def on_return[W](state: State[W], returned: Types.Return, properties: Content.Properties) -> Result[Step[W]]
+def on_return[W](state: State[W], returned: Frames.Return, properties: Content.Properties) -> Result[Step[W]]
   number = try number_of(properties)
   entry = try waiting_for_return(state, number, returned)
   marked = state.outstanding.put(number, entry.with(returned: some(returned)))
@@ -292,7 +292,7 @@ end
 # dead-letter exchange, still has the number of its first publish.
 def with_number(properties: Content.Properties, number: Int) -> Content.Properties
   headers = properties.headers.unwrap_or({})
-  properties.with(headers: some(headers.put(PUBLISH_NUMBER_HEADER, Types.Value.Int64(number))))
+  properties.with(headers: some(headers.put(PUBLISH_NUMBER_HEADER, Frames.Value.Int64(number))))
 end
 
 def failed(e: Error) -> Result[Outcome] = error(e)
@@ -401,20 +401,20 @@ end
 
 def number_of(properties: Content.Properties) -> Result[Int]
   case properties.headers.unwrap_or({}).get(PUBLISH_NUMBER_HEADER)
-    some(Types.Value.Int64(number)) -> ok(number)
+    some(Frames.Value.Int64(number)) -> ok(number)
     some(_) -> Errors.breach("the header #{PUBLISH_NUMBER_HEADER} of a return is not an Int64", Errors.COMMAND_INVALID)
     none -> Errors.breach("a return has no header #{PUBLISH_NUMBER_HEADER}", Errors.COMMAND_INVALID)
   end
 end
 
-def waiting_for_return[W](state: State[W], number: Int, returned: Types.Return) -> Result[Entry]
+def waiting_for_return[W](state: State[W], number: Int, returned: Frames.Return) -> Result[Entry]
   case state.outstanding.get(number)
     some(entry) if entry.mandatory and entry.returned.none? and same_place(entry, returned) -> ok(entry)
     _ -> Errors.breach("the publish #{number} does not wait for a return from there", Errors.COMMAND_INVALID)
   end
 end
 
-def same_place(entry: Entry, returned: Types.Return) -> Bool
+def same_place(entry: Entry, returned: Frames.Return) -> Bool
   entry.exchange == returned.exchange and entry.routing_key == returned.routing_key
 end
 

@@ -7,7 +7,7 @@
 import Content from "../src/protocol/content"
 import Methods from "../src/protocol/methods"
 import Recorded from "recorded"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 import Wire from "../src/protocol/wire"
 
 SETTLE_MS = 2_000
@@ -18,8 +18,8 @@ ACCEPT_MS = 2_000
 ## What the broker does, one step after the other.
 enum Step
   Send(Bytes)
-  SendMethod(Types.Method)
-  SendMethodOn(Int, Types.Method)
+  SendMethod(Frames.Method)
+  SendMethodOn(Int, Frames.Method)
   Dribble(Bytes)
   Read(Int)
   ReadBytes(Int)
@@ -33,7 +33,7 @@ end
 
 ## A frame the broker read, and the milliseconds after the header that it arrived.
 struct Got
-  frame: Types.Frame
+  frame: Frames.Frame
   at_ms: Int
 end
 
@@ -69,34 +69,34 @@ end
 ## The frames of an opening: start, then (after the start-ok) tune with the heartbeat in seconds, then (after the
 ## tune-ok and open) open-ok. With `slow`, each frame is written one byte at a time. The broker offers `frame_max`.
 def opening(heartbeat: Int = 60, slow: Bool = false, frame_max: Int = 131_072) -> List[Step]
-  tune = Types.Tune(channel_max: 2047, frame_max: frame_max, heartbeat: heartbeat)
+  tune = Frames.Tune(channel_max: 2047, frame_max: frame_max, heartbeat: heartbeat)
   [
     say(start(), slow),
     Step.Read(READ_MS),
-    say(Types.Method.ConnectionTune(tune), slow),
+    say(Frames.Method.ConnectionTune(tune), slow),
     Step.Read(READ_MS),
     Step.Read(READ_MS),
-    say(Types.Method.ConnectionOpenOk, slow),
+    say(Frames.Method.ConnectionOpenOk, slow),
   ]
 end
 
 ## One method frame on channel 0, whole or one byte at a time.
-def say(method: Types.Method, slow: Bool = false) -> Step
+def say(method: Frames.Method, slow: Bool = false) -> Step
   return Step.Dribble(frame_of(method)) if slow
 
   Step.SendMethod(method)
 end
 
 ## A method of `channel` with its message, as the frames of one command (in frames of at most `frame_max` bytes).
-def command(channel: Int, method: Types.Method, content: Content.Content, frame_max: Int = 131_072) -> Step
+def command(channel: Int, method: Frames.Method, content: Content.Content, frame_max: Int = 131_072) -> Step
   Step.Send(Bytes.concat(Content.command_frames(channel, method, content, frame_max).unwrap!))
 end
 
 ## The `connection.start` that RabbitMQ 4.2.9 sent (recorded.agc).
-def start() -> Types.Method = Recorded.start()
+def start() -> Frames.Method = Recorded.start()
 
 ## The bytes of a method frame on channel 0.
-def frame_of(method: Types.Method) -> Bytes = Methods.frame(0, method, Types.DEFAULT_FRAME_MAX).unwrap!
+def frame_of(method: Frames.Method) -> Bytes = Methods.frame(0, method, Frames.DEFAULT_FRAME_MAX).unwrap!
 
 ## Starts a broker with the steps.
 def begin(steps: List[Step]) -> Setup
@@ -121,14 +121,14 @@ end
 ## The frames that the broker read, each as `channel Method`: `1 QueueDeclare`.
 def sent(played: Played) -> List[String]
   played.got
-    .select { |got| got.frame.kind == Types.FrameKind.Method }
+    .select { |got| got.frame.kind == Frames.FrameKind.Method }
     .map { |got| "#{got.frame.channel} #{Methods.decode(got.frame.payload).unwrap!.name}" }
 end
 
 ## The methods of the frames that the broker read, in order.
-def methods(played: Played) -> List[Types.Method]
+def methods(played: Played) -> List[Frames.Method]
   played.got
-    .select { |got| got.frame.kind == Types.FrameKind.Method }
+    .select { |got| got.frame.kind == Frames.FrameKind.Method }
     .map { |got| Methods.decode(got.frame.payload).unwrap! }
 end
 
@@ -163,7 +163,7 @@ def run(socket: TCP.Socket, step: Step, played: Played, started: Int) -> Result[
       ok(played)
     Step.SendMethod(method) -> run(socket, Step.Send(frame_of(method)), played, started)
     Step.SendMethodOn(channel, method) ->
-      frame = try Methods.frame(channel, method, Types.DEFAULT_FRAME_MAX)
+      frame = try Methods.frame(channel, method, Frames.DEFAULT_FRAME_MAX)
       run(socket, Step.Send(frame), played, started)
     Step.Dribble(bytes) ->
       for index in 0...bytes.size
@@ -197,7 +197,7 @@ def answer_all(socket: TCP.Socket, count: Int, played: Played, started: Int) -> 
     played = played.with(got: played.got.push(Got(frame: frame, at_ms: Time.monotonic_ms() - started)))
     case answer_for(try Methods.decode(frame.payload))
       some(method) ->
-        try TCP.send_bytes(socket, try Methods.frame(frame.channel, method, Types.DEFAULT_FRAME_MAX), READ_MS)
+        try TCP.send_bytes(socket, try Methods.frame(frame.channel, method, Frames.DEFAULT_FRAME_MAX), READ_MS)
       none -> nil
     end
   end
@@ -206,29 +206,29 @@ def answer_all(socket: TCP.Socket, count: Int, played: Played, started: Int) -> 
 end
 
 # What a broker that accepts everything says to a method. A queue that has no name gets one.
-def answer_for(method: Types.Method) -> Optional[Types.Method]
+def answer_for(method: Frames.Method) -> Optional[Frames.Method]
   case method
-    Types.Method.ChannelOpen -> some(Types.Method.ChannelOpenOk)
-    Types.Method.ChannelClose(_) -> some(Types.Method.ChannelCloseOk)
-    Types.Method.ExchangeDeclare(_) -> some(Types.Method.ExchangeDeclareOk)
-    Types.Method.ExchangeDelete(_) -> some(Types.Method.ExchangeDeleteOk)
-    Types.Method.QueueDeclare(spec) -> some(Types.Method.QueueDeclareOk(queue_state(spec)))
-    Types.Method.QueueBind(_) -> some(Types.Method.QueueBindOk)
-    Types.Method.QueueUnbind(_) -> some(Types.Method.QueueUnbindOk)
-    Types.Method.QueuePurge(_) -> some(Types.Method.QueuePurgeOk(3))
-    Types.Method.QueueDelete(_) -> some(Types.Method.QueueDeleteOk(2))
-    Types.Method.ConfirmSelect -> some(Types.Method.ConfirmSelectOk)
+    Frames.Method.ChannelOpen -> some(Frames.Method.ChannelOpenOk)
+    Frames.Method.ChannelClose(_) -> some(Frames.Method.ChannelCloseOk)
+    Frames.Method.ExchangeDeclare(_) -> some(Frames.Method.ExchangeDeclareOk)
+    Frames.Method.ExchangeDelete(_) -> some(Frames.Method.ExchangeDeleteOk)
+    Frames.Method.QueueDeclare(spec) -> some(Frames.Method.QueueDeclareOk(queue_state(spec)))
+    Frames.Method.QueueBind(_) -> some(Frames.Method.QueueBindOk)
+    Frames.Method.QueueUnbind(_) -> some(Frames.Method.QueueUnbindOk)
+    Frames.Method.QueuePurge(_) -> some(Frames.Method.QueuePurgeOk(3))
+    Frames.Method.QueueDelete(_) -> some(Frames.Method.QueueDeleteOk(2))
+    Frames.Method.ConfirmSelect -> some(Frames.Method.ConfirmSelectOk)
     _ -> none
   end
 end
 
-def queue_state(spec: Types.QueueSpec) -> Types.QueueState
+def queue_state(spec: Frames.QueueSpec) -> Frames.QueueState
   name = spec.queue
   if name.empty?
     name = "amq.gen-test"
   end
 
-  Types.QueueState(name: name, messages: 5, consumers: 1)
+  Frames.QueueState(name: name, messages: 5, consumers: 1)
 end
 
 # Reads and records frames until `connection.close` and answers it with `close-ok`.
@@ -237,8 +237,8 @@ def answer_close(socket: TCP.Socket, wait_ms: Int, played: Played, started: Int)
   while Time.monotonic_ms() < deadline
     frame = try read_frame(socket, deadline - Time.monotonic_ms())
     played = played.with(got: played.got.push(Got(frame: frame, at_ms: Time.monotonic_ms() - started)))
-    if frame.kind == Types.FrameKind.Method and closes?(frame)
-      try TCP.send_bytes(socket, frame_of(Types.Method.ConnectionCloseOk), READ_MS)
+    if frame.kind == Frames.FrameKind.Method and closes?(frame)
+      try TCP.send_bytes(socket, frame_of(Frames.Method.ConnectionCloseOk), READ_MS)
       return ok(played)
     end
   end
@@ -246,9 +246,9 @@ def answer_close(socket: TCP.Socket, wait_ms: Int, played: Played, started: Int)
   error("the client did not close the connection")
 end
 
-def closes?(frame: Types.Frame) -> Bool
+def closes?(frame: Frames.Frame) -> Bool
   case Methods.decode(frame.payload)
-    ok(Types.Method.ConnectionClose(_)) -> true
+    ok(Frames.Method.ConnectionClose(_)) -> true
     _ -> false
   end
 end
@@ -267,10 +267,10 @@ def ended(socket: TCP.Socket, wait_ms: Int) -> Bool
   false
 end
 
-def read_frame(socket: TCP.Socket, wait_ms: Int) -> Result[Types.Frame]
+def read_frame(socket: TCP.Socket, wait_ms: Int) -> Result[Frames.Frame]
   head = try read_exact(socket, Wire.HEAD_BYTES, wait_ms)
-  rest = try Wire.rest_size(head, Types.MAX_FRAME_MAX)
-  Wire.decode(head + try read_exact(socket, rest, READ_MS), Types.MAX_FRAME_MAX)
+  rest = try Wire.rest_size(head, Frames.MAX_FRAME_MAX)
+  Wire.decode(head + try read_exact(socket, rest, READ_MS), Frames.MAX_FRAME_MAX)
 end
 
 def read_exact(socket: TCP.Socket, count: Int, wait_ms: Int) -> Result[Bytes]

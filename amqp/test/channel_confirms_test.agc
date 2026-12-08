@@ -2,7 +2,7 @@ import Channels from "../src/channels/channels"
 import Confirms from "../src/channels/confirms"
 import Content from "../src/protocol/content"
 import Methods from "../src/protocol/methods"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # The confirms of a channel inside the rules of the channels, with no socket and no clock: the time is an
 # argument. A caller is a number. The tracker itself is proven in confirms_test.agc; these tests prove how
@@ -12,10 +12,10 @@ private
 LIMIT = 3
 NOW = 1_000
 LATER = 2_000
-BROKER_BAD = Types.Close(code: 404, text: "NOT_FOUND - no exchange 'x'", class_id: 60, method_id: 40)
+BROKER_BAD = Frames.Close(code: 404, text: "NOT_FOUND - no exchange 'x'", class_id: 60, method_id: 40)
 
 def fresh(confirm_limit: Int = 10) -> Channels.State[Int]
-  made: Result[Channels.State[Int]] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX, confirm_limit)
+  made: Result[Channels.State[Int]] = Channels.new(LIMIT, Frames.DEFAULT_FRAME_MAX, confirm_limit)
   made.unwrap!
 end
 
@@ -41,25 +41,25 @@ def answers(step: Channels.Step[Int]) -> List[String]
   step.answers.map { |answer| "#{answer.to}: #{show(answer.outcome)}" }
 end
 
-def publication(mandatory: Bool = false) -> Types.Publication
-  Types.Publication(exchange: "x", routing_key: "k1", mandatory: mandatory)
+def publication(mandatory: Bool = false) -> Frames.Publication
+  Frames.Publication(exchange: "x", routing_key: "k1", mandatory: mandatory)
 end
 
-def unroutable() -> Types.Return = Types.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1")
+def unroutable() -> Frames.Return = Frames.Return(code: 312, text: "NO_ROUTE", exchange: "x", routing_key: "k1")
 
 def select_call() -> Channels.Call[Int]
-  frame = Methods.frame(1, Types.Method.ConfirmSelect, Types.DEFAULT_FRAME_MAX).unwrap!
-  Channels.Call(request: Types.Method.ConfirmSelect, frame: frame, reply: 0, deadline: LATER)
+  frame = Methods.frame(1, Frames.Method.ConfirmSelect, Frames.DEFAULT_FRAME_MAX).unwrap!
+  Channels.Call(request: Frames.Method.ConfirmSelect, frame: frame, reply: 0, deadline: LATER)
 end
 
 # One channel, open, with the call of `confirm.select` in flight when `answer` is false.
 def selecting(answer: Bool, confirm_limit: Int = 10) -> Channels.State[Int]
   state = Channels.open(fresh(confirm_limit), 0).state
-  state = Channels.on_method(state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+  state = Channels.on_method(state, 1, Frames.Method.ChannelOpenOk, NOW).unwrap!.state
   state = Channels.call(state, 1, 1, select_call(), NOW).state
   return state if not answer
 
-  Channels.on_method(state, 1, Types.Method.ConfirmSelectOk, NOW).unwrap!.state
+  Channels.on_method(state, 1, Frames.Method.ConfirmSelectOk, NOW).unwrap!.state
 end
 
 # The state after `count` publishes (the second one `mandatory`, the others not).
@@ -81,24 +81,24 @@ def waiting(state: Channels.State[Int], number: Int, who: Int, deadline: Int = L
 end
 
 def ack(state: Channels.State[Int], tag: Int, multiple: Bool = false) -> Result[Channels.Step[Int]]
-  Channels.on_method(state, 1, Types.Method.BasicAck(Types.Ack(tag: tag, multiple: multiple)), NOW)
+  Channels.on_method(state, 1, Frames.Method.BasicAck(Frames.Ack(tag: tag, multiple: multiple)), NOW)
 end
 
 def nack(state: Channels.State[Int], tag: Int, multiple: Bool = false) -> Result[Channels.Step[Int]]
-  nacked = Types.Nack(tag: tag, multiple: multiple, requeue: false)
-  Channels.on_method(state, 1, Types.Method.BasicNack(nacked), NOW)
+  nacked = Frames.Nack(tag: tag, multiple: multiple, requeue: false)
+  Channels.on_method(state, 1, Frames.Method.BasicNack(nacked), NOW)
 end
 
-def returned_with(headers: Optional[Map[String, Types.Value]]) -> Content.Command
+def returned_with(headers: Optional[Map[String, Frames.Value]]) -> Content.Command
   properties = Content.Properties(headers: headers)
   Content.Command(
-    method: Types.Method.BasicReturn(unroutable()),
+    method: Frames.Method.BasicReturn(unroutable()),
     content: Content.Content(body: "back".bytes, properties: properties),
   )
 end
 
 def returned(number: Int) -> Content.Command
-  returned_with(some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(number)}))
+  returned_with(some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(number)}))
 end
 
 # A publish has no number until the channel is in confirm mode, and no `mandatory` publish is possible
@@ -122,7 +122,7 @@ def test_a_channel_numbers_its_publishes_after_confirm_select_and_a_mandatory_on
 
   # Before the first `confirm.select` is sent a publish has no number and `mandatory` is refused.
   open = Channels.open(fresh(), 0).state
-  open = Channels.on_method(open, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+  open = Channels.on_method(open, 1, Frames.Method.ChannelOpenOk, NOW).unwrap!.state
   plain = (try Channels.publish(open, 1, 1, publication(), Content.Properties())).unwrap!
   try Test.eq(plain.number, none)
   try Test.eq(kind_of(Channels.publish(open, 1, 1, publication(true), Content.Properties())), "amqp.argument none")
@@ -132,7 +132,7 @@ def test_a_channel_numbers_its_publishes_after_confirm_select_and_a_mandatory_on
   second = (try Channels.publish(first.state, 1, 1, publication(true), Content.Properties())).unwrap!
   try Test.eq([first.number, second.number], [some(1), some(2)])
   try Test.eq(first.properties, Content.Properties())
-  try Test.eq(second.properties.headers, some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(2)}))
+  try Test.eq(second.properties.headers, some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Int64(2)}))
 
   again = Channels.call(second.state, 1, 1, select_call(), NOW).state
   third = (try Channels.publish(again, 1, 1, publication(), Content.Properties())).unwrap!
@@ -145,7 +145,7 @@ end
 # `amqp.limit` too (a number that was published and has no outcome), where one that was never published is
 # `amqp.argument`. A number that still waits can be awaited however old it is.
 def test_the_confirm_limit_bounds_the_waiting_publishes_and_an_outcome_that_was_dropped_is_not_a_bad_number() -> Result[Void]
-  refused: Result[Channels.State[Int]] = Channels.new(LIMIT, Types.DEFAULT_FRAME_MAX, 0)
+  refused: Result[Channels.State[Int]] = Channels.new(LIMIT, Frames.DEFAULT_FRAME_MAX, 0)
   try Test.eq(kind_of(refused), "amqp.argument none")
 
   full = published(selecting(true, 2), 2)
@@ -221,7 +221,7 @@ def test_a_channel_that_closes_fails_every_confirm_that_waits() -> Result[Void]
   try Test.eq(answers(Channels.await(ours.state, 1, 1, 3, 3, LATER)), ["3: amqp.closed.channel none cause none"])
   try Test.eq(answers(Channels.close(ours.state, 1, 1, none)), [])
 
-  theirs = try Channels.on_method(state, 1, Types.Method.ChannelClose(BROKER_BAD), NOW)
+  theirs = try Channels.on_method(state, 1, Frames.Method.ChannelClose(BROKER_BAD), NOW)
   try Test.eq(
     answers(theirs),
     [
@@ -253,7 +253,7 @@ end
 # own ack and nack.
 def test_what_the_confirms_of_a_channel_do_not_expect_is_a_breach_and_a_closing_channel_drops_it() -> Result[Void]
   state = published(selecting(true), 2)
-  text = some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Text("2")})
+  text = some({Confirms.PUBLISH_NUMBER_HEADER: Frames.Value.Text("2")})
   bad = [
     Channels.on_command(state, 1, returned_with(none), NOW),
     Channels.on_command(state, 1, returned_with(text), NOW),
@@ -269,7 +269,7 @@ def test_what_the_confirms_of_a_channel_do_not_expect_is_a_breach_and_a_closing_
   once = try Channels.on_command(state, 1, returned(2), NOW)
   try Test.eq(kind_of(Channels.on_command(once.state, 1, returned(2), NOW)), "amqp.protocol some(503)")
 
-  plain = Channels.on_method(Channels.open(fresh(), 0).state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+  plain = Channels.on_method(Channels.open(fresh(), 0).state, 1, Frames.Method.ChannelOpenOk, NOW).unwrap!.state
   try Test.eq(kind_of(ack(plain, 1)), "amqp.protocol some(503)")
   try Test.eq(kind_of(Channels.on_command(plain, 1, returned(1), NOW)), "amqp.protocol some(503)")
 
@@ -282,17 +282,17 @@ end
 # breach.
 def test_a_method_that_answers_another_request_is_a_breach() -> Result[Void]
   pairs = [
-    [Types.Method.ConfirmSelect, Types.Method.QueuePurgeOk(1)],
-    [Types.Method.QueuePurge("q"), Types.Method.ConfirmSelectOk],
-    [Types.Method.QueuePurge("q"), Types.Method.QueueDeleteOk(1)],
+    [Frames.Method.ConfirmSelect, Frames.Method.QueuePurgeOk(1)],
+    [Frames.Method.QueuePurge("q"), Frames.Method.ConfirmSelectOk],
+    [Frames.Method.QueuePurge("q"), Frames.Method.QueueDeleteOk(1)],
     [
-      Types.Method.ExchangeDelete(Types.ExchangeRemoval(exchange: "x", if_unused: false)),
-      Types.Method.ExchangeDeclareOk,
+      Frames.Method.ExchangeDelete(Frames.ExchangeRemoval(exchange: "x", if_unused: false)),
+      Frames.Method.ExchangeDeclareOk,
     ],
   ]
 
   for pair in pairs
-    frame = Methods.frame(1, pair[0], Types.DEFAULT_FRAME_MAX).unwrap!
+    frame = Methods.frame(1, pair[0], Frames.DEFAULT_FRAME_MAX).unwrap!
     call = Channels.Call(request: pair[0], frame: frame, reply: 0, deadline: LATER)
     asked = Channels.call(selecting(true), 1, 1, call, NOW)
     try Test.eq(kind_of(Channels.on_method(asked.state, 1, pair[1], NOW)), "amqp.protocol some(503)")
@@ -312,7 +312,7 @@ def test_a_caller_that_waits_for_all_the_confirms_gets_them_together() -> Result
   whole = try ack(half.state, 3)
   try Test.eq(answers(whole), ["7: settled all [1, 2, 3]"])
   try Test.eq(answers(Channels.await_all(whole.state, 1, 1, 8, LATER)), ["8: settled all []"])
-  plain = Channels.on_method(Channels.open(fresh(), 0).state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+  plain = Channels.on_method(Channels.open(fresh(), 0).state, 1, Frames.Method.ChannelOpenOk, NOW).unwrap!.state
   try Test.eq(answers(Channels.await_all(plain, 1, 1, 9, LATER)), ["9: amqp.argument none cause none"])
   closed = Channels.close(state, 1, 1, none)
   try Test.eq(answers(Channels.await_all(closed.state, 1, 1, 9, LATER)), ["9: amqp.closed.channel none cause none"])

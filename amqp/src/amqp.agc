@@ -20,48 +20,50 @@ import Errors from "errors"
 import Handshake from "connection/handshake"
 import Session from "session/session"
 import Table from "protocol/table"
-import Types from "types"
+import Frames from "protocol/frames"
+import Messages from "message"
+import Connect from "connect"
 import Uri from "connection/uri"
 import Wire from "protocol/wire"
 
-export Types.Value
-export Types.Frame
-export Types.FrameKind
-export Types.MIN_FRAME_MAX
-export Types.MAX_FRAME_MAX
-export Types.DEFAULT_FRAME_MAX
-export Types.Notice
-export Types.Message
-export Types.Options
-export Types.QueueState
-export Types.Return
+export Frames.Value
+export Frames.Frame
+export Frames.FrameKind
+export Frames.MIN_FRAME_MAX
+export Frames.MAX_FRAME_MAX
+export Frames.DEFAULT_FRAME_MAX
+export Connect.Notice
+export Messages.Message
+export Connect.Options
+export Frames.QueueState
+export Frames.Return
 export Confirms.Outcome
 export Session.Chan
 export Session.Connection
 export Uri.Url
 
 ## The bytes of a frame. A payload over `frame_max - 8` is `amqp.too_large`.
-def encode_frame(frame: Types.Frame, frame_max: Int = Types.DEFAULT_FRAME_MAX) -> Result[Bytes]
+def encode_frame(frame: Frames.Frame, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Bytes]
   Wire.encode(frame, frame_max)
 end
 
 ## The frame that fills `buffer` exactly, and nothing else. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is
 ## `amqp.argument`. A frame over `frame_max`, a short buffer, bytes after the frame, an unknown type octet and a last
 ## octet that is not 0xCE are `amqp.protocol`.
-def decode_frame(buffer: Bytes, frame_max: Int = Types.DEFAULT_FRAME_MAX) -> Result[Types.Frame]
+def decode_frame(buffer: Bytes, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Frames.Frame]
   Wire.decode(buffer, frame_max)
 end
 
 ## The bytes of a field table: its size and its entries, in the order of the map. `max_bytes` limits the entries, not
 ## the 4 bytes of the size.
-def encode_table(table: Map[String, Types.Value], max_bytes: Int = Types.DEFAULT_FRAME_MAX) -> Result[Bytes]
+def encode_table(table: Map[String, Frames.Value], max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Bytes]
   Table.encode(table, max_bytes)
 end
 
 ## The field table that fills `data`, in the order of the wire. `max_bytes` is the bound on the memory and the time of
 ## the read, so it is the `frame_max` of the connection and not a large number. A size over `max_bytes`, a key that
 ## is not UTF-8 and a length that does not fit the bytes are `amqp.protocol`; a repeated key keeps its first value.
-def decode_table(data: Bytes, max_bytes: Int = Types.DEFAULT_FRAME_MAX) -> Result[Map[String, Types.Value]]
+def decode_table(data: Bytes, max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Map[String, Frames.Value]]
   Table.decode(data, max_bytes)
 end
 
@@ -77,7 +79,7 @@ def parse_url(text: String) -> Result[Uri.Url] = Uri.parse(text)
 ## the vhost and the options that cannot be sent are `amqp.argument` too, found before the socket is opened. A socket
 ## that cannot be opened is `amqp.connect`, a broker that does not answer in `connect_timeout_ms` is `amqp.timeout`,
 ## and a refused login is `amqp.auth`.
-def connect(url: String, options: Types.Options = Types.Options()) -> Result[Session.Connection]
+def connect(url: String, options: Connect.Options = Connect.Options()) -> Result[Session.Connection]
   parsed = try Uri.parse(url)
   return Errors.argument("amqps:// needs TLS, which this version does not have") if parsed.tls
 
@@ -143,10 +145,10 @@ def declare_exchange(
   kind: String,
   durable: Bool = false,
   auto_delete: Bool = false,
-  arguments: Map[String, Types.Value] = {},
+  arguments: Map[String, Frames.Value] = {},
   passive: Bool = false,
 ) -> Result[Void]
-  spec = Types.ExchangeSpec(
+  spec = Frames.ExchangeSpec(
     exchange: name,
     kind: kind,
     passive: passive,
@@ -156,9 +158,9 @@ def declare_exchange(
     arguments: arguments,
   )
 
-  answer = try Session.call(chan, Types.Method.ExchangeDeclare(spec))
+  answer = try Session.call(chan, Frames.Method.ExchangeDeclare(spec))
   case answer
-    Types.Method.ExchangeDeclareOk -> ok()
+    Frames.Method.ExchangeDeclareOk -> ok()
     _ -> unexpected(answer)
   end
 end
@@ -175,12 +177,12 @@ def declare_queue(
   durable: Bool = false,
   exclusive: Bool = false,
   auto_delete: Bool = false,
-  arguments: Map[String, Types.Value] = {},
+  arguments: Map[String, Frames.Value] = {},
   passive: Bool = false,
-) -> Result[Types.QueueState]
+) -> Result[Frames.QueueState]
   return Errors.argument("a passive declare needs the name of the queue") if passive and name.empty?
 
-  spec = Types.QueueSpec(
+  spec = Frames.QueueSpec(
     queue: name,
     passive: passive,
     durable: durable,
@@ -189,18 +191,18 @@ def declare_queue(
     arguments: arguments,
   )
 
-  answer = try Session.call(chan, Types.Method.QueueDeclare(spec))
+  answer = try Session.call(chan, Frames.Method.QueueDeclare(spec))
   case answer
-    Types.Method.QueueDeclareOk(state) -> ok(state)
+    Frames.Method.QueueDeclareOk(state) -> ok(state)
     _ -> unexpected(answer)
   end
 end
 
 ## Removes the messages that are ready in a queue and says how many. Messages that wait for an ack stay.
 def purge(chan: Session.Chan, queue: String) -> Result[Int]
-  answer = try Session.call(chan, Types.Method.QueuePurge(queue))
+  answer = try Session.call(chan, Frames.Method.QueuePurge(queue))
   case answer
-    Types.Method.QueuePurgeOk(messages) -> ok(messages)
+    Frames.Method.QueuePurgeOk(messages) -> ok(messages)
     _ -> unexpected(answer)
   end
 end
@@ -214,12 +216,12 @@ def bind(
   queue: String,
   exchange: String,
   routing_key: String,
-  arguments: Map[String, Types.Value] = {},
+  arguments: Map[String, Frames.Value] = {},
 ) -> Result[Void]
-  binding = Types.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
-  answer = try Session.call(chan, Types.Method.QueueBind(binding))
+  binding = Frames.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
+  answer = try Session.call(chan, Frames.Method.QueueBind(binding))
   case answer
-    Types.Method.QueueBindOk -> ok()
+    Frames.Method.QueueBindOk -> ok()
     _ -> unexpected(answer)
   end
 end
@@ -232,12 +234,12 @@ def unbind(
   queue: String,
   exchange: String,
   routing_key: String,
-  arguments: Map[String, Types.Value] = {},
+  arguments: Map[String, Frames.Value] = {},
 ) -> Result[Void]
-  binding = Types.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
-  answer = try Session.call(chan, Types.Method.QueueUnbind(binding))
+  binding = Frames.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
+  answer = try Session.call(chan, Frames.Method.QueueUnbind(binding))
   case answer
-    Types.Method.QueueUnbindOk -> ok()
+    Frames.Method.QueueUnbindOk -> ok()
     _ -> unexpected(answer)
   end
 end
@@ -247,10 +249,10 @@ end
 ## `amqp.closed.precondition_failed` (406), which closes the channel. An empty `name` is the last queue declared on the
 ## channel on RabbitMQ 4.2.9, and with none declared it is `amqp.closed.not_found` (404).
 def delete_queue(chan: Session.Chan, name: String, if_unused: Bool = false, if_empty: Bool = false) -> Result[Int]
-  removal = Types.QueueRemoval(queue: name, if_unused: if_unused, if_empty: if_empty)
-  answer = try Session.call(chan, Types.Method.QueueDelete(removal))
+  removal = Frames.QueueRemoval(queue: name, if_unused: if_unused, if_empty: if_empty)
+  answer = try Session.call(chan, Frames.Method.QueueDelete(removal))
   case answer
-    Types.Method.QueueDeleteOk(messages) -> ok(messages)
+    Frames.Method.QueueDeleteOk(messages) -> ok(messages)
     _ -> unexpected(answer)
   end
 end
@@ -262,11 +264,11 @@ end
 def delete_exchange(chan: Session.Chan, name: String, if_unused: Bool = false) -> Result[Void]
   answer = try Session.call(
     chan,
-    Types.Method.ExchangeDelete(Types.ExchangeRemoval(exchange: name, if_unused: if_unused)),
+    Frames.Method.ExchangeDelete(Frames.ExchangeRemoval(exchange: name, if_unused: if_unused)),
   )
 
   case answer
-    Types.Method.ExchangeDeleteOk -> ok()
+    Frames.Method.ExchangeDeleteOk -> ok()
     _ -> unexpected(answer)
   end
 end
@@ -292,10 +294,10 @@ def publish(
   chan: Session.Chan,
   exchange: String,
   routing_key: String,
-  message: Types.Message,
+  message: Messages.Message,
   mandatory: Bool = false,
 ) -> Result[Optional[Int]]
-  publication = Types.Publication(exchange: exchange, routing_key: routing_key, mandatory: mandatory)
+  publication = Frames.Publication(exchange: exchange, routing_key: routing_key, mandatory: mandatory)
   Session.publish(chan, publication, try Content.of_message(message))
 end
 
@@ -332,4 +334,4 @@ end
 private
 
 # A reply that does not answer the request is not possible: the session only gives the answer that is named after it.
-def unexpected[T](method: Types.Method) -> Result[T] = Errors.protocol("#{method.name} is not the answer to the call")
+def unexpected[T](method: Frames.Method) -> Result[T] = Errors.protocol("#{method.name} is not the answer to the call")

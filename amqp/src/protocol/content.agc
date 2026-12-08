@@ -11,7 +11,8 @@ import Binary from "std/binary"
 import Errors from "../errors"
 import Methods from "methods"
 import Table from "table"
-import Types from "../types"
+import Frames from "../protocol/frames"
+import Messages from "../message"
 import Wire from "wire"
 
 BASIC_CLASS = 60
@@ -37,7 +38,7 @@ PART_COST = 64
 struct Properties
   content_type: Optional[String] = none
   content_encoding: Optional[String] = none
-  headers: Optional[Map[String, Types.Value]] = none
+  headers: Optional[Map[String, Frames.Value]] = none
   delivery_mode: Optional[Int] = none
   priority: Optional[Int] = none
   correlation_id: Optional[String] = none
@@ -65,13 +66,13 @@ end
 
 ## A method that carries a message, with the message.
 struct Command
-  method: Types.Method
+  method: Frames.Method
   content: Content
 end
 
 ## A method that waits for its header and its bodies, with what came of them so far.
 struct Pending
-  method: Types.Method
+  method: Frames.Method
   header: Optional[Header]
   parts: List[Bytes]
   have: Int
@@ -88,7 +89,7 @@ end
 ## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
 ## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
 ## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.
-def of_message(message: Types.Message) -> Result[Content]
+def of_message(message: Messages.Message) -> Result[Content]
   expiration: Optional[String] = none
   case message.expiration_ms
     some(ms) ->
@@ -102,7 +103,7 @@ def of_message(message: Types.Message) -> Result[Content]
     none -> nil
   end
 
-  headers: Optional[Map[String, Types.Value]] = none
+  headers: Optional[Map[String, Frames.Value]] = none
   if message.headers.size > 0
     headers = some(message.headers)
   end
@@ -128,9 +129,9 @@ end
 ## The message of a content: the inverse of `of_message` for what a `Message` has. A `delivery_mode` of 2 is persistent
 ## and anything else is not; the properties that a `Message` does not have are dropped. An `expiration` that is not
 ## digits that fit an `Int` (another client may send any text) is none.
-def message_of(content: Content) -> Types.Message
+def message_of(content: Content) -> Messages.Message
   properties = content.properties
-  Types.Message(
+  Messages.Message(
     body: content.body,
     content_type: properties.content_type,
     persistent: properties.delivery_mode == some(2),
@@ -188,7 +189,7 @@ def body_frames(channel: Int, body: Bytes, frame_max: Int) -> Result[List[Bytes]
     size = lower(room, body.size - at)
     frames = frames.push(
       try Wire.encode(
-        Types.Frame(kind: Types.FrameKind.Body, channel: channel, payload: body.slice(at, size)),
+        Frames.Frame(kind: Frames.FrameKind.Body, channel: channel, payload: body.slice(at, size)),
         frame_max,
       ),
     )
@@ -202,13 +203,13 @@ end
 ## The content header frame of a message of `body_size` bytes with `properties`: one over `frame_max` is `amqp.too_large`.
 def header_frame(channel: Int, body_size: Int, properties: Properties, frame_max: Int) -> Result[Bytes]
   header = try encode_header(Header(body_size: body_size, properties: properties))
-  Wire.encode(Types.Frame(kind: Types.FrameKind.Header, channel: channel, payload: header), frame_max)
+  Wire.encode(Frames.Frame(kind: Frames.FrameKind.Header, channel: channel, payload: header), frame_max)
 end
 
 ## The frames of a command on `channel`, in the order they are written: the method, the content header and the
 ## bodies. The frame of the method and the one of the header cannot be split, so one over `frame_max` is
 ## `amqp.too_large`.
-def command_frames(channel: Int, method: Types.Method, content: Content, frame_max: Int) -> Result[List[Bytes]]
+def command_frames(channel: Int, method: Frames.Method, content: Content, frame_max: Int) -> Result[List[Bytes]]
   first = try Methods.frame(channel, method, frame_max)
   second = try header_frame(channel, content.body.size, content.properties, frame_max)
   bodies = try body_frames(channel, content.body, frame_max)
@@ -216,7 +217,7 @@ def command_frames(channel: Int, method: Types.Method, content: Content, frame_m
 end
 
 ## The first state of a command: the method has come, and the header is next.
-def begin(method: Types.Method) -> Pending
+def begin(method: Frames.Method) -> Pending
   Pending(method: method, header: none, parts: [], have: 0, cost: 0, empties: 0)
 end
 
@@ -229,12 +230,12 @@ def part_cost(payload: Bytes) -> Int
 end
 
 ## True for the methods that a content header and bodies follow: `publish`, `return`, `get-ok` and `deliver`.
-def carries?(method: Types.Method) -> Bool
+def carries?(method: Frames.Method) -> Bool
   case method
-    Types.Method.BasicPublish(_) -> true
-    Types.Method.BasicReturn(_) -> true
-    Types.Method.BasicGetOk(_) -> true
-    Types.Method.BasicDeliver(_) -> true
+    Frames.Method.BasicPublish(_) -> true
+    Frames.Method.BasicReturn(_) -> true
+    Frames.Method.BasicGetOk(_) -> true
+    Frames.Method.BasicDeliver(_) -> true
     _ -> false
   end
 end
@@ -249,12 +250,12 @@ end
 ## skips before it looks for a command that waits (a heartbeat between the frames of a message is legal), and `Wire`
 ## refuses a heartbeat on another channel. A heartbeat that does reach `feed` is out of turn too, so a caller that
 ## forgets to skip it fails loudly.
-def feed(pending: Pending, frame: Types.Frame, max_body: Int = MAX_BODY) -> Result[Progress]
+def feed(pending: Pending, frame: Frames.Frame, max_body: Int = MAX_BODY) -> Result[Progress]
   case frame.kind
-    Types.FrameKind.Header -> take_header(pending, frame.payload, max_body)
-    Types.FrameKind.Body -> take_body(pending, frame.payload)
-    Types.FrameKind.Method -> out_of_turn("a method arrives while the content of #{pending.method.name} waits")
-    Types.FrameKind.Heartbeat ->
+    Frames.FrameKind.Header -> take_header(pending, frame.payload, max_body)
+    Frames.FrameKind.Body -> take_body(pending, frame.payload)
+    Frames.FrameKind.Method -> out_of_turn("a method arrives while the content of #{pending.method.name} waits")
+    Frames.FrameKind.Heartbeat ->
       out_of_turn("a heartbeat arrives on a channel while the content of #{pending.method.name} waits")
   end
 end
@@ -339,7 +340,7 @@ def encode_properties(p: Properties) -> Result[Bytes]
   slots = [
     text(p.content_type),
     text(p.content_encoding),
-    p.headers.map { |table| Table.encode(table, Types.MAX_FRAME_MAX) },
+    p.headers.map { |table| Table.encode(table, Frames.MAX_FRAME_MAX) },
     octet(p.delivery_mode, "a delivery mode"),
     octet(p.priority, "a priority"),
     text(p.correlation_id),
@@ -382,7 +383,7 @@ def stamp(seconds: Int) -> Result[Bytes]
   ok(Binary.write_u64_be(seconds.to_uint64!))
 end
 
-def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Properties]]
+def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Properties]]
   return Errors.protocol("the flags of the properties say that another word of flags follows") if flags.bit_and(1) == 1
 
   return Errors.protocol("the flags of the properties set a bit that no property has") if flags.bit_and(2) == 2
@@ -418,43 +419,43 @@ def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Prope
     cluster_id: cluster_id.value,
   )
 
-  ok(Types.Read(value: properties, next: cluster_id.next))
+  ok(Frames.Read(value: properties, next: cluster_id.next))
 end
 
 def present?(flags: Int, bit: Int) -> Bool = flags.shift_right(bit).bit_and(1) == 1
 
-def absent[T](at: Int) -> Result[Types.Read[Optional[T]]] = ok(Types.Read(value: none, next: at))
+def absent[T](at: Int) -> Result[Frames.Read[Optional[T]]] = ok(Frames.Read(value: none, next: at))
 
-def read_text(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Types.Read[Optional[String]]]
+def read_text(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Frames.Read[Optional[String]]]
   return absent(at) if not present?(flags, bit)
 
   size = try read_u8(data, at)
   try need(data, size.next, size.value, "a text property")
-  ok(Types.Read(value: some(data.slice(size.next, size.value).scrub()), next: size.next + size.value))
+  ok(Frames.Read(value: some(data.slice(size.next, size.value).scrub()), next: size.next + size.value))
 end
 
-def read_headers(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Optional[Map[String, Types.Value]]]]
+def read_headers(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Optional[Map[String, Frames.Value]]]]
   return absent(at) if not present?(flags, 13)
 
   found = try Table.read_table(data, at, data.size, data.size)
-  ok(Types.Read(value: some(found.value), next: found.next))
+  ok(Frames.Read(value: some(found.value), next: found.next))
 end
 
-def read_octet(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Types.Read[Optional[Int]]]
+def read_octet(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Frames.Read[Optional[Int]]]
   return absent(at) if not present?(flags, bit)
 
   found = try read_u8(data, at)
-  ok(Types.Read(value: some(found.value), next: found.next))
+  ok(Frames.Read(value: some(found.value), next: found.next))
 end
 
-def read_stamp(data: Bytes, at: Int, flags: Int) -> Result[Types.Read[Optional[Int]]]
+def read_stamp(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Optional[Int]]]
   return absent(at) if not present?(flags, 6)
 
   found = try read_u64(data, at, "a timestamp")
-  ok(Types.Read(value: some(found.value), next: found.next))
+  ok(Frames.Read(value: some(found.value), next: found.next))
 end
 
-def read_size(data: Bytes, at: Int) -> Result[Types.Read[Int]] = read_u64(data, at, "a body size")
+def read_size(data: Bytes, at: Int) -> Result[Frames.Read[Int]] = read_u64(data, at, "a body size")
 
 def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]
   if count > data.size - at
@@ -464,21 +465,21 @@ def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]
   ok()
 end
 
-def read_u8(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+def read_u8(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
   try need(data, at, 1, "an octet")
-  ok(Types.Read(value: (try Binary.read_u8(data, at)).to_i, next: at + 1))
+  ok(Frames.Read(value: (try Binary.read_u8(data, at)).to_i, next: at + 1))
 end
 
-def read_u16(data: Bytes, at: Int) -> Result[Types.Read[Int]]
+def read_u16(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
   try need(data, at, 2, "a short")
-  ok(Types.Read(value: (try Binary.read_u16_be(data, at)).to_i, next: at + 2))
+  ok(Frames.Read(value: (try Binary.read_u16_be(data, at)).to_i, next: at + 2))
 end
 
-def read_u64(data: Bytes, at: Int, what: String) -> Result[Types.Read[Int]]
+def read_u64(data: Bytes, at: Int, what: String) -> Result[Frames.Read[Int]]
   try need(data, at, 8, what)
   number = try Binary.read_u64_be(data, at)
   case number.to_i
-    ok(n) -> ok(Types.Read(value: n, next: at + 8))
+    ok(n) -> ok(Frames.Read(value: n, next: at + 8))
     error(_) -> Errors.protocol("#{what} of #{number} does not fit an Int")
   end
 end

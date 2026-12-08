@@ -1,6 +1,8 @@
 import Content from "../src/protocol/content"
 import Hex from "hex"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
+import Messages from "../src/message"
+import Connect from "../src/connect"
 import Wire from "../src/protocol/wire"
 
 # The vectors are worked out from amqp0-9-1.xml (the class basic 60, a weight of 0, a body size of 8 bytes, a
@@ -15,7 +17,7 @@ end
 
 struct Turn
   label: String
-  frames: List[Types.Frame]
+  frames: List[Frames.Frame]
 end
 
 private
@@ -31,18 +33,18 @@ def props(properties: Content.Properties, size: Int = 7) -> Content.Header
   Content.Header(body_size: size, properties: properties)
 end
 
-def table() -> Map[String, Types.Value] = {"k": Types.Value.Text("v")}
+def table() -> Map[String, Frames.Value] = {"k": Frames.Value.Text("v")}
 
-def rich_table() -> Map[String, Types.Value]
+def rich_table() -> Map[String, Frames.Value]
   {
-    "flag": Types.Value.Flag(true),
-    "small": Types.Value.Int32(-5),
-    "big": Types.Value.Int64(1_099_511_627_776),
-    "text": Types.Value.Text("text"),
-    "nested": Types.Value.Table({"a": Types.Value.Text("b")}),
-    "list": Types.Value.List([Types.Value.Int32(1), Types.Value.Text("x")]),
-    "when": Types.Value.Timestamp(1_700_000_000),
-    "nothing": Types.Value.Void,
+    "flag": Frames.Value.Flag(true),
+    "small": Frames.Value.Int32(-5),
+    "big": Frames.Value.Int64(1_099_511_627_776),
+    "text": Frames.Value.Text("text"),
+    "nested": Frames.Value.Table({"a": Frames.Value.Text("b")}),
+    "list": Frames.Value.List([Frames.Value.Int32(1), Frames.Value.Text("x")]),
+    "when": Frames.Value.Timestamp(1_700_000_000),
+    "nothing": Frames.Value.Void,
   }
 end
 
@@ -78,8 +80,8 @@ end
 
 def kind_of_decode(wire: String) -> String = Hex.outcome(Content.decode_header(Hex.bytes_of(wire)))
 
-def read_frames(frames: List[Bytes], frame_max: Int) -> Result[List[Types.Frame]]
-  read: List[Types.Frame] = []
+def read_frames(frames: List[Bytes], frame_max: Int) -> Result[List[Frames.Frame]]
+  read: List[Frames.Frame] = []
   for bytes in frames
     read = read.push(try Wire.decode(bytes, frame_max))
   end
@@ -88,9 +90,9 @@ def read_frames(frames: List[Bytes], frame_max: Int) -> Result[List[Types.Frame]
 end
 
 def command(body: Bytes, properties: Content.Properties) -> Content.Command
-  publication = Types.Publication(exchange: "ex", routing_key: "k", mandatory: false)
+  publication = Frames.Publication(exchange: "ex", routing_key: "k", mandatory: false)
   Content.Command(
-    method: Types.Method.BasicPublish(publication),
+    method: Frames.Method.BasicPublish(publication),
     content: Content.Content(body: body, properties: properties),
   )
 end
@@ -205,7 +207,11 @@ def test_a_body_is_split_at_the_frame_boundary() -> Result[Void]
     frames = try Content.body_frames(5, body, FRAME_MAX)
     try Test.eq("#{sizes[index]}: #{frames.size}", "#{sizes[index]}: #{counts[index]}")
     read = try read_frames(frames, FRAME_MAX)
-    try Test.assert(read.all? { |frame| frame.kind == Types.FrameKind.Body and frame.channel == 5 }, "not body frames")
+    try Test.assert(
+      read.all? { |frame| frame.kind == Frames.FrameKind.Body and frame.channel == 5 },
+      "not body frames",
+    )
+
     try Test.assert(read.all? { |frame| frame.payload.size <= ROOM }, "a frame is over the room")
     try Test.eq(Bytes.concat(read.map { |frame| frame.payload }), body)
   end
@@ -238,22 +244,22 @@ def test_the_frames_of_a_command_are_the_method_the_header_and_the_bodies() -> R
   try Test.eq(Content.decode_header(frames[1].payload).unwrap!.body_size, 2 * ROOM + 1)
 
   # The method and the header cannot be split: a header over the frame-max is `amqp.too_large`.
-  big = Content.Properties(headers: some({"x": Types.Value.Text("y" * 5_000)}))
+  big = Content.Properties(headers: some({"x": Frames.Value.Text("y" * 5_000)}))
   try Test.eq(
     Hex.outcome(Content.command_frames(3, sent.method, Content.Content(body: body_of(1), properties: big), FRAME_MAX)),
     "amqp.too_large",
   )
 
-  bind = Types.Method.QueueBind(
-    Types.Binding(queue: "q", exchange: "e", routing_key: "k", arguments: {"x": Types.Value.Text("y" * 5_000)}),
+  bind = Frames.Method.QueueBind(
+    Frames.Binding(queue: "q", exchange: "e", routing_key: "k", arguments: {"x": Frames.Value.Text("y" * 5_000)}),
   )
 
   Test.eq(Hex.outcome(Content.command_frames(3, bind, sent.content, FRAME_MAX)), "amqp.too_large")
 end
 
 def feed_all(
-  method: Types.Method,
-  frames: List[Types.Frame],
+  method: Frames.Method,
+  frames: List[Frames.Frame],
   max_body: Int = Content.MAX_BODY,
 ) -> Result[Content.Progress]
   pending = Content.begin(method)
@@ -268,22 +274,24 @@ def feed_all(
   ok(last)
 end
 
-def header_frame(size: Int) -> Types.Frame
+def header_frame(size: Int) -> Frames.Frame
   payload = Content.encode_header(Content.Header(body_size: size, properties: Content.Properties())).unwrap!
-  Types.Frame(kind: Types.FrameKind.Header, channel: 3, payload: payload)
+  Frames.Frame(kind: Frames.FrameKind.Header, channel: 3, payload: payload)
 end
 
-def body_frame(size: Int) -> Types.Frame = Types.Frame(kind: Types.FrameKind.Body, channel: 3, payload: body_of(size))
+def body_frame(size: Int) -> Frames.Frame
+  Frames.Frame(kind: Frames.FrameKind.Body, channel: 3, payload: body_of(size))
+end
 
-def method_frame() -> Types.Frame
+def method_frame() -> Frames.Frame
   payload = Hex.bytes_of("003c 0050 0000000000000001 00")
-  Types.Frame(kind: Types.FrameKind.Method, channel: 3, payload: payload)
+  Frames.Frame(kind: Frames.FrameKind.Method, channel: 3, payload: payload)
 end
 
-def beat_frame() -> Types.Frame = Types.Frame(kind: Types.FrameKind.Heartbeat, channel: 0, payload: "".bytes)
+def beat_frame() -> Frames.Frame = Frames.Frame(kind: Frames.FrameKind.Heartbeat, channel: 0, payload: "".bytes)
 
-def returned() -> Types.Method
-  Types.Method.BasicReturn(Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q"))
+def returned() -> Frames.Method
+  Frames.Method.BasicReturn(Frames.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q"))
 end
 
 def outcome_of(result: Result[Content.Progress]) -> String
@@ -430,26 +438,26 @@ def test_the_header_is_the_same_as_the_one_an_independent_peer_writes() -> Resul
 end
 
 def test_only_the_methods_that_have_a_message_carry_content() -> Result[Void]
-  unroutable = Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
-  get_ok = Types.GetOk(tag: 1, redelivered: false, exchange: "", routing_key: "q", messages: 0)
+  unroutable = Frames.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")
+  get_ok = Frames.GetOk(tag: 1, redelivered: false, exchange: "", routing_key: "q", messages: 0)
   carrying = [
-    Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false)),
-    Types.Method.BasicReturn(unroutable),
-    Types.Method.BasicGetOk(get_ok),
-    Types.Method.BasicDeliver(
-      Types.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "", routing_key: "q"),
+    Frames.Method.BasicPublish(Frames.Publication(exchange: "", routing_key: "q", mandatory: false)),
+    Frames.Method.BasicReturn(unroutable),
+    Frames.Method.BasicGetOk(get_ok),
+    Frames.Method.BasicDeliver(
+      Frames.Deliver(consumer_tag: "c", tag: 1, redelivered: false, exchange: "", routing_key: "q"),
     ),
   ]
 
   others = [
-    Types.Method.BasicGetEmpty,
-    Types.Method.BasicConsumeOk("c"),
-    Types.Method.BasicCancel(Types.Cancel(consumer_tag: "c", nowait: false)),
-    Types.Method.BasicReject(Types.Reject(tag: 1, requeue: true)),
-    Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)),
-    Types.Method.BasicAck(Types.Ack(tag: 1, multiple: false)),
-    Types.Method.ConfirmSelectOk,
-    Types.Method.ChannelOpenOk,
+    Frames.Method.BasicGetEmpty,
+    Frames.Method.BasicConsumeOk("c"),
+    Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: "c", nowait: false)),
+    Frames.Method.BasicReject(Frames.Reject(tag: 1, requeue: true)),
+    Frames.Method.BasicGet(Frames.Get(queue: "q", no_ack: true)),
+    Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false)),
+    Frames.Method.ConfirmSelectOk,
+    Frames.Method.ChannelOpenOk,
   ]
 
   try Test.eq(carrying.map { |method| Content.carries?(method) }, [true, true, true, true])
@@ -459,14 +467,14 @@ end
 # A body frame with no bytes adds nothing, so the count of them is bounded: 16 follow a header, and a 17th is out
 # of turn.
 def test_a_header_followed_by_endless_empty_bodies_is_out_of_turn() -> Result[Void]
-  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
-  header = Types.Frame(
-    kind: Types.FrameKind.Header,
+  publish = Frames.Method.BasicPublish(Frames.Publication(exchange: "", routing_key: "q", mandatory: false))
+  header = Frames.Frame(
+    kind: Frames.FrameKind.Header,
     channel: 1,
     payload: Content.encode_header(Content.Header(body_size: 4, properties: Content.Properties())).unwrap!,
   )
 
-  empty = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: "".bytes)
+  empty = Frames.Frame(kind: Frames.FrameKind.Body, channel: 1, payload: "".bytes)
   state = try waiting_after(Content.feed(Content.begin(publish), header))
   for _ in 1..Content.MAX_EMPTY_BODIES
     state = try waiting_after(Content.feed(state, empty))
@@ -478,7 +486,7 @@ def test_a_header_followed_by_endless_empty_bodies_is_out_of_turn() -> Result[Vo
   end
 
   # The bytes that come after the empty ones still complete the message.
-  last = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: "abcd".bytes)
+  last = Frames.Frame(kind: Frames.FrameKind.Body, channel: 1, payload: "abcd".bytes)
   case try Content.feed(state, last)
     Content.Progress.Complete(command) -> try Test.eq(command.content.body, "abcd".bytes)
     _ -> return error("the body did not complete the message")
@@ -498,15 +506,15 @@ end
 # The cost of the parts is not the payload: a body of 4 bytes in frames of one byte holds 4 bytes and costs 4 parts,
 # and the message is whole at the 4th byte, as before.
 def test_a_body_frame_costs_at_least_the_part_cost_and_the_body_is_whole_at_its_size() -> Result[Void]
-  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
-  header = Types.Frame(
-    kind: Types.FrameKind.Header,
+  publish = Frames.Method.BasicPublish(Frames.Publication(exchange: "", routing_key: "q", mandatory: false))
+  header = Frames.Frame(
+    kind: Frames.FrameKind.Header,
     channel: 1,
     payload: Content.encode_header(Content.Header(body_size: 4, properties: Content.Properties())).unwrap!,
   )
 
   state = try waiting_after(Content.feed(Content.begin(publish), header))
-  tiny = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: "x".bytes)
+  tiny = Frames.Frame(kind: Frames.FrameKind.Body, channel: 1, payload: "x".bytes)
   for _ in 1..3
     state = try waiting_after(Content.feed(state, tiny))
   end
@@ -525,25 +533,25 @@ end
 
 # One source for the default of `max_body`: the option and the cap of the content are the same number.
 def test_the_default_max_body_is_the_cap_of_the_content() -> Result[Void]
-  Test.eq(Types.Options().max_body, Content.MAX_BODY)
+  Test.eq(Connect.Options().max_body, Content.MAX_BODY)
 end
 
 # What `publish` gives is what the broker reads, and what is read comes back as the message: a `Message` goes through
 # its properties and the codec of the content header and returns equal, for a message with every field, one with none,
 # a persistent one and one with an empty table of headers (which is not sent, so it is the same as none).
 def test_a_message_goes_through_its_properties_and_the_codec_and_back() -> Result[Void]
-  full = Types.Message(
+  full = Messages.Message(
     body: "b".bytes,
     content_type: some("text/plain"),
     persistent: true,
-    headers: {"n": Types.Value.Int64(7), "s": Types.Value.Text("t")},
+    headers: {"n": Frames.Value.Int64(7), "s": Frames.Value.Text("t")},
     correlation_id: some("c"),
     reply_to: some("r"),
     message_id: some("m"),
     expiration_ms: some(60_000),
   )
 
-  messages = [full, Types.Message(body: "".bytes), Types.Message(body: "x".bytes, persistent: true)]
+  messages = [full, Messages.Message(body: "".bytes), Messages.Message(body: "x".bytes, persistent: true)]
   for message in messages
     content = Content.of_message(message).unwrap!
     header = Content.Header(body_size: content.body.size, properties: content.properties)
@@ -558,12 +566,12 @@ def test_a_message_goes_through_its_properties_and_the_codec_and_back() -> Resul
   end
 
   try Test.eq(Content.of_message(full).unwrap!.properties.delivery_mode, some(2))
-  try Test.eq(Content.of_message(Types.Message(body: "".bytes)).unwrap!.properties, Content.Properties())
-  try Test.eq(Content.of_message(Types.Message(body: "".bytes, persistent: true)).unwrap!.properties.headers, none)
+  try Test.eq(Content.of_message(Messages.Message(body: "".bytes)).unwrap!.properties, Content.Properties())
+  try Test.eq(Content.of_message(Messages.Message(body: "".bytes, persistent: true)).unwrap!.properties.headers, none)
   try Test.eq(Content.of_message(full).unwrap!.properties.expiration, some("60000"))
   # A delivery mode that is not 2 is not persistent, and the properties that a message has not are dropped.
   odd = Content.Properties(delivery_mode: some(1), priority: some(5), app_id: some("a"))
-  Test.eq(Content.message_of(Content.Content(body: "".bytes, properties: odd)), Types.Message(body: "".bytes))
+  Test.eq(Content.message_of(Content.Content(body: "".bytes, properties: odd)), Messages.Message(body: "".bytes))
 end
 
 # The time to live of a message is `expiration_ms`, sent as digits: 0 and 315360000000 (ten years, the most that
@@ -571,12 +579,16 @@ end
 # under `expiration` is milliseconds only when it is digits that fit (another client may send any text, which is none
 # and not an error).
 def test_the_expiration_of_a_message_is_milliseconds_as_digits() -> Result[Void]
-  zero = Types.Message(body: "".bytes, expiration_ms: some(0))
+  zero = Messages.Message(body: "".bytes, expiration_ms: some(0))
   try Test.eq(Content.of_message(zero).unwrap!.properties.expiration, some("0"))
-  try Test.eq(Hex.outcome(Content.of_message(Types.Message(body: "".bytes, expiration_ms: some(-1)))), "amqp.argument")
-  most = Types.Message(body: "".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS))
+  try Test.eq(
+    Hex.outcome(Content.of_message(Messages.Message(body: "".bytes, expiration_ms: some(-1)))),
+    "amqp.argument",
+  )
+
+  most = Messages.Message(body: "".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS))
   try Test.eq(Content.of_message(most).unwrap!.properties.expiration, some("315360000000"))
-  over = Types.Message(body: "".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS + 1))
+  over = Messages.Message(body: "".bytes, expiration_ms: some(Content.MAX_EXPIRATION_MS + 1))
   try Test.eq(Hex.outcome(Content.of_message(over)), "amqp.argument")
   for text in ["60000", "007"]
     properties = Content.Properties(expiration: some(text))

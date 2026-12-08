@@ -18,7 +18,7 @@ import Content from "../protocol/content"
 import Errors from "../errors"
 import Handshake from "../connection/handshake"
 import Methods from "../protocol/methods"
-import Types from "../types"
+import Frames from "../protocol/frames"
 import Wire from "../protocol/wire"
 
 # The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
@@ -26,7 +26,7 @@ MAX_CHANNELS = 4_096
 ## The publishes that may wait for the writer at once (`Session.Start` sets the room of a connection).
 PUBLISH_ITEMS = 256
 # The frames that the opening reads may be this big: the broker has not told its frame-max yet (a `connection.start` of
-# RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since the specification
+# RabbitMQ has about 600 bytes). The frames that it writes are at most `Frames.MIN_FRAME_MAX`, since the specification
 # makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
 OPENING_FRAME_MAX = 131_072
 # The reply codes that the session sends when the broker breaks the protocol. A class or a method that is not known has
@@ -48,12 +48,12 @@ SYNTAX_ERROR = 502
 ## socket. So the channel is always closed when the link has ended, also when it was cancelled. `write_timeout_ms` is
 ## also the time of each send of at most 1 MiB, not of a whole frame.
 enum Event
-  Opened(Types.Tune, Channel[Bytes])
+  Opened(Frames.Tune, Channel[Bytes])
   Failed(Error)
-  Command(Types.Method)
-  ChannelMethod(Int, Types.Method)
+  Command(Frames.Method)
+  ChannelMethod(Int, Frames.Method)
   ChannelCommand(Int, Content.Command)
-  Other(Types.Frame)
+  Other(Frames.Frame)
   Ended(Error)
 end
 
@@ -86,7 +86,7 @@ def written(seen: ATS[String, Int]) -> Int = seen.get(WRITTEN).unwrap_or(0)
 def written_items(seen: ATS[String, Int]) -> Int = seen.get(ITEMS).unwrap_or(0)
 
 ## The channels that the connection uses: the `channel_max` that was agreed, and at most `MAX_CHANNELS`.
-def channel_limit(tune: Types.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
+def channel_limit(tune: Frames.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
 
 ## The task of the link: connects, opens the connection (`connect_timeout_ms` for both), and reads until the socket
 ## ends, and the writer sends what is queued. It closes the socket when it returns.
@@ -117,7 +117,7 @@ JOIN_READS = 1_024
 
 struct Open
   socket: TCP.Socket
-  tune: Types.Tune
+  tune: Frames.Tune
 end
 
 # Where to read from and until when (`none`: with no limit).
@@ -190,15 +190,15 @@ def left(deadline: Int) -> Result[Int]
   ok(remaining)
 end
 
-def handshake(reader: Reader, config: Handshake.Config, deadline: Int) -> Result[Types.Tune]
+def handshake(reader: Reader, config: Handshake.Config, deadline: Int) -> Result[Frames.Tune]
   state = try Handshake.begin(config)
   try send(reader.socket, Wire.protocol_header(), deadline)
-  agreed: Optional[Types.Tune] = none
+  agreed: Optional[Frames.Tune] = none
   while agreed.none?
     method = try read_method(reader, state)
     step = try Handshake.step(state, method)
     for reply in step.send
-      try send(reader.socket, try Methods.frame(0, reply, Types.MIN_FRAME_MAX), deadline)
+      try send(reader.socket, try Methods.frame(0, reply, Frames.MIN_FRAME_MAX), deadline)
     end
 
     state = step.state
@@ -220,10 +220,10 @@ end
 # two frames, is refusing the login (RabbitMQ without `authentication_failure_close` does it), so that is `amqp.auth`.
 # A reset, or a close in the middle of a frame, is a lost connection. Once the tune is agreed the broker may send
 # heartbeats, which are skipped (their chunk was stamped).
-def read_method(reader: Reader, state: Handshake.State) -> Result[Types.Method]
+def read_method(reader: Reader, state: Handshake.State) -> Result[Frames.Method]
   while true
     case try read_frame(reader, OPENING_FRAME_MAX)
-      some(frame) -> return method_of(frame) if not (frame.kind == Types.FrameKind.Heartbeat and tuned(state))
+      some(frame) -> return method_of(frame) if not (frame.kind == Frames.FrameKind.Heartbeat and tuned(state))
       none ->
         if refused_after(state)
           return error("amqp: the broker closed the connection after the login", kind: Errors.AUTH)
@@ -254,8 +254,8 @@ def refused_after(state: Handshake.State) -> Bool
   end
 end
 
-def method_of(frame: Types.Frame) -> Result[Types.Method]
-  if frame.kind != Types.FrameKind.Method or frame.channel != 0
+def method_of(frame: Frames.Frame) -> Result[Frames.Method]
+  if frame.kind != Frames.FrameKind.Method or frame.channel != 0
     return Errors.protocol("the broker sent a frame that is not a method of the connection while it opened")
   end
 
@@ -265,7 +265,7 @@ end
 # One frame, or none when the broker closed the connection cleanly between two frames. The head is read first and its
 # size is checked against `frame_max` before the rest is read. A broker that answers the protocol header with its own
 # (`AMQP` and a version) does not speak this version.
-def read_frame(reader: Reader, frame_max: Int) -> Result[Optional[Types.Frame]]
+def read_frame(reader: Reader, frame_max: Int) -> Result[Optional[Frames.Frame]]
   first = try read_some(reader, Wire.HEAD_BYTES)
   return ok(none) if first.empty?
 
@@ -394,7 +394,7 @@ end
 
 # Reads and reports frames until one cannot be read or the session does not take it: always an error, the reason. The
 # methods that wait for their message are kept by channel until it is whole.
-def read_until_end(dial: Dial, reader: Reader, tune: Types.Tune) -> Result[Void]
+def read_until_end(dial: Dial, reader: Reader, tune: Frames.Tune) -> Result[Void]
   bounds = Bounds(max_body: dial.max_body, channels: channel_limit(tune))
   holding: Result[Holding] = ok(Holding(pending: {}, held: 0))
   while holding.ok?
@@ -431,22 +431,23 @@ end
 
 # The frames of channel 0 are never content: a heartbeat between the frames of a message is legal. On another channel,
 # the frames after a method that carries a message are its header and bodies; a method there is out of turn.
-def frame_event(frame: Types.Frame, bounds: Bounds, holding: Holding) -> Result[Heard]
-  return ok(Heard(event: none, holding: holding)) if frame.kind == Types.FrameKind.Heartbeat
+def frame_event(frame: Frames.Frame, bounds: Bounds, holding: Holding) -> Result[Heard]
+  return ok(Heard(event: none, holding: holding)) if frame.kind == Frames.FrameKind.Heartbeat
 
   if frame.channel != 0 and holding.pending.has_key?(frame.channel)
     return continued(frame, holding.pending.get(frame.channel).unwrap!, bounds, holding)
   end
 
   case frame.kind
-    Types.FrameKind.Method if frame.channel == 0 ->
+    Frames.FrameKind.Method if frame.channel == 0 ->
       ok(
         Heard(
           event: some(Event.Command(try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))),
           holding: holding,
         ),
       )
-    Types.FrameKind.Method -> begun(frame, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR), bounds, holding)
+    Frames.FrameKind.Method ->
+      begun(frame, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR), bounds, holding)
     _ -> ok(Heard(event: some(Event.Other(frame)), holding: holding))
   end
 end
@@ -454,13 +455,13 @@ end
 # A method on a channel: it waits for its message, or it is the event. A message is accepted only where the session
 # would take it, before any of its bytes are held: `basic.publish` is not for a client, and a channel above the limit
 # cannot be open.
-def begun(frame: Types.Frame, method: Types.Method, bounds: Bounds, holding: Holding) -> Result[Heard]
+def begun(frame: Frames.Frame, method: Frames.Method, bounds: Bounds, holding: Holding) -> Result[Heard]
   if not Content.carries?(method)
     return ok(Heard(event: some(Event.ChannelMethod(frame.channel, method)), holding: holding))
   end
 
   case method
-    Types.Method.BasicPublish(_) ->
+    Frames.Method.BasicPublish(_) ->
       return Errors.breach("the broker sent a basic.publish, which only a client sends", Errors.COMMAND_INVALID)
     _ -> nil
   end
@@ -478,7 +479,7 @@ end
 # What this message holds is replaced by what it holds now, and a message that is whole leaves what is held. The frame
 # that completes a message costs its payload only, since the parts are joined at once and given back: a message within
 # `max_body` is not refused for the shape of its last frame.
-def continued(frame: Types.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
+def continued(frame: Frames.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
   case try with_code(Content.feed(pending, frame, bounds.max_body), SYNTAX_ERROR)
     Content.Progress.Waiting(next) -> held(frame, next.cost, some(next), none, bounds, holding)
     Content.Progress.Complete(command) ->
@@ -487,14 +488,14 @@ def continued(frame: Types.Frame, pending: Content.Pending, bounds: Bounds, hold
   end
 end
 
-def last_cost(frame: Types.Frame) -> Int
-  return 0 if frame.kind != Types.FrameKind.Body
+def last_cost(frame: Frames.Frame) -> Int
+  return 0 if frame.kind != Frames.FrameKind.Body
 
   frame.payload.size
 end
 
 def held(
-  frame: Types.Frame,
+  frame: Frames.Frame,
   size: Int,
   next: Optional[Content.Pending],
   event: Optional[Event],

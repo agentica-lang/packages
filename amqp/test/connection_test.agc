@@ -1,7 +1,7 @@
 import Amqp from "../src/amqp"
 import Broker from "broker"
 import Hex from "hex"
-import Types from "../src/types"
+import Frames from "../src/protocol/frames"
 
 # `connect` and `close` against the broker of the tests (broker.agc). The rules are proven elsewhere (the opening in
 # handshake_test.agc, the socket in link_test.agc); these tests prove the session: its states, its notices and that no
@@ -90,9 +90,9 @@ def outcome[T](result: Result[T]) -> String
   end
 end
 
-def broker_close(code: Int) -> Types.Method
-  Types.Method.ConnectionClose(
-    Types.Close(code: code, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0),
+def broker_close(code: Int) -> Frames.Method
+  Frames.Method.ConnectionClose(
+    Frames.Close(code: code, text: "CONNECTION_FORCED - shutdown", class_id: 0, method_id: 0),
   )
 end
 
@@ -108,12 +108,12 @@ def test_connect_and_close_open_the_connection_and_leave_no_task() -> Result[Voi
   try Test.eq(methods.size, 4)
   try Test.eq(
     methods[1],
-    Types.Method.ConnectionTuneOk(Types.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 30)),
+    Frames.Method.ConnectionTuneOk(Frames.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 30)),
   )
 
   try Test.eq(
     methods[3],
-    Types.Method.ConnectionClose(Types.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
+    Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
   )
 
   Test.eq(played.eof, true)
@@ -124,9 +124,9 @@ def test_a_close_from_the_broker_is_a_notice_with_its_reply_code_and_is_answered
     Broker.opening() +
     [
       Broker.Step.Send(Hex.bytes_of(HEARTBEAT_FRAME)),
-      Broker.Step.SendMethod(Types.Method.ConnectionBlocked("low on memory")),
+      Broker.Step.SendMethod(Frames.Method.ConnectionBlocked("low on memory")),
       Broker.Step.Send(Hex.bytes_of(HEARTBEAT_FRAME)),
-      Broker.Step.SendMethod(Types.Method.ConnectionUnblocked),
+      Broker.Step.SendMethod(Frames.Method.ConnectionUnblocked),
       Broker.Step.SendMethod(broker_close(320)),
       Broker.Step.Read(2_000),
       Broker.Step.Eof(2_000),
@@ -141,7 +141,7 @@ def test_a_close_from_the_broker_is_a_notice_with_its_reply_code_and_is_answered
   try ended(connection)
   try Amqp.close(connection)
   played = try finish(setup)
-  try Test.eq(Broker.methods(played)[3], Types.Method.ConnectionCloseOk)
+  try Test.eq(Broker.methods(played)[3], Frames.Method.ConnectionCloseOk)
   Test.eq(played.eof, true)
 end
 
@@ -160,7 +160,7 @@ def test_a_close_and_a_close_from_the_broker_at_the_same_time_end_cleanly() -> R
 
   try Amqp.close(try connect(crossing))
   crossed = try finish(crossing)
-  try Test.eq(Broker.methods(crossed)[4], Types.Method.ConnectionCloseOk)
+  try Test.eq(Broker.methods(crossed)[4], Frames.Method.ConnectionCloseOk)
 
   together = broker(Broker.opening() + [Broker.Step.SendMethod(broker_close(320)), Broker.Step.Eof(2_000)])
   connection = try connect(together)
@@ -220,7 +220,7 @@ def test_a_call_that_cannot_be_sent_is_an_argument_error_before_any_socket() -> 
 end
 
 def test_a_connection_that_cannot_open_has_its_kind_and_leaves_no_task() -> Result[Void]
-  refused = Types.Close(code: 403, text: "ACCESS_REFUSED - Login was refused", class_id: 10, method_id: 11)
+  refused = Frames.Close(code: 403, text: "ACCESS_REFUSED - Login was refused", class_id: 10, method_id: 11)
   silent = broker([Broker.Step.Sleep(1_500)])
   try Test.eq(outcome(connect(silent, Amqp.Options(connect_timeout_ms: 300))), "amqp.timeout none")
   _ = try finish(silent)
@@ -228,7 +228,7 @@ def test_a_connection_that_cannot_open_has_its_kind_and_leaves_no_task() -> Resu
   login = broker([
     Broker.Step.SendMethod(Broker.start()),
     Broker.Step.Read(2_000),
-    Broker.Step.SendMethod(Types.Method.ConnectionClose(refused)),
+    Broker.Step.SendMethod(Frames.Method.ConnectionClose(refused)),
     Broker.Step.Eof(2_000),
   ])
 
@@ -244,7 +244,7 @@ def test_a_connection_that_cannot_open_has_its_kind_and_leaves_no_task() -> Resu
 end
 
 def test_what_breaks_the_protocol_is_told_to_the_broker_and_ends_the_connection() -> Result[Void]
-  frame = Broker.frame_of(Types.Method.ConnectionBlocked("x"))
+  frame = Broker.frame_of(Frames.Method.ConnectionBlocked("x"))
   cases = [
     Violation(
       name: "bad frame-end",
@@ -262,22 +262,22 @@ def test_what_breaks_the_protocol_is_told_to_the_broker_and_ends_the_connection(
       step: Broker.Step.Send(Hex.bytes_of("01 0000 00000004 000a000b ce")),
       code: 502,
     ),
-    Violation(name: "method out of turn", step: Broker.Step.SendMethod(Types.Method.ChannelOpenOk), code: 503),
+    Violation(name: "method out of turn", step: Broker.Step.SendMethod(Frames.Method.ChannelOpenOk), code: 503),
     Violation(
       name: "exchange method on the connection",
-      step: Broker.Step.SendMethod(Types.Method.ExchangeDeclareOk),
+      step: Broker.Step.SendMethod(Frames.Method.ExchangeDeclareOk),
       code: 503,
     ),
     Violation(
       name: "queue method on the connection",
       step: Broker.Step.SendMethod(
-        Types.Method.QueueDeclareOk(Types.QueueState(name: "q", messages: 0, consumers: 0)),
+        Frames.Method.QueueDeclareOk(Frames.QueueState(name: "q", messages: 0, consumers: 0)),
       ),
       code: 503,
     ),
     Violation(
       name: "frame of a closed channel",
-      step: Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
+      step: Broker.Step.SendMethodOn(1, Frames.Method.ChannelOpenOk),
       code: 504,
     ),
     Violation(name: "body on the connection", step: Broker.Step.Send(Hex.bytes_of("03 0000 00000000 ce")), code: 505),
@@ -285,12 +285,12 @@ def test_what_breaks_the_protocol_is_told_to_the_broker_and_ends_the_connection(
 
   for item in cases
     setup = broker(Broker.opening() + [item.step, Broker.Step.Read(2_000), Broker.Step.Eof(2_000)])
-    connection = try connect(setup, Amqp.Options(frame_max: Types.MIN_FRAME_MAX))
+    connection = try connect(setup, Amqp.Options(frame_max: Frames.MIN_FRAME_MAX))
     try Test.eq(try next_notice(connection), "closed amqp.protocol some(#{item.code})")
     try ended(connection)
     played = try finish(setup)
     case Broker.methods(played)[3]
-      Types.Method.ConnectionClose(close) ->
+      Frames.Method.ConnectionClose(close) ->
         try Test.eq(close.code, item.code)
         # The reason is a short phrase of one form: no prefix of ours, and it fits a short string.
         try Test.assert(not close.text.empty?, "#{item.name}: the reason is empty")
@@ -304,7 +304,7 @@ def test_what_breaks_the_protocol_is_told_to_the_broker_and_ends_the_connection(
 end
 
 def test_a_socket_that_ends_is_a_notice_and_nothing_is_left() -> Result[Void]
-  frame = Broker.frame_of(Types.Method.ConnectionBlocked("x"))
+  frame = Broker.frame_of(Frames.Method.ConnectionBlocked("x"))
   for step in [Broker.Step.Send(frame.slice(0, 5)), Broker.Step.Sleep(0)]
     setup = broker(Broker.opening() + [step, Broker.Step.Close])
     connection = try connect(setup)
@@ -320,8 +320,8 @@ end
 # A reader that never reads cannot stop the session: the newest notices are kept and the end is the last.
 def test_a_slow_reader_of_notices_loses_the_oldest_and_never_the_end() -> Result[Void]
   pair = [
-    Broker.Step.SendMethod(Types.Method.ConnectionBlocked("a")),
-    Broker.Step.SendMethod(Types.Method.ConnectionUnblocked),
+    Broker.Step.SendMethod(Frames.Method.ConnectionBlocked("a")),
+    Broker.Step.SendMethod(Frames.Method.ConnectionUnblocked),
   ]
 
   flood = (1..20).flat_map { |_| pair }
@@ -386,7 +386,7 @@ def test_the_reason_of_a_block_is_printable_and_short() -> Result[Void]
   steps = (
     Broker.opening() +
     [
-      Broker.Step.SendMethod(Types.Method.ConnectionBlocked(reason)),
+      Broker.Step.SendMethod(Frames.Method.ConnectionBlocked(reason)),
       Broker.Step.AnswerClose(2_000),
       Broker.Step.Eof(2_000),
     ]
@@ -415,7 +415,7 @@ def test_the_query_of_the_url_replaces_the_options() -> Result[Void]
   played = try finish(setup)
   try Test.eq(
     Broker.methods(played)[1],
-    Types.Method.ConnectionTuneOk(Types.Tune(channel_max: 7, frame_max: 8_192, heartbeat: 30)),
+    Frames.Method.ConnectionTuneOk(Frames.Tune(channel_max: 7, frame_max: 8_192, heartbeat: 30)),
   )
 
   silent = broker([Broker.Step.Sleep(1_500)])
@@ -440,7 +440,7 @@ def test_a_caller_that_gives_up_does_not_stop_the_close_of_another() -> Result[V
     [
       Broker.Step.Read(5_000),
       Broker.Step.Sleep(1_800),
-      Broker.Step.SendMethod(Types.Method.ConnectionCloseOk),
+      Broker.Step.SendMethod(Frames.Method.ConnectionCloseOk),
       Broker.Step.Eof(2_000),
     ]
   )
