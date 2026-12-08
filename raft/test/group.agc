@@ -174,7 +174,18 @@ def audit(group: Group, name: String, to: String, bytes: Bytes) -> Void
     Rpc.Message.Appended(reply) ->
       broke(group, reply.term > held.term or (reply.success and reply.match_index > held.log.entries.size))
 
-    Rpc.Message.Append(append) -> broke(group, append.term > held.term)
+    Rpc.Message.Append(append) ->
+      broke(group, append.term > held.term)
+      if append.round > 0
+        _ = group.faults.add("round:#{name}", 1)
+      end
+
+    Rpc.Message.Forward(_) -> _ = group.faults.add("forward:#{name}", 1)
+    Rpc.Message.Forwarded(reply) ->
+      case reply.answer
+        Rpc.Answer.Failed(kind) -> _ = group.faults.add("failed:#{name}:#{kind}", 1)
+        _ -> nil
+      end
   end
 end
 
@@ -182,6 +193,28 @@ def broke(group: Group, broken: Bool) -> Void
   if broken
     _ = group.breaks.add("breaks", 1)
   end
+end
+
+## What a member has sent, by the key "WHAT:NAME": "forward" (a call handed to a leader), "round" (an AppendEntries of a
+## round that confirms a read) and "failed:NAME:KIND" (an answer to a forwarded call that failed).
+def sent_count(group: Group, key: String) -> Int = group.faults.get(key).unwrap_or(0)
+
+## Calls the member `name` until `want` messages of the kind `key` were sent (see `sent_count`): a call that another task
+## gave is then on its way.
+def wait_sent(group: Group, name: String, key: String, want: Int = 1) -> Result[Void]
+  for _ in 1..20_000
+    return ok() if sent_count(group, key) >= want
+
+    try Raft.leader(group.members[name])
+  end
+
+  error("#{name} did not send #{want} of #{key}")
+end
+
+## A message from the member `from`, which need not run, to `to`, as if `from` sent it.
+def inject(group: Group, from: String, to: String, message: Rpc.Message) -> Result[Void]
+  bytes = try Rpc.encode(Rpc.Envelope(group: group.name, from: from, message: message))
+  Memnet.transport(group.net, from).send.call(to, bytes)
 end
 
 ## The rules that a member broke: messages sent before what they depend on was on its disk.
@@ -293,6 +326,11 @@ end
 
 def numbers(group: Group, name: String) -> Result[List[Int]]
   Raft.local_query(group.members[name], ->(s: List[Int]) { s })
+end
+
+## The numbers of the state that a linearizable read of the member sees.
+def read(group: Group, name: String, timeout_ms: Int = 5_000) -> Result[List[Int]]
+  Raft.query(group.members[name], ->(s: List[Int]) { s }, timeout_ms)
 end
 
 ## Gives heartbeats until every running member has applied the same numbers as the leader, which are `want` of them.

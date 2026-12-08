@@ -37,6 +37,10 @@ def add(member: Raft.Ref[Int], amount: Int) -> Result[Int]
   ok((try Term.decode(reply, Total)).value)
 end
 
+# A read of the state of the group, which shows every command that was answered before it: `query` takes a function
+# that is run on the state.
+def total(member: Raft.Ref[Int]) -> Result[Int] = Raft.query(member, ->(state: Int) { state })
+
 def start(names: List[String], net: Memnet.Net, clock: Raft.Manual) -> List[Raft.Ref[Int]]
   names.map(->(name: String) {
     Raft.start(
@@ -74,8 +78,14 @@ def main() -> Void
   puts(add(leader, 7))
   # The followers learn that the entries are committed with the next heartbeat.
   clock.advance.call(2).unwrap!
+  # A follower that is asked for a read asks the leader, which confirms that it still leads, and waits for its own state.
   for member in members
-    puts(Raft.local_query(member, ->(total: Int) { total }))
+    puts(total(member))
+  end
+
+  # `local_query` is the state that the member has now, which may be behind the group.
+  for member in members
+    puts(Raft.local_query(member, ->(state: Int) { state }))
   end
 
   for member in members
@@ -90,17 +100,36 @@ ok(12)
 ok(12)
 ok(12)
 ok(12)
+ok(12)
+ok(12)
+ok(12)
 ```
 
 ## How it works
 
 A member is an actor. It owns a node of the core (`Core.step`: an input in, the next node and the effects out) and carries the effects out in order: a vote is on disk before anything that follows; entries go to the storage, which reports each write when it is durable (the reports come in the order of the writes); messages go through the transport; and committed entries are applied to your machine, in order, answering the caller whose command each one was. The member never waits for a disk or a peer.
 
-- `Raft.command(member, bytes, timeout_ms)` gives a command to the leader and waits until the group has committed it and your `apply` has run on the leader; the answer is the reply of `apply`. On another member it fails with `raft.not_leader`, and `Raft.leader(member)` says who to ask. A command whose caller gave up is still applied.
-- `Raft.local_query(member, read)` reads the state of that member, which may be behind the group.
+- `Raft.command(member, bytes, timeout_ms)` gives a command to the leader and waits until the group has committed it and your `apply` has run on the leader; the answer is the reply of `apply`. A follower that knows the leader forwards it (see Reads). A command whose caller gave up is still applied.
+- `Raft.query(member, read)` is a linearizable read, and `Raft.local_query(member, read)` reads the state of that member, which may be behind the group (see Reads).
 - `Raft.stop(member)` ends it and returns when its address and its ticks are free: the callers that wait get `raft.closed`, and a member can start again on the same address and storage at once. Stopping a member leaves no task behind. A task that watches each member frees them even when the member did not stop, as when `apply` crashes.
 - A command that a caller retries after `raft.timeout` or `raft.unknown` may be applied twice: the group has no client sessions. A command that must not repeat carries an id, and `apply` keeps the ids that it has seen.
 - A member that starts again on the same storage keeps its term, its vote and its log, and applies the log from the first entry as it learns that it is committed, so `apply` sees every command again. It must give the same answers: no clock, no random numbers, nothing of the machine it runs on.
+
+## Reads
+
+`Raft.query(member, read, timeout_ms)` runs `read` on a state that has every command that was answered before the call. It is the read-index read of section 6.4 of the thesis of Ongaro: the leader notes its commit index, confirms that it still leads with one round of heartbeats that it sends after the read came (a majority has to answer a message of that round, or a later one), and answers once its state machine has applied up to the noted index. It writes nothing to the disk, and the reads that come while a round is out share the next one. A new leader does not take the index of a read before an entry of its own term is committed, the no-op that it appends when it is elected, as its commit index may be behind what the leader before it committed; a read that comes in that time waits for it. The function is run in the task of the caller, on the state that the member hands over, and the state is a value, so a function that is slow does not hold the group.
+
+`Raft.local_query(member, read, timeout_ms)` is the state of the member as it is, with no message sent: it is quick, it works on any member, and it may be behind the group (a follower learns that an entry is committed with the next heartbeat), or, on a leader that was deposed without knowing it, older than a command that was answered. Use it when a stale answer will do.
+
+A **follower that knows the leader forwards** a `command` or a `query` to it, over the transport, and waits. A command is taken by the leader as its own and the follower relays what the leader answers: the reply of `apply`, or the error. For a `query` the leader gives the read index and the follower answers from its own state once it has applied up to it, so the state never crosses the network, and a follower can wait for up to a heartbeat to learn that the entries are committed. A call goes one hop: a member that gets a forwarded call and does not lead answers `raft.not_leader` and never passes it on.
+
+- With no leader known (an election is on, or the member has just started) a call is `raft.not_leader`, and `Raft.leader(member)` says who to ask once there is one.
+- A leader that is cut off from a majority never confirms a read, so the call waits and times out (`raft.timeout`); when it hears of the later term it steps down and fails the reads it holds with `raft.not_leader`. A stale leader never answers a read.
+- When the leader changes while a forwarded call waits (the term of the follower moved on), a command fails with `raft.unknown`, as for a leader that is deposed (it may or may not take effect), and a read with `raft.not_leader`: it has no effect, so asking again is safe.
+- A forwarded call that the leader does not answer in five election timeouts, counted in ticks, is `raft.timeout`; the call may still have been done.
+- A reply of `apply` that does not fit a message of the transport cannot go back to the follower: the command was applied and the caller of the follower gets `raft.too_large`. A command that does not fit the message that forwards it is `raft.too_large` and was not taken.
+- The leader keeps the callers of its reads and commands until it answers them or steps down, so a caller that gave up holds a small entry until then.
+- The group has no client sessions, so a call that is repeated can be done twice: a command that a caller sends again after `raft.timeout` or `raft.unknown` may be applied twice, forwarded or not, and a transport must give a message at most once, as a duplicate of a forwarded command would apply it twice. Reads can be repeated freely.
 
 ## The ports
 
@@ -117,10 +146,10 @@ The kind of an error is a constant of `Raft`; branch on it, never on the text.
 
 | Kind | When |
 |---|---|
-| `raft.not_leader` | a command to a member that does not lead |
+| `raft.not_leader` | no leader is known, or the one that was asked does not lead; a read that was held by a leader that stepped down or whose leader changed (ask again) |
 | `raft.too_large` | the command does not fit a message of the transport |
-| `raft.timeout` | no answer in `timeout_ms`; the command may still be applied |
-| `raft.unknown` | the leader was deposed before the command was applied: it may or may not take effect |
+| `raft.timeout` | no answer in `timeout_ms`, or none from the leader of a forwarded call in time; the command may still be applied |
+| `raft.unknown` | the leader was deposed, or replaced while the command was forwarded, before it was applied: it may or may not take effect |
 | `raft.closed` | the member ended |
 | `raft.argument` | the members, the times or the address are wrong |
 | `raft.corrupt` | what the storage holds cannot be (a vote for a stranger, a term below the log) |
@@ -129,8 +158,8 @@ An `apply` that crashes ends its member: a member cannot skip an entry that the 
 
 ## The core
 
-The log and the messages follow the [Raft paper](https://raft.github.io/raft.pdf): the rules of section 5.3, the messages of its Figure 2 with their bytes, the elections (sections 5.2 and 5.4.1) and the replication of a leader that appends an entry of its term when it is elected, sends each follower what it lacks and commits an entry of its term once a majority has it on disk (section 5.4.2). A follower answers an AppendEntries only when what it vouches for is on its disk, and a leader writes to its own disk while it sends. A leader that finds a follower whose log differs goes back one entry for each reply; sending the term of the conflict, as etcd does, would skip a whole term at once, and waits for a user with long divergent logs. The core is tested with a simulator that loses, repeats, delays and cuts messages and crashes nodes, and that checks the safety rules of the paper after every step.
+The log and the messages follow the [Raft paper](https://raft.github.io/raft.pdf): the rules of section 5.3, the messages of its Figure 2 with their bytes, the elections (sections 5.2 and 5.4.1) and the replication of a leader that appends an entry of its term when it is elected, sends each follower what it lacks and commits an entry of its term once a majority has it on disk (section 5.4.2). A follower answers an AppendEntries only when what it vouches for is on its disk, and a leader writes to its own disk while it sends. A leader confirms its reads with a round of heartbeats: every AppendEntries carries the number of the round and the reply echoes it, so that a reply to a message sent before a read came never confirms it. A leader that finds a follower whose log differs goes back one entry for each reply; sending the term of the conflict, as etcd does, would skip a whole term at once, and waits for a user with long divergent logs. The core is tested with a simulator that loses, repeats, delays and cuts messages and crashes nodes, and that checks the safety rules of the paper after every step.
 
 ## Not yet
 
-A linearizable read and a command that a follower forwards to the leader (P1.6), the network of the `cluster` package (P1.7), a disk that survives the program, snapshots, changes of the members and many groups on a node. Without a disk, a group does not survive its program, and on a real network use only a trusted one.
+The network of the `cluster` package (P1.7), a disk that survives the program, snapshots, changes of the members and many groups on a node. Without a disk, a group does not survive its program, and on a real network use only a trusted one.

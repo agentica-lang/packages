@@ -4,14 +4,19 @@
 ## from the seed that the node carries, so the same inputs always give the same outputs. A node that crashes and comes
 ## back with `recover` has only what `SaveVote` told the shell to keep.
 ##
-## This part has the elections of sections 5.2 and 5.4.1 of the Raft paper, the replication of the log (5.3) and the
-## commit rule of 5.4.2.
+## This part has the elections of sections 5.2 and 5.4.1 of the Raft paper, the replication of the log (5.3), the
+## commit rule of 5.4.2 and the reads of the leader (thesis 6.4).
 ##
 ## The disk is the shell's, and it is slow: `Persist` tells the shell to write entries, and the shell tells the core with
 ## `Persisted(index, term)` when they are durable, in the order it wrote them. A follower sends its reply to an
 ## AppendEntries only once the entries it vouches for are durable; a leader sends at once (its disk and the network work
 ## in parallel, thesis 10.2.1) but counts itself in a majority only up to what is durable. A new leader appends an entry
 ## of its term, a no-op, so that it can commit the entries of the terms before it (thesis 6.4).
+##
+## A read does not touch the log. The leader takes its commit index as the read index, once an entry of its term is
+## committed, confirms that it still leads with a round of heartbeats that it sends after the read came (a reply that
+## echoes the number of the round, or a later one, from a majority), and then tells the shell that the read may go
+## ahead once the state machine has applied up to the read index. Reads that come while a round is out share the next.
 
 import Log from "log"
 import Rng from "rng"
@@ -62,18 +67,31 @@ struct Progress
   next_index: Int
   match_index: Int
   inflight: Bool = false
+  acked_round: Int = 0
 end
 
-## The success reply of a follower that waits for its disk: the leader, and the index that the reply vouches for.
+## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
+## round of the message it answers.
 struct Ack
   leader: String
   match_index: Int
+  round: Int
+end
+
+## A read that waits for a majority to confirm the leader: it may go ahead at `index` once the round of heartbeats of
+## that number, or a later one, is acked by a majority.
+struct Read
+  id: Int
+  index: Int
+  round: Int
 end
 
 ## `peers` are the members but `me`. `deadline` is the tick at which a follower or a candidate starts an election and
 ## `heartbeat_at` the tick of the next heartbeat of a leader. `commit_index` is the last entry known to be committed
 ## and `persisted` the last index such that the disk has the log up to it. A leader has a `progress` for each peer, and
-## a follower may have an `ack` to send; both go when the term changes.
+## a follower may have an `ack` to send; both go when the term changes. `round` is the last round of heartbeats that a
+## leader started for its reads, `queued` are the reads that wait for an entry of its term to be committed and `reads`
+## those that wait for a majority; they are failed, and the round starts over, when it steps down.
 struct Node
   config: Config
   peers: List[String]
@@ -85,6 +103,9 @@ struct Node
   persisted: Int
   progress: Map[String, Progress]
   ack: Optional[Ack]
+  round: Int
+  queued: List[Int]
+  reads: List[Read]
   now: Int
   deadline: Int
   heartbeat_at: Int
@@ -96,11 +117,13 @@ end
 ## an index and term. The shell reports each `Persist` with the index and term of its last entry, in the order it wrote
 ## them, and drops the reports that are still to come when it calls `recover` (a node that came back has what the disk
 ## has, and nothing else is on the way). A report for an entry that the log has since replaced changes nothing.
+## `Read(id)` is a read that a caller asks for, whose `id` the shell chooses and keeps apart from the others.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
   Propose(Bytes)
   Persisted(Int, Int)
+  Read(Int)
 end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
@@ -112,7 +135,11 @@ end
 ## slow state machine never delays a reply. `Accepted(index, term)` is where a command went in the log of the leader
 ## that took it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and
 ## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
-## `max_bytes`. The order of the effects of a step is `SaveVote`, `Persist`, `Send`, `Apply`.
+## `max_bytes`. `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has
+## applied up to `index` (a majority has confirmed that the leader still led after the read came), and
+## `ReadFailed(id, leader)` that it cannot be: the node does not lead (`leader` is who it follows, if it knows), or it
+## stopped leading before the read was ready. A read has no effect to undo, so the caller may ask again. The order of
+## the effects of a step is `SaveVote`, `Persist`, `Send`, `Apply`, and then the reads.
 ##
 ## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
@@ -124,6 +151,8 @@ enum Effect
   Accepted(Int, Int)
   NotLeader(Optional[String])
   Rejected(String)
+  ReadReady(Int, Int)
+  ReadFailed(Int, Optional[String])
 end
 
 ## The node after an input, and what the shell must do, in order.
@@ -163,6 +192,9 @@ def recover(config: Config, now: Int, saved: Saved) -> Result[Node]
     persisted: Log.last_index(saved.log),
     progress: {},
     ack: none,
+    round: 0,
+    queued: [],
+    reads: [],
     now: now,
     deadline: now,
     heartbeat_at: now,
@@ -182,6 +214,7 @@ def step(node: Node, input: Input) -> Stepped
     Input.Received(from, message) -> received(node, from, message)
     Input.Propose(data) -> propose(node, data)
     Input.Persisted(index, term) -> written(node, index, term)
+    Input.Read(id) -> read(node, id)
   end
 
   Stepped(node: stepped.node, effects: saving(node, stepped.node) + stepped.effects)
@@ -361,6 +394,7 @@ def send_to(node: Node, peer: String) -> Stepped
     prev_term: Log.term_at(node.log, prev).unwrap_or(0),
     entries: batch(node, before.next_index),
     leader_commit: node.commit_index,
+    round: node.round,
   )
 
   Stepped(
@@ -404,14 +438,19 @@ end
 def received(node: Node, from: String, message: Rpc.Message) -> Stepped
   return idle(node) if not node.peers.include?(from)
 
-  term = message_term(message)
-  current = catch_up(node, term)
+  current = catch_up(node, message_term(message))
+  stepped = dispatch(current, from, message)
+  Stepped(node: stepped.node, effects: stepped.effects + failures(node, current))
+end
 
+# The forwarded calls are the shell's: they carry no term, and the core does not see them.
+def dispatch(node: Node, from: String, message: Rpc.Message) -> Stepped
   case message
-    Rpc.Message.Request(request) -> vote(current, from, request)
-    Rpc.Message.Voted(reply) -> counted(current, from, reply)
-    Rpc.Message.Append(append) -> heard(current, from, append)
-    Rpc.Message.Appended(reply) -> acked(current, from, reply)
+    Rpc.Message.Request(request) -> vote(node, from, request)
+    Rpc.Message.Voted(reply) -> counted(node, from, reply)
+    Rpc.Message.Append(append) -> heard(node, from, append)
+    Rpc.Message.Appended(reply) -> acked(node, from, reply)
+    _ -> idle(node)
   end
 end
 
@@ -421,6 +460,16 @@ def message_term(message: Rpc.Message) -> Int
     Rpc.Message.Voted(reply) -> reply.term
     Rpc.Message.Append(append) -> append.term
     Rpc.Message.Appended(reply) -> reply.term
+    _ -> 0
+  end
+end
+
+# A leader that stopped leading fails every read that it still held.
+def failures(before: Node, after: Node) -> List[Effect]
+  if before.role == Role.Leader and after.role != Role.Leader
+    (before.queued + before.reads.map(->(read) { read.id })).map(->(id) { Effect.ReadFailed(id, none) })
+  else
+    []
   end
 end
 
@@ -428,7 +477,18 @@ end
 # any higher term on purpose, as etcd and LogCabin do; the pre-vote of P3.3 stops a disruptive server.
 def catch_up(node: Node, term: Int) -> Node
   if term > node.term
-    arm(node.with(term: term, voted_for: none, role: Role.Follower(none), progress: {}, ack: none))
+    arm(
+      node.with(
+        term: term,
+        voted_for: none,
+        role: Role.Follower(none),
+        progress: {},
+        ack: none,
+        round: 0,
+        queued: [],
+        reads: [],
+      ),
+    )
   else
     node
   end
@@ -503,7 +563,7 @@ def replicate(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
       # in the
       # reply (etcd's conflict term) would let it skip that term at once. Later, if a log is ever long and divergent.
       hint = max(0, min(Log.last_index(node.log), append.prev_index - 1))
-      reply = Rpc.AppendReply(term: node.term, success: false, match_index: hint)
+      reply = Rpc.AppendReply(term: node.term, success: false, match_index: hint, round: append.round)
       Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
   end
 end
@@ -523,12 +583,12 @@ def accepted(node: Node, leader: String, append: Rpc.AppendEntries, merge: Log.M
     log: merge.log,
     commit_index: committed,
     persisted: durable,
-    ack: waiting(node, leader, match, durable),
+    ack: waiting(node, leader, match, durable, append.round),
   )
 
   Stepped(
     node: follower,
-    effects: writes(merge) + replies(follower, leader, match) + applies(node.commit_index, committed),
+    effects: writes(merge) + replies(follower, leader, match, append.round) + applies(node.commit_index, committed),
   )
 end
 
@@ -548,25 +608,29 @@ def writes(merge: Log.Merge) -> List[Effect]
   end
 end
 
-def replies(node: Node, leader: String, match: Int) -> List[Effect]
+def replies(node: Node, leader: String, match: Int, round: Int) -> List[Effect]
   if match <= node.persisted
-    [success(node, leader, match)]
+    [success(node, leader, match, round)]
   else
     []
   end
 end
 
-# The reply that waits for the disk: the one for the highest index.
-def waiting(node: Node, leader: String, match: Int, durable: Int) -> Optional[Ack]
-  if match <= durable or (node.ack.some? and node.ack.unwrap!.match_index >= match)
+# The reply that waits for the disk: the one for the highest index, with the latest round of the messages it covers.
+def waiting(node: Node, leader: String, match: Int, durable: Int, round: Int) -> Optional[Ack]
+  older = node.ack.map(->(ack) { ack.round }).unwrap_or(0)
+  if match <= durable
     node.ack
+  elsif node.ack.some? and node.ack.unwrap!.match_index >= match
+    some(node.ack.unwrap!.with(round: max(older, round)))
   else
-    some(Ack(leader: leader, match_index: match))
+    some(Ack(leader: leader, match_index: match, round: max(older, round)))
   end
 end
 
-def success(node: Node, leader: String, match: Int) -> Effect
-  Effect.Send(leader, Rpc.Message.Appended(Rpc.AppendReply(term: node.term, success: true, match_index: match)))
+def success(node: Node, leader: String, match: Int, round: Int) -> Effect
+  reply = Rpc.AppendReply(term: node.term, success: true, match_index: match, round: round)
+  Effect.Send(leader, Rpc.Message.Appended(reply))
 end
 
 # The disk has the log up to `index`, unless the entry there was replaced since it was written. A follower sends the
@@ -578,7 +642,7 @@ def written(node: Node, index: Int, term: Int) -> Stepped
     durable = node.with(persisted: index)
     case durable.ack
       some(ack) if ack.match_index <= index ->
-        Stepped(node: durable.with(ack: none), effects: [success(durable, ack.leader, ack.match_index)])
+        Stepped(node: durable.with(ack: none), effects: [success(durable, ack.leader, ack.match_index, ack.round)])
       _ -> committing(durable)
     end
   end
@@ -589,17 +653,22 @@ end
 def acked(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
   if node.role != Role.Leader or reply.term != node.term
     idle(node)
-  elsif reply.success
-    matched(node, from, reply.match_index)
   else
-    backed_off(node, from, reply.match_index)
+    # Any reply in our term, a refusal too, shows that the peer took us for the leader when it got the round.
+    known = progress_of(node, from)
+    noted = node.with(progress: node.progress.put(from, known.with(acked_round: max(known.acked_round, reply.round))))
+    if reply.success
+      matched(noted, from, reply.match_index)
+    else
+      serving(backed_off(noted, from, reply.match_index))
+    end
   end
 end
 
 def matched(node: Node, peer: String, index: Int) -> Stepped
   before = progress_of(node, peer)
   match = max(before.match_index, min(index, Log.last_index(node.log)))
-  progress = Progress(next_index: max(before.next_index, match + 1), match_index: match)
+  progress = before.with(next_index: max(before.next_index, match + 1), match_index: match, inflight: false)
   leader = node.with(progress: node.progress.put(peer, progress))
   counted = committing(leader)
   # A peer that moved and is still behind gets the next entries at once; a repeated reply is not an answer to resend.
@@ -632,7 +701,61 @@ def committing(node: Node) -> Stepped
   held = node.peers.map(->(peer) { progress_of(node, peer).match_index }) + [node.persisted]
   agreed = held.sort[held.size - majority(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
-    Stepped(node: node.with(commit_index: agreed), effects: [Effect.Apply(node.commit_index + 1, agreed)])
+    serving(Stepped(node: node.with(commit_index: agreed), effects: [Effect.Apply(node.commit_index + 1, agreed)]))
+  else
+    serving(idle(node))
+  end
+end
+
+def read(node: Node, id: Int) -> Stepped
+  case node.role
+    Role.Leader -> serving(idle(node.with(queued: node.queued.push(id))))
+    Role.Follower(leader) -> Stepped(node: node, effects: [Effect.ReadFailed(id, leader)])
+    Role.Candidate(_) -> Stepped(node: node, effects: [Effect.ReadFailed(id, none)])
+  end
+end
+
+# What the reads of a leader can do now: those that wait for the entry of its term get their read index once one is
+# committed, those that a majority has confirmed are ready, and the next round of heartbeats starts for the reads that
+# wait for it. Its sends go before the effects of `stepped`, which end with `Apply`, and `ReadReady` after them.
+def serving(stepped: Stepped) -> Stepped
+  return stepped if stepped.node.role != Role.Leader
+
+  freed = release(index(stepped.node))
+  started = round(freed.node)
+  Stepped(node: started.node, effects: started.effects + stepped.effects + freed.effects)
+end
+
+# The commit index is the read index only after an entry of the term is committed, as an earlier leader may have
+# committed more than this one knows until then (thesis 6.4).
+def index(node: Node) -> Node
+  if node.queued.empty? or Log.term_at(node.log, node.commit_index) != some(node.term)
+    node
+  else
+    taken = node.queued.map(->(id) { Read(id: id, index: node.commit_index, round: node.round + 1) })
+    node.with(queued: [], reads: node.reads + taken)
+  end
+end
+
+def release(node: Node) -> Stepped
+  ready = node.reads.select(->(read) { confirmed?(node, read.round) })
+  Stepped(
+    node: node.with(reads: node.reads.select(->(read) { not confirmed?(node, read.round) })),
+    effects: ready.map(->(read) { Effect.ReadReady(read.id, read.index) }),
+  )
+end
+
+# A majority, the leader included, has acked a round of this number or a later one.
+def confirmed?(node: Node, round: Int) -> Bool
+  acked = node.peers.select(->(peer) { progress_of(node, peer).acked_round >= round }).size
+  acked + 1 >= majority(node)
+end
+
+# A round starts only when none is out, so the reads that come meanwhile share the next one.
+def round(node: Node) -> Stepped
+  out = node.reads.any?(->(read) { read.round <= node.round })
+  if not out and not node.reads.empty?
+    broadcast(node.with(round: node.round + 1), true)
   else
     idle(node)
   end
