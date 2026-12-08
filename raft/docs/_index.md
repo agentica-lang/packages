@@ -5,7 +5,7 @@ category: Infrastructure
 keywords: [raft, consensus, replication, state machine]
 ---
 
-`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362) and has no release yet: nothing in it is a stable API. The members of a group can be in one program (a memory network) or on the nodes of a [`cluster`](../cluster/), and they keep their log in memory: **a group is not durable**, since a member that stops loses its log, and the group does not survive the stop of a majority of its members.
+`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362) and has no release yet: nothing in it is a stable API. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and they keep their log in memory: **a group is not durable**, since a member that stops loses its log, and the group does not survive the stop of a majority of its members.
 
 ## A group in one program
 
