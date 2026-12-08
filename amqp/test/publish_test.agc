@@ -1,0 +1,271 @@
+import Amqp from "../src/amqp"
+import Broker from "broker"
+import Content from "../src/content"
+import Methods from "../src/methods"
+import Session from "../src/session"
+import Types from "../src/types"
+
+# `publish` and `get` of the session against the broker of the tests (broker.agc). The bytes of the content are proven
+# in content_test.agc and the rules of the channels in channels_test.agc; these tests prove the wiring: the frames that
+# go out together, the room of the writer, the message that comes whole, and that no task is left.
+private
+
+CLOSE_MS = 2_000
+READ_MS = 2_000
+SMALL_FRAME = 4_096
+THREE_MIB = 3_145_728
+
+def outcome[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> "#{e.kind} #{e.code}"
+  end
+end
+
+# A pattern of 36 bytes, which no frame size is a multiple of, so a frame that is out of place or repeated changes it.
+def body_of(size: Int) -> Bytes
+  block = "0123456789abcdefghijklmnopqrstuvwxyz"
+  (block * (size / 36 + 1)).bytes.slice(0, size)
+end
+
+def reads(count: Int) -> List[Broker.Step] = (1..count).map { |_| Broker.Step.Read(READ_MS) }
+
+def frames_of(size: Int, frame_max: Int) -> Int
+  return 2 if size == 0
+
+  2 + (size + frame_max - 9) / (frame_max - 8)
+end
+
+def publication(key: String = "k1") -> Types.Publication
+  Types.Publication(exchange: "x", routing_key: key, mandatory: false)
+end
+
+def message(size: Int, id: String = "m") -> Content.Content
+  properties = Content.Properties(
+    content_type: some("text/plain"),
+    headers: some({"k": Types.Value.Text("v"), "n": Types.Value.Int64(7)}),
+    message_id: some(id),
+  )
+
+  Content.Content(body: body_of(size), properties: properties)
+end
+
+# The commands that the broker read, each reassembled from its frames: a frame of another command between the frames
+# of one would be a method out of turn, which the assembly refuses.
+def published(played: Broker.Played) -> Result[List[Content.Command]]
+  found: List[Content.Command] = []
+  waiting: Optional[Content.Pending] = none
+  for got in played.got
+    case waiting
+      some(pending) ->
+        case try Content.feed(pending, got.frame)
+          Content.Progress.Waiting(next) -> waiting = some(next)
+          Content.Progress.Complete(command) ->
+            found = found.push(command)
+            waiting = none
+        end
+
+      none ->
+        if got.frame.kind == Types.FrameKind.Method and got.frame.channel != 0
+          method = Methods.decode(got.frame.payload).unwrap!
+          case method
+            Types.Method.BasicPublish(_) -> waiting = some(Content.begin(method))
+            _ -> nil
+          end
+        end
+    end
+  end
+
+  try Test.assert(waiting.none?, "the broker read a command that is not whole")
+  ok(found)
+end
+
+def connect(setup: Broker.Setup, options: Amqp.Options = Amqp.Options()) -> Result[Amqp.Connection]
+  Amqp.connect(setup.url, options)
+end
+
+# Messages of 0 bytes, of 1, of what fills a frame, of one byte more and of three frames: each goes out as the
+# method, the
+# header and the bodies, in order, and reads back as what was given.
+def test_a_publish_goes_out_as_one_command_in_frames_of_every_size() -> Result[Void]
+  sizes = [0, 1, SMALL_FRAME - 8, SMALL_FRAME - 7, 10_000]
+  frames = sizes.map { |size| frames_of(size, SMALL_FRAME) }.sum
+  try Test.eq(frames, 2 + 3 + 3 + 4 + 5)
+  steps = (
+    Broker.opening(frame_max: SMALL_FRAME) +
+    [Broker.Step.Answer(1)] +
+    reads(frames) +
+    [Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(frame_max: SMALL_FRAME))
+  chan = try Amqp.open(connection)
+  for size in sizes
+    try Session.publish(chan, publication(), message(size, "m#{size}"))
+  end
+
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  commands = try published(played)
+  try Test.eq(commands.size, sizes.size)
+  for index in 0...sizes.size
+    expected = Content.Command(
+      method: Types.Method.BasicPublish(publication()),
+      content: message(sizes[index], "m#{sizes[index]}"),
+    )
+
+    try Test.eq(commands[index], expected)
+  end
+
+  ok()
+end
+
+# Four messages of 3 MiB are more than the room of the writer (8 MiB): each one goes once the bytes before it are
+# written, and they read back whole.
+def test_messages_of_three_mebibytes_go_out_in_frames_that_read_back_whole() -> Result[Void]
+  count = 4
+  frames = count * frames_of(THREE_MIB, 131_072)
+  try Test.eq(frames, 108)
+  setup = Broker.begin(
+    Broker.opening() + [Broker.Step.Answer(1)] + reads(frames) + [Broker.Step.AnswerClose(CLOSE_MS)],
+  )
+
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  for _ in 1..count
+    try Session.publish(chan, publication(), message(THREE_MIB))
+  end
+
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  commands = try published(played)
+  try Test.eq(commands.size, count)
+  for command in commands
+    try Test.eq(command.content.body == body_of(THREE_MIB), true)
+  end
+
+  ok()
+end
+
+# What cannot be written fails with nothing sent, and a channel that is closed is refused.
+def test_a_message_that_cannot_be_written_or_a_channel_that_is_closed_fails_before_anything_is_sent() -> Result[Void]
+  setup = Broker.begin(
+    Broker.opening(frame_max: SMALL_FRAME) + [Broker.Step.Answer(2), Broker.Step.AnswerClose(CLOSE_MS)],
+  )
+
+  connection = try connect(setup, Amqp.Options(frame_max: SMALL_FRAME))
+  chan = try Amqp.open(connection)
+  wide = Content.Content(
+    body: "x".bytes,
+    properties: Content.Properties(headers: some({"k": Types.Value.Text("x" * 5_000)})),
+  )
+
+  try Test.eq(outcome(Session.publish(chan, publication(), wide)), "amqp.too_large none")
+  try Test.eq(outcome(Session.publish(chan, publication("k" * 300), message(1))), "amqp.argument none")
+  try Amqp.close_channel(chan)
+  try Test.eq(outcome(Session.publish(chan, publication(), message(1))), "amqp.closed.channel none")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  try Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 ChannelClose", "0 ConnectionClose"])
+  Test.eq(try published(played), [])
+end
+
+# A publish has no answer, so it does not wait behind a call that is in flight: its frames go out at once, and the call
+# gets its answer later.
+def test_a_publish_does_not_wait_behind_a_call_in_flight() -> Result[Void]
+  state = Types.QueueState(name: "q", messages: 0, consumers: 0)
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(1)] +
+    reads(4) +
+    [Broker.Step.SendMethodOn(1, Types.Method.QueueDeclareOk(state)), Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  declare = Task.spawn do Amqp.declare_queue(chan, "q") end
+  Task.sleep(100)
+  try Session.publish(chan, publication(), message(5))
+  case Task.await(declare, 3_000)
+    Await.Done(result) -> try Test.eq(result, ok(state))
+    Await.TimedOut -> return error("the declare did not end")
+  end
+
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  try Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 QueueDeclare", "1 BasicPublish", "0 ConnectionClose"])
+  Test.eq((try published(played)).size, 1)
+end
+
+# Tasks that publish on their own channels at once: the frames of a command are never split by another one (the
+# assembly of the broker's side would refuse a method in the middle), and every message arrives.
+def test_publishers_on_many_channels_do_not_mix_their_frames() -> Result[Void]
+  tasks = 3
+  each = 5
+  frames = tasks * each * frames_of(10_000, SMALL_FRAME)
+  steps = (
+    Broker.opening(frame_max: SMALL_FRAME) +
+    [Broker.Step.Answer(tasks)] +
+    reads(frames) +
+    [Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(frame_max: SMALL_FRAME))
+  channels = (1..tasks).map { |_| Amqp.open(connection).unwrap! }
+  workers: List[Task[Result[Void]]] = []
+  for t in 1..tasks
+    chan = channels[t - 1]
+    workers = workers.push(Task.spawn do publish_many(chan, t, each) end)
+  end
+
+  for worker in workers
+    case Task.await(worker, 10_000)
+      Await.Done(result) -> try result
+      Await.TimedOut -> return error("a publisher did not end")
+    end
+  end
+
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  commands = try published(played)
+  try Test.eq(commands.size, tasks * each)
+  ids = commands.map { |command| command.content.properties.message_id.unwrap_or("") }.sort()
+  expected = (1..tasks).flat_map { |t| (1..each).map { |n| "t#{t}-#{n}" } }.sort()
+  try Test.eq(ids, expected)
+  try Test.eq(commands.select { |command| command.content.body.size == 10_000 }.size, tasks * each)
+  ok()
+end
+
+def publish_many(chan: Amqp.Chan, name: Int, count: Int) -> Result[Void]
+  for n in 1..count
+    try Session.publish(chan, publication(), message(10_000, "t#{name}-#{n}"))
+  end
+
+  ok()
+end
+
+# The writer holds a bounded number of bytes that it has not written: a broker that reads nothing makes the publishes
+# wait for room, and a publish that finds none in its time is `amqp.timeout`, not memory without end.
+def test_a_publish_waits_for_room_in_the_writer_and_gives_up_in_its_time() -> Result[Void]
+  steps = Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Sleep(2_500), Broker.Step.Close]
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(rpc_timeout_ms: 400, write_timeout_ms: 10_000))
+  chan = try Amqp.open(connection)
+  accepted = 0
+  last = "ok"
+  while last == "ok" and accepted < 40
+    last = outcome(Session.publish(chan, publication(), message(THREE_MIB)))
+    if last == "ok"
+      accepted += 1
+    end
+  end
+
+  try Test.eq(last, "amqp.timeout none")
+  try Test.assert(accepted >= 1 and accepted < 40, "#{accepted} messages of 3 MiB were accepted")
+  _ = Amqp.close(connection, 200)
+  _ = try Broker.finish(setup)
+  ok()
+end

@@ -31,6 +31,7 @@
 
 import Actor from "std/actor"
 import Channels from "channels"
+import Content from "content"
 import Errors from "errors"
 import Failure from "failure"
 import Handshake from "handshake"
@@ -90,6 +91,9 @@ enum Msg
   OpenChannel(Who)
   Call(Int, Int, Channels.Call[Who]) # the id and the serial of the channel
   CloseChannel(Int, Int, Who)
+  # The frames of a command, as one block, for the channel with the id and the serial: queued (`true`), or not yet for
+  # lack of room (`false`).
+  Publish(Int, Int, Bytes, Actor.Reply[Result[Bool]])
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
@@ -180,6 +184,29 @@ def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
   end
 end
 
+## Publishes a message: `basic.publish`, the content header and the body frames go out as one block, so the frames of
+## another command of the connection never come between them, and the call returns when they are queued for the writer
+## (the broker has not answered anything: a publish has no answer, and its confirm is another call). The frames are
+## made here, so a message that cannot be written (a header over `frame_max`) is `amqp.too_large` or `amqp.argument`
+## with nothing sent. A channel that is closed is `amqp.closed.channel`. The writer holds at most `OUTBOX_BYTES` of
+## commands that it has not written (a command of any size goes when nothing waits): a call that finds no room waits
+## for it, and is `amqp.timeout` when the `rpc_timeout_ms` of the connection runs out.
+def publish(chan: Chan, publication: Types.Publication, content: Content.Content) -> Result[Void]
+  method = Types.Method.BasicPublish(publication)
+  frames = try Content.command_frames(chan.id, method, content, chan.connection.frame_max)
+  block = Bytes.concat(frames)
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  while true
+    return ok() if try queued(chan, block, deadline)
+
+    return Errors.timeout("the connection did not write the message in time") if Time.monotonic_ms() >= deadline
+
+    Task.sleep(ROOM_WAIT_MS)
+  end
+
+  ok()
+end
+
 ## Closes a channel: `channel.close` goes out and the call ends at `close-ok`, when the id is free again. A channel
 ## that is closed or closing, and a connection that is closed, have nothing to close: `ok`. The calls that wait on the
 ## channel fail with `amqp.closed.channel`.
@@ -196,6 +223,9 @@ private
 
 # The notices that wait for a reader.
 NOTICES = 16
+# The bytes of commands that the writer may hold unwritten, and the time between two looks for room.
+OUTBOX_BYTES = 8_388_608
+ROOM_WAIT_MS = 5
 OPEN_GRACE_MS = 2_000
 REPLY_SUCCESS = 200
 
@@ -205,6 +235,7 @@ struct Wires
   outbox: Channel[Bytes]
   beat: Heartbeat.State
   channels: Channels.State[Who]
+  queued: Int
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -298,6 +329,7 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         reply,
         ->(channels: Channels.State[Who]) { Channels.close(channels, id, serial, some(reply)) },
       )
+    Msg.Publish(id, serial, block, reply) -> on_publish(state, id, serial, block, reply)
   end
 end
 
@@ -339,7 +371,7 @@ def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
       beat = Heartbeat.start(tune.heartbeat, Time.monotonic_ms())
       _ = state.ready.send(ok(tune), 0)
       channels: Channels.State[Who] = Channels.new(Link.channel_limit(tune), tune.frame_max)
-      wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels)
+      wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, queued: 0)
       Actor.continue(state.with(phase: Phase.Open(wires)))
     Link.Event.Failed(e) -> lost(state, e)
     Link.Event.Ended(e) -> lost(state, e)
@@ -427,6 +459,56 @@ def on_channel_method(state: State, wires: Wires, id: Int, method: Types.Method)
     ok(step) -> apply(state, wires, step)
     error(e) -> told_if_protocol(state, wires, e)
   end
+end
+
+# A publish is written when the channel is open and the writer has room: the frames of the command are one item of the
+# outbox, so nothing comes between them.
+def on_publish(state: State, id: Int, serial: Int, block: Bytes, reply: Actor.Reply[Result[Bool]]) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) -> publish_open(state, wires, id, serial, block, reply)
+    _ ->
+      refused: Result[Bool] = Request.ending(state.ended, "the connection is closing")
+      _ = Actor.reply(reply, refused)
+      Actor.continue(state)
+  end
+end
+
+def publish_open(
+  state: State,
+  wires: Wires,
+  id: Int,
+  serial: Int,
+  block: Bytes,
+  reply: Actor.Reply[Result[Bool]],
+) -> Actor.Step[State]
+  case Channels.writable(wires.channels, id, serial)
+    error(e) ->
+      _ = Actor.reply(reply, error(e))
+      Actor.continue(state)
+    ok(_) ->
+      waits = wires.queued - Link.written(state.seen)
+      if waits > 0 and waits + block.size > OUTBOX_BYTES
+        _ = Actor.reply(reply, ok(false))
+        return Actor.continue(state)
+      end
+
+      case write(wires, block)
+        ok(written) ->
+          _ = Actor.reply(reply, ok(true))
+          Actor.continue(state.with(phase: Phase.Open(written)))
+        error(e) ->
+          _ = Actor.reply(reply, error(e))
+          lost_if_open(state, wires, e)
+      end
+  end
+end
+
+# A write that fails because the writer ended is not the end yet: the link tells it when it has read what the broker
+# said.
+def lost_if_open(state: State, wires: Wires, e: Error) -> Actor.Step[State]
+  return Actor.continue(state) if wires.outbox.closed?
+
+  lost(state, e)
 end
 
 # What the rules of the channels decided for a message of a caller: the frames are written and the callers answered. A
@@ -640,7 +722,7 @@ end
 
 def write(wires: Wires, frame: Bytes) -> Result[Wires]
   case wires.outbox.send(frame, 0)
-    ok(_) -> ok(wires.with(beat: Heartbeat.sent(wires.beat, Time.monotonic_ms())))
+    ok(_) -> ok(wires.with(beat: Heartbeat.sent(wires.beat, Time.monotonic_ms()), queued: wires.queued + frame.size))
     error(e) -> Errors.closed_by("the connection cannot be written", e)
   end
 end
@@ -761,5 +843,12 @@ end
 # The answer of a call on the session, flattened: the error of the call, or the error of the wait.
 def await(connection: Connection, deadline: Int, make: Fn[Who, Msg]) -> Result[Channels.Reply]
   outcome = try Request.ask(connection.callee, deadline, make)
+  outcome
+end
+
+# Whether the session queued the block (it may have no room yet).
+def queued(chan: Chan, block: Bytes, deadline: Int) -> Result[Bool]
+  make = ->(reply: Actor.Reply[Result[Bool]]) { Msg.Publish(chan.id, chan.serial, block, reply) }
+  outcome = try Request.ask(chan.connection.callee, deadline, make)
   outcome
 end

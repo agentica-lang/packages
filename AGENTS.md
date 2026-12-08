@@ -42,7 +42,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      confirm, src/content.agc the content header, the split of a body into frames and the assembly of
                      a command (pure), src/confirms.agc the publisher confirms of a channel (pure: the numbers of the publishes,
                      acks, nacks, returns, who waits), src/channels.agc the rules of the channels (pure: ids,
-                     the call in flight of each, what the broker's methods do to them), src/failure.agc the errors
+                     the call in flight of each, what the broker's methods do to them; the publish of the session is written as one block), src/failure.agc the errors
                      of a broker close by reply code,
                      src/types.agc the records, src/handshake.agc the opening rules, src/heartbeat.agc the heartbeat
                      rules, src/uri.agc the URLs,

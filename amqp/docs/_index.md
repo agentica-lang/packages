@@ -295,6 +295,12 @@ A delivery tag is 64 bits unsigned on the wire and an `Int` here: one over 2^63 
 
 A confirm for a number that is not outstanding (never published, or settled), an ack of the number 0, a tag past the last publish and a nack after an ack are `amqp.protocol` with the reply code 406, and a return that no unreturned `mandatory` publish waits for, with this exchange and key, whose header is missing, is not an `Int64` or names another number, is `amqp.protocol` with 503 and changes nothing. A `limit` under 1 or a first number under 1 is `amqp.argument`. The numbers go up to 2^63 - 1, and the channel that has used the last one is `amqp.limit`.
 
+## Publishing
+
+`publish` of the session (internal until the confirms, so it is not in `Amqp` yet) takes a `Publication` (exchange, routing key, `mandatory`) and a message (its properties and its body). The frames of the command (`basic.publish`, the content header and the body frames, each with at most `frame_max - 8` bytes of the body) are made in the task of the caller and go to the writer as one block, so the frames of another command never come between them, also when many tasks publish on many channels. A message that cannot be written (a header over `frame_max`, a name over 255 bytes) is `amqp.too_large` or `amqp.argument` and nothing is sent; a channel that is closed is `amqp.closed.channel`. A publish has no answer, so it does not wait behind a call that is in flight on the channel, and it returns when the block is queued for the writer, not when the broker has read it.
+
+The writer holds at most 8 MiB of commands that it has not written. A publish that finds no room waits for it, and is `amqp.timeout` when `rpc_timeout_ms` runs out; a command that is bigger than the room goes alone, when nothing waits. So a broker that reads slowly slows the publishers down and the memory of the client stays bounded.
+
 ## The opening of a connection
 
 `src/handshake.agc` is the client side of `connection.start` to `open-ok` as a state machine with no I/O: `step(state, method)` gives the next state and the methods to send. The login is PLAIN (`\0user\0password`). The `start-ok` carries the product, the version, the platform, the optional `connection_name` and the capabilities `publisher_confirms`, `consumer_cancel_notify`, `connection.blocked`, `authentication_failure_close` and `basic.nack`. The limits are negotiated as the specification and RabbitMQ say:

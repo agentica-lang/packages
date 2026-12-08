@@ -71,6 +71,10 @@ def new_seen() -> ATS[String, Int] = ATS.new()
 ## The monotonic time of the last chunk that arrived, in milliseconds, or `default` before the first.
 def last_read(seen: ATS[String, Int], default: Int) -> Int = seen.get(SEEN).unwrap_or(default)
 
+## The bytes that the writer has written since the connection opened, in the `seen` table: the session counts what it
+## queued, and the difference is what waits.
+def written(seen: ATS[String, Int]) -> Int = seen.get(WRITTEN).unwrap_or(0)
+
 ## The channels that the connection uses: the `channel_max` that was agreed, and at most `MAX_CHANNELS`.
 def channel_limit(tune: Types.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
 
@@ -88,6 +92,7 @@ end
 private
 
 SEEN = "seen"
+WRITTEN = "written"
 # The frames that wait for the writer, as a budget: two for each channel that can be open (a call, and its close) and
 # 64 for the session's own (a heartbeat, a close, an answer to `channel.flow`). It is not a bound on one channel, and a
 # session that finds the outbox full has a writer that is stuck.
@@ -115,6 +120,7 @@ end
 # the cause of the end; `ended` is closed by the link when the reader has ended.
 struct Writer
   socket: TCP.Socket
+  seen: ATS[String, Int]
   outbox: Channel[Bytes]
   failed: Channel[Error]
   ended: Channel[Bool]
@@ -293,7 +299,14 @@ def serve(dial: Dial, open: Open) -> Void
   ended: Channel[Bool] = Channel.new(1)
   writer = Task.spawn_owning(
     &write_frames,
-    Writer(socket: open.socket, outbox: outbox, failed: failed, ended: ended, timeout_ms: dial.write_timeout_ms),
+    Writer(
+      socket: open.socket,
+      seen: dial.seen,
+      outbox: outbox,
+      failed: failed,
+      ended: ended,
+      timeout_ms: dial.write_timeout_ms,
+    ),
   )
 
   heard = dial.report(Event.Opened(open.tune, outbox)).ok?
@@ -399,11 +412,14 @@ end
 # the reader has ended, so that the reader gets to the end of what the broker sent. A write that times out closes the
 # socket by itself (the runtime does it), so what is still unread in the socket is lost then.
 def write_frames(writer: Writer) -> Void
+  total = 0
   while true
     case writer.outbox.recv(IDLE_MS)
       ok(bytes) ->
         case write_all(writer.socket, bytes, writer.timeout_ms)
-          ok(_) -> nil
+          ok(_) ->
+            total += bytes.size
+            writer.seen.put(WRITTEN, total)
           error(e) ->
             _ = writer.failed.send(e, 0)
             writer.outbox.close

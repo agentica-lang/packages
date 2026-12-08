@@ -105,6 +105,23 @@ def on_method[W](state: State[W], id: Int, method: Types.Method, now: Int) -> Re
   end
 end
 
+## Whether a call can be written on the channel of a handle without waiting for an answer (a publish): the channel is
+## open. One that is closed, closing or not open yet, or that the handle does not name any more, is
+## `amqp.closed.channel`.
+def writable[W](state: State[W], id: Int, serial: Int) -> Result[Void]
+  case named(state, id, serial)
+    some(slot) ->
+      case slot.life
+        Life.Open(_) -> ok()
+        Life.Opening(_) -> Errors.closed_channel("the channel is not open yet", none)
+        Life.Closing(_) -> Errors.closed_channel("the channel is closing", none)
+        Life.Closed(cause) -> Errors.closed_channel("the channel is closed", cause)
+      end
+
+    none -> Errors.closed_channel("the channel is closed", none)
+  end
+end
+
 ## The connection ended with the error `e`: every channel is closed and every call that waits fails with it.
 def fail_all[W](state: State[W], e: Error) -> Step[W]
   answers: List[Answer[W]] = []
