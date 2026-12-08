@@ -1,0 +1,32 @@
+name: Raft smoke
+
+# The replicated KV example of the raft package on three containers, with curl from the host: elect, write and read on
+# every node, pause the leader, cut a follower off the network (raft/examples/kv/smoke.sh). It needs Docker, so it is
+# not part of ci.yml, which runs the tests of the package with none. It is not a required check: a required check that
+# a path filter can skip blocks every pull request that does not touch the package, so the reviewer of a change under
+# raft/ or cluster/ reads this run. The image fetches the Agentica release of raft/AGENTICA_VERSION itself and checks its
+# sha256, so the runner needs no Agentica.
+on:
+  pull_request:
+    paths:
+      - 'raft/**'
+      - 'cluster/**'
+      - '.github/workflows/raft-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Smoke test of the KV example
+        run: make -C raft smoke

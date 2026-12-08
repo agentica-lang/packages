@@ -19,7 +19,8 @@ tools/               doc_examples.agc: runs the `agentica` blocks of the docs (t
                      native-prebuilt.yml: the reusable workflow that builds a package's native module on the five
                      targets and uploads its prebuilt files (site/content/native-prebuilt.md), which
                      native-prebuilt-test.yml runs with dry-run on .github/native-prebuilt-example;
-                     raft-sim.yml: the raft simulator with 2000 runs a property, every night
+                     raft-sim.yml: the raft simulator with 2000 runs a property, every night; raft-smoke.yml: the KV example
+                     of raft on three containers (raft/examples/kv/smoke.sh), on ubuntu-latest, for a change of raft/ or cluster/
 .github/scripts/     changed-packages.sh: which packages a list of changed files marks (the rules are in its header)
 site/                the Hugo site: hugo.toml, content/_index.md (the home), layouts/ (overrides: the catalog table of
                      the home, the sidebar and the pager grouped by category, the category pages at /category/<slug>/
@@ -221,7 +222,7 @@ pool/                a generic pool of resources: src/pool.agc is the API (start
 raft/                replicated state machines on Raft (packages#362), built in phases, with no BDD: owner-approved exception to "BDD
                      first", so there is no specs/ folder and no .feature file; its tests are `agentica test` files in test/,
                      `prop` properties first, then unit and integration tests. The shell: src/raft.agc the API (start,
-                     command, query, local_query, leader, stop, manual; re-exports the types and the error kinds),
+                     command, query, local_query, leader, status, stop, manual; re-exports the types and the error kinds),
                      src/member.agc the actor of one member (runs `Core.step` and carries out the effects in order; a
                      crash of the user's `apply` ends the member; a follower that knows the leader forwards a command or
                      a query to it, one hop: the leader answers with the reply of `apply` or with the read index, which
@@ -272,6 +273,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      three nodes of `cluster` in one program (elect, write, forward, read, stop the leader and its node,
                      bring it back, no task left), with test/sites.agc the nodes and `eventually`, which waits for a
                      condition with a deadline where a message crosses a socket
+                     examples/kv/ a replicated KV on `cluster` with an HTTP API (kv.agc, Dockerfile, docker-compose.yml: three
+                     replicas that find each other by the service name) and smoke.sh, its test on real containers (`make -C raft
+                     smoke`, workflow raft-smoke.yml on ubuntu-latest; the root Makefile never runs it, so `make test` needs no Docker);
+                     it never restarts a container, as the log is in memory until the disk phase
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc

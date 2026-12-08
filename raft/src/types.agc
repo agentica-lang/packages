@@ -26,3 +26,21 @@ struct Entry
   kind: EntryKind
   data: Bytes
 end
+
+## What a member is now in the group.
+enum Role
+  Follower
+  Candidate
+  Leader
+end
+
+## A look at a member for an operator: its role and term, the leader it knows (itself when it leads, none during an
+## election), the last index it knows to be committed and the last one its state machine applied, which trails `commit`
+## a little.
+struct Status
+  role: Role
+  term: Int
+  leader: Optional[String]
+  commit: Int
+  applied: Int
+end

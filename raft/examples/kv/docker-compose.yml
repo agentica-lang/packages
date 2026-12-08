@@ -1,0 +1,35 @@
+# Three nodes of a replicated key-value store that find each other through one name. From the folder of the package:
+#
+#   docker compose -f examples/kv/docker-compose.yml up --build
+#
+# The name `kv` is the service: Docker's DNS answers it with the address of each replica, and each replica looks it up
+# every `DISCOVER_MS` and dials the addresses that it is not linked with. Compose already answers the name with each
+# container; `endpoint_mode: dnsrr` (which compose warns that it ignores) says the same for Swarm, where the default, a
+# virtual IP, would answer with one shared address that a node cannot tell from its own. Each node waits until it
+# has linked with the other `MEMBERS - 1` and starts the group with the sorted names of all of them.
+#
+# Every container serves the HTTP API on 8080 of the compose network; nothing is published to the host (three replicas
+# cannot share a host port). smoke.sh reaches each one by its address. To use it by hand:
+#
+#   docker compose -f examples/kv/docker-compose.yml exec kv curl ...   # the image has curl
+#   curl http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' CONTAINER):8080/status
+#
+# `MEMBERS` is fixed: do not scale this service. Do not restart a container either: the log is in memory in this
+# version, so a node that comes back is empty, which a Raft member must never be. Without TLS (it is planned) the frames
+# are not encrypted, so `INSECURE` is only for a network that you trust, such as this one. Change the cookie: it is an
+# example value.
+name: raft-kv
+services:
+  kv:
+    build:
+      context: ../..
+      dockerfile: examples/kv/Dockerfile
+    deploy:
+      replicas: 3
+      endpoint_mode: dnsrr
+    environment:
+      DISCOVER: kv:7000
+      DISCOVER_MS: "1000"
+      INSECURE: "1"
+      MEMBERS: "3"
+      CLUSTER_COOKIE: ${CLUSTER_COOKIE:-an-example-cookie-of-16-bytes-or-more}
