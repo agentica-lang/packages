@@ -292,7 +292,7 @@ def test_a_candidate_that_hears_the_leader_of_its_term_follows_it() -> Result[Vo
   Test.assert(heard.node.deadline > candidate.deadline, "the leader did not move the timer")
 end
 
-def test_the_accessors_tell_the_role_the_leader_and_who_a_follower_follows() -> Result[Void]
+def test_the_accessors_tell_the_role_the_leader_and_and_who_a_call_is_forwarded_to() -> Result[Void]
   node = Cluster.voter(Cluster.fresh())
   try Test.eq(Core.role(node), Types.Role.Follower)
   try Test.eq(Core.leader(node), none)
@@ -301,12 +301,12 @@ def test_the_accessors_tell_the_role_the_leader_and_who_a_follower_follows() -> 
   try Test.eq(Core.leader(candidate), none)
   follower = Core.step(node, Core.Input.Received("a", append(0, "a"))).node
   try Test.eq(Core.leader(follower), some("a"))
-  try Test.eq(Core.follows(follower), some("a"))
+  try Test.eq(Core.forward_to(follower), some("a"))
   alone = Core.start(Cluster.config(["a"], "a", 1), 0).unwrap!
   leader = Core.step(alone, Core.Input.Tick(alone.deadline)).node
   try Test.eq(Core.role(leader), Types.Role.Leader)
   try Test.eq(Core.leader(leader), some("a"))
-  try Test.eq(Core.follows(leader), none)
+  try Test.eq(Core.forward_to(leader), none)
   Test.eq(
     Core.status(leader, 0),
     Types.Status(role: Types.Role.Leader, term: 1, leader: some("a"), commit: 0, applied: 0),

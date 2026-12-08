@@ -214,14 +214,11 @@ def term(node: Node) -> Int = node.term
 ## The tick that the node has reached.
 def now(node: Node) -> Int = node.now
 
-## The last index known to be committed.
-def commit(node: Node) -> Int = node.commit_index
-
 ## Whether `peer` is a member of the group other than the node itself.
 def knows?(node: Node, peer: String) -> Bool = node.peers.include?(peer)
 
-## The tick that is `timeouts` election timeouts (the longest) from now.
-def after(node: Node, timeouts: Int) -> Int = node.now + timeouts * node.config.election_max
+## The tick at which `timeouts` election timeouts (the longest) have passed since now.
+def expiry(node: Node, timeouts: Int) -> Int = node.now + timeouts * node.config.election_max
 
 ## What the node is in the group, without the data that its `Role` keeps.
 def role(node: Node) -> Types.Role
@@ -241,8 +238,8 @@ def leader(node: Node) -> Optional[String]
   end
 end
 
-## The leader that a follower follows: none for a leader, which follows nobody.
-def follows(node: Node) -> Optional[String]
+## The leader that a call would be forwarded to: the one a follower follows, never the node itself.
+def forward_to(node: Node) -> Optional[String]
   case node.role
     Role.Follower(known) -> known
     _ -> none

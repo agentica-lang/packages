@@ -404,6 +404,8 @@ def max(a: Int, b: Int) -> Int
   end
 end
 
+# It is built from the log of the node itself, so it checks the span of the commit; the real guard on the entries is
+# `applying`, which compares them with the log of the node.
 def expected_applies(log: Log.Log, before: Int, after: Int) -> List[Core.Effect]
   if after > before
     [Core.Effect.Apply(Log.to_list(log).drop(before).take(after - before))]

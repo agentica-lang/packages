@@ -368,7 +368,7 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
 end
 
 def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]) -> Actor.Step[Held[S]]
-  case Core.follows(held.node)
+  case Core.forward_to(held.node)
     some(leader) -> Actor.continue(forward(held, leader, Rpc.Ask.Command(bytes), Call.Command(reply)))
     none if held.waiting.size >= held.max_pending ->
       _ = Actor.reply(reply, error(BUSY_TEXT, kind: Types.BUSY))
@@ -385,7 +385,7 @@ def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]
 end
 
 def query_of[S](held: Held[S], reply: Actor.Reply[Result[S]]) -> Actor.Step[Held[S]]
-  case Core.follows(held.node)
+  case Core.forward_to(held.node)
     some(leader) -> Actor.continue(forward(held, leader, Rpc.Ask.Read, Call.Query(reply)))
     none ->
       case read(held, Caller.Local(reply))
@@ -405,7 +405,7 @@ def read[S](held: Held[S], caller: Caller[S]) -> Result[Held[S]]
   end
 
   id = held.next_id
-  asked = Asked(caller: caller, until: lifetime(held.node))
+  asked = Asked(caller: caller, until: Core.expiry(held.node, FORWARD_TICKS))
   run(held.with(next_id: id + 1, reads: held.reads.put(id, asked)), Core.Input.Read(id), none)
 end
 
@@ -434,7 +434,7 @@ def forward[S](held: Held[S], leader: String, ask: Rpc.Ask, call: Call[S]) -> He
 
   case post(held, leader, Rpc.Message.Forward(Rpc.Forward(id: id, ask: ask)))
     ok(_) ->
-      out = Outbound(to: leader, term: Core.term(node), until: lifetime(node), call: call)
+      out = Outbound(to: leader, term: Core.term(node), until: Core.expiry(node, FORWARD_TICKS), call: call)
       held.with(next_id: id + 1, outbound: held.outbound.put(id, out))
 
     error(e) ->
@@ -450,8 +450,6 @@ def unsent_kind(e: Error) -> String
     Types.NOT_LEADER
   end
 end
-
-def lifetime(node: Core.Node) -> Int = Core.after(node, FORWARD_TICKS)
 
 def refuse_call[S](call: Call[S], kind: String, message: String) -> Void
   case call
@@ -471,8 +469,8 @@ def go_on[S](held: Held[S], next: Result[Held[S]]) -> Actor.Step[Held[S]]
   end
 end
 
-# What the member cannot go on after (its storage failed, or its log has no entry that it was told to apply): it
-# ends, as a member that went on could break what it promised.
+# What the member cannot go on after (its storage failed): it ends, as a member that went on could break what it
+# promised.
 def failed[S](held: Held[S], e: Error) -> Actor.Step[Held[S]]
   Logger.err("raft: the member ends", {"member": Core.me(held.node), "kind": e.kind})
   Actor.done(held)
@@ -573,7 +571,11 @@ def finish[S](held: Held[S], out: Outbound[S], answer: Rpc.Answer) -> Held[S]
     Call.Query(client) ->
       case answer
         Rpc.Answer.Index(index) ->
-          held.with(parked: held.parked.push(Parked(index: index, reply: client, until: lifetime(held.node))))
+          held.with(
+            parked: held.parked.push(
+              Parked(index: index, reply: client, until: Core.expiry(held.node, FORWARD_TICKS)),
+            ),
+          )
 
         Rpc.Answer.Failed(kind) ->
           _ = Actor.reply(client, error("raft: the leader refused the read", kind: kind))
@@ -665,7 +667,7 @@ def ready[S](held: Held[S], id: Int, index: Int) -> Held[S]
     some(asked) ->
       case asked.caller
         Caller.Local(reply) ->
-          parked = Parked(index: index, reply: reply, until: lifetime(held.node))
+          parked = Parked(index: index, reply: reply, until: Core.expiry(held.node, FORWARD_TICKS))
           held.with(reads: held.reads.delete(id), parked: held.parked.push(parked))
 
         Caller.Remote(from, remote) ->
@@ -713,7 +715,7 @@ def expired[S](held: Held[S]) -> Held[S]
   kept = held.outbound
   for id in held.outbound.keys
     out = held.outbound[id]
-    if Core.term(held.node) != out.term or Core.follows(held.node) != some(out.to)
+    if Core.term(held.node) != out.term or Core.forward_to(held.node) != some(out.to)
       refuse_call(out.call, moved_kind(out.call), "raft: the leader changed before it answered")
       kept = kept.delete(id)
     elsif now >= out.until
