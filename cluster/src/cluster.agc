@@ -125,7 +125,7 @@ end
 ## A node already connected to that peer keeps its link.
 def connect(node: Types.Node, address: String) -> Result[String]
   endpoint = try Check.endpoint(address, node.insecure_plaintext)
-  answer_of(Actor.call(node.actor.address, node.connect_ms + ASK_MS, ->(reply) { Types.Msg.Dial(endpoint, reply) }))
+  dialed(node.actor.address, endpoint, ASK_MS, node.connect_ms + ASK_MS)
 end
 
 ## Joins the cluster through `seed`, a member (`host:port` or `name@host:port`): it connects to the seed, asks it for
@@ -415,11 +415,7 @@ def dial(job: Dialing) -> Result[String]
   return error("cluster: the time of the join is up", kind: Types.CLOSED) if Time.monotonic_ms() >= job.deadline
 
   wait_ms = [job.connect_ms + ASK_MS, left_until(job.deadline)].min.unwrap!
-  case Actor.call(job.actor, wait_ms, ->(reply) { Types.Msg.Dial(job.endpoint, reply) })
-    ok(answer) -> answer
-    error(e) if e.is_a?("channel.gone") -> error("cluster: the node is stopped", kind: Types.CLOSED)
-    error(_) -> error("cluster: no answer in the time of the join", kind: Types.UNREACHABLE)
-  end
+  dialed(job.actor, job.endpoint, left_until(job.deadline), wait_ms)
 end
 
 # Tells each peer, and waits for the links to end, until the deadline. A node that cannot be asked, because it is
@@ -498,12 +494,17 @@ def write(socket: TCP.Socket, frame: Bytes, timeout_ms: Int) -> Result[Void]
   end
 end
 
-# The dial always answers (an error too) within `connect_ms`; the wait is a little longer, for the actor to pass it on.
-def answer_of(asked: Result[Result[String]]) -> Result[String]
-  case asked
-    ok(answer) -> answer
-    error(e) if e.is_a?("channel.gone") -> error("cluster: the node is stopped", kind: Types.CLOSED)
-    error(_) -> error("cluster: no answer in time", kind: Types.UNREACHABLE)
+# Asks the node to dial: a node that takes no message in `send_ms` is stopped, one that does not answer in `wait_ms` is
+# unreachable. The dial answers (an error too) within `connect_ms`, and the wait is a little longer, for the actor to
+# pass it on. A wait that ends gives the request up, so a late answer is not kept.
+def dialed(actor: Address[Types.Msg], endpoint: Types.Endpoint, send_ms: Int, wait_ms: Int) -> Result[String]
+  case Actor.send(actor, ->(reply) { Types.Msg.Dial(endpoint, reply) }, send_ms)
+    error(_) -> error("cluster: the node is stopped", kind: Types.CLOSED)
+    ok(request) ->
+      case Actor.await(request, wait_ms)
+        ok(answer) -> answer
+        error(_) -> error("cluster: no answer in time", kind: Types.UNREACHABLE)
+      end
   end
 end
 

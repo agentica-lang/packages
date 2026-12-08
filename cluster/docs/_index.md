@@ -17,7 +17,7 @@ The design is decided in [agentica#1834](https://github.com/agentica-lang/agenti
 
 ## Install
 
-Needs Agentica 0.42.0-beta.1 or later. Add it in a project with an `agentica.toml`:
+The tag `cluster-0.4.0` needs Agentica 0.40.0; `main` and the next release need Agentica 0.42.0-beta.2 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
 agentica add cluster https://github.com/agentica-lang/packages --tag cluster-0.4.0 --subdir cluster
