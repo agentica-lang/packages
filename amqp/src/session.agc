@@ -45,6 +45,9 @@ import Wire from "wire"
 
 # The most a time given by the caller may be: it is added to a clock.
 MAX_TIMEOUT_MS = 3_600_000
+## The time that a wait for a confirm takes when the caller gives none: a confirm is not an RPC of the connection, so
+## it has a time of its own and not the `rpc_timeout_ms`.
+CONFIRM_WAIT_MS = 30_000
 
 ## What a connection needs to open: where, how it opens, and the time of the opening and of each write.
 struct Start
@@ -117,6 +120,8 @@ enum Msg
   CloseChannel(Int, Int, Who)
   # A publish, for the channel that its job names: queued, or not yet.
   Publish(Job, Actor.Reply[Result[Sent]])
+  # A caller that waits for every confirm of a channel (its id and serial) until the time (monotonic ms).
+  ConfirmAll(Int, Int, Who, Int)
   # A caller that waits for the confirm of a number: the id and the serial of the channel, the number and the time
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
@@ -192,6 +197,7 @@ def open_channel(connection: Connection) -> Result[Chan]
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a channel.open")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a channel.open")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a channel.open")
+    Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer a channel.open")
   end
 end
 
@@ -209,6 +215,7 @@ def call(chan: Chan, request: Types.Method) -> Result[Types.Method]
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{request.name}")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers #{request.name}")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers #{request.name}")
+    Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer #{request.name}")
   end
 end
 
@@ -271,22 +278,47 @@ def publish(
   ok(none)
 end
 
+## The outcomes of every publish of the channel that has one to wait for or to read, by number (lowest first), waiting
+## at most `timeout_ms` for all of them together (30 s when none). It is all or nothing, and decided by the session in
+## one step: the call waits until every one of those numbers is settled, without reading any, and then reads them all
+## at once. A timeout or a close of the call reads nothing, so a later call gets them all, and so does a caller that
+## gave up just as it was answered (the session gives the outcomes back); a caller task that is cancelled from outside
+## is still told, and can lose what it was about to read. A number that another task reads before the last one settles
+## is left out of the map, and is no error. A channel that is not in confirm mode is `amqp.argument`, and one with
+## nothing to wait for gives an empty map. Outcomes that were dropped unread (more publishes than the confirm limit
+## came after them) are a loss that the map would not show: the call is `amqp.limit` and reads nothing, once, and the
+## next call gives the kept ones.
+def await_confirms(chan: Chan, timeout_ms: Int = CONFIRM_WAIT_MS) -> Result[Map[Int, Confirms.Outcome]]
+  try check_timeout("timeout_ms", timeout_ms)
+  deadline = Time.monotonic_ms() + timeout_ms
+  make = ->(reply: Who) { Msg.ConfirmAll(chan.id, chan.serial, reply, deadline) }
+  case try await(chan.connection, deadline, make)
+    Channels.Reply.SettledAll(_, found) -> ok(found)
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a wait for all the confirms")
+    Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a wait for all the confirms")
+    Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a wait for all the confirms")
+    Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a wait for all the confirms")
+  end
+end
+
 ## The outcome of the publish with `number`: acked, nacked, or returned (`mandatory`, with what the broker said). It
-## waits for the broker at most `timeout_ms` (the `rpc_timeout_ms` of the connection when none), and `amqp.timeout`
-## leaves the number as it was: the confirm that comes later is kept for another wait. A channel that closes, or a
-## connection that ends, fails the wait with the error of its end, once. A channel that is not in confirm mode, a
-## number that was never published and one whose outcome was read just now are `amqp.argument`; a number that was
-## published and whose outcome is gone (it was read, or dropped because 10 000 more publishes came after it, the
-## confirm limit) is `amqp.limit`: read the outcomes as you go. A number that still waits can be awaited however old
-## it is.
-def await_confirm(chan: Chan, number: Int, timeout_ms: Optional[Int] = none) -> Result[Confirms.Outcome]
-  deadline = Time.monotonic_ms() + timeout_ms.unwrap_or(chan.connection.rpc_timeout_ms)
+## waits for the broker at most `timeout_ms` (30 s when none; a confirm is not an RPC, so it is not the
+## `rpc_timeout_ms`), and `amqp.timeout` leaves the number as it was: the confirm that comes later is kept for another
+## wait. A channel that closes, or a connection that ends, fails the wait with the error of its end, once. A channel
+## that is not in confirm mode, a number that was never published and one whose outcome was read just now are
+## `amqp.argument`; a number that was published and whose outcome is gone (it was read, or dropped because 10 000 more
+## publishes came after it, the confirm limit) is `amqp.limit`: read the outcomes as you go. A number that still waits
+## can be awaited however old it is.
+def await_confirm(chan: Chan, number: Int, timeout_ms: Int = CONFIRM_WAIT_MS) -> Result[Confirms.Outcome]
+  try check_timeout("timeout_ms", timeout_ms)
+  deadline = Time.monotonic_ms() + timeout_ms
   make = ->(reply: Who) { Msg.Confirm(chan.id, chan.serial, number, reply, deadline) }
   case try await(chan.connection, deadline, make)
     Channels.Reply.Settled(outcome) -> ok(outcome)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a wait for a confirm")
     Channels.Reply.Got(command) -> Errors.protocol("#{command.method.name} answers a wait for a confirm")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a wait for a confirm")
+    Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer a wait for a confirm")
   end
 end
 
@@ -301,6 +333,7 @@ def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Conte
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
     Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers a basic.get")
+    Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer a basic.get")
   end
 end
 
@@ -440,6 +473,12 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.close(channels, id, serial, some(reply)) },
       )
     Msg.Publish(job, reply) -> on_publish(state, job, reply)
+    Msg.ConfirmAll(id, serial, reply, deadline) ->
+      with_channels(
+        state,
+        reply,
+        ->(channels: Channels.State[Who]) { Channels.await_all(channels, id, serial, reply, deadline) },
+      )
     Msg.Confirm(id, serial, number, reply, deadline) ->
       with_channels(
         state,
@@ -721,6 +760,7 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who]) -> Actor.Step[St
         abandoned = Channels.close(channels, id, serial, none)
         channels = abandoned.state
         frames = frames + abandoned.frames
+      ok(Channels.Reply.SettledAll(id, found)) if not taken -> channels = Channels.give_back(channels, id, found)
       _ -> nil
     end
   end

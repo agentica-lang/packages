@@ -51,6 +51,7 @@ def show(outcome: Result[Channels.Reply]) -> String
     ok(Channels.Reply.Answered(method)) -> "answered #{method.name}"
     ok(Channels.Reply.Got(command)) -> "got #{command.method.name}"
     ok(Channels.Reply.Settled(settled)) -> "settled #{outcome_text(settled)}"
+    ok(Channels.Reply.SettledAll(_, all)) -> "settled all #{all.keys}"
     error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| cause.kind }}"
   end
 end
