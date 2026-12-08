@@ -33,7 +33,8 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      unit tests in test/ and integration and smoke tests in it/ against a RabbitMQ in Docker
                      (`make -C amqp it`: 127.0.0.1, a random port, always removed; its own workflow amqp-rabbitmq.yml,
                      never part of `make test`).
-                     So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, encode_frame,
+                     So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, open, close_channel,
+                     Chan, declare_exchange, declare_queue, purge, QueueState, encode_frame,
                      decode_frame, encode_table, decode_table, Frame, FrameKind, Value, parse_url, Url),
                      src/wire.agc the frames, src/table.agc the field tables and strings with the type letters of
                      RabbitMQ, src/methods.agc the methods of
@@ -44,7 +45,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      rules, src/uri.agc the URLs,
                      src/errors.agc the error kinds (all pure); src/link.agc the socket tasks (the link that opens
                      and reads, the writer), src/session.agc the actor that owns a connection and does no I/O
-                     (connect, close, notices, the heartbeat); test/ has the byte vectors of the specification, the round trips and
+                     (connect, close, notices, the heartbeat, the calls on channels), src/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
                      every malformed input, recorded.agc, the frames that a real RabbitMQ sent, and broker.agc, a scripted broker on
                      127.0.0.1 that the socket tests use
 bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);

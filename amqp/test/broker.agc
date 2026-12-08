@@ -9,6 +9,8 @@ import Recorded from "recorded"
 import Types from "../src/types"
 import Wire from "../src/wire"
 
+SETTLE_MS = 2_000
+SETTLE_POLL_MS = 10
 READ_MS = 2_000
 ACCEPT_MS = 2_000
 
@@ -23,6 +25,8 @@ enum Step
   Sleep(Int)
   Eof(Int)
   AnswerClose(Int)
+  # Reads this many method frames and answers each as a broker that accepts everything would (see `answer_for`).
+  Answer(Int)
   Close
 end
 
@@ -39,6 +43,13 @@ struct Played
   got: List[Got]
   raw: List[Bytes]
   eof: Bool
+end
+
+## A broker that plays its steps, with the number of tasks that were pending before it started.
+struct Setup
+  idle: Int
+  peer: Task[Result[Played]]
+  url: String
 end
 
 ## The listener on a free port of 127.0.0.1.
@@ -80,6 +91,33 @@ def start() -> Types.Method = Recorded.start()
 
 ## The bytes of a method frame on channel 0.
 def frame_of(method: Types.Method) -> Bytes = Methods.frame(0, method, Types.DEFAULT_FRAME_MAX).unwrap!
+
+## Starts a broker with the steps.
+def begin(steps: List[Step]) -> Setup
+  idle = Task.pending_count()
+  listener = listen().unwrap!
+  Setup(idle: idle, peer: spawn(listener, steps), url: url(listener))
+end
+
+## What the broker played, once its script is over and no task of the client is left (the harness fails a test that
+## leaves one).
+def finish(setup: Setup) -> Result[Played]
+  played = Task.await(setup.peer)
+  deadline = Time.monotonic_ms() + SETTLE_MS
+  while Task.pending_count() > setup.idle and Time.monotonic_ms() < deadline
+    Task.sleep(SETTLE_POLL_MS)
+  end
+
+  try Test.eq(Task.pending_count(), setup.idle)
+  played
+end
+
+## The frames that the broker read, each as `channel Method`: `1 QueueDeclare`.
+def sent(played: Played) -> List[String]
+  played.got
+    .select { |got| got.frame.kind == Types.FrameKind.Method }
+    .map { |got| "#{got.frame.channel} #{Methods.decode(got.frame.payload).unwrap!.name}" }
+end
 
 ## The methods of the frames that the broker read, in order.
 def methods(played: Played) -> List[Types.Method]
@@ -139,10 +177,51 @@ def run(socket: TCP.Socket, step: Step, played: Played, started: Int) -> Result[
       ok(played)
     Step.Eof(wait_ms) -> ok(played.with(eof: ended(socket, wait_ms)))
     Step.AnswerClose(wait_ms) -> answer_close(socket, wait_ms, played, started)
+    Step.Answer(count) -> answer_all(socket, count, played, started)
     Step.Close ->
       TCP.close(socket)
       ok(played)
   end
+end
+
+# Reads `count` method frames and answers each one on its channel.
+def answer_all(socket: TCP.Socket, count: Int, played: Played, started: Int) -> Result[Played]
+  for _ in 1..count
+    frame = try read_frame(socket, READ_MS)
+    played = played.with(got: played.got.push(Got(frame: frame, at_ms: Time.monotonic_ms() - started)))
+    case answer_for(try Methods.decode(frame.payload))
+      some(method) ->
+        try TCP.send_bytes(socket, try Methods.frame(frame.channel, method, Types.DEFAULT_FRAME_MAX), READ_MS)
+      none -> nil
+    end
+  end
+
+  ok(played)
+end
+
+# What a broker that accepts everything says to a method. A queue that has no name gets one.
+def answer_for(method: Types.Method) -> Optional[Types.Method]
+  case method
+    Types.Method.ChannelOpen -> some(Types.Method.ChannelOpenOk)
+    Types.Method.ChannelClose(_) -> some(Types.Method.ChannelCloseOk)
+    Types.Method.ExchangeDeclare(_) -> some(Types.Method.ExchangeDeclareOk)
+    Types.Method.ExchangeDelete(_) -> some(Types.Method.ExchangeDeleteOk)
+    Types.Method.QueueDeclare(spec) -> some(Types.Method.QueueDeclareOk(queue_state(spec)))
+    Types.Method.QueueBind(_) -> some(Types.Method.QueueBindOk)
+    Types.Method.QueueUnbind(_) -> some(Types.Method.QueueUnbindOk)
+    Types.Method.QueuePurge(_) -> some(Types.Method.QueuePurgeOk(3))
+    Types.Method.QueueDelete(_) -> some(Types.Method.QueueDeleteOk(2))
+    _ -> none
+  end
+end
+
+def queue_state(spec: Types.QueueSpec) -> Types.QueueState
+  name = spec.queue
+  if name.empty?
+    name = "amq.gen-test"
+  end
+
+  Types.QueueState(name: name, messages: 5, consumers: 1)
 end
 
 # Reads and records frames until `connection.close` and answers it with `close-ok`.

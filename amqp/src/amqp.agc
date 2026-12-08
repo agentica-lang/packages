@@ -1,14 +1,15 @@
 ## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
-## heartbeat, and tells the owner what the broker says about the connection; channels, publishing and consuming come
-## next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call
-## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
-## halt a program.
+## heartbeat, and tells the owner what the broker says about the connection. It opens and closes channels (`open`,
+## `close_channel`), declares exchanges and queues and purges a queue; publishing and consuming come next. It also has
+## the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`,
+## and bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
 ## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the
-## connection did not open, or a close was not answered, in time), `amqp.auth` (the login was refused), `amqp.protocol`
-## (the peer broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and,
-## under `amqp.closed`, the end of a connection by the broker or by a lost socket.
+## connection did not open, a close was not answered, or the broker did not answer a call on a channel in
+## `rpc_timeout_ms`), `amqp.limit` (no free channel id), `amqp.auth` (the login was refused), `amqp.protocol` (the peer
+## broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and, under
+## `amqp.closed`, the end of a connection or a channel by the broker or by a lost socket.
 
 import Errors from "errors"
 import Handshake from "handshake"
@@ -26,6 +27,8 @@ export Types.MAX_FRAME_MAX
 export Types.DEFAULT_FRAME_MAX
 export Types.Notice
 export Types.Options
+export Types.QueueState
+export Session.Chan
 export Session.Connection
 export Uri.Url
 
@@ -88,15 +91,108 @@ def connect(url: String, options: Types.Options = Types.Options()) -> Result[Ses
       config: config,
       connect_timeout_ms: parsed.connect_timeout_ms.unwrap_or(options.connect_timeout_ms),
       write_timeout_ms: options.write_timeout_ms,
+      rpc_timeout_ms: options.rpc_timeout_ms,
     ),
   )
 end
 
-## Closes the connection: sends `connection.close` and waits at most `timeout_ms` for the broker to answer. A connection
-## that is already closed, also one that ends while the call waits, is `ok`; one whose socket is gone when the call is made, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not answer in time is
-## `amqp.timeout` for the call, and the connection is closed all the same: when several tasks call `close`, each waits
-## for its own time, and the connection waits for the longest of them. The tasks of the connection are stopped right
-## after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
+## Closes the connection: sends `connection.close` and waits at most `timeout_ms` for the broker to answer. A
+## connection that is already closed, also one that ends while the call waits, is `ok`; one whose socket is gone when
+## the call is made, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not answer in
+## time is `amqp.timeout` for the call, and the connection is closed all the same: when several tasks call `close`,
+## each waits for its own time, and the connection waits for the longest of them. A connection that does not take the
+## call in `timeout_ms` (a full inbox) is `amqp.timeout` too, and then nothing was asked. The tasks of the connection
+## are stopped right after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is
+## `amqp.argument`.
 def close(connection: Session.Connection, timeout_ms: Int = 5_000) -> Result[Void]
   Session.close(connection, timeout_ms)
 end
+
+## Opens a channel, the lowest free id of the connection. Open one channel for each task that works with a broker at
+## the same time: the calls on one channel are answered in order, one at a time. No free id (all of `channel_max`, or
+## 4096) is `amqp.limit`. A call waits for the broker at most the `rpc_timeout_ms` of `Options`, and then is
+## `amqp.timeout`; an `open` that times out because the broker never sent `open-ok` keeps its id until the connection
+## ends, so repeated ones end in `amqp.limit`.
+def open(connection: Session.Connection) -> Result[Session.Chan] = Session.open_channel(connection)
+
+## Closes a channel and frees its id when the broker answers. A channel that is closed already (also by the broker),
+## and a connection that is closed, are `ok`; the calls that wait on the channel fail with `amqp.closed.channel`.
+def close_channel(chan: Session.Chan) -> Result[Void] = Session.close_channel(chan)
+
+## Declares an exchange of the type `kind` (`direct`, `fanout`, `topic`, `headers`). Declaring one again with the same
+## arguments is `ok`; with other arguments the broker answers 406, which is `amqp.closed.precondition_failed` and
+## closes the channel (the connection and the other channels go on). `passive` only checks that it exists, and a
+## missing one is `amqp.closed.not_found` (404) and closes the channel. A call that fails with a code of the broker
+## closes the channel, so the calls after it are `amqp.closed.channel` with that error as the `cause`.
+def declare_exchange(
+  chan: Session.Chan,
+  name: String,
+  kind: String,
+  durable: Bool = false,
+  auto_delete: Bool = false,
+  arguments: Map[String, Types.Value] = {},
+  passive: Bool = false,
+) -> Result[Void]
+  spec = Types.ExchangeSpec(
+    exchange: name,
+    kind: kind,
+    passive: passive,
+    durable: durable,
+    auto_delete: auto_delete,
+    internal: false,
+    arguments: arguments,
+  )
+
+  answer = try Session.call(chan, Types.Method.ExchangeDeclare(spec))
+  case answer
+    Types.Method.ExchangeDeclareOk -> ok()
+    _ -> unexpected(answer)
+  end
+end
+
+## Declares a queue and says what the broker has of it: its name, the messages ready in it and its consumers. An empty
+## `name` is a queue that the broker names (and `exclusive` and `auto_delete` are usual for it). `arguments` holds the
+## options of RabbitMQ (`x-message-ttl`, `x-dead-letter-exchange`, `x-queue-type`). The rules of `declare_exchange` for
+## a declare again and for a missing queue hold here too; a passive declare needs a name, and it is how to read the
+## counts of a queue that exists. A queue that is exclusive to another connection is `amqp.closed.resource_locked`
+## (405).
+def declare_queue(
+  chan: Session.Chan,
+  name: String,
+  durable: Bool = false,
+  exclusive: Bool = false,
+  auto_delete: Bool = false,
+  arguments: Map[String, Types.Value] = {},
+  passive: Bool = false,
+) -> Result[Types.QueueState]
+  return Errors.argument("a passive declare needs the name of the queue") if passive and name.empty?
+
+  spec = Types.QueueSpec(
+    queue: name,
+    passive: passive,
+    durable: durable,
+    exclusive: exclusive,
+    auto_delete: auto_delete,
+    arguments: arguments,
+  )
+
+  answer = try Session.call(chan, Types.Method.QueueDeclare(spec))
+  case answer
+    Types.Method.QueueDeclareOk(state) -> ok(state)
+    _ -> unexpected(answer)
+  end
+end
+
+## Removes the messages that are ready in a queue and says how many. Messages that wait for an ack stay.
+def purge(chan: Session.Chan, queue: String) -> Result[Int]
+  answer = try Session.call(chan, Types.Method.QueuePurge(queue))
+  case answer
+    Types.Method.QueuePurgeOk(messages) -> ok(messages)
+    _ -> unexpected(answer)
+  end
+end
+
+private
+
+# A reply that does not answer the request is not possible: the session only gives the answer that is named after it.
+def unexpected[T](method: Types.Method) -> Result[T] = Errors.protocol("#{method.name} is not the answer to the call")

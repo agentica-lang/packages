@@ -20,8 +20,8 @@ import Methods from "methods"
 import Types from "types"
 import Wire from "wire"
 
-# A frame waits here for the writer: a session that finds it full has a writer that is stuck.
-OUTBOX_FRAMES = 64
+# The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
+MAX_CHANNELS = 4_096
 # The frames that the opening reads may be this big: the broker has not told its frame-max yet (a `connection.start` of
 # RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since the specification
 # makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
@@ -32,10 +32,11 @@ FRAME_ERROR = 501
 SYNTAX_ERROR = 502
 
 ## What the link tells the session, in order: the opening ended (`Opened` with the limits and the channel that the
-## writer reads) or failed (`Failed`), then each method of the connection (channel 0) and each other frame that the
-## broker sent, then, once, the end of the link (`Ended`) with the error that says why. A frame or a method that breaks
-## the protocol ends the link with an `amqp.protocol` error that has the reply code to tell the broker. A write that
-## failed is the cause of an end that is a lost socket.
+## writer reads) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
+## (`ChannelMethod`) and each other frame that the broker sent (a header or a body), then, once, the end of the link
+## (`Ended`) with the error that says why. A frame or a method that breaks the protocol ends the link with an
+## `amqp.protocol` error that has the reply code to tell the broker. A write that failed is the cause of an end that is
+## a lost socket.
 ##
 ## The writer goes on after `Ended`, so that a frame queued in answer (a `connection.close`) goes out: whoever heard
 ## `Ended` closes the channel of the writer when it has nothing more to queue, and the writer then closes the socket.
@@ -46,6 +47,7 @@ enum Event
   Opened(Types.Tune, Channel[Bytes])
   Failed(Error)
   Command(Types.Method)
+  ChannelMethod(Int, Types.Method)
   Other(Types.Frame)
   Ended(Error)
 end
@@ -69,6 +71,9 @@ def new_seen() -> ATS[String, Int] = ATS.new()
 ## The monotonic time of the last chunk that arrived, in milliseconds, or `default` before the first.
 def last_read(seen: ATS[String, Int], default: Int) -> Int = seen.get(SEEN).unwrap_or(default)
 
+## The channels that the connection uses: the `channel_max` that was agreed, and at most `MAX_CHANNELS`.
+def channel_limit(tune: Types.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
+
 ## The task of the link: connects, opens the connection (`connect_timeout_ms` for both), and reads until the socket
 ## ends, and the writer sends what is queued. It closes the socket when it returns.
 def run(dial: Dial) -> Void
@@ -83,6 +88,11 @@ end
 private
 
 SEEN = "seen"
+# The frames that wait for the writer, as a budget: two for each channel that can be open (a call, and its close) and
+# 64 for the session's own (a heartbeat, a close, an answer to `channel.flow`). It is not a bound on one channel, and a
+# session that finds the outbox full has a writer that is stuck.
+FRAMES_PER_CHANNEL = 2
+SESSION_FRAMES = 64
 # TCP.send_bytes and TCP.recv_bytes take at most 1 MiB.
 IO_PIECE = 1_048_576
 IDLE_MS = 1_000
@@ -278,7 +288,7 @@ end
 # The connection is open: the writer starts (and owns the socket and its channel), the session is told, and the frames
 # are read until the socket ends. The end is told once.
 def serve(dial: Dial, open: Open) -> Void
-  outbox: Channel[Bytes] = Channel.new(OUTBOX_FRAMES)
+  outbox: Channel[Bytes] = Channel.new(FRAMES_PER_CHANNEL * channel_limit(open.tune) + SESSION_FRAMES)
   failed: Channel[Error] = Channel.new(1)
   ended: Channel[Bool] = Channel.new(1)
   writer = Task.spawn_owning(
@@ -370,6 +380,8 @@ def frame_event(frame: Types.Frame) -> Result[Optional[Event]]
     Types.FrameKind.Heartbeat -> ok(none)
     Types.FrameKind.Method if frame.channel == 0 ->
       ok(some(Event.Command(try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))))
+    Types.FrameKind.Method ->
+      ok(some(Event.ChannelMethod(frame.channel, try with_code(Methods.decode(frame.payload), SYNTAX_ERROR))))
     _ -> ok(some(Event.Other(frame)))
   end
 end

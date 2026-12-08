@@ -10,6 +10,8 @@
 ## `channel.close` (what the broker sends before `close-ok` is ignored) and `Closed`, with the error that closed it
 ## when the broker did. A call whose caller gave up stays in flight until the broker answers it, so the answer is not
 ## taken for a breach; the calls behind it wait for their own time.
+##
+## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
 import Errors from "errors"
 import Failure from "failure"
@@ -25,30 +27,30 @@ end
 ## A call on a channel: the request (to know its answer), its frame, where the answer goes, and the time (monotonic
 ## ms) after which nobody waits for it: the caller stops waiting at `deadline`, and the call is dropped if it still
 ## waits behind another one then. The session derives the caller's wait limit and this `deadline` from one value.
-struct Call
+struct Call[W]
   request: Types.Method
   frame: Bytes
-  reply: Channel[Result[Reply]]
+  reply: W
   deadline: Int
 end
 
 ## An outcome for a caller.
-struct Answer
-  to: Channel[Result[Reply]]
+struct Answer[W]
+  to: W
   outcome: Result[Reply]
 end
 
 ## What a rule decided: the next state, the frames to write (in order) and the answers to give.
-struct Step
-  state: State
+struct Step[W]
+  state: State[W]
   frames: List[Bytes]
-  answers: List[Answer]
+  answers: List[Answer[W]]
 end
 
-struct State
+struct State[W]
   private
 
-  slots: Map[Int, Slot]
+  slots: Map[Int, Slot[W]]
   limit: Int
   frame_max: Int
   serial: Int
@@ -56,13 +58,13 @@ struct State
 end
 
 ## No channel is open. `limit` is the most ids (1 to `limit`) and `frame_max` the size of the frames made here.
-def new(limit: Int, frame_max: Int) -> State
+def new[W](limit: Int, frame_max: Int) -> State[W]
   State(slots: {}, limit: limit, frame_max: frame_max, serial: 0, lowest: 1)
 end
 
 ## Opens the lowest free id: its `channel.open` is the frame, and `reply` gets `Reply.Opened` at `open-ok`. No free id
 ## is `amqp.limit`.
-def open(state: State, reply: Channel[Result[Reply]]) -> Step
+def open[W](state: State[W], reply: W) -> Step[W]
   id = free_id(state)
   if id > state.limit
     refused: Result[Reply] = Errors.limit("all #{state.limit} channels are in use")
@@ -77,7 +79,7 @@ end
 
 ## A call on the channel of a handle: written now when the channel has none in flight, else queued behind it. A
 ## channel that is closed or closing, or that the handle does not name any more, fails the call.
-def call(state: State, id: Int, serial: Int, call: Call, now: Int) -> Step
+def call[W](state: State[W], id: Int, serial: Int, call: Call[W], now: Int) -> Step[W]
   case named(state, id, serial)
     some(slot) -> place(state, id, slot, call, now)
     none -> refuse(state, call, Errors.closed_channel("the channel is closed", none))
@@ -87,7 +89,7 @@ end
 ## Closes a channel for the caller (`waiter`, when there is one): `channel.close` goes out, the calls of the channel
 ## fail with `amqp.closed.channel`, and the id is free again at `close-ok`. A channel that is closed or closing, or
 ## that the handle does not name, has nothing to close: the waiter is answered at once.
-def close(state: State, id: Int, serial: Int, waiter: Optional[Channel[Result[Reply]]]) -> Step
+def close[W](state: State[W], id: Int, serial: Int, waiter: Optional[W]) -> Step[W]
   case named(state, id, serial)
     some(slot) -> closing(state, id, slot, waiter)
     none -> Step(state: state, frames: [], answers: closed_answer(waiter))
@@ -96,7 +98,7 @@ end
 
 ## What a method of the broker on a channel means. A method that has no place there (an answer to nothing, a method on
 ## a channel that is not open) is a breach: the error is `amqp.protocol` with the reply code to tell the broker.
-def on_method(state: State, id: Int, method: Types.Method, now: Int) -> Result[Step]
+def on_method[W](state: State[W], id: Int, method: Types.Method, now: Int) -> Result[Step[W]]
   case state.slots.get(id)
     some(slot) -> on_slot(state, id, slot, method, now)
     none -> Errors.breach("a method arrives on channel #{id}, which is not open", Errors.CHANNEL_ERROR)
@@ -104,8 +106,8 @@ def on_method(state: State, id: Int, method: Types.Method, now: Int) -> Result[S
 end
 
 ## The connection ended with the error `e`: every channel is closed and every call that waits fails with it.
-def fail_all(state: State, e: Error) -> Step
-  answers: List[Answer] = []
+def fail_all[W](state: State[W], e: Error) -> Step[W]
+  answers: List[Answer[W]] = []
   slots = state.slots
   for id in state.slots.keys
     slot = state.slots.get(id).unwrap!
@@ -118,7 +120,7 @@ end
 
 ## True when the id is an open channel, for the session to tell a content frame that is out of turn from one on a
 ## channel that does not exist.
-def open?(state: State, id: Int) -> Bool
+def open?[W](state: State[W], id: Int) -> Bool
   case state.slots.get(id)
     some(slot) -> open_life?(slot.life)
     none -> false
@@ -129,29 +131,29 @@ private
 
 GOODBYE = Types.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)
 
-struct Flight
-  current: Optional[Call]
-  waiting: List[Call]
+struct Flight[W]
+  current: Optional[Call[W]]
+  waiting: List[Call[W]]
 end
 
-enum Life
-  Opening(Channel[Result[Reply]])
-  Open(Flight)
-  Closing(Optional[Channel[Result[Reply]]])
+enum Life[W]
+  Opening(W)
+  Open(Flight[W])
+  Closing(Optional[W])
   Closed(Optional[Error])
 end
 
-struct Slot
+struct Slot[W]
   serial: Int
-  life: Life
+  life: Life[W]
 end
 
 # A method without a long argument fits in any frame the broker can have agreed to.
-def method_frame(state: State, id: Int, method: Types.Method) -> Bytes
+def method_frame[W](state: State[W], id: Int, method: Types.Method) -> Bytes
   Methods.frame(id, method, state.frame_max).unwrap!
 end
 
-def free_id(state: State) -> Int
+def free_id[W](state: State[W]) -> Int
   id = state.lowest
   while id <= state.limit and in_use?(state, id)
     id += 1
@@ -160,14 +162,14 @@ def free_id(state: State) -> Int
   id
 end
 
-def in_use?(state: State, id: Int) -> Bool
+def in_use?[W](state: State[W], id: Int) -> Bool
   case state.slots.get(id)
     some(slot) -> not closed_life?(slot.life)
     none -> false
   end
 end
 
-def closed_life?(life: Life) -> Bool
+def closed_life?[W](life: Life[W]) -> Bool
   case life
     Life.Closed(_) -> true
     Life.Opening(_) -> false
@@ -176,7 +178,7 @@ def closed_life?(life: Life) -> Bool
   end
 end
 
-def open_life?(life: Life) -> Bool
+def open_life?[W](life: Life[W]) -> Bool
   case life
     Life.Open(_) -> true
     Life.Opening(_) -> false
@@ -185,32 +187,32 @@ def open_life?(life: Life) -> Bool
   end
 end
 
-def named(state: State, id: Int, serial: Int) -> Optional[Slot]
+def named[W](state: State[W], id: Int, serial: Int) -> Optional[Slot[W]]
   case state.slots.get(id)
     some(slot) if slot.serial == serial -> some(slot)
     _ -> none
   end
 end
 
-def put(state: State, id: Int, slot: Slot) -> State = state.with(slots: state.slots.put(id, slot))
+def put[W](state: State[W], id: Int, slot: Slot[W]) -> State[W] = state.with(slots: state.slots.put(id, slot))
 
 # The id is free again.
-def release(state: State, id: Int, slot: Slot, cause: Optional[Error]) -> State
+def release[W](state: State[W], id: Int, slot: Slot[W], cause: Optional[Error]) -> State[W]
   put(state, id, slot.with(life: Life.Closed(cause))).with(lowest: [state.lowest, id].min.unwrap!)
 end
 
-def refuse(state: State, call: Call, outcome: Result[Reply]) -> Step
+def refuse[W](state: State[W], call: Call[W], outcome: Result[Reply]) -> Step[W]
   Step(state: state, frames: [], answers: [Answer(to: call.reply, outcome: outcome)])
 end
 
-def closed_answer(waiter: Optional[Channel[Result[Reply]]]) -> List[Answer]
+def closed_answer[W](waiter: Optional[W]) -> List[Answer[W]]
   case waiter
     some(reply) -> [Answer(to: reply, outcome: ok(Reply.Answered(Types.Method.ChannelCloseOk)))]
     none -> []
   end
 end
 
-def place(state: State, id: Int, slot: Slot, call: Call, now: Int) -> Step
+def place[W](state: State[W], id: Int, slot: Slot[W], call: Call[W], now: Int) -> Step[W]
   case slot.life
     Life.Open(flight) -> queued(state, id, slot, flight, call, now)
     Life.Opening(_) -> refuse(state, call, Errors.closed_channel("the channel is not open yet", none))
@@ -221,7 +223,7 @@ end
 
 # The calls that nobody waits for any more are dropped, so a caller that gives up again and again behind a call that
 # the broker does not answer cannot make the queue grow.
-def queued(state: State, id: Int, slot: Slot, flight: Flight, call: Call, now: Int) -> Step
+def queued[W](state: State[W], id: Int, slot: Slot[W], flight: Flight[W], call: Call[W], now: Int) -> Step[W]
   waiting = flight.waiting.select { |waits| waits.deadline > now }
   case flight.current
     some(_) ->
@@ -233,7 +235,7 @@ def queued(state: State, id: Int, slot: Slot, flight: Flight, call: Call, now: I
   end
 end
 
-def closing(state: State, id: Int, slot: Slot, waiter: Optional[Channel[Result[Reply]]]) -> Step
+def closing[W](state: State[W], id: Int, slot: Slot[W], waiter: Optional[W]) -> Step[W]
   case slot.life
     Life.Open(flight) ->
       gone: Result[Reply] = Errors.closed_channel("the channel was closed", none)
@@ -249,7 +251,7 @@ def closing(state: State, id: Int, slot: Slot, waiter: Optional[Channel[Result[R
   end
 end
 
-def calls_of(flight: Flight) -> List[Call]
+def calls_of[W](flight: Flight[W]) -> List[Call[W]]
   case flight.current
     some(call) -> [call] + flight.waiting
     none -> flight.waiting
@@ -257,13 +259,13 @@ def calls_of(flight: Flight) -> List[Call]
 end
 
 # The call in flight gets `head` and the ones behind it `rest`.
-def fail_calls(calls: List[Call], head: Result[Reply], rest: Result[Reply]) -> List[Answer]
+def fail_calls[W](calls: List[Call[W]], head: Result[Reply], rest: Result[Reply]) -> List[Answer[W]]
   first = calls.take(1).map { |call| Answer(to: call.reply, outcome: head) }
   others = calls.drop(1).map { |call| Answer(to: call.reply, outcome: rest) }
   first + others
 end
 
-def ended_answers(life: Life, e: Error) -> List[Answer]
+def ended_answers[W](life: Life[W], e: Error) -> List[Answer[W]]
   failed: Result[Reply] = Errors.ended(e)
   case life
     Life.Opening(reply) -> [Answer(to: reply, outcome: failed)]
@@ -273,7 +275,7 @@ def ended_answers(life: Life, e: Error) -> List[Answer]
   end
 end
 
-def on_slot(state: State, id: Int, slot: Slot, method: Types.Method, now: Int) -> Result[Step]
+def on_slot[W](state: State[W], id: Int, slot: Slot[W], method: Types.Method, now: Int) -> Result[Step[W]]
   case slot.life
     Life.Opening(reply) -> on_opening(state, id, slot, reply, method)
     Life.Open(flight) -> on_open(state, id, slot, flight, method, now)
@@ -282,7 +284,7 @@ def on_slot(state: State, id: Int, slot: Slot, method: Types.Method, now: Int) -
   end
 end
 
-def on_opening(state: State, id: Int, slot: Slot, reply: Channel[Result[Reply]], method: Types.Method) -> Result[Step]
+def on_opening[W](state: State[W], id: Int, slot: Slot[W], reply: W, method: Types.Method) -> Result[Step[W]]
   case method
     Types.Method.ChannelOpenOk ->
       open_slot = slot.with(life: Life.Open(Flight(current: none, waiting: [])))
@@ -294,11 +296,18 @@ def on_opening(state: State, id: Int, slot: Slot, reply: Channel[Result[Reply]],
 end
 
 # The caller of `open` is a call with no frame, for the answers of a broker close.
-def opener_call(reply: Channel[Result[Reply]]) -> Call
+def opener_call[W](reply: W) -> Call[W]
   Call(request: Types.Method.ChannelOpen, frame: "".bytes, reply: reply, deadline: 0)
 end
 
-def on_open(state: State, id: Int, slot: Slot, flight: Flight, method: Types.Method, now: Int) -> Result[Step]
+def on_open[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  flight: Flight[W],
+  method: Types.Method,
+  now: Int,
+) -> Result[Step[W]]
   case method
     Types.Method.ChannelClose(close) -> closed_by_broker(state, id, slot, close, calls_of(flight))
     Types.Method.ChannelFlow(active) ->
@@ -309,7 +318,14 @@ end
 
 # The answer to the call in flight. Each request has its own answer, named like it with `Ok` after (`QueueDeclare` and
 # `QueueDeclareOk`).
-def answered(state: State, id: Int, slot: Slot, flight: Flight, method: Types.Method, now: Int) -> Result[Step]
+def answered[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  flight: Flight[W],
+  method: Types.Method,
+  now: Int,
+) -> Result[Step[W]]
   case flight.current
     some(call) if method.name == "#{call.request.name}Ok" ->
       next = advance(flight.waiting, now)
@@ -320,14 +336,14 @@ def answered(state: State, id: Int, slot: Slot, flight: Flight, method: Types.Me
 end
 
 # The first call that is still waited for goes next.
-def advance(waiting: List[Call], now: Int) -> Flight
+def advance[W](waiting: List[Call[W]], now: Int) -> Flight[W]
   live = waiting.select { |call| call.deadline > now }
   return Flight(current: none, waiting: []) if live.empty?
 
   Flight(current: some(live.first), waiting: live.drop(1))
 end
 
-def started(flight: Flight) -> List[Bytes]
+def started[W](flight: Flight[W]) -> List[Bytes]
   case flight.current
     some(call) -> [call.frame]
     none -> []
@@ -336,7 +352,13 @@ end
 
 # The broker closed the channel: `close-ok`, the error of its reply code (200 too) for the call in flight,
 # and `amqp.closed.channel` (with that error as the cause) for the ones behind it.
-def closed_by_broker(state: State, id: Int, slot: Slot, close: Types.Close, calls: List[Call]) -> Result[Step]
+def closed_by_broker[W](
+  state: State[W],
+  id: Int,
+  slot: Slot[W],
+  close: Types.Close,
+  calls: List[Call[W]],
+) -> Result[Step[W]]
   head: Result[Reply] = Failure.of_close(close, Failure.Scope.Channel)
   cause: Optional[Error] = case head
     error(e) -> some(e)
@@ -355,13 +377,13 @@ end
 
 # After `channel.close` only its answer, or the close of the broker that crosses it, matters: the answers to the calls
 # that were in flight come first and are dropped.
-def on_closing(
-  state: State,
+def on_closing[W](
+  state: State[W],
   id: Int,
-  slot: Slot,
-  waiter: Optional[Channel[Result[Reply]]],
+  slot: Slot[W],
+  waiter: Optional[W],
   method: Types.Method,
-) -> Result[Step]
+) -> Result[Step[W]]
   case method
     Types.Method.ChannelCloseOk -> ok(closed_for_caller(state, id, slot, waiter))
     Types.Method.ChannelClose(_) ->
@@ -371,6 +393,6 @@ def on_closing(
   end
 end
 
-def closed_for_caller(state: State, id: Int, slot: Slot, waiter: Optional[Channel[Result[Reply]]]) -> Step
+def closed_for_caller[W](state: State[W], id: Int, slot: Slot[W], waiter: Optional[W]) -> Step[W]
   Step(state: release(state, id, slot, none), frames: [], answers: closed_answer(waiter))
 end
