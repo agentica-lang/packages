@@ -6,6 +6,7 @@
 # The error kinds: a caller branches on the kind, never on the message.
 TOO_LARGE = "raft.too_large"
 CORRUPT = "raft.corrupt"
+ARGUMENT = "raft.argument"
 
 enum EntryKind
   Command
