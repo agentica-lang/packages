@@ -280,7 +280,7 @@ def drive(c: Cluster, i: Int, input: Core.Input) -> Result[Cluster]
   before = c.nodes[i]
   stepped = Core.step(before, input)
   try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
-  heard = Invariants.hearing(c.history, stepped.node, input)
+  heard = Invariants.hearing(c.history, stepped, input)
   replayed = try replay(c.with(history: heard), i, stepped)
   sent = try flights(c, i, stepped)
   disks = c.saved.set(i, replayed.saved)

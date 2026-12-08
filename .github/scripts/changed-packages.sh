@@ -46,7 +46,7 @@ while IFS= read -r -d '' file; do
   case $file in
     README.md | AGENTS.md | LICENSE | site/* | .gitmodules | .github/workflows/pages.yml) ;;
     tools/catalog.py | tools/catalog_test.py) ;;
-    .github/workflows/s3-rustfs.yml | .github/workflows/amqp-rabbitmq.yml) ;;
+    .github/workflows/s3-rustfs.yml | .github/workflows/amqp-rabbitmq.yml | .github/workflows/raft-sim.yml) ;;
     .github/workflows/native-prebuilt*.yml | .github/scripts/native-prebuilt* | .github/native-prebuilt-example/*) ;;
     *) everything=1 ;;
   esac

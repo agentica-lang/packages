@@ -2,35 +2,40 @@
 ## repeats, delays and cuts, with nodes that crash and come back. Every random choice comes from one seed, so a run is
 ## replayed by its plan, and the rules of `invariants.agc` are checked after every step of every node.
 ##
-## The clock counts the ticks of the core. It jumps to the next thing that happens: a message arriving, a disk finishing
-## a write, a node coming back, an act of the script, or a node whose time is due (the election timeout of a follower or
-## the heartbeat of a leader). A node is always told the time before anything else, so this is the same as a shell that
-## ticks every node at every tick, with the ticks that change nothing left out.
+## The clock counts the ticks of the core. It jumps to the next thing that happens: a message arriving, a disk
+## finishing a write, a node coming back, an act of the script, or a node whose time is due (the election timeout of a
+## follower or the heartbeat of a leader). A node is always told the time before anything else, so this is the same as
+## a shell that ticks every node at every tick, with the ticks that change nothing left out.
 ##
 ## A restart keeps what the disk has, which is the terms and votes that `SaveVote` wrote and the entries that a flush
 ## finished (a write that has not finished is lost), and gives the node new entropy, as the contract of `recover` says.
 ##
-## A plan has a time of faults, then the faults stop: the network is whole and fair, the nodes that were down come back,
-## and `play` proves that the group recovers within a bounded time (see `ELECT_ROUNDS`).
+## A plan has a time of faults, then the faults stop: the network is whole and fair, the nodes that were down come
+## back, and `play` proves that the group recovers within a bounded time (see `ELECT_ROUNDS`).
+##
+## What it does not test, and the shell of P2 must keep: a `SaveVote` is durable before any effect that follows it (the
+## simulator writes it at once, and only checks that no message leaves before it); a `Persist` that cuts the log and
+## appends is one atomic write (a flush here is whole, so there are no torn writes); and a disk never loses what it
+## flushed.
 
 import Cluster from "cluster"
 import Core from "../src/core"
 import Log from "../src/log"
 import Rng from "../src/rng"
 
-## The rounds of elections that the group is given after the faults stop, each as long as the longest election timeout.
-## A round elects a leader unless two nodes time out within a round trip of each other, and a node that ran ahead in the
-## term while it was cut off costs a round or two before a node with the log that wins can be elected. Over 1500 runs of
-## heavy faults the wait was never above 8 rounds, and a round that fails is a draw of timeouts that is not likely to
-## repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
+## The rounds of elections that the group is given after the faults stop, each as long as the longest election
+## timeout. A round elects a leader unless two nodes time out within a round trip of each other, and a node that ran
+## ahead in the term while it was cut off costs a round or two before a node with the log that wins can be elected.
+## Over 1500 runs of heavy faults the wait was never above 8 rounds, and a round that fails is a draw of timeouts that
+## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
 ELECT_ROUNDS = 30
 
 ## The fresh commands that the leader is given when the group is stable.
 FRESH = 2
 
-## The faults of the network and the disks, while they last. `drop` and `duplicate` are percentages of the messages. A
-## message takes 1 to `1 + jitter` ticks, and a write 1 to `1 + disk`: a message sent later can arrive earlier, which is
-## reordering.
+## The faults of the network and the disks, while they last. `drop` and `duplicate` are percentages of the messages.
+## A message takes 1 to `1 + jitter` ticks, and a write 1 to `1 + disk`: a message sent later can arrive earlier, which
+## is reordering.
 struct Rates
   drop: Int
   duplicate: Int
@@ -39,48 +44,55 @@ struct Rates
 end
 
 ## What a plan does at a time: give a command to the leader (the one of the number modulo the leaders, or the node of
-## that number when there is none), crash a node or the leader for some ticks, cut a set of nodes (the bits of a number)
-## off from the rest for some ticks, or cut the leader alone.
+## that number when there is none), crash a node or the leader for some ticks, cut a set of nodes (the bits of a
+## number) off from the rest for some ticks, or cut the leader alone. `Mute` loses what the nodes of the first set
+## send to the nodes of the second (a node that hears and cannot answer), and `Deafen` what the leader would hear, so
+## that it still sends.
 enum Act
   Propose(Int)
   Crash(Int, Int)
   CrashLeader(Int, Int)
   Cut(Int, Int)
   Isolate(Int, Int)
+  Mute(Int, Int, Int)
+  Deafen(Int, Int)
 end
 
-## An act, `gap` ticks after the one before it (and one more).
+## An act, `gap` ticks after the one before it, and one more: two acts of a plan are never at the same tick.
 struct Move
   gap: Int
   act: Act
 end
 
-## A run: `size` nodes that send at most `batch` entries in a message, the faults, the script, and `tail` ticks of faults
-## after the last act. Its `seed` makes every random choice.
+## A run: `size` nodes that send at most `batch` entries in a message, the faults, the script, and `tail` ticks of
+## faults after the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
+## the plan).
 struct Plan
   size: Int
-  seed: Int
+  sim_seed: Int
   batch: Int
   rates: Rates
   moves: List[Move]
   tail: Int
 end
 
-## Something that happens at a time. `Write` is a disk that finishes its first write, `Heal` the end of the cut that has
-## the number, `Calm` the end of the faults.
+## Something that happens at a time. `Write` is a disk that finishes its first write and `Revive` a node that comes
+## back, each for the incarnation of the node (its number of crashes) that scheduled it, so that one that was
+## scheduled before a crash does nothing. `Heal` is the end of the cut that has the number, `Calm` the end of the
+## faults.
 enum Event
   Arrive(Cluster.Flight)
-  Write(Int)
-  Revive(Int)
+  Write(Int, Int)
+  Revive(Int, Int)
   Heal(Int)
   Do(Act)
   Calm
 end
 
-## `up` says which nodes run, and `side` which of them are on the cut-off side of the network (empty: no cut). `cuts`
-## counts the cuts, `queue` has the events of each time in the order they were made, and `events` counts what happened.
-## `calm` is true when the faults have stopped, and `since` is the clock of the last time that a term changed or that the
-## faults stopped.
+## `up` says which nodes run, and `crashes` counts the crashes of each. `blocked` says, for the node of each row, which
+## nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue` has the events of each time in the
+## order they were made, and `events` counts what happened. `calm` is true when the faults have stopped, and `since`
+## is the clock of the last time that a term changed or that the faults stopped.
 struct Sim
   cluster: Cluster.Cluster
   clock: Int
@@ -88,7 +100,8 @@ struct Sim
   rates: Rates
   calm: Bool
   up: List[Bool]
-  side: List[Bool]
+  crashes: List[Int]
+  blocked: List[List[Bool]]
   cuts: Int
   since: Int
   queue: Map[Int, List[Event]]
@@ -104,15 +117,16 @@ struct Outcome
 end
 
 def start(plan: Plan) -> Sim
-  cluster = Cluster.batched(plan.size, plan.seed, List.repeat([], plan.size), plan.batch)
+  cluster = Cluster.batched(plan.size, plan.sim_seed, List.repeat([], plan.size), plan.batch)
   base = Sim(
     cluster: cluster,
     clock: 0,
-    rng: Rng.seed(plan.seed, "sim"),
+    rng: Rng.seed(plan.sim_seed, "sim"),
     rates: plan.rates,
     calm: false,
     up: List.repeat(true, plan.size),
-    side: [],
+    crashes: List.repeat(0, plan.size),
+    blocked: [],
     cuts: 0,
     since: 0,
     queue: {},
@@ -129,12 +143,18 @@ def start(plan: Plan) -> Sim
   schedule(scripted, at + plan.tail + 1, Event.Calm)
 end
 
-## The plan, in words, for the message of a failed property.
+## The plan as the `Sim.Plan(...)` that a test can hold, for the message of a failed property.
 def show(plan: Plan) -> String
   rates = plan.rates
-  moves = plan.moves.map(->(m) { show_move(m) }).join(" ")
-  faults = "drop #{rates.drop}%, duplicate #{rates.duplicate}%, jitter #{rates.jitter}, disk #{rates.disk}"
-  "#{plan.size} nodes, batch #{plan.batch}, seed #{plan.seed}, #{faults}, tail #{plan.tail}: #{moves}"
+  faults = (
+    "Sim.Rates(drop: #{rates.drop}, duplicate: #{rates.duplicate}, jitter: #{rates.jitter}, disk: #{rates.disk})"
+  )
+
+  moves = plan.moves.map(->(m) { "Sim.Move(gap: #{m.gap}, act: #{show_act(m.act)})" }).join(", ")
+  (
+    "Sim.Plan(size: #{plan.size}, sim_seed: #{plan.sim_seed}, batch: #{plan.batch}, rates: #{faults}, " +
+    "moves: [#{moves}], tail: #{plan.tail})"
+  )
 end
 
 ## The whole run: the faults, then the proof of recovery. An error is a rule that broke, or a group that did not
@@ -149,6 +169,7 @@ def play(plan: Plan) -> Result[Outcome]
     "no leader that all the nodes follow, #{election_bound(faulty)} ticks after the faults stopped",
   )
 
+  # `stable?` holds, so there is a leader.
   term = leader_of(elected).unwrap!.term
   given = try fresh(elected, FRESH)
   settled = try until(
@@ -165,6 +186,7 @@ end
 def advance(s: Sim) -> Result[Sim]
   wake = next_wake(s)
   at = next_event(s)
+  # The unwraps below are of what was just checked to be there.
   if wake.none? and at.none?
     error("nothing is left to happen")
   elsif wake.some? and (at.none? or wake.unwrap!.at <= at.unwrap!)
@@ -194,8 +216,10 @@ def act(s: Sim, what: Act) -> Result[Sim]
     Act.Propose(which) -> propose(s, which)
     Act.Crash(node, ticks) -> ok(crash(s, node % s.cluster.names.size, ticks))
     Act.CrashLeader(which, ticks) -> ok(crash_leader(s, which, ticks))
-    Act.Cut(mask, ticks) -> ok(cut(s, side_of(mask, s.cluster.names.size), ticks))
+    Act.Cut(mask, ticks) -> ok(cut(s, mask, ticks))
     Act.Isolate(which, ticks) -> ok(isolate(s, which, ticks))
+    Act.Mute(from, to, ticks) -> ok(mute(s, from, to, ticks))
+    Act.Deafen(which, ticks) -> ok(deafen(s, which, ticks))
   end
 end
 
@@ -236,11 +260,12 @@ end
 
 ## The longest to bring every node to the log of the leader. A node that is behind has its next index moved back by one
 ## entry for each reply, and then gets the entries in batches of at least one, which take a round trip of 2 ticks and a
-## write of 1 to confirm: an entry costs at most that and a heartbeat, which repeats a message that is lost, and the 30
-## is for the timer of a node that was behind.
+## write of 1 to confirm: an entry costs at most that and a heartbeat, which repeats a message that is lost, the 30 is
+## for the timer of a node that was behind, and the rest is the last messages and writes of the time of faults.
 def settle_bound(s: Sim) -> Int
+  # Only asked of a group that has a leader.
   leader = leader_of(s).unwrap!
-  (Log.last_index(leader.log) + 2) * (leader.config.heartbeat + 3) + 30
+  (Log.last_index(leader.log) + 2) * (leader.config.heartbeat + 3) + 30 + s.rates.jitter + s.rates.disk
 end
 
 private
@@ -276,7 +301,17 @@ def caught_up?(s: Sim, leader: Core.Node, i: Int) -> Bool
   )
 end
 
-def show_move(m: Move) -> String = "+#{m.gap + 1} #{m.act}"
+def show_act(act: Act) -> String
+  case act
+    Act.Propose(which) -> "Sim.Act.Propose(#{which})"
+    Act.Crash(node, ticks) -> "Sim.Act.Crash(#{node}, #{ticks})"
+    Act.CrashLeader(which, ticks) -> "Sim.Act.CrashLeader(#{which}, #{ticks})"
+    Act.Cut(mask, ticks) -> "Sim.Act.Cut(#{mask}, #{ticks})"
+    Act.Isolate(which, ticks) -> "Sim.Act.Isolate(#{which}, #{ticks})"
+    Act.Mute(from, to, ticks) -> "Sim.Act.Mute(#{from}, #{to}, #{ticks})"
+    Act.Deafen(which, ticks) -> "Sim.Act.Deafen(#{which}, #{ticks})"
+  end
+end
 
 def schedule(s: Sim, at: Int, event: Event) -> Sim = s.with(queue: s.queue.put(at, s.queue.get(at, []).push(event)))
 
@@ -348,8 +383,8 @@ end
 def fire(s: Sim, event: Event) -> Result[Sim]
   case event
     Event.Arrive(flight) -> arrive(s, flight)
-    Event.Write(i) -> write(s, i)
-    Event.Revive(i) -> revive(s, i)
+    Event.Write(i, incarnation) -> write(s, i, incarnation)
+    Event.Revive(i, incarnation) -> revive_after_crash(s, i, incarnation)
     Event.Heal(cut) -> ok(heal(s, cut))
     Event.Do(what) -> act(s, what)
     Event.Calm -> calm(s)
@@ -369,7 +404,7 @@ def after(s: Sim, i: Int, moved: Cluster.Cluster) -> Sim
   end
 
   for _ in 0...max(waiting, 0)
-    current = later(current, Event.Write(i), rates_now(current).disk)
+    current = later(current, Event.Write(i, current.crashes[i]), rates_now(current).disk)
   end
 
   current
@@ -418,10 +453,10 @@ def later(s: Sim, event: Event, spread: Int) -> Sim
   end
 end
 
-def apart?(s: Sim, a: Int, b: Int) -> Bool = not s.side.empty? and s.side[a] != s.side[b]
+def lost?(s: Sim, from: Int, to: Int) -> Bool = not s.blocked.empty? and s.blocked[from][to]
 
 def arrive(s: Sim, flight: Cluster.Flight) -> Result[Sim]
-  if s.up[flight.to] and not apart?(s, flight.from, flight.to)
+  if s.up[flight.to] and not lost?(s, flight.from, flight.to)
     synced_to = synced(s, flight.to)
     input = Core.Input.Received(s.cluster.names[flight.from], flight.message)
     ok(after(synced_to, flight.to, try Cluster.drive(synced_to.cluster, flight.to, input)))
@@ -430,8 +465,8 @@ def arrive(s: Sim, flight: Cluster.Flight) -> Result[Sim]
   end
 end
 
-def write(s: Sim, i: Int) -> Result[Sim]
-  if not s.up[i] or s.cluster.writes[i].empty?
+def write(s: Sim, i: Int, incarnation: Int) -> Result[Sim]
+  if not s.up[i] or s.crashes[i] != incarnation or s.cluster.writes[i].empty?
     ok(s)
   else
     synced_to = synced(s, i)
@@ -462,8 +497,13 @@ end
 # A node that crashes loses the writes that its disk had not finished, and is told nothing until it comes back.
 def crash(s: Sim, i: Int, ticks: Int) -> Sim
   if s.up[i]
-    down = s.with(up: s.up.set(i, false), cluster: s.cluster.with(writes: s.cluster.writes.set(i, [])))
-    schedule(down, s.clock + ticks + 1, Event.Revive(i))
+    down = s.with(
+      up: s.up.set(i, false),
+      crashes: s.crashes.set(i, s.crashes[i] + 1),
+      cluster: s.cluster.with(writes: s.cluster.writes.set(i, [])),
+    )
+
+    schedule(down, s.clock + ticks + 1, Event.Revive(i, down.crashes[i]))
   else
     s
   end
@@ -478,6 +518,15 @@ def crash_leader(s: Sim, which: Int, ticks: Int) -> Sim
   end
 end
 
+# A node comes back at the time that its crash set, unless it has come back and crashed again since.
+def revive_after_crash(s: Sim, i: Int, incarnation: Int) -> Result[Sim]
+  if s.crashes[i] == incarnation
+    revive(s, i)
+  else
+    ok(s)
+  end
+end
+
 def revive(s: Sim, i: Int) -> Result[Sim]
   if s.up[i]
     ok(s)
@@ -487,31 +536,46 @@ def revive(s: Sim, i: Int) -> Result[Sim]
   end
 end
 
-def side_of(mask: Int, size: Int) -> List[Bool] = (0...size).map(->(k) { mask.shift_right(k).bit_and(1) == 1 })
+def bit?(mask: Int, k: Int) -> Bool = mask.shift_right(k).bit_and(1) == 1
 
-# A cut that leaves all the nodes on one side cuts nothing.
-def cut(s: Sim, side: List[Bool], ticks: Int) -> Sim
-  if side.all?(->(on) { on }) or not side.any?(->(on) { on })
-    s
+# Messages from `a` to `b` are lost where `lost` says so, until the cut heals: nothing is cut when it says never.
+def block(s: Sim, lost: Fn[Int, Int, Bool], ticks: Int) -> Sim
+  size = s.cluster.names.size
+  blocked = (0...size).map(->(a) { (0...size).map(->(b) { a != b and lost.call(a, b) }) })
+  if blocked.any?(->(row) { row.any?(->(on) { on }) })
+    schedule(s.with(blocked: blocked, cuts: s.cuts + 1), s.clock + ticks + 1, Event.Heal(s.cuts + 1))
   else
-    schedule(s.with(side: side, cuts: s.cuts + 1), s.clock + ticks + 1, Event.Heal(s.cuts + 1))
+    s
   end
 end
+
+def cut(s: Sim, mask: Int, ticks: Int) -> Sim = block(s, ->(a, b) { bit?(mask, a) != bit?(mask, b) }, ticks)
+
+def mute(s: Sim, from: Int, to: Int, ticks: Int) -> Sim = block(s, ->(a, b) { bit?(from, a) and bit?(to, b) }, ticks)
 
 def isolate(s: Sim, which: Int, ticks: Int) -> Sim
   running = leaders(s)
   if running.empty?
     s
   else
+    cut(s, 1.shift_left(running[which % running.size]), ticks)
+  end
+end
+
+def deafen(s: Sim, which: Int, ticks: Int) -> Sim
+  running = leaders(s)
+  if running.empty?
+    s
+  else
     leader = running[which % running.size]
-    cut(s, (0...s.cluster.names.size).map(->(k) { k == leader }), ticks)
+    block(s, ->(_, b) { b == leader }, ticks)
   end
 end
 
 # The end of a cut, unless a later cut has taken its place.
 def heal(s: Sim, cut: Int) -> Sim
   if cut == s.cuts
-    s.with(side: [])
+    s.with(blocked: [])
   else
     s
   end
@@ -519,7 +583,7 @@ end
 
 # The faults stop: the network is whole and fair, and the nodes that were down come back.
 def calm(s: Sim) -> Result[Sim]
-  current = s.with(calm: true, side: [], since: s.clock)
+  current = s.with(calm: true, blocked: [], since: s.clock)
   for i in 0...s.cluster.nodes.size
     current = try revive(current, i)
   end

@@ -5,17 +5,17 @@ import Sim from "sim"
 import Types from "../src/types"
 
 # The named runs of the simulator: a leader cut off while the majority elects another, a minority leader whose entries
-# are overwritten, a crash while a command is on its way, and a run of every fault with a plan that is written out.
-# Each starts with a quiet network and no script, and does by hand what the property tests leave to chance, so
-# that what
-# they say is what happened. The rules of invariants.agc are checked after every step, as in the properties.
+# are overwritten, a leader that hears no answer, a crash while a command is on its way, and a run of every fault with
+# a plan that is written out. Each starts with a quiet network and no script, and does by hand what the property tests
+# leave to chance, so that what they say is what happened. The rules of invariants.agc are checked after every step,
+# as in the properties.
 private
 
 # Three or five nodes, no faults and no script: the faults never stop, and the test moves the run.
 def quiet(size: Int, seed: Int) -> Sim.Plan
   Sim.Plan(
     size: size,
-    seed: seed,
+    sim_seed: seed,
     batch: 64,
     rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
     moves: [],
@@ -30,7 +30,7 @@ end
 # The group has one leader and every node has its log, all committed.
 def whole?(s: Sim.Sim) -> Bool
   leaders = Sim.leaders(s)
-  s.side.empty? and leaders.size == 1 and Sim.converged?(s, s.cluster.nodes[leaders[0]].term)
+  s.blocked.empty? and leaders.size == 1 and Sim.converged?(s, s.cluster.nodes[leaders[0]].term)
 end
 
 def leader_of(s: Sim.Sim) -> Int = Sim.leaders(s)[0]
@@ -158,7 +158,7 @@ def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void
 
   plan = Sim.Plan(
     size: 5,
-    seed: 17,
+    sim_seed: 17,
     batch: 2,
     rates: Sim.Rates(drop: 20, duplicate: 15, jitter: 6, disk: 4),
     moves: moves,
@@ -173,4 +173,40 @@ def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void
   # The faults did what they are for: nodes restarted, terms moved on, and leaders came and went.
   try Test.assert(first.sim.cluster.starts >= 1, "no node restarted")
   Test.assert(first.sim.cluster.history.leaders.size >= 2, "one leader led the whole run")
+end
+
+def test_a_leader_that_hears_no_answer_keeps_its_followers_and_commits_nothing_until_the_cut_heals() -> Result[Void]
+  s = try stable(3, 3)
+  old = leader_of(s)
+  term = s.cluster.nodes[old].term
+  committed = s.cluster.nodes[old].commit_index
+  deaf = try Sim.act(s, Sim.Act.Deafen(0, 40))
+  # The followers hear it and answer, and the answers are lost: it has the command and cannot count it.
+  given = deaf.cluster.proposals
+  taken = try Sim.act(deaf, Sim.Act.Propose(0))
+  waited = try Sim.until(taken, taken.clock + 30, ->(x) { x.clock >= taken.clock + 30 }, "the clock stopped")
+  try Test.eq(Sim.leaders(waited), [old])
+  try Test.eq(waited.cluster.nodes[old].term, term)
+  try Test.eq(waited.cluster.nodes[old].commit_index, committed)
+  try Test.assert(waited.cluster.nodes.all?(->(node) { has(node, given) }), "a follower does not have the command")
+  healed = try Sim.until(waited, waited.clock + 100, ->(x) { whole?(x) }, "the group did not heal")
+  try Test.assert(healed.cluster.nodes.all?(->(node) { has(node, given) }), "the command was lost")
+  Test.eq(healed.cluster.nodes[old].term, term)
+end
+
+def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
+  plan = Sim.Plan(
+    size: 3,
+    sim_seed: 9,
+    batch: 2,
+    rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1),
+    moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))],
+    tail: 5,
+  )
+
+  Test.eq(
+    Sim.show(plan),
+    "Sim.Plan(size: 3, sim_seed: 9, batch: 2, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
+    "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5)",
+  )
 end

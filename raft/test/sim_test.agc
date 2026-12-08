@@ -7,33 +7,44 @@ import Rpc from "../src/rpc"
 import Sim from "sim"
 import Types from "../src/types"
 
-# The properties of the simulator: under a random plan, every rule of invariants.agc holds after every step of
-# every node,
-# and `Sim.play` ends with the proof that, once the faults stop, a leader is elected and the commands that it is given
-# are on every node. A plan is a value that its seed replays, and a failed property prints the plan that it shrank to,
-# with the seed of the check. The step budget of a test file is a million for each test and one more, and it is spent
-# by the runs (0.3 million each, 0.8 at the most) and by the shrinking, so the runs of a test are sized for the file,
-# with its unit tests of the rules, which cost nothing and add to the budget. Each property has the faults of one kind.
+# The properties of the simulator: under a random plan, every rule of invariants.agc holds after every step of every
+# node, and `Sim.play` ends with the proof that, once the faults stop, a leader is elected and the commands that it is
+# given are on every node. A failed property prints the plan that it shrank to, as the `Sim.Plan(...)` that replays it
+# (its `sim_seed` makes the run), and the seed of `prop`, which makes the plan (`Prop.Config(seed: some(N))`, or
+# `agentica --seed N test` for the whole file).
+#
+# The step budget of a test file is a million for each test and one more, and the runs (0.3 million each, 0.8 at the
+# most) and the shrinking spend it, so a property has 5 runs. The unit tests of the rules cost nothing and add to the
+# budget. RAFT_SIM_RUNS sets the runs of a property, which the nightly workflow raises (with no step limit).
 private
 
-# The numbers of the acts: a command, a crash of a node, of the leader, a cut of nodes, a cut of the leader.
+# The numbers of the acts: a command, a crash of a node, of the leader, a cut of nodes, a cut of the leader, a cut in
+# one direction, a leader that hears nothing.
 PROPOSE = 0
 CRASH = 1
 CRASH_LEADER = 2
 CUT = 3
 ISOLATE = 4
+MUTE = 5
+DEAFEN = 6
 
 # What a family of plans may do: the acts that it picks from (the first is the simplest, and what a plan shrinks to),
-# and the most of each fault.
+# the most moves of a plan, and the most of each fault.
 struct Profile
   acts: List[Int]
+  moves: Int
   drop: Int
   duplicate: Int
   jitter: Int
   disk: Int
 end
 
-def act_of(kind: Int, node: Int, arg: Int) -> Sim.Act
+# The runs of a property.
+def runs() -> Int = System.env("RAFT_SIM_RUNS").unwrap_or("5").to_i.unwrap_or(5)
+
+# A move: the kind of act and three numbers that it reads as it needs (a node, a few ticks, a set of nodes).
+def act_of(kind: Int, node: Int, arg: Int, extra: Int) -> Sim.Act
+  mask = arg + 32 * (extra % 4)
   if kind == PROPOSE
     Sim.Act.Propose(node + arg)
   elsif kind == CRASH
@@ -41,25 +52,30 @@ def act_of(kind: Int, node: Int, arg: Int) -> Sim.Act
   elsif kind == CRASH_LEADER
     Sim.Act.CrashLeader(node, 2 * arg)
   elsif kind == CUT
-    Sim.Act.Cut(arg, 8 + 5 * node)
-  else
+    Sim.Act.Cut(mask, 8 + 4 * node)
+  elsif kind == ISOLATE
     Sim.Act.Isolate(node, 8 + 2 * arg)
+  elsif kind == MUTE
+    Sim.Act.Mute(mask, extra, 8 + 4 * node)
+  else
+    Sim.Act.Deafen(node, 8 + 2 * arg)
   end
 end
 
 def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
-  head = Prop.pair(Prop.pair(Prop.one_of([3, 5]), Prop.one_of([64, 1, 2])), Prop.int(0, 100_000))
+  head = Prop.pair(Prop.pair(Prop.one_of([1, 2, 3, 4, 5, 7]), Prop.one_of([64, 1, 2])), Prop.int(0, 100_000))
   rates = Prop.pair(
     Prop.pair(Prop.int(0, profile.drop), Prop.int(0, profile.duplicate)),
     Prop.pair(Prop.int(0, profile.jitter), Prop.int(0, profile.disk)),
   )
 
-  move = Prop.pair(Prop.int(0, 6), Prop.pair(Prop.one_of(profile.acts), Prop.pair(Prop.int(0, 4), Prop.int(0, 31))))
-
-  Prop.map_shown(Prop.pair(Prop.pair(head, rates), Prop.pair(Prop.list(move, 10), Prop.int(0, 12))), &Sim.show) do |p|
+  numbers = Prop.pair(Prop.int(0, 6), Prop.pair(Prop.int(0, 31), Prop.int(0, 127)))
+  move = Prop.pair(Prop.int(0, 6), Prop.pair(Prop.one_of(profile.acts), numbers))
+  script = Prop.pair(Prop.list(move, profile.moves), Prop.int(0, 12))
+  Prop.map_shown(Prop.pair(Prop.pair(head, rates), script), &Sim.show) do |p|
     Sim.Plan(
       size: p.first.first.first.first,
-      seed: p.first.first.second,
+      sim_seed: p.first.first.second,
       batch: p.first.first.first.second,
       rates: Sim.Rates(
         drop: p.first.second.first.first,
@@ -67,40 +83,49 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
         jitter: p.first.second.second.first,
         disk: p.first.second.second.second,
       ),
-      moves: p.second.first.map(
-        ->(m) { Sim.Move(gap: m.first, act: act_of(m.second.first, m.second.second.first, m.second.second.second)) },
-      ),
+      moves: p.second.first.map(->(m) { Sim.Move(gap: m.first, act: move_of(m.second.first, m.second.second)) }),
       tail: p.second.second,
     )
   end
 end
 
-def holds(profile: Profile, runs: Int) -> Result[Void]
-  Prop.check(plans(profile), Prop.Config(runs: runs)) do |plan|
+def move_of(kind: Int, numbers: Prop.Pair[Int, Prop.Pair[Int, Int]]) -> Sim.Act
+  act_of(kind, numbers.first, numbers.second.first, numbers.second.second)
+end
+
+def holds(profile: Profile, count: Int) -> Result[Void]
+  Prop.check(plans(profile), Prop.Config(runs: count)) do |plan|
     try Sim.play(plan)
     ok()
   end
 end
 
 def test_a_network_that_loses_repeats_and_reorders_keeps_the_rules() -> Result[Void]
-  holds(Profile(acts: [PROPOSE], drop: 40, duplicate: 30, jitter: 12, disk: 3), 5)
+  holds(Profile(acts: [PROPOSE], moves: 10, drop: 40, duplicate: 30, jitter: 12, disk: 3), runs())
 end
 
-def test_partitions_and_isolated_leaders_keep_the_rules() -> Result[Void]
-  holds(Profile(acts: [PROPOSE, CUT, ISOLATE], drop: 5, duplicate: 5, jitter: 3, disk: 20), 5)
+def test_partitions_and_one_way_cuts_keep_the_rules() -> Result[Void]
+  acts = [PROPOSE, CUT, ISOLATE, MUTE, DEAFEN]
+  holds(Profile(acts: acts, moves: 10, drop: 5, duplicate: 5, jitter: 3, disk: 20), runs())
 end
 
 def test_crashes_and_slow_disks_keep_the_rules() -> Result[Void]
-  holds(Profile(acts: [PROPOSE, CRASH, CRASH_LEADER], drop: 5, duplicate: 5, jitter: 3, disk: 30), 5)
+  holds(Profile(acts: [PROPOSE, CRASH, CRASH_LEADER], moves: 10, drop: 5, duplicate: 5, jitter: 3, disk: 30), runs())
+end
+
+# A leader that is crashed again and again, over a long plan: terms and logs that move on while the nodes are down.
+def test_a_leader_that_crashes_again_and_again_keeps_the_rules() -> Result[Void]
+  acts = [PROPOSE, CRASH_LEADER, CRASH_LEADER, CRASH]
+  holds(Profile(acts: acts, moves: 30, drop: 5, duplicate: 5, jitter: 3, disk: 10), (runs() + 2) / 3)
 end
 
 def test_every_fault_at_once_keeps_the_rules() -> Result[Void]
-  holds(Profile(acts: [PROPOSE, CRASH, CRASH_LEADER, CUT, ISOLATE], drop: 25, duplicate: 20, jitter: 8, disk: 20), 5)
+  acts = [PROPOSE, CRASH, CRASH_LEADER, CUT, ISOLATE, MUTE, DEAFEN]
+  holds(Profile(acts: acts, moves: 10, drop: 25, duplicate: 20, jitter: 8, disk: 20), runs())
 end
 
-# The rules of invariants.agc, each shown to refuse a state that breaks it, so that the properties above cannot
-# pass for
-# lack of a check.
+# The rules of invariants.agc, each shown to refuse a state that breaks it, so that the properties above cannot pass
+# for lack of a check.
 def entry(index: Int, term: Int, data: Int) -> Types.Entry
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: Cluster.command(data))
 end
@@ -130,13 +155,21 @@ def test_two_leaders_in_a_term_and_a_leader_without_what_was_committed_are_refus
   Test.eq(Invariants.leading(history, 3, leader_with([seven])).unwrap!.leaders.get(3, ""), "n0")
 end
 
-def test_a_command_that_was_acknowledged_must_be_in_the_log_of_a_later_leader_as_it_was_given() -> Result[Void]
+def test_an_accepted_command_is_committed_as_given_and_a_leader_has_what_earlier_terms_committed() -> Result[Void]
   seven = entry(1, 1, 7)
-  history = Invariants.empty(3).with(committed: [seven], accepted: {"1/1": seven})
-  try refused(Invariants.acknowledged(history, leader_with([entry(1, 1, 9)])), "acknowledged")
-  try Invariants.acknowledged(history, leader_with([seven]))
-  # A command that was accepted and not committed may be lost.
-  Invariants.acknowledged(history.with(committed: [entry(1, 2, 7)]), leader_with([]))
+  nine = entry(1, 1, 9)
+  names = ["n0", "n1", "n2"]
+  held = [disk_with([nine]), disk_with([nine]), disk_with([])]
+  accepted = Invariants.empty(3).with(accepted: {"1/1": seven})
+  try refused(
+    Invariants.commits(accepted, names, 0, node_with([]), committing([nine], [Core.Effect.Apply(1, 1)]), held),
+    "as another",
+  )
+
+  # What a later term committed is not owed to a leader that is elected after it: its votes were on their way.
+  later = Invariants.empty(3).with(committed: [seven, entry(2, 5, 8)])
+  try Invariants.leading(later, 3, leader_with([seven]))
+  refused(Invariants.leading(later, 3, leader_with([]).with(term: 7)), "without all that was committed")
 end
 
 def committing(entries: List[Types.Entry], effects: List[Core.Effect]) -> Core.Stepped
@@ -180,7 +213,7 @@ def test_the_state_machines_are_handed_the_same_commands_in_order() -> Result[Vo
   Test.eq(Invariants.restarted(handed, 0).applied[0], [])
 end
 
-def test_a_reply_is_not_sent_before_its_entries_are_on_the_disk_or_for_entries_not_sent_nor_a_vote_not_held() -> Result[Void]
+def test_a_reply_is_not_sent_before_the_disk_or_for_entries_not_sent_nor_a_vote_not_held() -> Result[Void]
   node = node_with([entry(1, 1, 7)])
   empty = disk_with([])
   sent = Invariants.empty(3).with(heard: {"n0/3/n1": 1})

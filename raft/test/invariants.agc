@@ -1,5 +1,5 @@
-## The rules that a run must keep, checked after every step by the small cluster of `cluster.agc` and by the simulator of
-## `sim.agc`: the five of Figure 3 of the Raft paper (Election Safety, Leader Append-Only, Log Matching, Leader
+## The rules that a run must keep, checked after every step by the small cluster of `cluster.agc` and by the simulator
+## of `sim.agc`: the five of Figure 3 of the Raft paper (Election Safety, Leader Append-Only, Log Matching, Leader
 ## Completeness, State Machine Safety) and those that the disk and the shell add. Each check says what broke, with the
 ## names of the nodes, as an `error`, so that `prop` can shrink the run.
 ##
@@ -11,12 +11,12 @@ import Log from "../src/log"
 import Rpc from "../src/rpc"
 import Types from "../src/types"
 
-## The history of a run, not of a node. `leaders` maps a term to its leader, `votes` maps "node/term" to the member voted
-## for and `vote_logs` to the log of the voter when it voted. `committed` is the one sequence of entries that the run has
-## committed: a node that commits another entry at an index of it breaks State Machine Safety. `accepted` has the
-## commands that a leader took, by "index/term", and `applied` the entries that each node has handed to its state
-## machine since it last started. `heard` is the highest index that an AppendEntries of the term vouched for, by
-## "node/term/leader", as far as the node has been sent it.
+## The history of a run, not of a node. `leaders` maps a term to its leader, `votes` maps "node/term" to the member
+## voted for and `vote_logs` to the log of the voter when it voted. `committed` is the one sequence of entries that the
+## run has committed: a node that commits another entry at an index of it breaks State Machine Safety. `accepted` has
+## the commands that a leader took, by "index/term", and `applied` the entries that each node has handed to its state
+## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
+## vouched for, by "node/term/leader".
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -87,12 +87,12 @@ def log_matching(nodes: List[Core.Node], i: Int) -> Result[Void]
   ok()
 end
 
-## What a message of the input says about the log of its sender: an AppendEntries of the term of the node vouches for the
-## entries up to its last.
-def hearing(h: History, node: Core.Node, input: Core.Input) -> History
+## What a message of the input says about the log of its sender: an AppendEntries that the node took, in its term (a
+## refusal is a failure reply, and a leader takes none), vouches for the entries up to its last.
+def hearing(h: History, stepped: Core.Stepped, input: Core.Input) -> History
   case input
-    Core.Input.Received(from, Rpc.Message.Append(append)) if append.term == node.term ->
-      at = hearing_key(node.config.me, node.term, from)
+    Core.Input.Received(from, Rpc.Message.Append(append)) if taken?(stepped, from, append) ->
+      at = hearing_key(stepped.node.config.me, stepped.node.term, from)
       h.with(heard: h.heard.put(at, max(h.heard.get(at, 0), append.prev_index + append.entries.size)))
     _ -> h
   end
@@ -165,7 +165,7 @@ def commits(
   if before.role == Core.Role.Leader and node.role == Core.Role.Leader and node.commit_index > before.commit_index
     try must(
       Log.term_at(node.log, node.commit_index) == some(node.term),
-      "#{name} committed #{node.commit_index} of term #{Log.term_at(node.log, node.commit_index)} in term #{node.term}",
+      "#{name} committed #{node.commit_index} of term #{Log.term_at(node.log, node.commit_index)} in #{node.term}",
     )
   end
 
@@ -272,8 +272,9 @@ def voting(h: History, i: Int, node: Core.Node) -> Result[History]
 end
 
 ## Election Safety, and at the moment of the win the election restriction: the log of the leader is at least as up to
-## date as the log that each member that voted for it had when it voted. A new leader also has Leader Completeness:
-## every entry that was committed before, and every command that a client was told of.
+## date as the log that each member that voted for it had when it voted. A new leader also has Leader Completeness.
+## A command that a client was told of is an entry that was accepted and committed: `commits` makes the committed one
+## the command that was given, so that completeness covers the acknowledged commands too.
 def leading(h: History, size: Int, node: Core.Node) -> Result[History]
   case node.role
     Core.Role.Leader ->
@@ -287,7 +288,6 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
       else
         try voters_older(h, size, node)
         try complete(h, node)
-        try acknowledged(h, node)
         ok(h.with(leaders: h.leaders.put(node.term, node.config.me)))
       end
 
@@ -296,23 +296,22 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
   end
 end
 
-## The commands that the leaders took and that were committed are in the log of a later leader, as they were given.
-def acknowledged(h: History, leader: Core.Node) -> Result[Void]
-  for entry in h.accepted.values
-    if h.committed.size >= entry.index and h.committed[entry.index - 1].term == entry.term
-      try must(
-        Log.entry_at(leader.log, entry.index) == some(entry),
-        "#{leader.config.me} leads term #{leader.term} without the command that was acknowledged at #{entry.index}",
-      )
-    end
-  end
-
-  ok()
-end
-
 private
 
 def key(index: Int, term: Int) -> String = "#{index}/#{term}"
+
+def taken?(stepped: Core.Stepped, from: String, append: Rpc.AppendEntries) -> Bool
+  refused = stepped.effects.any?(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(to, Rpc.Message.Appended(reply)) -> to == from and not reply.success
+        _ -> false
+      end
+    },
+  )
+
+  append.term == stepped.node.term and stepped.node.role != Core.Role.Leader and not refused
+end
 
 def hearing_key(node: String, term: Int, leader: String) -> String = "#{node}/#{term}/#{leader}"
 
@@ -340,9 +339,12 @@ def given(h: History, entry: Types.Entry) -> Result[Void]
   )
 end
 
+# A leader has what was committed in the terms before its own, and not what a later term committed while the votes that
+# elect it were on their way.
 def complete(h: History, leader: Core.Node) -> Result[Void]
+  before = h.committed.take_while(->(entry) { entry.term < leader.term })
   must(
-    leader.log.entries.take(h.committed.size) == h.committed,
+    leader.log.entries.take(before.size) == before,
     "#{leader.config.me} leads term #{leader.term} without all that was committed",
   )
 end
