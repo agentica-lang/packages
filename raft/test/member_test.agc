@@ -67,6 +67,26 @@ def test_status_gives_the_role_the_term_the_leader_and_the_indexes_of_every_memb
   leaves_no_tasks(before, group)
 end
 
+def test_status_of_a_member_that_knows_no_leader_and_of_a_candidate() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3)
+  fresh = try Raft.status(group.members["n0"])
+  try Test.eq(fresh.role, Raft.Role.Follower)
+  try Test.eq(fresh.leader, none)
+  try Test.eq(fresh.term, 0)
+  # Nothing reaches anyone, so the members ask for votes and nobody answers.
+  for name in group.names
+    Group.deafen(group, name)
+  end
+
+  try group.clock.advance.call(30)
+  asking = try Raft.status(group.members["n0"])
+  try Test.eq(asking.role, Raft.Role.Candidate)
+  try Test.eq(asking.leader, none)
+  try Test.assert(asking.term >= 1, "a candidate has a new term")
+  leaves_no_tasks(before, group)
+end
+
 def test_the_leader_is_stopped_a_new_one_is_elected_and_committed_state_survives() -> Result[Void]
   before = Task.pending_count()
   group = try Group.start(3)

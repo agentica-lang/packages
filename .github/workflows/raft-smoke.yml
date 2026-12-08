@@ -4,13 +4,13 @@ name: Raft smoke
 # every node, pause the leader, cut a follower off the network (raft/examples/kv/smoke.sh). It needs Docker, so it is
 # not part of ci.yml, which runs the tests of the package with none. It is not a required check: a required check that
 # a path filter can skip blocks every pull request that does not touch the package, so the reviewer of a change under
-# raft/ or cluster/ reads this run. The image fetches the Agentica release of raft/AGENTICA_VERSION itself and checks its
+# raft/ reads this run. A change of cluster/ does not start it: the image takes cluster from the tag of raft/agentica.lock,
+# so it would test the released code. The image fetches the Agentica release of raft/AGENTICA_VERSION itself and checks its
 # sha256, so the runner needs no Agentica.
 on:
   pull_request:
     paths:
       - 'raft/**'
-      - 'cluster/**'
       - '.github/workflows/raft-smoke.yml'
   workflow_dispatch:
 

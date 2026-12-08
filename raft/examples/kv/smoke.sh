@@ -8,9 +8,14 @@
 # leaders in a term, a lost commit). A restart waits for the disk of phase P2 of packages#362, and adding or removing
 # a node (`--scale`) for the membership changes of P3.
 #
-# Needs docker with compose, curl and jq. Every wait polls up to a deadline; the log of the nodes is printed on failure.
+# Needs bash 4 or later, docker with compose, curl and jq. Every wait polls up to a deadline; the log of the nodes is printed on failure.
 # From anywhere: raft/examples/kv/smoke.sh (or `make -C raft smoke`).
 set -euo pipefail
+
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  echo "smoke: bash 4 or later is needed (this is $BASH_VERSION)" >&2
+  exit 2
+fi
 
 cd "$(dirname "$0")/../.."
 PROJECT=raft-kv-smoke-$$
@@ -194,6 +199,7 @@ check_image_matches_version() {
 command -v docker >/dev/null 2>&1 || { echo "smoke: docker is not installed" >&2; exit 2; }
 docker info >/dev/null 2>&1 || { echo "smoke: the docker daemon does not answer" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "smoke: jq is not installed" >&2; exit 2; }
+command -v curl >/dev/null 2>&1 || { echo "smoke: curl is not installed" >&2; exit 2; }
 check_image_matches_version
 
 step "up: build the image, start three nodes, wait for one leader"

@@ -3,10 +3,10 @@
 #   docker compose -f examples/kv/docker-compose.yml up --build
 #
 # The name `kv` is the service: Docker's DNS answers it with the address of each replica, and each replica looks it up
-# every `DISCOVER_MS` and dials the addresses that it is not linked with. Compose already answers the name with each
-# container; `endpoint_mode: dnsrr` (which compose warns that it ignores) says the same for Swarm, where the default, a
-# virtual IP, would answer with one shared address that a node cannot tell from its own. Each node waits until it
-# has linked with the other `MEMBERS - 1` and starts the group with the sorted names of all of them.
+# every `DISCOVER_MS` and dials the addresses that it is not linked with. Compose answers the name with each container
+# (on Swarm, set `endpoint_mode: dnsrr` for the same: its default, a virtual IP, is one shared address that a node
+# cannot tell from its own). Each node waits until it has linked with the other `MEMBERS - 1`, and starts the group
+# with the sorted names of all of them.
 #
 # Every container serves the HTTP API on 8080 of the compose network; nothing is published to the host (three replicas
 # cannot share a host port). smoke.sh reaches each one by its address. To use it by hand:
@@ -21,12 +21,12 @@
 name: raft-kv
 services:
   kv:
+    image: raft-kv-example
     build:
       context: ../..
       dockerfile: examples/kv/Dockerfile
     deploy:
       replicas: 3
-      endpoint_mode: dnsrr
     environment:
       DISCOVER: kv:7000
       DISCOVER_MS: "1000"

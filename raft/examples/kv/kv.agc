@@ -12,9 +12,13 @@
 ## are not this machine, for a network that you trust; there is no TLS yet) and `MEMBERS` (3, how many nodes the group
 ## has).
 ##
+## A demo: the data is not durable, there is no TLS between the nodes and the HTTP API has no authentication.
+##
 ## The members of a group are fixed in this version, so each node waits until it has linked with the other `MEMBERS - 1`
-## and starts the group with the sorted names of all of them: every node gets the same list. The log is in memory, so
-## do not restart a node: it would come back empty, a member that forgot what it promised.
+## and starts the group with the sorted names of all of them: every node gets the same list. Start exactly `MEMBERS`
+## nodes: a node that finds another number, or whose peers change while it forms the group, does not start, but an
+## extra node that comes later can still break the nodes that are running. The log is in memory, so do not restart a
+## node: it would come back empty, a member that forgot what it promised.
 ##
 ## `docker-compose.yml` runs three of them, and `smoke.sh` tries the group on that stack.
 
@@ -27,7 +31,7 @@ import Net from "../../src/net"
 import Raft from "../../src/raft"
 
 def main() -> Void
-  case serve(read_settings())
+  case run()
     ok(_) -> nil
     error(e) ->
       IO.warn("kv: #{e.message}")
@@ -37,6 +41,9 @@ end
 
 private
 
+DEFAULT_COOKIE = "an-example-cookie-of-16-bytes-or-more"
+WARN_MS = 5_000
+SIGNAL_WAIT_MS = 3_600_000
 TICK_MS = 50
 MEET_MS = 60_000
 POLL_MS = 100
@@ -91,21 +98,34 @@ end
 
 def env(name: String, default: String) -> String = System.env(name).unwrap_or(default)
 
-def env_int(name: String, default: Int) -> Int = env(name, "").to_i.unwrap_or(default)
+# A variable that is set must be a number: a typo is an error, not the default.
+def env_int(name: String, default: Int) -> Result[Int]
+  text = env(name, "")
+  return ok(default) if text.empty?
 
-def read_settings() -> Settings
+  case text.to_i
+    ok(number) -> ok(number)
+    error(_) -> error("#{name} is #{text}, which is not an integer")
+  end
+end
+
+def read_settings() -> Result[Settings]
   host = System.hostname().unwrap_or(env("HOSTNAME", "kv")).downcase
-  Settings(
+  settings = Settings(
     name: env("NODE_NAME", "node-#{host}"),
-    cookie: env("CLUSTER_COOKIE", "an-example-cookie-of-16-bytes-or-more"),
+    cookie: env("CLUSTER_COOKIE", DEFAULT_COOKIE),
     host: env("NODE_HOST", "0.0.0.0"),
-    port: env_int("NODE_PORT", CLUSTER_PORT_DEFAULT),
-    http_port: env_int("HTTP_PORT", HTTP_PORT_DEFAULT),
+    port: try env_int("NODE_PORT", CLUSTER_PORT_DEFAULT),
+    http_port: try env_int("HTTP_PORT", HTTP_PORT_DEFAULT),
     discover: env("DISCOVER", ""),
-    discover_ms: env_int("DISCOVER_MS", 1000),
+    discover_ms: try env_int("DISCOVER_MS", 1000),
     insecure: env("INSECURE", "") == "1",
-    members: env_int("MEMBERS", 3),
+    members: try env_int("MEMBERS", 3),
   )
+
+  return error("MEMBERS is #{settings.members}, and a group has at least 1 member") if settings.members < 1
+
+  ok(settings)
 end
 
 def empty() -> Data = {}
@@ -123,6 +143,15 @@ end
 # The names of the members are the names of the nodes, which discovery finds, so this node listens first and the group
 # starts once the links are there: the order of the page of the package turned around. A link that is there before
 # `Net` watches gets no `NodeUp`, so the leader reaches that peer with its next heartbeat (100 ms) instead of at once.
+def run() -> Result[Void]
+  settings = try read_settings()
+  if settings.cookie == DEFAULT_COOKIE
+    Logger.warning("the cookie is the example one, which is published: set CLUSTER_COOKIE", {"node": settings.name})
+  end
+
+  serve(settings)
+end
+
 def serve(settings: Settings) -> Result[Void]
   signals = try System.subscribe([System.Signal.Term, System.Signal.Int])
   node = try Cluster.new(
@@ -152,7 +181,11 @@ def serve(settings: Settings) -> Result[Void]
   kv = Node(name: settings.name, member: member)
   server = try HTTP.serve(settings.host, settings.http_port, HTTP.app(->(request) { route(kv, request) }))
   Logger.info("serving", {"node": settings.name, "members": names.join(","), "http": "#{HTTP.local_port(server)}"})
-  _ = signals.recv(3_600_000_000)
+  waiting = true
+  while waiting
+    waiting = not signals.recv(SIGNAL_WAIT_MS).ok?
+  end
+
   HTTP.shutdown(server, STOP_MS)
   _ = Raft.stop(member)
   Net.stop(net)
@@ -160,21 +193,56 @@ def serve(settings: Settings) -> Result[Void]
   ok()
 end
 
-# Waits until discovery has linked the other nodes, and gives their names.
+# Waits until discovery has linked the other nodes, and gives their names. The group is the nodes that are linked, so
+# they must stay the same for one lookup of discovery: a stray node that is found in that time stops this one, instead
+# of two nodes starting with different groups.
 def meet(node: Cluster.Node, settings: Settings) -> Result[List[String]]
-  deadline = Time.monotonic_ms() + MEET_MS
-  while Time.monotonic_ms() < deadline
+  peers = try find_peers(node, settings)
+  try hold(node, settings, peers)
+  ok(peers)
+end
+
+def find_peers(node: Cluster.Node, settings: Settings) -> Result[List[String]]
+  started = Time.monotonic_ms()
+  warned = false
+  while Time.monotonic_ms() - started < MEET_MS
     peers = Cluster.nodes(node).sort
     if peers.size > settings.members - 1
-      return error("#{peers.size + 1} nodes are linked, and MEMBERS is #{settings.members}: the members are fixed")
+      return error("#{peers.size + 1} nodes are linked (#{peers.join(",")}), and MEMBERS is #{settings.members}")
     end
 
     return ok(peers) if peers.size == settings.members - 1
 
+    if not warned and Time.monotonic_ms() - started >= WARN_MS
+      warned = true
+      Logger.warning("still waiting for the other nodes: #{sight(node, settings, peers)}")
+    end
+
     Task.sleep(POLL_MS)
   end
 
-  error("did not find #{settings.members - 1} peers in #{MEET_MS} ms")
+  error("did not find #{settings.members - 1} peers in #{MEET_MS} ms: #{sight(node, settings, Cluster.nodes(node))}")
+end
+
+def hold(node: Cluster.Node, settings: Settings, peers: List[String]) -> Result[Void]
+  deadline = Time.monotonic_ms() + settings.discover_ms
+  while Time.monotonic_ms() < deadline
+    seen = Cluster.nodes(node).sort
+    if seen != peers
+      return error("the peers changed from #{peers.join(",")} to #{seen.join(",")} while the group formed")
+    end
+
+    Task.sleep(POLL_MS)
+  end
+
+  ok()
+end
+
+# What this node sees, to tell an operator why a group does not form: a name that two nodes share, or a cookie that
+# differs, shows as handshakes that were refused.
+def sight(node: Cluster.Node, settings: Settings, peers: List[String]) -> String
+  refused = Cluster.refused(node)
+  "node #{settings.name} sees peers [#{peers.join(",")}] of #{settings.members} members, #{refused} handshakes refused"
 end
 
 def route(kv: Node, request: HTTP.Request) -> Result[HTTP.Response]

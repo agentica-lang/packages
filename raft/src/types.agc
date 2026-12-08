@@ -35,8 +35,8 @@ enum Role
 end
 
 ## A look at a member for an operator: its role and term, the leader it knows (itself when it leads, none during an
-## election), the last index it knows to be committed and the last one its state machine applied, which trails `commit`
-## a little.
+## election), the last index it knows to be committed and the last one its state machine applied (the same today: the member
+## applies what it learns is committed in the same step).
 struct Status
   role: Role
   term: Int

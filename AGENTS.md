@@ -20,7 +20,7 @@ tools/               doc_examples.agc: runs the `agentica` blocks of the docs (t
                      targets and uploads its prebuilt files (site/content/native-prebuilt.md), which
                      native-prebuilt-test.yml runs with dry-run on .github/native-prebuilt-example;
                      raft-sim.yml: the raft simulator with 2000 runs a property, every night; raft-smoke.yml: the KV example
-                     of raft on three containers (raft/examples/kv/smoke.sh), on ubuntu-latest, for a change of raft/ or cluster/
+                     of raft on three containers (raft/examples/kv/smoke.sh), on ubuntu-latest, for a change of raft/
 .github/scripts/     changed-packages.sh: which packages a list of changed files marks (the rules are in its header)
 site/                the Hugo site: hugo.toml, content/_index.md (the home), layouts/ (overrides: the catalog table of
                      the home, the sidebar and the pager grouped by category, the category pages at /category/<slug>/
