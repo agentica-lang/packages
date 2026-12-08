@@ -5,13 +5,12 @@ import Log from "../src/log"
 import Rpc from "../src/rpc"
 import Types from "../src/types"
 
-# The replication and the commit of the core. First the properties, over the small simulated cluster, which
-# checks after
-# every step the rules of Figure 3 of the Raft paper that a core alone can break (Log Matching, Leader Append-Only,
-# Leader Completeness, State Machine Safety), that a commit is on the disks of a majority and is of the term of the
-# leader, and that a reply that vouches for entries is sent after they are on the disk. Then the schedule of Figure 8,
-# and the rules one by one, as scripts. A test file runs with a budget of a million steps for each test it has, so the
-# runs of a property are sized for this file.
+# The replication and the commit of the core. First the properties, over the small simulated cluster, which checks
+# after every step the rules of Figure 3 of the Raft paper that a core alone can break (Log Matching, Leader
+# Append-Only, Leader Completeness, State Machine Safety), that a commit is on the disks of a majority and is of the
+# term of the leader, and that a reply that vouches for entries is sent after they are on the disk. Then the schedule
+# of Figure 8, and the rules one by one, as scripts. A test file runs with a budget of a million steps for each test it
+# has, so the runs of a property are sized for this file.
 private
 
 struct Case
@@ -22,34 +21,8 @@ struct Case
   ops: List[Cluster.Op]
 end
 
-def must(condition: Bool, text: String) -> Result[Void]
-  return ok() if condition
-
-  error(text)
-end
-
-def ops_text(ops: List[Cluster.Op]) -> String = ops.map(->(op) { "#{op}" }).join(" ")
-
 def show_case(c: Case) -> String
-  "#{c.size} nodes, batch #{c.batch}, seed #{c.seed}, logs #{c.logs}: #{ops_text(c.ops)}"
-end
-
-def op_of(p: Prop.Pair[Int, Prop.Pair[Int, Int]], size: Int) -> Cluster.Op
-  node = p.second.first % size
-  case p.first
-    0 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    1 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    2 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    3 -> Cluster.Op.Drop(p.second.second)
-    4 -> Cluster.Op.Duplicate(p.second.second)
-    5 -> Cluster.Op.Restart(node)
-    6 -> Cluster.Op.Flush(node)
-    7 -> Cluster.Op.Flush(node)
-    8 -> Cluster.Op.Propose(node)
-    9 -> Cluster.Op.Propose(node)
-    10 -> Cluster.Op.Settle(p.second.second % 3 + 1)
-    _ -> Cluster.Op.Deliver(p.second.second)
-  end
+  "#{c.size} nodes, batch #{c.batch}, seed #{c.seed}, logs #{c.logs}: #{Cluster.ops_text(c.ops)}"
 end
 
 # Logs that a cluster could hold, from the branches of `Cluster.branch_logs`.
@@ -74,21 +47,9 @@ def cases() -> Prop.Gen[Case]
       seed: p.first.second,
       batch: p.first.first.second,
       logs: p.second.first,
-      ops: p.second.second.map(->(s) { op_of(s, size) }),
+      ops: p.second.second.map(->(s) { Cluster.op_of(s.first, s.second.first, s.second.second, size) }),
     )
   end
-end
-
-# Rounds of the fair network, one tick of every node each, until some node leads.
-def elected(start: Cluster.Cluster, rounds: Int) -> Result[Cluster.Cluster]
-  current = start
-  for _ in 0...rounds
-    return ok(current) if not Cluster.leaders_now(current).empty?
-
-    current = try Cluster.fair(current, 1)
-  end
-
-  error("no leader after #{rounds} rounds")
 end
 
 def leader_of(c: Cluster.Cluster) -> Int = c.nodes.find_index(->(node) { node.role == Core.Role.Leader }).unwrap!
@@ -112,17 +73,24 @@ def test_a_fair_network_commits_every_command_on_every_member() -> Result[Void]
     size = p.first.first.first
     count = p.second.second
     start = Cluster.batched(size, p.first.second, p.second.first, p.first.first.second)
-    found = try elected(start, 60)
+    found = try Cluster.elected(start, 60)
     leader = leader_of(found)
     sent = try Cluster.run(found, (0...count).map(->(_) { Cluster.Op.Propose(leader) }))
     settled = try Cluster.fair(sent, 20)
     expected = settled.nodes[leader].log
-    try must(Log.last_index(expected) >= count, "the leader lost a command")
+    try Cluster.must(Log.last_index(expected) >= count, "the leader lost a command")
     commands = expected.entries.drop(Log.last_index(expected) - count).map(->(entry) { entry.data })
     try Test.eq(commands, (0...count).map(->(k) { Cluster.command(k) }))
     for node in settled.nodes
-      try must(node.log == expected, "#{node.config.me} has #{node.log.entries.size} entries, not the leader's")
-      try must(node.commit_index == Log.last_index(expected), "#{node.config.me} committed #{node.commit_index}")
+      try Cluster.must(
+        node.log == expected,
+        "#{node.config.me} has #{node.log.entries.size} entries, not the leader's",
+      )
+
+      try Cluster.must(
+        node.commit_index == Log.last_index(expected),
+        "#{node.config.me} committed #{node.commit_index}",
+      )
     end
 
     ok()
@@ -239,8 +207,10 @@ def test_an_entry_of_the_term_of_the_leader_commits_the_earlier_ones_and_keeps_t
   Test.eq(settled.nodes[1].commit_index, 4)
 end
 
-def leader_a() -> Core.Node
-  config = Cluster.config(["a", "b", "c"], "a", 3)
+def leader_a() -> Core.Node = leader_with(Cluster.config(["a", "b", "c"], "a", 3))
+
+# The node a of a, b and c, elected in term 1 with the vote of b: its log is its no-op, and it has sent it to b and c.
+def leader_with(config: Core.Config) -> Core.Node
   node = Core.recover(config, 0, Cluster.fresh()).unwrap!
   stood = Core.step(node, Core.Input.Tick(node.deadline)).node
   voted = Rpc.Message.Voted(Rpc.VoteReply(term: 1, granted: true))
@@ -395,4 +365,159 @@ def test_a_single_node_commits_what_its_disk_has() -> Result[Void]
   proposed = Core.step(written.node, Core.Input.Propose(Cluster.command(4)))
   try Test.eq(proposed.effects[0], Core.Effect.Accepted(2, 1))
   Test.eq(Core.step(proposed.node, Core.Input.Persisted(2, 1)).effects, [Core.Effect.Apply(2, 2)])
+end
+
+def entry(index: Int, term: Int) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: Cluster.command(index))
+end
+
+def appended(
+  term: Int,
+  leader: String,
+  prev: Int,
+  prev_term: Int,
+  entries: List[Types.Entry],
+  commit: Int,
+) -> Rpc.Message
+  Rpc.Message.Append(
+    Rpc.AppendEntries(
+      term: term,
+      leader: leader,
+      prev_index: prev,
+      prev_term: prev_term,
+      entries: entries,
+      leader_commit: commit,
+    ),
+  )
+end
+
+def success(term: Int, index: Int) -> Rpc.Message
+  Rpc.Message.Appended(Rpc.AppendReply(term: term, success: true, match_index: index))
+end
+
+def sends(effects: List[Core.Effect]) -> List[Core.Effect]
+  effects.select(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(_, _) -> true
+        _ -> false
+      end
+    },
+  )
+end
+
+def test_a_reply_that_waits_for_the_disk_does_not_survive_a_new_term() -> Result[Void]
+  # The leader a sent 1 to 3 of term 1, and v has them to write: its reply to a waits.
+  held = Core.step(
+    Cluster.voter(Cluster.fresh()),
+    Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1), entry(2, 1), entry(3, 1)], 0)),
+  )
+
+  try Test.eq(held.node.ack, some(Core.Ack(leader: "a", match_index: 3)))
+  # a crashes, comes back with less and asks for a vote in term 2, which v refuses for its longer log, but the
+  # term moves.
+  asked = Core.step(held.node, Core.Input.Received("a", Cluster.request(2, "a", 0, 0)))
+  try Test.eq(asked.node.term, 2)
+  try Test.eq(asked.node.ack, none)
+  # The disk of v gets to 3 of term 1: it says nothing, as it would be a reply of term 2 about entries of term 1.
+  late = Core.step(asked.node, Core.Input.Persisted(3, 1))
+  try Test.eq(late.effects, [])
+  try Test.eq(late.node.persisted, 3)
+  # The same when v stands for election itself in a later term.
+  stood = Core.step(held.node, Core.Input.Tick(held.node.deadline)).node
+  try Test.eq(stood.ack, none)
+  Test.eq(Core.step(stood, Core.Input.Persisted(3, 1)).effects, [])
+end
+
+def test_a_leader_that_is_elected_again_starts_from_what_it_knows_nothing_of_its_peers() -> Result[Void]
+  leader = leader_a()
+  known = Core.step(leader, Core.Input.Received("b", success(1, 1))).node
+  try Test.eq(known.progress.get("b", Core.Progress(next_index: 0, match_index: 0)).match_index, 1)
+  # A later term makes it a follower, with no progress of a leader, whose deadline then comes: it stands and
+  # wins again.
+  deposed = Core.step(known, Core.Input.Received("b", Cluster.request(5, "b", 1, 1))).node
+  try Test.eq(deposed.role, Core.Role.Follower(none))
+  try Test.eq(deposed.progress.size, 0)
+  stood = Core.step(deposed, Core.Input.Tick(deposed.deadline)).node
+  try Test.eq(stood.progress.size, 0)
+  again = Core.step(stood, Core.Input.Received("c", Rpc.Message.Voted(Rpc.VoteReply(term: 6, granted: true)))).node
+  try Test.eq(again.role, Core.Role.Leader)
+  Test.eq(
+    again.progress.get("b", Core.Progress(next_index: 0, match_index: 9)),
+    Core.Progress(next_index: 2, match_index: 0, inflight: true),
+  )
+end
+
+def test_a_follower_commits_what_the_message_vouches_for_and_not_its_stale_suffix() -> Result[Void]
+  # v has 1 to 3 from a leader of term 1. A leader of term 2 that has only 1 of them says that 3 are committed.
+  stale = Core.step(
+    Cluster.voter(Cluster.fresh()),
+    Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1), entry(2, 1), entry(3, 1)], 0)),
+  )
+
+  heartbeat = Core.step(stale.node, Core.Input.Received("b", appended(2, "b", 1, 1, [], 3)))
+  try Test.eq(heartbeat.node.commit_index, 1)
+  Test.eq(heartbeat.effects.last, Core.Effect.Apply(1, 1))
+end
+
+def test_a_leader_does_not_believe_a_follower_that_matches_past_its_log() -> Result[Void]
+  leader = leader_a()
+  stepped = Core.step(leader, Core.Input.Received("b", success(1, 99)))
+  try Test.eq(
+    stepped.node.progress.get("b", Core.Progress(next_index: 0, match_index: 0)),
+    Core.Progress(next_index: 2, match_index: 1),
+  )
+
+  try Test.eq(Core.step(stepped.node, Core.Input.Received("c", success(1, 99))).node.commit_index, 1)
+  Test.eq(stepped.node.commit_index, 0)
+end
+
+def test_a_new_entry_goes_to_a_peer_with_nothing_in_flight_and_the_heartbeat_is_the_retry() -> Result[Void]
+  # The no-op is in flight to b and c until they answer, and two answers commit it.
+  answered = Core.step(
+    Core.step(leader_a(), Core.Input.Received("b", success(1, 1))).node,
+    Core.Input.Received("c", success(1, 1)),
+  )
+
+  try Test.eq(answered.node.commit_index, 1)
+  # Five commands before any reply: one message to each peer, for the first, and none for the rest.
+  proposals = (0...5).map(->(k) { k })
+  current = answered.node
+  total: List[Core.Effect] = []
+  for k in proposals
+    stepped = Core.step(current, Core.Input.Propose(Cluster.command(k)))
+    current = stepped.node
+    total = total + sends(stepped.effects)
+  end
+
+  try Test.eq(total.size, 2)
+  try Test.eq(current.log.entries.size, 6)
+  # The heartbeat sends again to both, all they lack.
+  beat = Core.step(current, Core.Input.Tick(current.heartbeat_at))
+  try Test.eq(sends(beat.effects).size, 2)
+  # b has the first of them on disk: it gets the rest in one message, before the entries that this commits are applied.
+  written = Core.step(beat.node, Core.Input.Persisted(6, 1)).node
+  reply = Core.step(written, Core.Input.Received("b", success(1, 2)))
+  try Test.eq(reply.effects.size, 2)
+  try Test.eq(reply.effects[1], Core.Effect.Apply(2, 2))
+  case reply.effects[0]
+    Core.Effect.Send("b", Rpc.Message.Append(append)) -> Test.eq(append.entries.map(->(e) { e.index }), [3, 4, 5, 6])
+    _ -> error("the first effect is not a send to b")
+  end
+end
+
+def test_a_command_over_the_limit_is_rejected_and_one_under_it_is_taken() -> Result[Void]
+  leader = leader_with(Cluster.config(["a", "b", "c"], "a", 3).with(max_bytes: 80))
+  big = Core.step(leader, Core.Input.Propose(Bytes.from_list(List.repeat(1, 100)).unwrap!))
+  try Test.eq(big.effects, [Core.Effect.Rejected(Types.TOO_LARGE)])
+  try Test.eq(big.node.log, leader.log)
+  small = Core.step(leader, Core.Input.Propose(Cluster.command(1)))
+  Test.eq(small.effects[0], Core.Effect.Accepted(2, 1))
+end
+
+def test_a_follower_sends_its_reply_before_it_applies() -> Result[Void]
+  first = Core.step(Cluster.voter(Cluster.fresh()), Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1)], 0)))
+  durable = Core.step(first.node, Core.Input.Persisted(1, 1))
+  committed = Core.step(durable.node, Core.Input.Received("a", appended(1, "a", 1, 1, [], 1)))
+  Test.eq(committed.effects, [Core.Effect.Send("a", success(1, 1)), Core.Effect.Apply(1, 1)])
 end

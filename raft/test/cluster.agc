@@ -222,6 +222,46 @@ def granted?(stepped: Core.Stepped) -> Bool
   )
 end
 
+def must(condition: Bool, text: String) -> Result[Void]
+  return ok() if condition
+
+  error(text)
+end
+
+## The step of a generated schedule: a kind from 0 to 15, a node and a number. Most kinds are ticks, and the rest are
+## drops, duplicates, restarts, disk writes, commands, rounds of the fair network and deliveries.
+def op_of(kind: Int, node: Int, arg: Int, size: Int) -> Op
+  at = node % size
+  case kind
+    0 -> Op.Tick(at, arg % 7 + 1)
+    1 -> Op.Tick(at, arg % 7 + 1)
+    2 -> Op.Tick(at, arg % 7 + 1)
+    3 -> Op.Drop(arg)
+    4 -> Op.Duplicate(arg)
+    5 -> Op.Restart(at)
+    6 -> Op.Flush(at)
+    7 -> Op.Flush(at)
+    8 -> Op.Propose(at)
+    9 -> Op.Propose(at)
+    10 -> Op.Settle(arg % 3 + 1)
+    _ -> Op.Deliver(arg)
+  end
+end
+
+def ops_text(ops: List[Op]) -> String = ops.map(->(op) { "#{op}" }).join(" ")
+
+## Rounds of the fair network, one tick of every node each, until some node leads.
+def elected(start: Cluster, rounds: Int) -> Result[Cluster]
+  current = start
+  for _ in 0...rounds
+    return ok(current) if not leaders_now(current).empty?
+
+    current = try fair(current, 1)
+  end
+
+  error("no leader after #{rounds} rounds")
+end
+
 private
 
 struct Replayed
@@ -232,12 +272,6 @@ end
 struct Taken
   cluster: Cluster
   flight: Optional[Flight]
-end
-
-def must(condition: Bool, text: String) -> Result[Void]
-  return ok() if condition
-
-  error(text)
 end
 
 def taken(c: Cluster, k: Int) -> Taken

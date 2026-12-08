@@ -25,8 +25,9 @@ import Types from "types"
 ## `me` is one of `members`, which lists every member of the group once. `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
-## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes
-## (the shell cuts a message that is still over its frame with `Rpc.append_frames`).
+## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
+## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames`), and a leader refuses a command whose
+## entry is over it, so that no entry is too large to send.
 struct Config
   me: String
   members: List[String]
@@ -54,11 +55,13 @@ enum Role
   Leader
 end
 
-## What a leader knows of a peer: the next index to send it, and the last index known to be the same in its log and in
-## the leader's.
+## What a leader knows of a peer: the next index to send it, the last index known to be the same in its log and in the
+## leader's, and whether a message of it is out without a reply: a new entry is sent only to a peer that has none, and
+## the heartbeat sends again whatever the reply.
 struct Progress
   next_index: Int
   match_index: Int
+  inflight: Bool = false
 end
 
 ## The success reply of a follower that waits for its disk: the leader, and the index that the reply vouches for.
@@ -90,8 +93,9 @@ end
 
 ## What a node is told: the clock reached `now` ticks (never backwards: an earlier `now` changes nothing), a message
 ## came from a member, a command to put in the log (only a leader takes it), or the disk is caught up to the entry at
-## an index and term. The shell reports each `Persist` with the index and term of its last entry; a report for an entry
-## that the log has since replaced changes nothing.
+## an index and term. The shell reports each `Persist` with the index and term of its last entry, in the order it wrote
+## them, and drops the reports that are still to come when it calls `recover` (a node that came back has what the disk
+## has, and nothing else is on the way). A report for an entry that the log has since replaced changes nothing.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
@@ -103,9 +107,15 @@ end
 ## follow it, so a message never leaves before the term and vote it depends on are safe. `Persist` is the entries to
 ## write to the disk after cutting the log after an index, when there is one: the shell does not wait for it to carry
 ## out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to send to a
-## member, at most once. `Apply(first, last)` are the entries, from the log of the node, that are now committed and
-## that the state machine applies in order. `Accepted(index, term)` is where a command went in the log of the leader
-## that took it, and `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows.
+## member, at most once. `Apply(first, last)` are the entries that are now committed and that the state machine applies
+## in order: the shell reads them from the log of the node that the same step returns, and does it after the sends, so a
+## slow state machine never delays a reply. `Accepted(index, term)` is where a command went in the log of the leader
+## that took it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and
+## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
+## `max_bytes`. The order of the effects of a step is `SaveVote`, `Persist`, `Send`, `Apply`.
+##
+## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
+## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
 enum Effect
   SaveVote(Int, Optional[String])
   Persist(Optional[Int], List[Types.Entry])
@@ -113,6 +123,7 @@ enum Effect
   Apply(Int, Int)
   Accepted(Int, Int)
   NotLeader(Optional[String])
+  Rejected(String)
 end
 
 ## The node after an input, and what the shell must do, in order.
@@ -131,6 +142,9 @@ end
 ## A node that comes back after a crash: a follower with what it had saved, and a new election timeout. An error of
 ## kind `raft.corrupt` when what was saved cannot be: a vote for a node that is not a member, or a term below the last
 ## term of the log.
+##
+## Its commit index is 0, so the shell applies the entries again from index 1 as they are committed (until there are
+## snapshots), starting its state machine over.
 ##
 ## The core does not keep its random numbers across a crash, so the member passes fresh entropy as `config.seed` on
 ## every start and every recover (a time or a random number, never a constant). The same seed gives the same
@@ -258,16 +272,11 @@ def due?(node: Node) -> Bool
   end
 end
 
-# A new term in which the node asks for the votes of its peers, after voting for itself.
+# A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
+# and `catch_up` is the only way out of leading, so there is none to clear.
 def campaign(node: Node) -> Stepped
   candidate = arm(
-    node.with(
-      term: node.term + 1,
-      voted_for: some(node.config.me),
-      role: Role.Candidate([node.config.me]),
-      progress: {},
-      ack: none,
-    ),
+    node.with(term: node.term + 1, voted_for: some(node.config.me), role: Role.Candidate([node.config.me]), ack: none),
   )
 
   if majority(candidate) <= 1
@@ -296,41 +305,68 @@ def lead(node: Node) -> Stepped
     progress = progress.put(peer, Progress(next_index: start, match_index: 0))
   end
 
-  own_entry(node.with(role: Role.Leader, progress: progress), Types.EntryKind.Noop, Bytes.from_list([]).unwrap!)
+  leader = node.with(role: Role.Leader, progress: progress)
+  own_entry(leader, next_entry(leader, Types.EntryKind.Noop, Bytes.from_list([]).unwrap!))
 end
 
-# The leader's own entry goes in its log, to its disk and to every peer at once, without waiting for the disk.
-def own_entry(node: Node, kind: Types.EntryKind, data: Bytes) -> Stepped
-  log = Log.add(node.log, node.term, kind, data)
-  leader = node.with(log: log, heartbeat_at: node.now + node.config.heartbeat)
-  entry = log.entries[Log.last_index(log) - 1]
-  Stepped(node: leader, effects: [Effect.Persist(none, [entry])] + broadcast(leader))
+# The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
+# the disk.
+def own_entry(node: Node, entry: Types.Entry) -> Stepped
+  leader = node.with(
+    log: Log.Log(entries: node.log.entries.push(entry)),
+    heartbeat_at: node.now + node.config.heartbeat,
+  )
+
+  sent = broadcast(leader, false)
+  Stepped(node: sent.node, effects: [Effect.Persist(none, [entry])] + sent.effects)
 end
 
+def next_entry(node: Node, kind: Types.EntryKind, data: Bytes) -> Types.Entry
+  Types.Entry(index: Log.last_index(node.log) + 1, term: node.term, kind: kind, data: data)
+end
+
+# The heartbeat is the retry: it goes to every peer, whether it answered the last message or not.
 def heartbeat(node: Node) -> Stepped
-  Stepped(node: node.with(heartbeat_at: node.now + node.config.heartbeat), effects: broadcast(node))
+  beat = node.with(heartbeat_at: node.now + node.config.heartbeat)
+  broadcast(beat, true)
 end
 
-def broadcast(node: Node) -> List[Effect] = node.peers.map(->(peer) { send_to(node, peer) })
+def broadcast(node: Node, all: Bool) -> Stepped
+  current = node
+  effects: List[Effect] = []
+  for peer in node.peers
+    if all or not progress_of(current, peer).inflight
+      sent = send_to(current, peer)
+      current = sent.node
+      effects = effects + sent.effects
+    end
+  end
+
+  Stepped(node: current, effects: effects)
+end
 
 def progress_of(node: Node, peer: String) -> Progress
   node.progress.get(peer, Progress(next_index: 1, match_index: 0))
 end
 
-# What the leader sends a peer: the entries from its next index, after the one before it, and the commit index.
-def send_to(node: Node, peer: String) -> Effect
-  start = progress_of(node, peer).next_index
-  prev = start - 1
+# What the leader sends a peer: the entries from its next index, after the one before it, and the commit index. The
+# peer has a message in flight until it replies.
+def send_to(node: Node, peer: String) -> Stepped
+  before = progress_of(node, peer)
+  prev = before.next_index - 1
   append = Rpc.AppendEntries(
     term: node.term,
     leader: node.config.me,
     prev_index: prev,
     prev_term: Log.term_at(node.log, prev).unwrap_or(0),
-    entries: batch(node, start),
+    entries: batch(node, before.next_index),
     leader_commit: node.commit_index,
   )
 
-  Effect.Send(peer, Rpc.Message.Append(append))
+  Stepped(
+    node: node.with(progress: node.progress.put(peer, before.with(inflight: true))),
+    effects: [Effect.Send(peer, Rpc.Message.Append(append))],
+  )
 end
 
 # The entries from `start` that fit the options: the first always goes, so that an entry over `max_bytes` is not stuck.
@@ -338,7 +374,7 @@ def batch(node: Node, start: Int) -> List[Types.Entry]
   taken: List[Types.Entry] = []
   used = 0
   for entry in Log.from(node.log, start).take(node.config.max_entries)
-    used = used + Term.encode(entry).unwrap_or(Bytes.from_list([]).unwrap!).size
+    used = used + entry_bytes(entry)
     break if used > node.config.max_bytes and not taken.empty?
 
     taken = taken.push(entry)
@@ -347,11 +383,19 @@ def batch(node: Node, start: Int) -> List[Types.Entry]
   taken
 end
 
+def entry_bytes(entry: Types.Entry) -> Int = Term.encode(entry).unwrap_or(Bytes.from_list([]).unwrap!).size
+
 def propose(node: Node, data: Bytes) -> Stepped
   case node.role
     Role.Leader ->
-      own = own_entry(node, Types.EntryKind.Command, data)
-      Stepped(node: own.node, effects: [Effect.Accepted(Log.last_index(own.node.log), node.term)] + own.effects)
+      entry = next_entry(node, Types.EntryKind.Command, data)
+      if entry_bytes(entry) > node.config.max_bytes
+        Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
+      else
+        own = own_entry(node, entry)
+        Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
+      end
+
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
     Role.Candidate(_) -> Stepped(node: node, effects: [Effect.NotLeader(none)])
   end
@@ -454,6 +498,10 @@ def replicate(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
     # the log is kept. Raft cannot make it happen.
     _ ->
       # Where the leader should look next: nothing of ours past its prev_index can match, nor past our last entry.
+      # It goes
+      # back one entry for each reply when our log is longer and differs; the term of the entry at its prev_index
+      # in the
+      # reply (etcd's conflict term) would let it skip that term at once. Later, if a log is ever long and divergent.
       hint = max(0, min(Log.last_index(node.log), append.prev_index - 1))
       reply = Rpc.AppendReply(term: node.term, success: false, match_index: hint)
       Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
@@ -480,7 +528,7 @@ def accepted(node: Node, leader: String, append: Rpc.AppendEntries, merge: Log.M
 
   Stepped(
     node: follower,
-    effects: writes(merge) + applies(node.commit_index, committed) + replies(follower, leader, match),
+    effects: writes(merge) + replies(follower, leader, match) + applies(node.commit_index, committed),
   )
 end
 
@@ -557,7 +605,8 @@ def matched(node: Node, peer: String, index: Int) -> Stepped
   # A peer that moved and is still behind gets the next entries at once; a repeated reply is not an answer to resend.
   more = match > before.match_index and match < Log.last_index(leader.log)
   if more
-    Stepped(node: counted.node, effects: counted.effects + [send_to(counted.node, peer)])
+    sent = send_to(counted.node, peer)
+    Stepped(node: sent.node, effects: sent.effects + counted.effects)
   else
     counted
   end
@@ -569,10 +618,9 @@ def backed_off(node: Node, peer: String, hint: Int) -> Stepped
   before = progress_of(node, peer)
   start = max(before.match_index + 1, min(before.next_index - 1, hint + 1))
   if start < before.next_index
-    leader = node.with(progress: node.progress.put(peer, before.with(next_index: start)))
-    Stepped(node: leader, effects: [send_to(leader, peer)])
+    send_to(node.with(progress: node.progress.put(peer, before.with(next_index: start))), peer)
   else
-    idle(node)
+    idle(node.with(progress: node.progress.put(peer, before.with(inflight: false))))
   end
 end
 

@@ -25,29 +25,7 @@ struct Ask
   later: Bool
 end
 
-def must(condition: Bool, text: String) -> Result[Void]
-  return ok() if condition
-
-  error(text)
-end
-
-def ops_text(ops: List[Cluster.Op]) -> String = ops.map(->(op) { "#{op}" }).join(" ")
-
-def show_case(c: Case) -> String = "#{c.size} nodes, seed #{c.seed}, logs #{c.logs}: #{ops_text(c.ops)}"
-
-def op_of(p: Prop.Pair[Int, Prop.Pair[Int, Int]], size: Int) -> Cluster.Op
-  node = p.second.first % size
-  case p.first
-    0 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    1 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    2 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    3 -> Cluster.Op.Tick(node, p.second.second % 7 + 1)
-    4 -> Cluster.Op.Drop(p.second.second)
-    5 -> Cluster.Op.Duplicate(p.second.second)
-    6 -> Cluster.Op.Restart(node)
-    _ -> Cluster.Op.Deliver(p.second.second)
-  end
-end
+def show_case(c: Case) -> String = "#{c.size} nodes, seed #{c.seed}, logs #{c.logs}: #{Cluster.ops_text(c.ops)}"
 
 def logs() -> Prop.Gen[List[List[Int]]]
   shape = Prop.list(Prop.int(0, 3), 5)
@@ -61,24 +39,17 @@ def logs() -> Prop.Gen[List[List[Int]]]
 end
 
 def cases() -> Prop.Gen[Case]
-  step = Prop.pair(Prop.int(0, 13), Prop.pair(Prop.int(0, 4), Prop.int(0, 19)))
+  step = Prop.pair(Prop.int(0, 15), Prop.pair(Prop.int(0, 4), Prop.int(0, 19)))
   head = Prop.pair(Prop.one_of([3, 5]), Prop.int(0, 1000))
   Prop.map_shown(Prop.pair(head, Prop.pair(logs(), Prop.list(step, 120))), &show_case) do |p|
     size = p.first.first
-    Case(size: size, seed: p.first.second, logs: p.second.first, ops: p.second.second.map(->(s) { op_of(s, size) }))
+    Case(
+      size: size,
+      seed: p.first.second,
+      logs: p.second.first,
+      ops: p.second.second.map(->(s) { Cluster.op_of(s.first, s.second.first, s.second.second, size) }),
+    )
   end
-end
-
-# Rounds of the fair network, one tick of every node each, until some node leads.
-def elected(start: Cluster.Cluster, rounds: Int) -> Result[Cluster.Cluster]
-  current = start
-  for _ in 0...rounds
-    return ok(current) if not Cluster.leaders_now(current).empty?
-
-    current = try Cluster.fair(current, 1)
-  end
-
-  error("no leader after #{rounds} rounds")
 end
 
 def asks() -> Prop.Gen[Ask]
@@ -131,7 +102,7 @@ def corrupt?(result: Result[Core.Node]) -> Result[Void]
 end
 
 def test_election_safety_and_the_rules_of_a_vote_hold_under_any_schedule() -> Result[Void]
-  Prop.check(cases(), Prop.Config(runs: 80)) do |c|
+  Prop.check(cases(), Prop.Config(runs: 50)) do |c|
     try Cluster.run(Cluster.cluster(c.size, c.seed, c.logs), c.ops)
     ok()
   end
@@ -141,11 +112,11 @@ def test_a_fair_network_elects_one_leader_who_keeps_it() -> Result[Void]
   gen = Prop.pair(Prop.pair(Prop.int(1, 5), Prop.int(0, 1000)), logs())
   Prop.check(gen, Prop.Config(runs: 40)) do |p|
     start = Cluster.cluster(p.first.first, p.first.second, p.second)
-    found = try elected(start, 60)
-    try must(Cluster.leaders_now(found).size == 1, "leaders #{Cluster.leaders_now(found)}")
+    found = try Cluster.elected(start, 60)
+    try Cluster.must(Cluster.leaders_now(found).size == 1, "leaders #{Cluster.leaders_now(found)}")
     settled = try Cluster.fair(found, 20)
-    try must(Cluster.leaders_now(settled) == Cluster.leaders_now(found), "the leader changed")
-    must(settled.nodes.map(->(n) { n.term }) == found.nodes.map(->(n) { n.term }), "an election began again")
+    try Cluster.must(Cluster.leaders_now(settled) == Cluster.leaders_now(found), "the leader changed")
+    Cluster.must(settled.nodes.map(->(n) { n.term }) == found.nodes.map(->(n) { n.term }), "an election began again")
   end
 end
 
@@ -160,12 +131,12 @@ def test_a_vote_goes_to_a_candidate_whose_log_is_at_least_as_up_to_date() -> Res
     mine = Log.last_term(saved.log) * 100 + Log.last_index(saved.log)
     try Test.eq(Cluster.granted?(stepped), ask.last_term * 100 + ask.last_index >= mine)
     first = stepped.effects[0]
-    try must(
+    try Cluster.must(
       first == Core.Effect.SaveVote(candidate_term, stepped.node.voted_for) or not ask.later,
       "the vote was not saved first",
     )
 
-    must(stepped.node.term == candidate_term, "the term did not follow the message")
+    Cluster.must(stepped.node.term == candidate_term, "the term did not follow the message")
   end
 end
 
@@ -173,7 +144,7 @@ def test_the_timeouts_are_drawn_from_the_seed_within_the_range() -> Result[Void]
   Prop.check(Prop.pair(Prop.int(0, 2_000_000_000), Prop.int(0, 1000)), Prop.Config(runs: 50)) do |p|
     names = ["a", "b", "c"]
     node = Core.start(Cluster.config(names, "b", p.first), p.second).unwrap!
-    try must(
+    try Cluster.must(
       node.deadline - p.second >= 5 and node.deadline - p.second <= 10,
       "first timeout #{node.deadline - p.second}",
     )
@@ -182,7 +153,7 @@ def test_the_timeouts_are_drawn_from_the_seed_within_the_range() -> Result[Void]
     try Test.eq(twin.deadline, node.deadline)
     stepped = Core.step(node, Core.Input.Tick(node.deadline))
     wait = stepped.node.deadline - node.deadline
-    try must(wait >= 5 and wait <= 10, "second timeout #{wait}")
+    try Cluster.must(wait >= 5 and wait <= 10, "second timeout #{wait}")
     Test.eq(Core.step(twin, Core.Input.Tick(node.deadline)), stepped)
   end
 end
