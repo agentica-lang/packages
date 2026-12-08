@@ -293,7 +293,7 @@ def test_the_config_takes_the_url_over_the_options() -> Result[Void]
     connection_name: some("worker"),
   )
 
-  try Test.eq(Handshake.config_of(url, options), expected)
+  try Test.eq(Handshake.config_of(url, Connect.with_url(options, url)), expected)
   plain = try Uri.parse("amqp://guest:guest@h")
-  Test.eq(Handshake.config_of(plain, Connect.Options()), Handshake.Config())
+  Test.eq(Handshake.config_of(plain, Connect.with_url(Connect.Options(), plain)), Handshake.Config())
 end
