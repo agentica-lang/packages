@@ -219,8 +219,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      `prop` properties first, then unit and integration tests. So far (all pure): src/types.agc the
                      entries and the error kinds, src/log.agc the log of a member (indexes from 1; append, the consistency
                      check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2, their `Term` bytes
-                     and the frames of an AppendEntries cut under `max_bytes`; test/ has the properties of the log
-                     against a model and of the messages
+                     and the frames of an AppendEntries cut under `max_bytes`, src/core.agc the elections of the node
+                     (`Core.step`: ticks and messages in, the next node and the effects out, `SaveVote` before any
+                     `Send`), src/rng.agc its seeded random numbers; test/ has the properties of the log against a model
+                     and of the messages, and of a small simulated cluster (one leader per term, one vote per term)
+                     in core_test.agc. A test file has a budget of steps: size the `prop` runs for the whole file
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
