@@ -233,12 +233,13 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      disks, and `Sim.play`, which also proves that a leader is elected and commands commit after the
                      faults stop (a plan is a value that a seed replays), invariants.agc the rules of Figure 3 and of the
                      disk, checked by both after every step; sim_test.agc has the properties (a `prop` plan, with a profile
-                     of faults for each test) and scenarios_test.agc the named runs (a leader cut off, a minority leader
-                     overwritten, a crash during replication). A test file has a budget of a million steps per test it
-                     holds and a million more, which a run of the simulator spends 0.3 million of on average (and 0.8 at
-                     most): size the `prop` runs for the whole file (shrinking spends it too), and give
-                     `--max-steps 2000000` to `agentica test --only` to run one property alone. `prop` cannot be imported by
-                     a module that is not a `*_test.agc`, so the generators of plans are in sim_test.agc
+                     of faults for each test) and the unit tests of the rules, scenarios_test.agc the named runs (a leader
+                     cut off, a minority leader overwritten, a crash during replication). A test file has a budget of a
+                     million steps per test it holds and a million more, and a run of the simulator spends 0.3 million of
+                     it on average (0.8 at most): size the `prop` runs for the whole file (shrinking spends it too, and the
+                     cheap unit tests of a file add to it), and give `--max-steps 2000000` to `agentica test --only` to run
+                     one property alone. `prop` cannot be imported by a module that is not a `*_test.agc`, so the
+                     generators of plans are in sim_test.agc
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
