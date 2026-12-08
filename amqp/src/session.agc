@@ -164,9 +164,11 @@ def open(start: Start) -> Result[Connection]
       )
     ok(error(e)) ->
       Task.cancel(session.task)
+      await_ended(session.task, start.write_timeout_ms)
       error(e)
     error(_) ->
       Task.cancel(session.task)
+      await_ended(session.task, start.write_timeout_ms)
       Errors.timeout("the connection did not open in time")
   end
 end
@@ -182,10 +184,12 @@ def close(connection: Connection, timeout_ms: Int) -> Result[Void]
   deadline = Time.monotonic_ms() + timeout_ms
   case Request.ask(connection.callee, deadline, ->(reply: Actor.Reply[Result[Void]]) { Msg.Close(reply, deadline) })
     ok(answer) ->
-      _ = Task.await(connection.task, [deadline - Time.monotonic_ms(), 1].max.unwrap!)
+      await_session(connection, deadline)
       answer
     error(e) if e.is_a?(Errors.TIMEOUT) -> error(e)
-    error(_) -> ok()
+    error(_) ->
+      await_session(connection, deadline)
+      ok()
   end
 end
 
@@ -905,13 +909,18 @@ end
 def stop_tasks(state: State) -> Void
   Task.cancel(state.link)
   Task.cancel(state.keeper)
-  ended(state.link, state.flush_ms)
-  ended(state.keeper, state.flush_ms)
+  await_ended(state.link, state.flush_ms)
+  await_ended(state.keeper, state.flush_ms)
+end
+
+# The session task ends after its answer to `close`, and with it its link and keeper: `close` is over when they are.
+def await_session(connection: Connection, deadline: Int) -> Void
+  _ = Task.await(connection.task, [deadline - Time.monotonic_ms(), 1].max.unwrap!)
 end
 
 # A task that was cancelled ends a moment later: the connection is not over until its tasks are, or a test that
-# closes it sees them still running.
-def ended(task: Task[Void], timeout_ms: Int) -> Void
+# closes it sees them still running. Awaiting a cancelled task would crash the waiter, so this polls.
+def await_ended[T](task: Task[T], timeout_ms: Int) -> Void
   deadline = Time.monotonic_ms() + timeout_ms
   while Task.alive?(task) and Time.monotonic_ms() < deadline
     Task.sleep(1)

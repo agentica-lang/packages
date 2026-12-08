@@ -37,7 +37,7 @@ def queue_with_a_message(connection: Amqp.Connection) -> Result[String]
   try Amqp.confirm_select(chan)
   try Amqp.declare_queue(chan, queue)
   number = (try Amqp.publish(chan, "", queue, Amqp.Message(body: "hello".bytes))).unwrap!
-  try Amqp.await_confirm(chan, number, POLL_MS * POLLS)
+  try Test.eq(try Amqp.await_confirm(chan, number, POLL_MS * POLLS), Amqp.Outcome.Acked)
   try Amqp.close_channel(chan)
   try wait_for_messages(connection, queue, 1)
   ok(queue)
@@ -178,9 +178,8 @@ def test_an_empty_queue_name_is_the_last_queue_declared_on_the_channel() -> Resu
   Amqp.close(connection)
 end
 
-# The empty name in `bind` and `unbind` is the last queue declared on the channel, which only a publish shows: a
-# bind to
-# a missing queue is a 404, and an unbind of one is `ok`.
+# The empty name in `bind` and `unbind` is the last queue declared on the channel, which only a publish shows: with
+# the binding a `mandatory` message is routed and acked, and after the unbind it is returned.
 def test_bind_and_unbind_with_an_empty_queue_name_act_on_the_last_queue_declared() -> Result[Void]
   connection = try connect()
   chan = try Amqp.open(connection)
@@ -190,7 +189,7 @@ def test_bind_and_unbind_with_an_empty_queue_name_act_on_the_last_queue_declared
   queue = try Amqp.declare_queue(chan, "", exclusive: true)
   try Amqp.bind(chan, "", exchange, "k")
   number = (try Amqp.publish(chan, exchange, "k", Amqp.Message(body: "in".bytes), mandatory: true)).unwrap!
-  try Test.eq(Env.outcome(Amqp.await_confirm(chan, number, 5_000)), "ok")
+  try Test.eq(try Amqp.await_confirm(chan, number, 5_000), Amqp.Outcome.Acked)
   try wait_for_messages(connection, queue.name, 1)
 
   try Amqp.unbind(chan, "", exchange, "k")

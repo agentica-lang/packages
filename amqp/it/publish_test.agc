@@ -99,6 +99,18 @@ def test_await_confirms_over_a_mix_of_acked_and_returned_gives_the_map() -> Resu
   ok()
 end
 
+# The queue of `on` holds `count` messages once the broker has put them back (it does so a moment after a close).
+def wait_for_messages(on: Setup, count: Int) -> Result[Void]
+  for _ in 1..100
+    state = try Amqp.declare_queue(on.chan, on.queue, passive: true)
+    return ok() if state.messages == count
+
+    Task.sleep(50)
+  end
+
+  error("#{on.queue} did not get #{count} messages")
+end
+
 # A body of `size` bytes with its two ends told apart, so a frame that is cut or repeated shows.
 def body_of(size: Int) -> Bytes
   return "".bytes if size == 0
@@ -190,10 +202,8 @@ def test_two_publishes_on_one_key_routed_differently_settle_as_acked_and_returne
   try Amqp.unbind(on.chan, on.queue, exchange, "k")
   try Test.eq(try Amqp.publish(on.chan, exchange, "k", one, mandatory: true), some(2))
   found = try Amqp.await_confirms(on.chan, WAIT_MS)
-  try Test.eq(
-    found.keys.map { |number| text(found.get(number).unwrap!) },
-    ["acked", "returned 312 NO_ROUTE #{exchange} k"],
-  )
+  try Test.eq(text(found.get(1).unwrap!), "acked")
+  try Test.eq(text(found.get(2).unwrap!), "returned 312 NO_ROUTE #{exchange} k")
 
   try Amqp.delete_exchange(on.chan, exchange)
   try finish(on)
@@ -238,8 +248,9 @@ def test_a_publish_to_a_missing_exchange_closes_the_channel_and_fails_its_confir
 end
 
 # A message that `get` gives with `no_ack` false stays unacknowledged on the broker, and when the channel closes the
-# broker puts it back in the queue: what a `get` whose answer came after its caller gave up leaves behind, since the
-# client drops that message and has no ack to send.
+# broker puts it back in the queue. That is the broker's half of a `get` whose answer comes after its caller gave up
+# (the client would have no ack to send). That the client drops such an answer, and that the message is lost with
+# `no_ack` true, are not tested here.
 def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_channel_closes() -> Result[Void]
   on = try setup()
   number = (try Amqp.publish(on.chan, "", on.queue, Amqp.Message(body: "keep".bytes))).unwrap!
@@ -249,6 +260,7 @@ def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_ch
   try Test.eq(got.content.body, "keep".bytes)
   try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, 0)
   try Amqp.close_channel(taken)
+  try wait_for_messages(on, 1)
   other = try Amqp.open(on.connection)
   again = (try Session.get(other, on.queue)).unwrap!
   try Test.eq(again.content.body, "keep".bytes)
