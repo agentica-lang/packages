@@ -1,12 +1,13 @@
 import Jobs from "../src/jobs"
 import Parked from "../src/parked"
+import Replies from "replies"
 
 def main() -> Void
   Test.run([
     Test.test(
       "the time to look again is the first job that a waiter saw as not due, and is dropped when it has passed",
     ) do
-      reply: Channel[Result[List[Jobs.Lease]]] = Channel.new(1)
+      reply = Replies.fetch_reply()
       fetch = Jobs.Fetch(queue: "q", lease_ms: 1_000, max_per_group: 1)
       until = Parked.Until(ms: 100_000, real_ms: 100_000)
       first = Parked.park(Parked.empty(), fetch, until, reply)
