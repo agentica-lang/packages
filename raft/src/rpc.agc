@@ -115,6 +115,21 @@ def append_frames(group: String, from: String, append: AppendEntries, max_bytes:
   ok(frames)
 end
 
+## What a frame of an AppendEntries from `leader` holds besides the bytes of its entries, whatever the numbers in it: the
+## most that `append_frames` keeps for them. An entry whose `Term` bytes are over `max_bytes` less this cannot be sent.
+def append_overhead(group: String, leader: String) -> Result[Int]
+  widest = AppendEntries(
+    term: WIDEST_INT,
+    leader: leader,
+    prev_index: WIDEST_INT,
+    prev_term: WIDEST_INT,
+    entries: [],
+    leader_commit: WIDEST_INT,
+  )
+
+  ok(try frame_size(group, leader, widest, []) + LIST_HEADER_BYTES)
+end
+
 def frame(group: String, from: String, append: AppendEntries, entries: List[Types.Entry]) -> Result[Bytes]
   encode(Envelope(group: group, from: from, message: Message.Append(with_entries(append, entries))))
 end

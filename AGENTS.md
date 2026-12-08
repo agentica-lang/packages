@@ -219,7 +219,14 @@ pool/                a generic pool of resources: src/pool.agc is the API (start
                      the checkouts per second
 raft/                replicated state machines on Raft (packages#362), built in phases, with no BDD: owner-approved exception to "BDD
                      first", so there is no specs/ folder and no .feature file; its tests are `agentica test` files in test/,
-                     `prop` properties first, then unit and integration tests. So far (all pure): src/types.agc the
+                     `prop` properties first, then unit and integration tests. The shell: src/raft.agc the API (start,
+                     command, local_query, leader, stop, manual; re-exports the types and the error kinds), src/member.agc
+                     the actor of one member (runs `Core.step` and carries out the effects in order; a crash of the
+                     user's `apply` ends the member), src/ports.agc the records of the ports (Machine, Transport,
+                     Storage) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
+                     when no message is left on its way), src/memnet.agc the network of members in one program,
+                     src/memstore.agc the disk in memory, src/registry.agc a table of functions that tasks share. The
+                     core, all pure: src/types.agc the
                      entries and the error kinds, src/log.agc the log of a member (indexes from 1; append, the consistency
                      check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2, their `Term` bytes
                      and the frames of an AppendEntries cut under `max_bytes`, src/core.agc the elections, the
@@ -242,7 +249,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      0.3 million of it (0.8 at most): size the `prop` runs for the file (5 a property; RAFT_SIM_RUNS and
                      the nightly workflow raise them, with `--max-steps unlimited`; `--max-steps 2000000` runs one test
                      alone with `--only`). `prop` cannot be imported by a module that is not a `*_test.agc`, so the
-                     generators of plans are in sim_test.agc
+                     generators of plans are in sim_test.agc; the member is tested on real actors with no
+                     sleep: test/group.agc a group on memnet and a manual clock (it checks every message that a
+                     member sends against its storage), test/slow.agc a disk that holds its writes, member_test.agc the
+                     integration tests, group_prop_test.agc a property of commands, stops and restarts against a
+                     model, ports_test.agc the memory network, disk and ticks alone
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
