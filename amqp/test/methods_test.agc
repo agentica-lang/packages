@@ -192,12 +192,22 @@ def vectors() -> List[Vector]
       method: Types.Method.BasicNack(Types.Nack(tag: 5, multiple: false, requeue: true)),
       wire: "003c 0078 0000000000000005 02",
     ),
+    Vector(
+      method: Types.Method.BasicNack(Types.Nack(tag: 9_223_372_036_854_775_807, multiple: true, requeue: true)),
+      wire: "003c 0078 7fffffffffffffff 03",
+    ),
     Vector(method: Types.Method.BasicGet(Types.Get(queue: "q", no_ack: true)), wire: "003c 0046 0000 01 71 01"),
     Vector(
       method: Types.Method.BasicGetOk(
         Types.GetOk(tag: 7, redelivered: true, exchange: "ex", routing_key: "k", messages: 3),
       ),
       wire: "003c 0047 0000000000000007 01 02 6578 01 6b 00000003",
+    ),
+    Vector(
+      method: Types.Method.BasicGetOk(
+        Types.GetOk(tag: 9_223_372_036_854_775_807, redelivered: false, exchange: "", routing_key: "", messages: 0),
+      ),
+      wire: "003c 0047 7fffffffffffffff 00 00 00 00000000",
     ),
     Vector(method: Types.Method.BasicGetEmpty, wire: "003c 0048 00"),
     Vector(method: Types.Method.ConfirmSelect, wire: "0055 000a 00"),
@@ -346,6 +356,8 @@ def test_the_bits_and_the_tag_of_the_basic_methods() -> Result[Void]
   )
 
   try Test.eq(Methods.decode(Hex.bytes_of("0055 000a 01")), ok(Types.Method.ConfirmSelect))
+  # The cluster id of get-empty is reserved: it is read and dropped.
+  try Test.eq(Methods.decode(Hex.bytes_of("003c 0048 02 636c")), ok(Types.Method.BasicGetEmpty))
   try Test.eq(kind_of_decode("003c 0050 8000000000000000 00"), "amqp.protocol")
   try Test.eq(kind_of_decode("003c 0078 ffffffffffffffff 00"), "amqp.protocol")
   try Test.eq(kind_of_decode("003c 0047 8000000000000000 00 00 00 00000000"), "amqp.protocol")

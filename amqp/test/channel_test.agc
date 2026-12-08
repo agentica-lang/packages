@@ -495,6 +495,19 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
       code: 503,
     ),
     Violation(
+      name: "a basic.ack that no call asked for",
+      step: Broker.Step.SendMethodOn(1, Types.Method.BasicAck(Types.Ack(tag: 1, multiple: false))),
+      code: 503,
+    ),
+    Violation(
+      name: "a basic.return before the calls of phase 6 exist",
+      step: Broker.Step.SendMethodOn(
+        1,
+        Types.Method.BasicReturn(Types.Return(code: 312, text: "NO_ROUTE", exchange: "", routing_key: "q")),
+      ),
+      code: 503,
+    ),
+    Violation(
       name: "header on a channel that is open",
       step: Broker.Step.Send(Hex.bytes_of("02 0001 00000000 ce")),
       code: 505,
