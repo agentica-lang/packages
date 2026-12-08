@@ -1,0 +1,9 @@
+version = 1
+
+[[package]]
+name = "prop"
+git = "https://github.com/agentica-lang/packages"
+subdir = "prop"
+tag = "prop-0.5.0"
+commit = "0b82ea8a8c11cd97dbc7f36793e592302f8d2370"
+hash = "sha256:33ad28d526ea6415a5f51237d45f9a14881792684fcec046185eebf233374f10"
