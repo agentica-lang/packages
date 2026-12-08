@@ -6,10 +6,10 @@ away. A call with no handler costs one table read. Each handler runs in an actor
 broken handler never hurts the code that emits: a full queue drops the newest event and counts it, and a handler that
 fails is detached with one warning.
 
-The tag `telemetry-0.2.0` needs Agentica 0.40.0; `main` and the next release need Agentica 0.42.0-beta.2. Add it in a project with an `agentica.toml`:
+This version needs Agentica 0.42.0-beta.2 or later; `telemetry-0.2.0` is the last tag for Agentica 0.40 and 0.41. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.2.0 --subdir telemetry
+agentica add telemetry https://github.com/agentica-lang/packages --tag telemetry-0.3.0 --subdir telemetry
 ```
 
 The docs, with the example and the naming conventions: <https://www.agentica-lang.com/packages/telemetry/>.
