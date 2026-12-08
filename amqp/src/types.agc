@@ -254,9 +254,9 @@ end
 ## number is taken); for `heartbeat_s`, 0 takes the broker's value (off when it offers 0 too). `connect_timeout_ms`
 ## is the time for the socket and the opening together, `write_timeout_ms` is the time of each write, and
 ## `rpc_timeout_ms` is the time that a call on a channel waits for the broker (a channel to open, a declare, a bind), and
-## `max_body` the most bytes of message content that the client holds from the broker at any moment, in all channels
-## (a content header that says more, or messages that together hold more, end the connection); the default is 512 MiB,
-## the most that RabbitMQ allows.
+## `max_body` the most memory of message content that the client puts together from the broker, in all channels (a
+## content header that says more, or messages that together hold more, end the connection); the default is 512 MiB, the
+## most that RabbitMQ allows.
 struct Options
   heartbeat_s: Int = 60
   frame_max: Int = 131_072

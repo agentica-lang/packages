@@ -483,8 +483,8 @@ def on_method(state: State, wires: Wires, method: Types.Method) -> Actor.Step[St
   end
 end
 
-# A header or a body with no method before it: it is out of turn on any channel, and on one
-# that is not open it is also a channel that does not exist.
+# A header or a body with no method before it: it is out of turn on any channel, and on one that is not open it is also
+# a channel that does not exist.
 def unexpected(state: State, wires: Wires, frame: Types.Frame) -> Actor.Step[State]
   if frame.channel == 0 or Channels.open?(wires.channels, frame.channel)
     return told_why(

@@ -21,6 +21,10 @@ PROPERTY_COUNT = 14
 ## The most empty body frames that follow one header: a body frame with no bytes adds nothing, so a peer could send them
 ## for ever. No client sends one, and RabbitMQ does not.
 MAX_EMPTY_BODIES = 16
+## What a body frame costs in memory whatever its payload (a list item and its bytes, about 100 bytes), so a bound on
+## memory that counts `max(payload, PART_COST)` for each frame also bounds the number of frames, and a peer cannot
+## hold tens of gigabytes in one-byte frames.
+PART_COST = 64
 
 ## The properties of a message. A property that is `none` is not written, so what is read can be written again as it
 ## came: an empty `headers` table is not the same as none. `delivery_mode` is 1 (transient) or 2 (persistent) for
@@ -67,6 +71,7 @@ struct Pending
   header: Optional[Header]
   parts: List[Bytes]
   have: Int
+  cost: Int
   empties: Int
 end
 
@@ -145,7 +150,17 @@ def command_frames(channel: Int, method: Types.Method, content: Content, frame_m
 end
 
 ## The first state of a command: the method has come, and the header is next.
-def begin(method: Types.Method) -> Pending = Pending(method: method, header: none, parts: [], have: 0, empties: 0)
+def begin(method: Types.Method) -> Pending
+  Pending(method: method, header: none, parts: [], have: 0, cost: 0, empties: 0)
+end
+
+## The memory that a body frame holds while its message is put together: its payload, and at least `PART_COST`. A frame
+## with no bytes holds nothing (it is not kept).
+def part_cost(payload: Bytes) -> Int
+  return 0 if payload.empty?
+
+  [payload.size, PART_COST].max.unwrap!
+end
 
 ## True for the methods that a content header and bodies follow: `publish`, `return` and `get-ok`.
 def carries?(method: Types.Method) -> Bool
@@ -226,7 +241,7 @@ def add_body(pending: Pending, header: Header, payload: Bytes) -> Result[Progres
     return out_of_turn("more than #{MAX_EMPTY_BODIES} bodies with no bytes arrive for #{pending.method.name}")
   end
 
-  next = pending.with(parts: parts, have: have, empties: empties)
+  next = pending.with(parts: parts, have: have, cost: pending.cost + part_cost(payload), empties: empties)
   return ok(Progress.Complete(whole(next))) if have == header.body_size
 
   ok(Progress.Waiting(next))

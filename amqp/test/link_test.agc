@@ -753,43 +753,49 @@ def test_a_message_that_the_session_would_refuse_is_refused_at_its_method() -> R
   ok()
 end
 
-# The bytes that the broker's messages hold at one time never pass `max_body` in all, not only each one: two channels
-# with 60 bytes each of a message of 80 are over a limit of 100, whichever channel gets there last. What a message
-# that is
-# whole held is given back first, so messages one after the other are not counted twice.
+# What the broker's messages hold at one time never passes `max_body` in all, not only each one: two channels with a
+# part of 160 bytes each of a message of 200 are over a limit of 300, whichever channel gets there last. What a message
+# that is whole held is given back first, so messages one after the other are not counted twice.
 def test_the_partial_messages_of_two_channels_together_are_bounded_by_max_body() -> Result[Void]
   partial = [
     Broker.Step.SendMethodOn(1, get_ok()),
-    header_at(1, 80),
-    frame_at(1, Types.FrameKind.Body, ("x" * 60).bytes),
+    header_at(1, 200),
+    frame_at(1, Types.FrameKind.Body, ("x" * 160).bytes),
   ]
 
   second = [
     Broker.Step.SendMethodOn(2, get_ok()),
-    header_at(2, 80),
-    frame_at(2, Types.FrameKind.Body, ("y" * 60).bytes),
+    header_at(2, 200),
+    frame_at(2, Types.FrameKind.Body, ("y" * 160).bytes),
   ]
 
-  steps = (
-    Broker.opening() +
-    whole_message(1, 80) +
-    whole_message(2, 80) +
-    partial +
-    second +
-    [Broker.Step.Eof(EVENT_MS)]
-  )
-
-  run = start(steps, config(), max_body: 100)
+  steps = Broker.opening() + whole_message(1, 200) + whole_message(2, 200) + partial + second
+  run = start(steps + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 300)
   _ = try opened(run)
   for channel in [1, 2]
     case try next_event(run)
       Link.Event.ChannelCommand(found, command) ->
         try Test.eq(found, channel)
-        try Test.eq(command.content.body.size, 80)
+        try Test.eq(command.content.body.size, 200)
       _ -> return error("a message of channel #{channel} did not come whole")
     end
   end
 
+  failed = try failure(run)
+  try Test.eq("#{failed.kind} #{failed.code}", "amqp.protocol some(502)")
+  _ = try finish(run)
+  ok()
+end
+
+# A body frame costs at least `PART_COST` bytes, whatever it carries: with a limit of 1000, a header of 1000 bytes and
+# frames of one byte end the link after 16 frames (16 * 64 is over it), not after 1000, so the memory of the
+# frames that
+# wait is bounded and not only their payload. The frames that the broker has not sent yet are never read.
+def test_body_frames_of_one_byte_end_the_link_by_their_cost_and_not_by_their_payload() -> Result[Void]
+  tiny = frame_at(1, Types.FrameKind.Body, "x".bytes)
+  steps = Broker.opening() + [Broker.Step.SendMethodOn(1, get_ok()), header_at(1, 1_000)] + (1..16).map { |_| tiny }
+  run = start(steps + [Broker.Step.Eof(EVENT_MS)], config(), max_body: 1_000)
+  _ = try opened(run)
   failed = try failure(run)
   try Test.eq("#{failed.kind} #{failed.code}", "amqp.protocol some(502)")
   _ = try finish(run)

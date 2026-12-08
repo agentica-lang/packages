@@ -488,3 +488,37 @@ def waiting_after(progress: Result[Content.Progress]) -> Result[Content.Pending]
     error(e) -> error(e.message, kind: e.kind)
   end
 end
+
+# The cost of the parts is not the payload: a body of 4 bytes in frames of one byte holds 4 bytes and costs 4
+# parts, and
+# the message is whole at the 4th byte, as before.
+def test_a_body_frame_costs_at_least_the_part_cost_and_the_body_is_whole_at_its_size() -> Result[Void]
+  publish = Types.Method.BasicPublish(Types.Publication(exchange: "", routing_key: "q", mandatory: false))
+  header = Types.Frame(
+    kind: Types.FrameKind.Header,
+    channel: 1,
+    payload: Content.encode_header(Content.Header(body_size: 4, properties: Content.Properties())).unwrap!,
+  )
+
+  state = try waiting_after(Content.feed(Content.begin(publish), header))
+  tiny = Types.Frame(kind: Types.FrameKind.Body, channel: 1, payload: "x".bytes)
+  for _ in 1..3
+    state = try waiting_after(Content.feed(state, tiny))
+  end
+
+  try Test.eq([state.have, state.cost], [3, 3 * Content.PART_COST])
+  case try Content.feed(state, tiny)
+    Content.Progress.Complete(command) -> try Test.eq(command.content.body, "xxxx".bytes)
+    _ -> return error("the 4th byte did not complete the message")
+  end
+
+  try Test.eq(Content.part_cost("".bytes), 0)
+  try Test.eq(Content.part_cost("x".bytes), Content.PART_COST)
+  try Test.eq(Content.part_cost(("x" * 100).bytes), 100)
+  ok()
+end
+
+# One source for the default of `max_body`: the option and the cap of the content are the same number.
+def test_the_default_max_body_is_the_cap_of_the_content() -> Result[Void]
+  Test.eq(Types.Options().max_body, Content.MAX_BODY)
+end

@@ -141,7 +141,8 @@ struct Writer
 end
 
 # The messages of the broker that are being put together: the methods that wait for their message by channel, and the
-# bytes of body that they hold together. A message is bounded by `max_body`, and so are all of them at once.
+# memory of their body frames that they hold together (`Pending.cost`). A message is bounded by `max_body`, and so are
+# all of them at once.
 struct Holding
   pending: Map[Int, Content.Pending]
   held: Int
@@ -473,14 +474,23 @@ def begun(frame: Types.Frame, method: Types.Method, bounds: Bounds, holding: Hol
   ok(Heard(event: none, holding: holding.with(pending: waiting)))
 end
 
-# A frame of the message of its channel. The bytes held in all channels never pass `max_body`: what this message
-# holds is replaced by what it holds now, and a message that is whole leaves what is held.
+# A frame of the message of its channel. The memory held in all channels never passes `max_body`: it is counted as the
+# cost of the body frames that wait (`Content.part_cost`, at least `PART_COST` for each, so tiny frames count
+# too), what
+# this message holds is replaced by what it holds now, and a message that is whole leaves what is held.
 def continued(frame: Types.Frame, pending: Content.Pending, bounds: Bounds, holding: Holding) -> Result[Heard]
   case try with_code(Content.feed(pending, frame, bounds.max_body), SYNTAX_ERROR)
-    Content.Progress.Waiting(next) -> held(frame, next.have, some(next), none, bounds, holding)
+    Content.Progress.Waiting(next) -> held(frame, next.cost, some(next), none, bounds, holding)
     Content.Progress.Complete(command) ->
-      held(frame, command.content.body.size, none, some(Event.ChannelCommand(frame.channel, command)), bounds, holding)
+      event = Event.ChannelCommand(frame.channel, command)
+      held(frame, pending.cost + frame_cost(frame), none, some(event), bounds, holding)
   end
+end
+
+def frame_cost(frame: Types.Frame) -> Int
+  return 0 if frame.kind != Types.FrameKind.Body
+
+  Content.part_cost(frame.payload)
 end
 
 def held(
@@ -491,7 +501,7 @@ def held(
   bounds: Bounds,
   holding: Holding,
 ) -> Result[Heard]
-  before = holding.pending.get(frame.channel).map { |pending| pending.have }.unwrap_or(0)
+  before = holding.pending.get(frame.channel).map { |pending| pending.cost }.unwrap_or(0)
   total = holding.held - before + size
   if total > bounds.max_body
     return Errors.breach(
