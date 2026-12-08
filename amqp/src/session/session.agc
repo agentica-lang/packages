@@ -112,7 +112,8 @@ struct State
   keeper: Task[Void]
   seen: ATS[String, Int]
   flush_ms: Int
-  room: Rooms.Room
+  room_bytes: Int
+  room_items: Int
 end
 
 ## The actor of a connection: what `Actor.start` needs. `ready` gets the `Tune` when the connection is open, or the
@@ -190,7 +191,8 @@ def begin(
     keeper: keeper,
     seen: seen,
     flush_ms: start.write_timeout_ms,
-    room: Rooms.new(start.room_bytes, start.room_items),
+    room_bytes: start.room_bytes,
+    room_items: start.room_items,
   )
 end
 
@@ -275,7 +277,14 @@ def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State
       made: Result[Channels.State[Who]] = Channels.new(Channels.limit_of(tune), tune.frame_max)
       case made
         ok(channels) ->
-          wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, room: state.room)
+          wires = Wires(
+            tune: tune,
+            outbox: outbox,
+            beat: beat,
+            channels: channels,
+            room: Rooms.new(state.room_bytes, state.room_items),
+          )
+
           Actor.continue(state.with(phase: Phase.Open(wires)))
         error(e) -> lost(state, e)
       end
@@ -413,12 +422,14 @@ def publish_open(state: State, wires: Wires, job: Job, reply: Actor.Reply[Result
         return Actor.continue(state)
       end
 
-      if now >= job.deadline or not Rooms.fits?(written_room(state, wires), job.bytes)
+      fresh = wires.with(room: written_room(state, wires))
+      stored = state.with(phase: Phase.Open(fresh))
+      if now >= job.deadline or not Rooms.fits?(fresh.room, job.bytes)
         _ = Actor.reply(reply, ok(Sent.Later))
-        return Actor.continue(state)
+        return Actor.continue(stored)
       end
 
-      publish_numbered(state, wires, job, reply, now)
+      publish_numbered(stored, fresh, job, reply, now)
   end
 end
 
@@ -475,7 +486,7 @@ def publish_block(wires: Wires, job: Job, numbered: Channels.Numbered[Who]) -> R
   ok(Bytes.concat([job.frames[0], header] + job.frames.drop(2)))
 end
 
-# The room as the writer has left it: what it has written is read from the link when it is asked.
+# The room of the wires with what the writer has written so far (read from the link when it is asked).
 def written_room(state: State, wires: Wires) -> Rooms.Room
   Rooms.written(wires.room, Link.written(state.seen), Link.written_items(state.seen))
 end

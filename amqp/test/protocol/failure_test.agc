@@ -140,3 +140,16 @@ def test_the_end_of_a_connection_and_a_closed_channel_name_their_cause() -> Resu
     ok(_) -> error("a failure was expected")
   end
 end
+
+# A frame that breaks the protocol gets the reply code to tell the broker when it has none; one that has a code
+# keeps it,
+# and an error that is not a breach is as it was.
+def test_coded_gives_a_code_only_to_a_protocol_error_that_has_none() -> Result[Void]
+  bare: Result[Void] = Errors.protocol("a frame")
+  own: Result[Void] = Errors.breach("a method", Failure.COMMAND_INVALID)
+  other: Result[Void] = Errors.argument("a value")
+  try Test.eq(shown(Failure.coded(bare, Failure.SYNTAX_ERROR)), "amqp.protocol some(502) cause none")
+  try Test.eq(shown(Failure.coded(own, Failure.SYNTAX_ERROR)), "amqp.protocol some(503) cause none")
+  try Test.eq(shown(Failure.coded(other, Failure.SYNTAX_ERROR)), "amqp.argument none cause none")
+  Test.eq(shown(Failure.coded(ok(), Failure.SYNTAX_ERROR)), "ok")
+end
