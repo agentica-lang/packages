@@ -9,6 +9,9 @@ import Session from "../src/session"
 private
 
 WAIT_MS = 10_000
+SMALL_FRAME = 8_192
+TASKS = 4
+PER_TASK = 250
 
 # A channel in confirm mode, and a queue of its own on it.
 struct Setup
@@ -17,10 +20,12 @@ struct Setup
   queue: String
 end
 
-def connect() -> Result[Amqp.Connection] = Amqp.connect(Env.show(try Env.broker()))
+def connect(options: Amqp.Options = Amqp.Options()) -> Result[Amqp.Connection]
+  Amqp.connect(Env.show(try Env.broker()), options)
+end
 
-def setup() -> Result[Setup]
-  connection = try connect()
+def setup(options: Amqp.Options = Amqp.Options()) -> Result[Setup]
+  connection = try connect(options)
   chan = try Amqp.open(connection)
   try Amqp.confirm_select(chan)
   queue = Env.unique("amqp-publish")
@@ -90,6 +95,163 @@ def test_await_confirms_over_a_mix_of_acked_and_returned_gives_the_map() -> Resu
   )
 
   try Amqp.delete_exchange(on.chan, exchange)
+  try finish(on)
+  ok()
+end
+
+# A body of `size` bytes with its two ends told apart, so a frame that is cut or repeated shows.
+def body_of(size: Int) -> Bytes
+  return "".bytes if size == 0
+
+  ("a" * (size - 1) + "z").bytes
+end
+
+def round_trip(on: Setup, size: Int) -> Result[Void]
+  message = Amqp.Message(
+    body: body_of(size),
+    content_type: some("application/octet-stream"),
+    persistent: true,
+    headers: {"size": Amqp.Value.Text("#{size}")},
+    message_id: some("m#{size}"),
+  )
+
+  number = (try Amqp.publish(on.chan, "", on.queue, message)).unwrap!
+  try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
+  got = (try Session.get(on.chan, on.queue)).unwrap!
+  try Test.eq(got.content.body.size, size)
+  Test.eq(Content.message_of(got.content), message)
+end
+
+# A body of no bytes sends no body frame, one of a frame with the header (`frame_max - 8`) is one frame and one byte
+# more is two, and a message of 3 MiB is many: each comes back with its properties unchanged.
+def test_bodies_at_the_edges_of_a_frame_and_of_3_mib_come_back_with_their_properties() -> Result[Void]
+  small = try setup(Amqp.Options(frame_max: SMALL_FRAME))
+  for size in [0, 1, SMALL_FRAME - 8, SMALL_FRAME - 7, 3 * 1_048_576]
+    try round_trip(small, size)
+  end
+
+  try finish(small)
+  usual = try setup()
+  for size in [131_072 - 8, 131_072 - 7, 3 * 1_048_576]
+    try round_trip(usual, size)
+  end
+
+  try finish(usual)
+  ok()
+end
+
+def publish_many(on: Setup, task: Int) -> Result[List[Int]]
+  numbers: List[Int] = []
+  for index in 1..PER_TASK
+    message = Amqp.Message(body: "#{task}-#{index}".bytes)
+    numbers = numbers.push((try Amqp.publish(on.chan, "", on.queue, message)).unwrap!)
+  end
+
+  ok(numbers)
+end
+
+# Four tasks publish on one channel: the 1000 messages are all in the queue once, and the 1000 numbers are 1 to 1000,
+# each acked.
+def test_four_tasks_publish_1000_messages_with_confirms_and_none_is_lost_or_doubled() -> Result[Void]
+  on = try setup()
+  sent = Task.map((1..TASKS).to_a, TASKS, 60_000, ->(task: Int) { publish_many(on, task) })
+  numbers: List[Int] = []
+  for each in sent
+    numbers = numbers + try each
+  end
+
+  try Test.eq(numbers.sort(), (1..(TASKS * PER_TASK)).to_a)
+  found = try Amqp.await_confirms(on.chan, WAIT_MS)
+  try Test.eq(found.size, TASKS * PER_TASK)
+  try Test.eq(found.keys.count { |number| text(found.get(number).unwrap!) == "acked" }, TASKS * PER_TASK)
+  try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, TASKS * PER_TASK)
+  bodies: List[String] = []
+  for _ in 1..(TASKS * PER_TASK)
+    got = (try Session.get(on.chan, on.queue)).unwrap!
+    bodies = bodies.push(try String.from_bytes(got.content.body))
+  end
+
+  expected = (1..TASKS).flat_map { |task| (1..PER_TASK).map { |index| "#{task}-#{index}" } }
+  try Test.eq(bodies.sort(), expected.sort())
+  try Test.eq(Session.get(on.chan, on.queue).unwrap!, none)
+  try finish(on)
+  ok()
+end
+
+# Two publishes with the same exchange and key, a binding removed between them: the first is routed and acked, the
+# second is returned, and each number settles with its own outcome (the key cannot tell them apart, the header can).
+def test_two_publishes_on_one_key_routed_differently_settle_as_acked_and_returned() -> Result[Void]
+  on = try setup()
+  exchange = Env.unique("amqp-routed")
+  try Amqp.declare_exchange(on.chan, exchange, "direct")
+  try Amqp.bind(on.chan, on.queue, exchange, "k")
+  one = Amqp.Message(body: "one".bytes)
+  try Test.eq(try Amqp.publish(on.chan, exchange, "k", one, mandatory: true), some(1))
+  try Amqp.unbind(on.chan, on.queue, exchange, "k")
+  try Test.eq(try Amqp.publish(on.chan, exchange, "k", one, mandatory: true), some(2))
+  found = try Amqp.await_confirms(on.chan, WAIT_MS)
+  try Test.eq(
+    found.keys.map { |number| text(found.get(number).unwrap!) },
+    ["acked", "returned 312 NO_ROUTE #{exchange} k"],
+  )
+
+  try Amqp.delete_exchange(on.chan, exchange)
+  try finish(on)
+  ok()
+end
+
+# What RabbitMQ does with an alternate exchange, as seen: a `mandatory` message that the exchange cannot route but its
+# alternate exchange can is routed there and is not returned; one that the alternate exchange cannot route either is
+# returned.
+def test_a_mandatory_message_is_returned_only_when_the_alternate_exchange_cannot_route_it_either() -> Result[Void]
+  on = try setup()
+  spare = Env.unique("amqp-spare")
+  main = Env.unique("amqp-main")
+  try Amqp.declare_exchange(on.chan, spare, "fanout")
+  try Amqp.declare_exchange(on.chan, main, "direct", arguments: {"alternate-exchange": Amqp.Value.Text(spare)})
+  message = Amqp.Message(body: "x".bytes)
+  empty = (try Amqp.publish(on.chan, main, "nowhere", message, mandatory: true)).unwrap!
+  try Test.eq(text(try Amqp.await_confirm(on.chan, empty, WAIT_MS)), "returned 312 NO_ROUTE #{main} nowhere")
+
+  try Amqp.bind(on.chan, on.queue, spare, "")
+  taken = (try Amqp.publish(on.chan, main, "nowhere", message, mandatory: true)).unwrap!
+  try Test.eq(text(try Amqp.await_confirm(on.chan, taken, WAIT_MS)), "acked")
+  try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, 1)
+  try Amqp.delete_exchange(on.chan, main)
+  try Amqp.delete_exchange(on.chan, spare)
+  try finish(on)
+  ok()
+end
+
+# A publish to an exchange that is not there is not refused at once: the broker closes the channel with 404, and the
+# confirm of the number fails with that close.
+def test_a_publish_to_a_missing_exchange_closes_the_channel_and_fails_its_confirm() -> Result[Void]
+  on = try setup()
+  number = (try Amqp.publish(on.chan, Env.unique("amqp-missing"), "k", Amqp.Message(body: "x".bytes))).unwrap!
+  try Test.eq(Env.outcome(Amqp.await_confirm(on.chan, number, WAIT_MS)), "amqp.closed.channel some(404)")
+  try Test.eq(
+    Env.outcome(Amqp.publish(on.chan, "", on.queue, Amqp.Message(body: "x".bytes))),
+    "amqp.closed.channel some(404)",
+  )
+
+  Amqp.close(on.connection)
+end
+
+# A message that `get` gives with `no_ack` false stays unacknowledged on the broker, and when the channel closes the
+# broker puts it back in the queue: what a `get` whose answer came after its caller gave up leaves behind, since the
+# client drops that message and has no ack to send.
+def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_channel_closes() -> Result[Void]
+  on = try setup()
+  number = (try Amqp.publish(on.chan, "", on.queue, Amqp.Message(body: "keep".bytes))).unwrap!
+  try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
+  taken = try Amqp.open(on.connection)
+  got = (try Session.get(taken, on.queue, false)).unwrap!
+  try Test.eq(got.content.body, "keep".bytes)
+  try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, 0)
+  try Amqp.close_channel(taken)
+  other = try Amqp.open(on.connection)
+  again = (try Session.get(other, on.queue)).unwrap!
+  try Test.eq(again.content.body, "keep".bytes)
   try finish(on)
   ok()
 end

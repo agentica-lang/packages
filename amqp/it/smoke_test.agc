@@ -1,7 +1,9 @@
 import Amqp from "../src/amqp"
+import Content from "../src/content"
 import Env from "env"
+import Session from "../src/session"
 
-# The four things that a broken broker, a broken image or a broken `connect` shows first. They run before the others,
+# The five things that a broken broker, a broken image or a broken `connect` shows first. They run before the others,
 # so a run fails in seconds when the broker is the problem.
 private
 
@@ -41,5 +43,20 @@ def test_open_a_channel_declare_a_queue_and_delete_it() -> Result[Void]
   try Test.eq(try Amqp.declare_queue(chan, name), Amqp.QueueState(name: name, messages: 0, consumers: 0))
   try Test.eq(try Amqp.delete_queue(chan, name), 0)
   try Amqp.close_channel(chan)
+  Amqp.close(connection)
+end
+
+def test_a_message_published_with_a_confirm_is_read_back_the_same() -> Result[Void]
+  connection = try Amqp.connect(Env.show(try Env.broker()))
+  chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
+  name = Env.unique("amqp-smoke")
+  try Amqp.declare_queue(chan, name)
+  message = Amqp.Message(body: "hello".bytes, content_type: some("text/plain"), message_id: some("m1"))
+  number = (try Amqp.publish(chan, "", name, message)).unwrap!
+  try Test.eq(try Amqp.await_confirm(chan, number, 5_000), Amqp.Outcome.Acked)
+  got = (try Session.get(chan, name)).unwrap!
+  try Test.eq(Content.message_of(got.content), message)
+  try Amqp.delete_queue(chan, name)
   Amqp.close(connection)
 end

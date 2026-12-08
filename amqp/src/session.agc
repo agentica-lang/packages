@@ -181,7 +181,9 @@ def close(connection: Connection, timeout_ms: Int) -> Result[Void]
   try check_timeout("timeout_ms", timeout_ms)
   deadline = Time.monotonic_ms() + timeout_ms
   case Request.ask(connection.callee, deadline, ->(reply: Actor.Reply[Result[Void]]) { Msg.Close(reply, deadline) })
-    ok(answer) -> answer
+    ok(answer) ->
+      _ = Task.await(connection.task, [deadline - Time.monotonic_ms(), 1].max.unwrap!)
+      answer
     error(e) if e.is_a?(Errors.TIMEOUT) -> error(e)
     error(_) -> ok()
   end
@@ -903,6 +905,17 @@ end
 def stop_tasks(state: State) -> Void
   Task.cancel(state.link)
   Task.cancel(state.keeper)
+  ended(state.link, state.flush_ms)
+  ended(state.keeper, state.flush_ms)
+end
+
+# A task that was cancelled ends a moment later: the connection is not over until its tasks are, or a test that
+# closes it sees them still running.
+def ended(task: Task[Void], timeout_ms: Int) -> Void
+  deadline = Time.monotonic_ms() + timeout_ms
+  while Task.alive?(task) and Time.monotonic_ms() < deadline
+    Task.sleep(1)
+  end
 end
 
 # Tells who is waiting what came of it: the call to `connect` (an error), the owner (`Notice.Closed`), or the callers
