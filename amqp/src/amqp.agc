@@ -2,7 +2,7 @@
 ## heartbeat, and tells the owner what the broker says about the connection. It opens and closes channels (`open`,
 ## `close_channel`), declares, binds, unbinds and deletes exchanges and queues, purges a queue, and publishes messages
 ## with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); consuming comes
-## next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call
+## next. It also has the parser of `amqp://` URLs. Every call
 ## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
 ## halt a program.
 ##
@@ -19,19 +19,12 @@ import Content from "protocol/content"
 import Errors from "errors"
 import Handshake from "connection/handshake"
 import Session from "session/session"
-import Table from "protocol/table"
 import Frames from "protocol/frames"
 import Messages from "message"
 import Connect from "connect"
 import Uri from "connection/uri"
-import Wire from "protocol/wire"
 
 export Frames.Value
-export Frames.Frame
-export Frames.FrameKind
-export Frames.MIN_FRAME_MAX
-export Frames.MAX_FRAME_MAX
-export Frames.DEFAULT_FRAME_MAX
 export Connect.Notice
 export Messages.Message
 export Connect.Options
@@ -41,31 +34,6 @@ export Confirms.Outcome
 export Session.Chan
 export Session.Connection
 export Uri.Url
-
-## The bytes of a frame. A payload over `frame_max - 8` is `amqp.too_large`.
-def encode_frame(frame: Frames.Frame, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Bytes]
-  Wire.encode(frame, frame_max)
-end
-
-## The frame that fills `buffer` exactly, and nothing else. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is
-## `amqp.argument`. A frame over `frame_max`, a short buffer, bytes after the frame, an unknown type octet and a last
-## octet that is not 0xCE are `amqp.protocol`.
-def decode_frame(buffer: Bytes, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Frames.Frame]
-  Wire.decode(buffer, frame_max)
-end
-
-## The bytes of a field table: its size and its entries, in the order of the map. `max_bytes` limits the entries, not
-## the 4 bytes of the size.
-def encode_table(table: Map[String, Frames.Value], max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Bytes]
-  Table.encode(table, max_bytes)
-end
-
-## The field table that fills `data`, in the order of the wire. `max_bytes` is the bound on the memory and the time of
-## the read, so it is the `frame_max` of the connection and not a large number. A size over `max_bytes`, a key that
-## is not UTF-8 and a length that does not fit the bytes are `amqp.protocol`; a repeated key keeps its first value.
-def decode_table(data: Bytes, max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Map[String, Frames.Value]]
-  Table.decode(data, max_bytes)
-end
 
 ## The parts of an `amqp://` or `amqps://` URL (`Url`), so an app can check one early. A bad URL is `amqp.argument`,
 ## and its message never holds the password. An empty path (`amqp://host/`) is the vhost `/`.

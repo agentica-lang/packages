@@ -23,7 +23,7 @@ MAX_LENGTH = 4_294_967_295
 
 ## A table as bytes: its size (4 bytes) and its entries. Entries over `max_bytes` bytes are `amqp.too_large`; a table
 ## nested past `MAX_DEPTH` levels and a key of more than 255 bytes are `amqp.argument`.
-def encode(table: Map[String, Frames.Value], max_bytes: Int) -> Result[Bytes]
+def encode(table: Map[String, Frames.Value], max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Bytes]
   body = try encode_entries(table, 1)
   return Errors.too_large("a table", body.size, max_bytes) if body.size > max_bytes
 
@@ -32,7 +32,7 @@ end
 
 ## The table that fills `data`. A size over `max_bytes`, bytes left over and everything `read_table` refuses are
 ## `amqp.protocol`.
-def decode(data: Bytes, max_bytes: Int) -> Result[Map[String, Frames.Value]]
+def decode(data: Bytes, max_bytes: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Map[String, Frames.Value]]
   found = try read_table(data, 0, data.size, max_bytes)
   return Errors.protocol("#{data.size - found.next} bytes follow a table") if found.next != data.size
 

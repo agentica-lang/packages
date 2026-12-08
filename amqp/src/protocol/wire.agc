@@ -20,7 +20,7 @@ def protocol_header() -> Bytes = "AMQP".bytes + Bytes.from_list([0, 0, 9, 1]).un
 ## The frame as bytes. A payload over `frame_max` minus 8 is `amqp.too_large`; a channel outside 0 to 65535, a
 ## heartbeat that is not on channel 0 or has a payload, and a `frame_max` that cannot be negotiated are
 ## `amqp.argument`.
-def encode(frame: Frames.Frame, frame_max: Int) -> Result[Bytes]
+def encode(frame: Frames.Frame, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Bytes]
   try check_frame_max(frame_max)
   if frame.channel < 0 or frame.channel > MAX_CHANNEL
     return Errors.argument("the channel #{frame.channel} is not in 0 to #{MAX_CHANNEL}")
@@ -60,7 +60,7 @@ end
 
 ## One whole frame from a buffer that holds exactly that frame. A short buffer, bytes after the frame, a last octet
 ## that is not 0xCE, a heartbeat with a channel or a payload and everything `rest_size` refuses are `amqp.protocol`.
-def decode(buffer: Bytes, frame_max: Int) -> Result[Frames.Frame]
+def decode(buffer: Bytes, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[Frames.Frame]
   rest = try rest_size(buffer, frame_max)
   total = HEAD_BYTES + rest
   return Errors.protocol("a frame of #{total} bytes was cut after #{buffer.size}") if buffer.size < total
