@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`. The barrier of `flush` is sent with `Actor.send` and waited for with `Actor.poll` in slices of 20 ms, as before, and a barrier that `flush` gives up (its time ran out) can no longer be answered. A handler whose actor ended is still seen by the hub, which detaches it, so `flush` does not wait for it.
+
 ## [0.2.0] - 2026-11-30
 
 Needs Agentica 0.40.0.

@@ -76,6 +76,13 @@ def main() -> Void
     BDD.step("a flush of 300 ms meets a hub and a handler that do not answer") do |ctx, _args|
       ask(ctx, Request.FlushBudget)
     end,
+    BDD.step("a flush meets a handler that answers its barrier late") do |ctx, _args| ask(ctx, Request.FlushLate) end,
+    BDD.step("a flush meets a handler whose actor ends while the barrier waits") do |ctx, _args|
+      ask(ctx, Request.FlushEnded)
+    end,
+    BDD.step("a flush meets a handler that has no actor and the tables drop it later") do |ctx, _args|
+      ask(ctx, Request.FlushOrphan)
+    end,
     BDD.step("two hubs are begun, as two tasks that both hold the claim would") do |ctx, _args|
       ask(ctx, Request.SecondHub)
     end,

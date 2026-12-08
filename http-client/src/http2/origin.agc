@@ -63,30 +63,36 @@ end
 def request(origin: Origin, req: Connection.Request, connect_ms: Int) -> Result[Connection.Response]
   now = Time.monotonic_ms()
   return expired("http_client.timeout.request") if now >= req.deadline
-  reply: Channel[Result[Connection.Response]] = Channel.new(1)
   deadline = [req.deadline, now + origin.wait_ms].min.unwrap!
-  call = Messages.Call(
-    request: req,
-    connect_ms: connect_ms,
-    caller: Task.current,
-    reply: reply,
-    admission_deadline: deadline,
-  )
+  make = ->(reply: Actor.Reply[Result[Connection.Response]]) {
+    Messages.Origin.Submit(
+      Messages.Call(
+        request: req,
+        connect_ms: connect_ms,
+        caller: Task.current,
+        reply: reply,
+        admission_deadline: deadline,
+      ),
+    )
+  }
 
-  if not Actor.cast(origin.ref.address, Messages.Origin.Submit(call), deadline - now).ok?
+  sent = Actor.send(origin.ref.address, make, deadline - now)
+  if not sent.ok?
     return closed_error() if not live?(origin)
-    return waiting_error(call)
+
+    return waiting_error(deadline, req.deadline)
   end
 
-  watcher = Task.spawn do close_on_exit(origin, reply) end
-  result = reply.recv([req.deadline - Time.monotonic_ms(), 0].max.unwrap!)
-  reply.close
+  pending = sent.unwrap!
+  watcher = Task.spawn do close_on_exit(origin, pending) end
+  result = Actor.await(pending, [req.deadline - Time.monotonic_ms(), 0].max.unwrap!)
   Task.cancel(watcher)
   _ = Task.await(watcher)
   case result
     ok(response) -> response
-    error(e) if e.is_a?("channel.closed") -> closed_error()
-    error(_) -> expired("http_client.timeout.request")
+    error(e) if e.is_a?("actor.given_up") -> closed_error()
+    error(_) if live?(origin) -> expired("http_client.timeout.request")
+    error(_) -> closed_error()
   end
 end
 
@@ -104,14 +110,14 @@ end
 
 private
 
-def close_on_exit(origin: Origin, reply: Channel[Result[Connection.Response]]) -> Result[Void]
+def close_on_exit(origin: Origin, pending: Actor.Request[Result[Connection.Response]]) -> Result[Void]
   _ = Task.await(origin.ref.task)
-  reply.close
+  _ = Actor.give_up(pending)
   ok()
 end
 
-def waiting_error(call: Messages.Call) -> Result[Connection.Response]
-  return expired("http_client.timeout.request") if call.admission_deadline == call.request.deadline
+def waiting_error(admission_deadline: Int, request_deadline: Int) -> Result[Connection.Response]
+  return expired("http_client.timeout.request") if admission_deadline == request_deadline
   expired("http_client.timeout.pool")
 end
 
@@ -211,7 +217,7 @@ def submit(state: State, call: Messages.Call) -> State
   if state.queue.size >= 1_000 or call.admission_deadline <= now
     result: Result[Connection.Response] = expired("http_client.timeout.pool")
     if call.admission_deadline <= now
-      result = waiting_error(call)
+      result = waiting_error(call.admission_deadline, call.request.deadline)
     end
 
     _ = Actor.reply(call.reply, result)

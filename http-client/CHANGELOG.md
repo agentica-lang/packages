@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: an HTTP/2 request is sent with `Actor.send` and awaited. A request that waits when the HTTP/2 origin ends gives `http_client.closed` as before, and so does any other end of its wait once the origin has ended (a request deadline that passes just as it ends), where a plain receive timeout gave `http_client.timeout.request`.
+
 ## [0.8.0] - 2026-12-02
 
 - **Breaking:** a redirect to another origin keeps only the caller's headers that name no one (`Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent`, `Range`, the `If-*` headers and `Last-Event-ID`) (and `Proxy-Authorization` through a proxy to an `http` URL); before, only `Authorization` and `Cookie` were dropped, and `Proxy-Authorization` went to an `https` target through the proxy's tunnel.

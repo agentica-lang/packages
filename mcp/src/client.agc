@@ -111,11 +111,11 @@ struct CallJob
   name: String
   arguments: JSON.Value
   canceller: Optional[Notices.Canceller]
-  reply: Channel[Result[Tools.Output]]
+  reply: Actor.Reply[Result[Tools.Output]]
 end
 
 enum Msg
-  Tools(Channel[Result[List[Tools.Tool]]])
+  Tools(Actor.Reply[Result[List[Tools.Tool]]])
   Call(CallJob)
 end
 
