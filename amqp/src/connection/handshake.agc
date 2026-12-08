@@ -212,7 +212,7 @@ def check_mechanism(start: Frames.Start) -> Result[Void]
   offered = try words(start.mechanisms, "mechanisms")
   return ok() if offered.any? { |name| name == MECHANISM }
 
-  error("amqp: the broker offers no PLAIN login: #{Errors.printable(offered.join(" "))}", kind: Errors.AUTH)
+  error("amqp: the broker offers no PLAIN login: #{Failure.printable(offered.join(" "))}", kind: Errors.AUTH)
 end
 
 # The locale is one the broker offers: en_US when it does, else the first. A locale is a short string on the wire, so a

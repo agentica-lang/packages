@@ -5,17 +5,22 @@
 
 import Binary from "std/binary"
 import Errors from "../errors"
-import Frames from "../protocol/frames"
+import Failure from "failure"
+import Frames from "frames"
 
 ## The bytes of the head of a frame: type, channel and payload size.
 HEAD_BYTES = 7
 ## The bytes of a frame that are not payload: the head and the frame-end octet.
 OVERHEAD = 8
-FRAME_END = 0xCE
-MAX_CHANNEL = 65_535
 
 ## The 8 bytes a client writes first on a connection: `AMQP`, 0, then the version 0-9-1.
 def protocol_header() -> Bytes = "AMQP".bytes + Bytes.from_list([0, 0, 9, 1]).unwrap!
+
+## The frame of a heartbeat: channel 0, no payload.
+def heartbeat() -> Bytes
+  frame = Frames.Frame(kind: Frames.FrameKind.Heartbeat, channel: 0, payload: "".bytes)
+  encode(frame, Frames.MIN_FRAME_MAX).unwrap!
+end
 
 ## The frame as bytes. A payload over `frame_max` minus 8 is `amqp.too_large`; a channel outside 0 to 65535, a
 ## heartbeat that is not on channel 0 or has a payload, and a `frame_max` that cannot be negotiated are
@@ -67,7 +72,7 @@ def decode(buffer: Bytes, frame_max: Int = Frames.DEFAULT_FRAME_MAX) -> Result[F
   return Errors.protocol("#{buffer.size - total} bytes follow a frame of #{total} bytes") if buffer.size > total
 
   last = buffer[total - 1]
-  return Errors.protocol("a frame ends with #{Errors.hex(last)}, not #{Errors.hex(FRAME_END)}") if last != FRAME_END
+  return Errors.protocol("a frame ends with #{Failure.hex(last)}, not #{Failure.hex(FRAME_END)}") if last != FRAME_END
 
   kind = try kind_of(buffer[0])
   channel = (try Binary.read_u16_be(buffer, 1)).to_i
@@ -90,6 +95,9 @@ end
 
 private
 
+FRAME_END = 0xCE
+MAX_CHANNEL = 65_535
+
 TYPE_METHOD = 1
 TYPE_HEADER = 2
 TYPE_BODY = 3
@@ -110,6 +118,6 @@ def kind_of(octet: Int) -> Result[Frames.FrameKind]
     _ if octet == TYPE_HEADER -> ok(Frames.FrameKind.Header)
     _ if octet == TYPE_BODY -> ok(Frames.FrameKind.Body)
     _ if octet == TYPE_HEARTBEAT -> ok(Frames.FrameKind.Heartbeat)
-    _ -> Errors.protocol("unknown frame type #{Errors.hex(octet)}")
+    _ -> Errors.protocol("unknown frame type #{Failure.hex(octet)}")
   end
 end

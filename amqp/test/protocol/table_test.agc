@@ -1,5 +1,6 @@
 import Hex from "../support/hex"
 import Table from "../../src/protocol/table"
+import Reader from "../../src/protocol/reader"
 import Frames from "../../src/protocol/frames"
 
 # The expected bytes come from the layout of the specification (amqp0-9-1.xml, domain `table`, and 4.2.5.5) with the
@@ -132,7 +133,7 @@ end
 
 def test_strings_have_their_sizes_in_bytes() -> Result[Void]
   try Test.eq(Hex.of(Table.encode_short("añ").unwrap!), "0361c3b1")
-  try Test.eq(Table.read_short(Hex.bytes_of("0361c3b1ff"), 0, 5), ok(Frames.Read(value: "añ", next: 4)))
+  try Test.eq(Table.read_short(Hex.bytes_of("0361c3b1ff"), 0, 5), ok(Reader.Read(value: "añ", next: 4)))
   try Test.eq(Hex.of(Table.encode_long("hi".bytes).unwrap!), "000000026869")
   try Test.eq(Hex.outcome(Table.encode_short("a" * 255)), "ok")
   try Test.eq(Hex.outcome(Table.encode_short("a" * 256)), "amqp.argument")

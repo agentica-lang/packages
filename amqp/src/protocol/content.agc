@@ -9,9 +9,11 @@
 
 import Binary from "std/binary"
 import Errors from "../errors"
+import Failure from "failure"
 import Methods from "methods"
 import Table from "table"
-import Frames from "../protocol/frames"
+import Frames from "frames"
+import Reader from "reader"
 import Wire from "wire"
 
 BASIC_CLASS = 60
@@ -102,14 +104,14 @@ end
 ## are `amqp.protocol`. A text property that is not UTF-8 reads with replacement characters, as the text of a close:
 ## RabbitMQ does not check it, so a message from another publisher must not fail its delivery. Writing is strict.
 def decode_header(data: Bytes) -> Result[Header]
-  class_id = try read_u16(data, 0)
+  class_id = try Reader.u16(data, 0)
   return Errors.protocol("a content header of the class #{class_id.value}, not #{BASIC_CLASS}") if class_id.value != 60
 
-  weight = try read_u16(data, class_id.next)
+  weight = try Reader.u16(data, class_id.next)
   return Errors.protocol("a content header with the weight #{weight.value}, not 0") if weight.value != 0
 
   size = try read_size(data, weight.next)
-  flags = try read_u16(data, size.next)
+  flags = try Reader.u16(data, size.next)
   properties = try read_properties(data, flags.next, flags.value)
   return Errors.protocol("#{data.size - properties.next} bytes follow the properties") if properties.next != data.size
 
@@ -200,7 +202,7 @@ end
 
 private
 
-def out_of_turn[T](message: String) -> Result[T] = Errors.breach(message, Errors.UNEXPECTED_FRAME)
+def out_of_turn[T](message: String) -> Result[T] = Errors.breach(message, Failure.UNEXPECTED_FRAME)
 
 def lower(a: Int, b: Int) -> Int
   return a if a < b
@@ -306,7 +308,7 @@ def stamp(seconds: Int) -> Result[Bytes]
   ok(Binary.write_u64_be(seconds.to_uint64!))
 end
 
-def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Properties]]
+def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Reader.Read[Properties]]
   return Errors.protocol("the flags of the properties say that another word of flags follows") if flags.bit_and(1) == 1
 
   return Errors.protocol("the flags of the properties set a bit that no property has") if flags.bit_and(2) == 2
@@ -342,67 +344,40 @@ def read_properties(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Prop
     cluster_id: cluster_id.value,
   )
 
-  ok(Frames.Read(value: properties, next: cluster_id.next))
+  ok(Reader.Read(value: properties, next: cluster_id.next))
 end
 
 def present?(flags: Int, bit: Int) -> Bool = flags.shift_right(bit).bit_and(1) == 1
 
-def absent[T](at: Int) -> Result[Frames.Read[Optional[T]]] = ok(Frames.Read(value: none, next: at))
+def absent[T](at: Int) -> Result[Reader.Read[Optional[T]]] = ok(Reader.Read(value: none, next: at))
 
-def read_text(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Frames.Read[Optional[String]]]
+def read_text(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Reader.Read[Optional[String]]]
   return absent(at) if not present?(flags, bit)
 
-  size = try read_u8(data, at)
-  try need(data, size.next, size.value, "a text property")
-  ok(Frames.Read(value: some(data.slice(size.next, size.value).scrub()), next: size.next + size.value))
+  size = try Reader.u8(data, at)
+  try Reader.need(data, size.next, size.value, "a text property")
+  ok(Reader.Read(value: some(data.slice(size.next, size.value).scrub()), next: size.next + size.value))
 end
 
-def read_headers(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Optional[Map[String, Frames.Value]]]]
+def read_headers(data: Bytes, at: Int, flags: Int) -> Result[Reader.Read[Optional[Map[String, Frames.Value]]]]
   return absent(at) if not present?(flags, 13)
 
   found = try Table.read_table(data, at, data.size, data.size)
-  ok(Frames.Read(value: some(found.value), next: found.next))
+  ok(Reader.Read(value: some(found.value), next: found.next))
 end
 
-def read_octet(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Frames.Read[Optional[Int]]]
+def read_octet(data: Bytes, at: Int, flags: Int, bit: Int) -> Result[Reader.Read[Optional[Int]]]
   return absent(at) if not present?(flags, bit)
 
-  found = try read_u8(data, at)
-  ok(Frames.Read(value: some(found.value), next: found.next))
+  found = try Reader.u8(data, at)
+  ok(Reader.Read(value: some(found.value), next: found.next))
 end
 
-def read_stamp(data: Bytes, at: Int, flags: Int) -> Result[Frames.Read[Optional[Int]]]
+def read_stamp(data: Bytes, at: Int, flags: Int) -> Result[Reader.Read[Optional[Int]]]
   return absent(at) if not present?(flags, 6)
 
-  found = try read_u64(data, at, "a timestamp")
-  ok(Frames.Read(value: some(found.value), next: found.next))
+  found = try Reader.u64(data, at, "a timestamp")
+  ok(Reader.Read(value: some(found.value), next: found.next))
 end
 
-def read_size(data: Bytes, at: Int) -> Result[Frames.Read[Int]] = read_u64(data, at, "a body size")
-
-def need(data: Bytes, at: Int, count: Int, what: String) -> Result[Void]
-  if count > data.size - at
-    return Errors.protocol("#{what} needs #{count} bytes at #{at} and #{data.size - at} are left")
-  end
-
-  ok()
-end
-
-def read_u8(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
-  try need(data, at, 1, "an octet")
-  ok(Frames.Read(value: (try Binary.read_u8(data, at)).to_i, next: at + 1))
-end
-
-def read_u16(data: Bytes, at: Int) -> Result[Frames.Read[Int]]
-  try need(data, at, 2, "a short")
-  ok(Frames.Read(value: (try Binary.read_u16_be(data, at)).to_i, next: at + 2))
-end
-
-def read_u64(data: Bytes, at: Int, what: String) -> Result[Frames.Read[Int]]
-  try need(data, at, 8, what)
-  number = try Binary.read_u64_be(data, at)
-  case number.to_i
-    ok(n) -> ok(Frames.Read(value: n, next: at + 8))
-    error(_) -> Errors.protocol("#{what} of #{number} does not fit an Int")
-  end
-end
+def read_size(data: Bytes, at: Int) -> Result[Reader.Read[Int]] = Reader.u64(data, at, "a body size")

@@ -54,12 +54,6 @@ struct Frame
   payload: Bytes
 end
 
-## What a reader took from a buffer: the value, and the offset of the first byte after it.
-struct Read[T]
-  value: T
-  next: Int
-end
-
 ## The arguments of `connection.start`: the version of the protocol, the properties of the server, and the mechanisms
 ## and locales it offers (each a space-separated list, as bytes since the wire does not say they are text).
 struct Start
