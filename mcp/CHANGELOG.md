@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **Breaking:** needs Agentica 0.42.0, the release of the 0.42.0-beta.2 this package ran on. No behaviour changes.
+
 ## [0.5.0] - 2026-12-08
 
 - **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: the client actor's messages (`tools` and `call`) are the only change inside the package. No behaviour changes: `Client.tools` and `Client.call` still send with `Actor.call`, and a failed wait is still `mcp.unavailable` with the actor error as its cause.
