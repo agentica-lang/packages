@@ -23,6 +23,8 @@ export Clock.Manual
 export Clock.Ticks
 export Clock.manual
 export Types.Entry
+export Types.Role
+export Types.Status
 export Types.ARGUMENT
 export Types.BUSY
 export Types.CLOSED
@@ -70,6 +72,11 @@ end
 ## The leader that this member knows, itself included, or none while there is no one.
 def leader[S](member: Member.Ref[S], timeout_ms: Int = 5_000) -> Result[Optional[String]]
   Member.leader(member, timeout_ms)
+end
+
+## The role, term, leader, commit index and applied index of this member now, whatever the member is.
+def status[S](member: Member.Ref[S], timeout_ms: Int = 5_000) -> Result[Types.Status]
+  Member.status(member, timeout_ms)
 end
 
 ## Stops the member and frees its address, its ticks and its callers: they get `raft.closed`.

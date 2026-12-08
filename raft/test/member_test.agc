@@ -42,6 +42,51 @@ def test_three_members_elect_a_leader_and_apply_a_command_on_every_member() -> R
 
 def test_five_members_elect_a_leader_and_apply_a_command_on_every_member() -> Result[Void] = applies_everywhere(5)
 
+def role_of(name: String, leader: String) -> Raft.Role
+  return Raft.Role.Leader if name == leader
+
+  Raft.Role.Follower
+end
+
+def test_status_gives_the_role_the_term_the_leader_and_the_indexes_of_every_member() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3)
+  leader = try Group.elect(group)
+  try Group.add(group, leader, 5)
+  try Group.converge(group, 1)
+  leader_term = (try Raft.status(group.members[leader])).term
+  for name in group.names
+    status = try Raft.status(group.members[name])
+    try Test.eq(status.role, role_of(name, leader))
+    try Test.eq(status.leader, some(leader))
+    try Test.eq(status.term, leader_term)
+    try Test.eq(status.applied, status.commit)
+    try Test.assert(status.applied >= 2, "the no-op and the command are applied")
+  end
+
+  leaves_no_tasks(before, group)
+end
+
+def test_status_of_a_member_that_knows_no_leader_and_of_a_candidate() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(3)
+  fresh = try Raft.status(group.members["n0"])
+  try Test.eq(fresh.role, Raft.Role.Follower)
+  try Test.eq(fresh.leader, none)
+  try Test.eq(fresh.term, 0)
+  # Nothing reaches anyone, so the members ask for votes and nobody answers.
+  for name in group.names
+    Group.deafen(group, name)
+  end
+
+  try group.clock.advance.call(30)
+  asking = try Raft.status(group.members["n0"])
+  try Test.eq(asking.role, Raft.Role.Candidate)
+  try Test.eq(asking.leader, none)
+  try Test.assert(asking.term >= 1, "a candidate has a new term")
+  leaves_no_tasks(before, group)
+end
+
 def test_the_leader_is_stopped_a_new_one_is_elected_and_committed_state_survives() -> Result[Void]
   before = Task.pending_count()
   group = try Group.start(3)

@@ -111,6 +111,7 @@ A member is an actor. It owns a node of the core (`Core.step`: an input in, the 
 
 - `Raft.command(member, bytes, timeout_ms)` gives a command to the leader and waits until the group has committed it and your `apply` has run on the leader; the answer is the reply of `apply`. A follower that knows the leader forwards it (see Reads). A command whose caller gave up is still applied.
 - `Raft.query(member, read)` is a linearizable read, and `Raft.local_query(member, read)` reads the state of that member, which may be behind the group (see Reads).
+- `Raft.status(member)` is a look at a member: its role, term, the leader it knows, and the commit and applied indexes (the same today: a member applies what it learns is committed in the same step). It is for an operator or a health check, not a read of the state.
 - `Raft.stop(member)` ends it and returns when its address and its ticks are free: the callers that wait get `raft.closed`, and a member can start again on the same address and storage at once. Stopping a member leaves no task behind. A task that watches each member frees them even when the member did not stop, as when `apply` crashes.
 - A command that a caller retries after `raft.timeout` or `raft.unknown` may be applied twice: the group has no client sessions. A command that must not repeat carries an id, and `apply` keeps the ids that it has seen.
 - A member that starts again on the same storage keeps its term, its vote and its log, and applies the log from the first entry as it learns that it is committed, so `apply` sees every command again. It must give the same answers: no clock, no random numbers, nothing of the machine it runs on.
@@ -229,6 +230,47 @@ ok(12)
 - The memory of the transport is bounded by a count of messages, not by bytes: 1024 deliveries wait for the task that routes them and `capacity` messages for each peer, and each can be as large as `max_bytes` (about a megabyte by default). Lower `capacity` or `max_frame_bytes` on a node with little memory.
 - The tasks of a `Net` are not supervised. A writer or the router that ends while the `Net` is not being stopped is logged (`raft: a task of the transport ended`, with the node, the task and the peer), and `Net.alive?(net)` says whether all of them run.
 - `Net.stop` leaves the node as it is, with its mailbox registered: `cluster` has no way to unregister a mailbox or to stop a watch.
+
+## Example: a replicated KV
+
+**A demo only:** the data is not durable (the log is in memory), there is no TLS between the nodes, and the HTTP API has no authentication, so run it on a network that you trust.
+
+`examples/kv/kv.agc` is a key-value store on a group over `cluster`, with a small HTTP API, and `examples/kv/docker-compose.yml` runs three nodes of it. The state is a `Map[String, String]`, a command is a `Put` or a `Delete` in `Term`, and every node answers every call: a follower forwards a write or a read to the leader. From the folder of the package:
+
+```sh
+docker compose -f examples/kv/docker-compose.yml up --build
+```
+
+The nodes publish no port (three replicas cannot share one), so call one by its address on the compose network, or from inside a container:
+
+```sh
+IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' raft-kv-kv-1)
+curl http://$IP:8080/status
+curl -X PUT --data-binary 'hello' http://$IP:8080/kv/greeting     # 204 once the group has committed it
+curl http://$IP:8080/kv/greeting                                    # 200 hello, a linearizable read
+curl -X DELETE http://$IP:8080/kv/greeting                          # 204, also when the key was not there
+curl http://$IP:8080/kv/greeting                                    # 404
+```
+
+`GET /status` is JSON: `{"node":"node-c6c944b67f31","role":"leader","term":1,"leader":"node-c6c944b67f31","commit":2,"applied":2}`. The HTTP code of a failure follows the kind of the error of Raft, and the body says which:
+
+| What | HTTP |
+|---|---|
+| `raft.busy` (the member holds `max_pending` calls) | 429 |
+| `raft.too_large` (the value does not fit a message of the group) | 413 |
+| `raft.timeout` (the command may still be applied) | 504 |
+| `raft.unknown` (the leader changed: the command may or may not have taken effect) | 503 |
+| `raft.not_leader` (no leader yet, or the forward failed) and `raft.closed` | 503 |
+| an empty key or one over 256 bytes, a value that is not UTF-8 | 400 |
+| a method that the path does not take | 405 |
+| a key that is not there, or a path that does not exist | 404 |
+| `raft.argument` and `raft.corrupt` (a bug of the example) | 500 |
+
+A client that gets 503 or 504 on a PUT or a DELETE asks again: repeating one does no harm to the key, but writes are last-writer-wins, so a retry that comes late can overwrite a newer write of another client. The group has no client sessions, so a command that must not repeat needs an id of its own (see above).
+
+The members of a group are fixed in this version, and the replicas of a service have names that nobody knows before they run, so the nodes find them: each one starts `cluster` with `DISCOVER=kv:7000` (Docker's DNS answers the service name with the address of each container), waits until it has linked with the other `MEMBERS - 1` nodes, and starts the group with the sorted names of all of them. Every node gets the same list, with no list in the configuration. This is the order of the section above turned around (the node listens before the group exists), so the leader reaches a peer that linked early with its next heartbeat and not at once. A node that finds more nodes than `MEMBERS`, or whose peers change during one `DISCOVER_MS` after it has found them, does not start. **Start exactly `MEMBERS` nodes: an extra node can break the others** (a node that is already running with a group of its own never learns of it), and a node that waits too long says what it sees (its name, the peers and the handshakes that were refused, as when two nodes have the same name).
+
+`examples/kv/smoke.sh` (`make -C raft smoke`; needs Docker, curl and jq) runs that stack and checks it from the host, each wait with a deadline: one leader; writes through each node and every key read from every node; the leader paused (`docker pause`), a new leader among the other two, the old keys and a new write; the old leader unpaused, a follower that catches up with the same applied index; a follower cut off with `docker network disconnect`, writes on the majority and the follower caught up after it is connected again; a delete that is a 404 on every node; the 400, 405 and 413 answers. The workflow `raft-smoke.yml` runs it on the pull requests that change `raft/` (the image takes `cluster` from the tag of `agentica.lock`), and `make test PACKAGES=raft` never needs Docker. **The smoke never stops a container and starts it again**, because the log is in memory: a member that comes back is empty, which a voter must never be (it forgot its vote and its entries, and the group can then lose a commit or elect two leaders in one term). Restarts come with the disk of a later phase, and scaling the service up or down with the membership changes of another; `MEMBERS` is fixed until then.
 
 ## Errors
 

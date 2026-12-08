@@ -155,6 +155,11 @@ def leader[S](member: Ref[S], timeout_ms: Int = 5_000) -> Result[Optional[String
   asked(Actor.call(member.actor.address, timeout_ms) do |reply| Msg.Leader(reply) end)
 end
 
+## The role, term, leader and indexes of the member now.
+def status[S](member: Ref[S], timeout_ms: Int = 5_000) -> Result[Types.Status]
+  asked(Actor.call(member.actor.address, timeout_ms) do |reply| Msg.Status(reply) end)
+end
+
 ## Ends the member after it handled what its inbox held, and waits until its address and its ticks are free. The
 ## callers that wait get `raft.closed`. An error is how the member ended if it did not stop (the crash of `apply`,
 ## kind
@@ -261,6 +266,7 @@ enum Msg[S]
   State(Actor.Reply[S])
   Query(Actor.Reply[Result[S]])
   Leader(Actor.Reply[Optional[String]])
+  Status(Actor.Reply[Types.Status])
   Reached(String)
 end
 
@@ -352,6 +358,10 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
 
     Msg.Leader(reply) ->
       _ = Actor.reply(reply, leader_of(held.node))
+      Actor.continue(held)
+
+    Msg.Status(reply) ->
+      _ = Actor.reply(reply, status_of(held))
       Actor.continue(held)
 
     Msg.Reached(peer) -> go_on(held, run(held, Core.Input.Reached(peer), none))
@@ -495,6 +505,22 @@ def terminate[S](held: Held[S]) -> Void
   for id in held.outbound.keys
     refuse_call(held.outbound[id].call, Types.CLOSED, closed)
   end
+end
+
+def status_of[S](held: Held[S]) -> Types.Status
+  role = case held.node.role
+    Core.Role.Follower(_) -> Types.Role.Follower
+    Core.Role.Candidate(_) -> Types.Role.Candidate
+    Core.Role.Leader -> Types.Role.Leader
+  end
+
+  Types.Status(
+    role: role,
+    term: held.node.term,
+    leader: leader_of(held.node),
+    commit: held.node.commit_index,
+    applied: held.applied,
+  )
 end
 
 def leader_of(node: Core.Node) -> Optional[String]
