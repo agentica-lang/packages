@@ -317,3 +317,21 @@ def test_the_end_of_the_connection_fails_every_waiting_caller_and_closes_every_c
     ok(_) -> error("a failure was expected")
   end
 end
+
+def kind_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> "#{e.kind} #{e.code}"
+  end
+end
+
+# A publish is written on an open channel only.
+def test_a_channel_is_writable_when_it_is_open_and_the_handle_names_it() -> Result[Void]
+  state = try opened(1)
+  try Test.eq(kind_of(Channels.writable(state, 1, 1)), "ok")
+  try Test.eq(kind_of(Channels.writable(state, 1, 9)), "amqp.closed.channel none")
+  try Test.eq(kind_of(Channels.writable(state, 2, 1)), "amqp.closed.channel none")
+  try Test.eq(kind_of(Channels.writable(Channels.open(fresh(), 0).state, 1, 1)), "amqp.closed.channel none")
+  closing = Channels.close(state, 1, 1, none)
+  Test.eq(kind_of(Channels.writable(closing.state, 1, 1)), "amqp.closed.channel none")
+end
