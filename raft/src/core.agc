@@ -19,9 +19,12 @@
 ## ahead once the state machine has applied up to the read index. Reads that come while a round is out share the next.
 
 import Log from "log"
+import Ports from "ports"
 import Rng from "rng"
 import Rpc from "rpc"
 import Types from "types"
+
+export Ports.Saved
 
 ## The options of a node. The times are in ticks: a follower that hears nothing for a time between `election_min` and
 ## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the
@@ -42,14 +45,6 @@ struct Config
   seed: Int
   max_entries: Int = 64
   max_bytes: Int = 262_144
-end
-
-## What a node keeps across a crash: the term and the vote that `SaveVote` wrote, and the log that `Persist` wrote
-## (what the shell has made durable, not what it was asked to write).
-struct Saved
-  term: Int
-  voted_for: Optional[String]
-  log: Log.Log
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -169,7 +164,7 @@ end
 ## the options do not hold: `me` is not one of the `members`, a member is twice in them, or the times are not
 ## `0 < heartbeat < election_min <= election_max`.
 def start(config: Config, now: Int) -> Result[Node]
-  recover(config, now, Saved(term: 0, voted_for: none, log: Log.empty()))
+  recover(config, now, Ports.Saved(term: 0, voted_for: none, log: Log.empty()))
 end
 
 ## A node that comes back after a crash: a follower with what it had saved, and a new election timeout. An error of
@@ -182,7 +177,7 @@ end
 ## The core does not keep its random numbers across a crash, so the member passes fresh entropy as `config.seed` on
 ## every start and every recover (a time or a random number, never a constant). The same seed gives the same
 ## timeouts as before the crash, and members that restart together would then tie again.
-def recover(config: Config, now: Int, saved: Saved) -> Result[Node]
+def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
   try check(config)
   try verify(config, saved)
   node = Node(
@@ -209,7 +204,7 @@ def recover(config: Config, now: Int, saved: Saved) -> Result[Node]
 end
 
 ## What `recover` needs to bring the node back.
-def saved(node: Node) -> Saved = Saved(term: node.term, voted_for: node.voted_for, log: node.log)
+def saved(node: Node) -> Ports.Saved = Ports.Saved(term: node.term, voted_for: node.voted_for, log: node.log)
 
 ## The next node and the effects of one input.
 def step(node: Node, input: Input) -> Stepped
@@ -246,12 +241,12 @@ def check(config: Config) -> Result[Void]
   end
 end
 
-def verify(config: Config, saved: Saved) -> Result[Void]
+def verify(config: Config, saved: Ports.Saved) -> Result[Void]
   if saved.voted_for.some? and not config.members.include?(saved.voted_for.unwrap!)
     error("raft: the saved vote #{saved.voted_for} is not a member of #{config.members}", kind: Types.CORRUPT)
   elsif saved.term < Log.last_term(saved.log)
     error("raft: the saved term #{saved.term} is below the last term of the log", kind: Types.CORRUPT)
-  elsif saved.log.entries.any?(->(entry) { not entry_bytes(entry).ok? })
+  elsif Log.to_list(saved.log).any?(->(entry) { not entry_bytes(entry).ok? })
     error("raft: the saved log has an entry that cannot be encoded", kind: Types.CORRUPT)
   else
     ok()
@@ -361,10 +356,7 @@ end
 # The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
 # the disk.
 def own_entry(node: Node, entry: Types.Entry) -> Stepped
-  leader = node.with(
-    log: Log.Log(entries: node.log.entries.push(entry)),
-    heartbeat_at: node.now + node.config.heartbeat,
-  )
+  leader = node.with(log: Log.append(node.log, [entry]), heartbeat_at: node.now + node.config.heartbeat)
 
   sent = broadcast(leader, false)
   Stepped(node: sent.node, effects: [Effect.Persist(none, [entry])] + sent.effects)

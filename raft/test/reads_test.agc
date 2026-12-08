@@ -1,5 +1,6 @@
 import Cluster from "cluster"
 import Core from "../src/core"
+import Log from "../src/log"
 import Rpc from "../src/rpc"
 import Sim from "sim"
 
@@ -124,7 +125,7 @@ def test_a_group_of_one_answers_once_its_entry_is_committed() -> Result[Void]
 end
 
 def test_a_follower_echoes_the_round_in_its_reply_whether_it_agrees_or_not_and_after_its_disk() -> Result[Void]
-  entry = Cluster.log_of([1]).entries[0]
+  entry = Log.entry_at(Cluster.log_of([1]), 1).unwrap!
   append = Rpc.AppendEntries(
     term: 1,
     leader: "a",

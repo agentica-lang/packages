@@ -2,6 +2,7 @@
 ## list of the numbers that it was given (so that a test sees what every member applied, and in what order), a
 ## command is a number in `Term`, and its reply is the sum so far.
 
+import Log from "../src/log"
 import Memnet from "../src/memnet"
 import Memstore from "../src/memstore"
 import Raft from "../src/raft"
@@ -175,7 +176,7 @@ def audit(group: Group, name: String, to: String, bytes: Bytes) -> Void
     Rpc.Message.Voted(reply) -> broke(group, reply.term > held.term or (reply.granted and held.voted_for != some(to)))
 
     Rpc.Message.Appended(reply) ->
-      broke(group, reply.term > held.term or (reply.success and reply.match_index > held.log.entries.size))
+      broke(group, reply.term > held.term or (reply.success and reply.match_index > Log.last_index(held.log)))
 
     Rpc.Message.Append(append) ->
       broke(group, append.term > held.term)
@@ -308,7 +309,7 @@ end
 ## `name` holds `size` entries: a command that another task gave is then in the log.
 def wait_logged(group: Group, name: String, size: Int) -> Result[Void]
   for _ in 1..20_000
-    return ok() if Memstore.saved(group.stores[name]).log.entries.size >= size
+    return ok() if Log.last_index(Memstore.saved(group.stores[name]).log) >= size
 
     try Raft.leader(group.members[name])
   end

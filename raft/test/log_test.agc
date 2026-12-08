@@ -67,7 +67,7 @@ def show_case(c: Case) -> String
   "leader [#{show(c.leader)}] follower [#{show(c.follower)}] prev #{c.prev} count #{c.count}"
 end
 
-def log_of(list: List[Types.Entry]) -> Log.Log = Log.Log(entries: list)
+def log_of(list: List[Types.Entry]) -> Log.Log = Log.append(Log.empty(), list)
 
 def term_before(list: List[Types.Entry], index: Int) -> Int
   if index == 0
@@ -110,9 +110,9 @@ def test_accept_agrees_with_the_model_and_reports_what_it_changed() -> Result[Vo
     case got
       none -> Prop.eq(want.some?, false)
       some(merge) ->
-        try same(merge.log.entries, want.unwrap!)
+        try same(Log.to_list(merge.log), want.unwrap!)
         kept = merge.truncated_after.unwrap_or(c.follower.size)
-        try same(merge.log.entries, c.follower.take(kept) + merge.added)
+        try same(Log.to_list(merge.log), c.follower.take(kept) + merge.added)
         must(merge.truncated_after.unwrap_or(0) <= c.follower.size, "truncated past the end")
     end
   end
@@ -124,7 +124,7 @@ def test_an_accepted_append_leaves_the_leaders_entries_in_the_log() -> Result[Vo
     sent = c.leader.drop(c.prev).take(c.count)
     merge = Log.accept(log_of(c.follower), c.prev, term_before(c.leader, c.prev), sent).unwrap!
     upto = c.prev + sent.size
-    try same(merge.log.entries.take(upto), c.leader.take(upto))
+    try same(Log.to_list(merge.log).take(upto), c.leader.take(upto))
     must(Log.last_index(merge.log) >= upto, "the log is shorter than what was sent")
   end
 end
@@ -136,10 +136,10 @@ def test_a_repeated_or_late_append_changes_nothing() -> Result[Void]
     sent = c.leader.drop(c.prev).take(c.count)
     first = Log.accept(log_of(c.follower), c.prev, prev_term, sent).unwrap!
     again = Log.accept(first.log, c.prev, prev_term, sent).unwrap!
-    try same(again.log.entries, first.log.entries)
+    try same(Log.to_list(again.log), Log.to_list(first.log))
     try must(again.truncated_after == none and again.added.empty?, "the repeat changed the log")
     late = Log.accept(first.log, c.prev, prev_term, sent.take(sent.size / 2)).unwrap!
-    same(late.log.entries, first.log.entries)
+    same(Log.to_list(late.log), Log.to_list(first.log))
   end
 end
 
@@ -147,7 +147,7 @@ def test_a_conflicting_entry_is_deleted_with_all_that_follow() -> Result[Void]
   # The follower has terms 1 1 2 2 2; the leader says index 3 is term 3.
   log = log_of(entries([1, 1, 2, 2, 2]))
   merge = Log.accept(log, 2, 1, entries([3, 3], 3)).unwrap!
-  try same(merge.log.entries, entries([1, 1, 3, 3]))
+  try same(Log.to_list(merge.log), entries([1, 1, 3, 3]))
   try Prop.eq(merge.truncated_after, some(2))
   same(merge.added, entries([3, 3], 3))
 end
