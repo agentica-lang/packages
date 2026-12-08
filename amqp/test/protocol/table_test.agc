@@ -1,4 +1,3 @@
-import Amqp from "../../src/amqp"
 import Hex from "../support/hex"
 import Table from "../../src/protocol/table"
 import Frames from "../../src/protocol/frames"
@@ -9,7 +8,7 @@ import Frames from "../../src/protocol/frames"
 # for each entry the key as a short string, the letter and the value. All of them are the table {"k": value}.
 struct Vector
   letter: String
-  value: Amqp.Value
+  value: Frames.Value
   wire: String
 end
 
@@ -17,33 +16,37 @@ private
 
 def vectors() -> List[Vector]
   [
-    Vector(letter: "t", value: Amqp.Value.Flag(true), wire: "00000004 016b 74 01"),
-    Vector(letter: "t", value: Amqp.Value.Flag(false), wire: "00000004 016b 74 00"),
-    Vector(letter: "b", value: Amqp.Value.Int8(-128), wire: "00000004 016b 62 80"),
-    Vector(letter: "B", value: Amqp.Value.UInt8(255), wire: "00000004 016b 42 ff"),
-    Vector(letter: "s", value: Amqp.Value.Int16(-2), wire: "00000005 016b 73 fffe"),
-    Vector(letter: "u", value: Amqp.Value.UInt16(65535), wire: "00000005 016b 75 ffff"),
-    Vector(letter: "I", value: Amqp.Value.Int32(-100000), wire: "00000007 016b 49 fffe7960"),
-    Vector(letter: "i", value: Amqp.Value.UInt32(4294967295), wire: "00000007 016b 69 ffffffff"),
-    Vector(letter: "l", value: Amqp.Value.Int64(-9223372036854775807 - 1), wire: "0000000b 016b 6c 8000000000000000"),
-    Vector(letter: "f", value: Amqp.Value.Float32(1.5), wire: "00000007 016b 66 3fc00000"),
-    Vector(letter: "d", value: Amqp.Value.Float64(-0.0025), wire: "0000000b 016b 64 bf647ae147ae147b"),
-    Vector(letter: "D", value: Amqp.Value.Decimal(2, -1234), wire: "00000008 016b 44 02 fffffb2e"),
-    Vector(letter: "S", value: Amqp.Value.Text("añ"), wire: "0000000a 016b 53 00000003 61c3b1"),
-    Vector(letter: "S", value: Amqp.Value.RawText(Hex.bytes_of("ff")), wire: "00000008 016b 53 00000001 ff"),
-    Vector(letter: "x", value: Amqp.Value.Binary(Hex.bytes_of("00ff80")), wire: "0000000a 016b 78 00000003 00ff80"),
-    Vector(letter: "T", value: Amqp.Value.Timestamp(1700000000), wire: "0000000b 016b 54 000000006553f100"),
+    Vector(letter: "t", value: Frames.Value.Flag(true), wire: "00000004 016b 74 01"),
+    Vector(letter: "t", value: Frames.Value.Flag(false), wire: "00000004 016b 74 00"),
+    Vector(letter: "b", value: Frames.Value.Int8(-128), wire: "00000004 016b 62 80"),
+    Vector(letter: "B", value: Frames.Value.UInt8(255), wire: "00000004 016b 42 ff"),
+    Vector(letter: "s", value: Frames.Value.Int16(-2), wire: "00000005 016b 73 fffe"),
+    Vector(letter: "u", value: Frames.Value.UInt16(65535), wire: "00000005 016b 75 ffff"),
+    Vector(letter: "I", value: Frames.Value.Int32(-100000), wire: "00000007 016b 49 fffe7960"),
+    Vector(letter: "i", value: Frames.Value.UInt32(4294967295), wire: "00000007 016b 69 ffffffff"),
+    Vector(
+      letter: "l",
+      value: Frames.Value.Int64(-9223372036854775807 - 1),
+      wire: "0000000b 016b 6c 8000000000000000",
+    ),
+    Vector(letter: "f", value: Frames.Value.Float32(1.5), wire: "00000007 016b 66 3fc00000"),
+    Vector(letter: "d", value: Frames.Value.Float64(-0.0025), wire: "0000000b 016b 64 bf647ae147ae147b"),
+    Vector(letter: "D", value: Frames.Value.Decimal(2, -1234), wire: "00000008 016b 44 02 fffffb2e"),
+    Vector(letter: "S", value: Frames.Value.Text("añ"), wire: "0000000a 016b 53 00000003 61c3b1"),
+    Vector(letter: "S", value: Frames.Value.RawText(Hex.bytes_of("ff")), wire: "00000008 016b 53 00000001 ff"),
+    Vector(letter: "x", value: Frames.Value.Binary(Hex.bytes_of("00ff80")), wire: "0000000a 016b 78 00000003 00ff80"),
+    Vector(letter: "T", value: Frames.Value.Timestamp(1700000000), wire: "0000000b 016b 54 000000006553f100"),
     Vector(
       letter: "A",
-      value: Amqp.Value.List([Amqp.Value.Flag(true), Amqp.Value.Text(""), Amqp.Value.Void]),
+      value: Frames.Value.List([Frames.Value.Flag(true), Frames.Value.Text(""), Frames.Value.Void]),
       wire: "0000000f 016b 41 00000008 7401 53 00000000 56",
     ),
-    Vector(letter: "F", value: Amqp.Value.Table({"a": Amqp.Value.Void}), wire: "0000000a 016b 46 00000003 016156"),
-    Vector(letter: "V", value: Amqp.Value.Void, wire: "00000003 016b 56"),
+    Vector(letter: "F", value: Frames.Value.Table({"a": Frames.Value.Void}), wire: "0000000a 016b 46 00000003 016156"),
+    Vector(letter: "V", value: Frames.Value.Void, wire: "00000003 016b 56"),
   ]
 end
 
-def entry(value: Amqp.Value) -> Map[String, Amqp.Value] = {"k": value}
+def entry(value: Frames.Value) -> Map[String, Frames.Value] = {"k": value}
 
 # A table of one entry at the bottom of `levels` tables that hold each other, the first one being level 1.
 def nested(levels: Int) -> Bytes
@@ -56,10 +59,10 @@ def nested(levels: Int) -> Bytes
   inner
 end
 
-def nested_value(levels: Int) -> Map[String, Amqp.Value]
-  table: Map[String, Amqp.Value] = {}
+def nested_value(levels: Int) -> Map[String, Frames.Value]
+  table: Map[String, Frames.Value] = {}
   for _ in 2..levels
-    table = {"a": Amqp.Value.Table(table)}
+    table = {"a": Frames.Value.Table(table)}
   end
 
   table
@@ -67,8 +70,8 @@ end
 
 def test_each_value_type_has_its_exact_bytes() -> Result[Void]
   for vector in vectors()
-    try Test.eq(Hex.of(Amqp.encode_table(entry(vector.value)).unwrap!), vector.wire.replace(" ", ""))
-    try Test.eq(Amqp.decode_table(Hex.bytes_of(vector.wire)), ok(entry(vector.value)))
+    try Test.eq(Hex.of(Table.encode(entry(vector.value)).unwrap!), vector.wire.replace(" ", ""))
+    try Test.eq(Table.decode(Hex.bytes_of(vector.wire)), ok(entry(vector.value)))
   end
 
   ok()
@@ -77,10 +80,10 @@ end
 def test_the_letters_of_rabbitmq_are_not_the_ones_of_the_specification() -> Result[Void]
   # In the specification `s` is a short string and `l` an unsigned 64-bit integer; here they are a signed 16-bit and a
   # signed 64-bit one, and `L` and `U` do not exist.
-  try Test.eq(Amqp.decode_table(Hex.bytes_of("00000005 016b 73 8000")), ok(entry(Amqp.Value.Int16(-32768))))
-  try Test.eq(Amqp.decode_table(Hex.bytes_of("0000000b 016b 6c ffffffffffffffff")), ok(entry(Amqp.Value.Int64(-1))))
-  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000005 016b 55 0000"))), "amqp.protocol")
-  Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("0000000b 016b 4c 0000000000000000"))), "amqp.protocol")
+  try Test.eq(Table.decode(Hex.bytes_of("00000005 016b 73 8000")), ok(entry(Frames.Value.Int16(-32768))))
+  try Test.eq(Table.decode(Hex.bytes_of("0000000b 016b 6c ffffffffffffffff")), ok(entry(Frames.Value.Int64(-1))))
+  try Test.eq(Hex.outcome(Table.decode(Hex.bytes_of("00000005 016b 55 0000"))), "amqp.protocol")
+  Test.eq(Hex.outcome(Table.decode(Hex.bytes_of("0000000b 016b 4c 0000000000000000"))), "amqp.protocol")
 end
 
 def test_every_letter_has_a_value_and_every_other_byte_is_unknown() -> Result[Void]
@@ -98,7 +101,7 @@ def test_every_letter_has_a_value_and_every_other_byte_is_unknown() -> Result[Vo
     next if Table.TAGS.include?(letter)
 
     wire = Hex.bytes_of("0000000a 016b") + Bytes.from_list([byte]).unwrap! + Hex.bytes_of("00000000 0000")
-    try Test.eq(Hex.outcome(Amqp.decode_table(wire)), "amqp.protocol")
+    try Test.eq(Hex.outcome(Table.decode(wire)), "amqp.protocol")
   end
 
   ok()
@@ -107,19 +110,22 @@ end
 def test_a_table_of_tables_and_arrays_round_trips_in_order() -> Result[Void]
   # The shape of the client properties of connection.start-ok (amqp0-9-1.xml, connection class, method 11).
   table = {
-    "product": Amqp.Value.Text("agentica"),
-    "capabilities": Amqp.Value.Table({
-      "publisher_confirms": Amqp.Value.Flag(true),
-      "basic.nack": Amqp.Value.Flag(true),
-      "versions": Amqp.Value.List([Amqp.Value.List([Amqp.Value.Int32(1), Amqp.Value.Void]), Amqp.Value.Table({})]),
+    "product": Frames.Value.Text("agentica"),
+    "capabilities": Frames.Value.Table({
+      "publisher_confirms": Frames.Value.Flag(true),
+      "basic.nack": Frames.Value.Flag(true),
+      "versions": Frames.Value.List([
+        Frames.Value.List([Frames.Value.Int32(1), Frames.Value.Void]),
+        Frames.Value.Table({}),
+      ]),
     }),
-    "x-at": Amqp.Value.Timestamp(9223372036854775807),
-    "x-big": Amqp.Value.Int64(9223372036854775807),
-    "x-ratio": Amqp.Value.Decimal(255, 2147483647),
-    "x-bytes": Amqp.Value.Binary("".bytes),
+    "x-at": Frames.Value.Timestamp(9223372036854775807),
+    "x-big": Frames.Value.Int64(9223372036854775807),
+    "x-ratio": Frames.Value.Decimal(255, 2147483647),
+    "x-bytes": Frames.Value.Binary("".bytes),
   }
 
-  back = Amqp.decode_table(Amqp.encode_table(table).unwrap!).unwrap!
+  back = Table.decode(Table.encode(table).unwrap!).unwrap!
   try Test.eq(back, table)
   Test.eq(back.keys, ["product", "capabilities", "x-at", "x-big", "x-ratio", "x-bytes"])
 end
@@ -132,7 +138,7 @@ def test_strings_have_their_sizes_in_bytes() -> Result[Void]
   try Test.eq(Hex.outcome(Table.encode_short("a" * 256)), "amqp.argument")
   try Test.eq(Hex.outcome(Table.encode_short("é" * 128)), "amqp.argument")
   long_key = "a" * 256
-  try Test.eq(Hex.outcome(Amqp.encode_table({long_key: Amqp.Value.Void})), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.encode({long_key: Frames.Value.Void})), "amqp.argument")
   Test.eq(Hex.outcome(Table.read_short(Hex.bytes_of("0361c3"), 0, 3)), "amqp.protocol")
 end
 
@@ -142,7 +148,7 @@ def test_a_table_cut_inside_an_entry_is_a_protocol_error() -> Result[Void]
     entry_bytes = Hex.bytes_of(vector.wire).drop(4)
     for kept in 1...entry_bytes.size
       cut = Table.encode_long(entry_bytes.take(kept)).unwrap!
-      try Test.eq(Hex.outcome(Amqp.decode_table(cut)), "amqp.protocol")
+      try Test.eq(Hex.outcome(Table.decode(cut)), "amqp.protocol")
     end
   end
 
@@ -150,17 +156,17 @@ def test_a_table_cut_inside_an_entry_is_a_protocol_error() -> Result[Void]
 end
 
 def test_a_table_cut_anywhere_is_a_protocol_error() -> Result[Void]
-  whole = Amqp.encode_table({
-    "a": Amqp.Value.Text("text"),
-    "b": Amqp.Value.List([Amqp.Value.Int32(1), Amqp.Value.Table({"c": Amqp.Value.Flag(true)})]),
+  whole = Table.encode({
+    "a": Frames.Value.Text("text"),
+    "b": Frames.Value.List([Frames.Value.Int32(1), Frames.Value.Table({"c": Frames.Value.Flag(true)})]),
   }).unwrap!
 
   for kept in 0...whole.size
-    try Test.eq(Hex.outcome(Amqp.decode_table(whole.take(kept))), "amqp.protocol")
+    try Test.eq(Hex.outcome(Table.decode(whole.take(kept))), "amqp.protocol")
   end
 
-  try Test.eq(Hex.outcome(Amqp.decode_table(whole + Hex.bytes_of("00"))), "amqp.protocol")
-  Test.ok?(Amqp.decode_table(whole))
+  try Test.eq(Hex.outcome(Table.decode(whole + Hex.bytes_of("00"))), "amqp.protocol")
+  Test.ok?(Table.decode(whole))
 end
 
 def test_a_length_that_points_past_the_data_is_a_protocol_error() -> Result[Void]
@@ -177,7 +183,7 @@ def test_a_length_that_points_past_the_data_is_a_protocol_error() -> Result[Void
   ]
 
   for text in hostile
-    try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of(text))), "amqp.protocol")
+    try Test.eq(Hex.outcome(Table.decode(Hex.bytes_of(text))), "amqp.protocol")
   end
 
   # The largest size the wire allows, read as a plain long string.
@@ -186,63 +192,68 @@ end
 
 def test_a_nested_table_cannot_use_the_bytes_of_its_parent() -> Result[Void]
   # The inner table says 3 bytes, but the parent ends after 2 of them.
-  Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000008 016b 46 00000003 0161 56"))), "amqp.protocol")
+  Test.eq(Hex.outcome(Table.decode(Hex.bytes_of("00000008 016b 46 00000003 0161 56"))), "amqp.protocol")
 end
 
 def test_the_limits_of_size_depth_and_names_are_errors() -> Result[Void]
-  two = entry(Amqp.Value.Int64(1))
-  wire = Amqp.encode_table(two).unwrap!
+  two = entry(Frames.Value.Int64(1))
+  wire = Table.encode(two).unwrap!
   entries = wire.size - 4
-  try Test.eq(Hex.outcome(Amqp.encode_table(two, entries)), "ok")
-  try Test.eq(Hex.outcome(Amqp.encode_table(two, entries - 1)), "amqp.too_large")
-  try Test.eq(Hex.outcome(Amqp.decode_table(wire, entries)), "ok")
-  try Test.eq(Hex.outcome(Amqp.decode_table(wire, entries - 1)), "amqp.protocol")
+  try Test.eq(Hex.outcome(Table.encode(two, entries)), "ok")
+  try Test.eq(Hex.outcome(Table.encode(two, entries - 1)), "amqp.too_large")
+  try Test.eq(Hex.outcome(Table.decode(wire, entries)), "ok")
+  try Test.eq(Hex.outcome(Table.decode(wire, entries - 1)), "amqp.protocol")
 
-  try Test.eq(Hex.outcome(Amqp.encode_table(nested_value(Table.MAX_DEPTH))), "ok")
-  try Test.eq(Hex.outcome(Amqp.encode_table(nested_value(Table.MAX_DEPTH + 1))), "amqp.argument")
-  try Test.eq(Amqp.decode_table(nested(Table.MAX_DEPTH)), ok(nested_value(Table.MAX_DEPTH)))
-  try Test.eq(Hex.outcome(Amqp.decode_table(nested(Table.MAX_DEPTH + 1))), "amqp.protocol")
-  deep_list = Amqp.Value.List([Amqp.Value.Table(nested_value(Table.MAX_DEPTH - 1))])
-  try Test.eq(Hex.outcome(Amqp.encode_table(entry(deep_list))), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.encode(nested_value(Table.MAX_DEPTH))), "ok")
+  try Test.eq(Hex.outcome(Table.encode(nested_value(Table.MAX_DEPTH + 1))), "amqp.argument")
+  try Test.eq(Table.decode(nested(Table.MAX_DEPTH)), ok(nested_value(Table.MAX_DEPTH)))
+  try Test.eq(Hex.outcome(Table.decode(nested(Table.MAX_DEPTH + 1))), "amqp.protocol")
+  deep_list = Frames.Value.List([Frames.Value.Table(nested_value(Table.MAX_DEPTH - 1))])
+  try Test.eq(Hex.outcome(Table.encode(entry(deep_list))), "amqp.argument")
 
-  try Test.eq(Hex.outcome(Amqp.encode_table(entry(Amqp.Value.Decimal(256, 1)))), "amqp.argument")
-  try Test.eq(Hex.outcome(Amqp.encode_table(entry(Amqp.Value.Decimal(-1, 1)))), "amqp.argument")
-  try Test.eq(Hex.outcome(Amqp.encode_table(entry(Amqp.Value.Decimal(0, 2147483648)))), "amqp.argument")
-  Test.eq(Hex.outcome(Amqp.encode_table(entry(Amqp.Value.Timestamp(-1)))), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.encode(entry(Frames.Value.Decimal(256, 1)))), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.encode(entry(Frames.Value.Decimal(-1, 1)))), "amqp.argument")
+  try Test.eq(Hex.outcome(Table.encode(entry(Frames.Value.Decimal(0, 2147483648)))), "amqp.argument")
+  Test.eq(Hex.outcome(Table.encode(entry(Frames.Value.Timestamp(-1)))), "amqp.argument")
 end
 
 # RabbitMQ keeps `S` as raw bytes and pika sends `bytes` as `S`, so a header that is not UTF-8 is a value and not an
 # error (errata of RabbitMQ, item 16).
 def test_a_long_string_that_is_not_utf_8_is_a_raw_value() -> Result[Void]
   try Test.eq(
-    Amqp.decode_table(Hex.bytes_of("00000008 016b 53 00000001 ff")),
-    ok(entry(Amqp.Value.RawText(Hex.bytes_of("ff")))),
+    Table.decode(Hex.bytes_of("00000008 016b 53 00000001 ff")),
+    ok(entry(Frames.Value.RawText(Hex.bytes_of("ff")))),
   )
 
   # A text and bytes that are valid UTF-8 are the same wire bytes and read as `Text`.
-  wire = Amqp.encode_table(entry(Amqp.Value.RawText("añ".bytes))).unwrap!
-  try Test.eq(Amqp.decode_table(wire), ok(entry(Amqp.Value.Text("añ"))))
+  wire = Table.encode(entry(Frames.Value.RawText("añ".bytes))).unwrap!
+  try Test.eq(Table.decode(wire), ok(entry(Frames.Value.Text("añ"))))
   # Cut inside a character, in the middle of a table of other values.
-  mixed = {"a": Amqp.Value.RawText(Hex.bytes_of("c3")), "b": Amqp.Value.Text("ok"), "c": Amqp.Value.RawText("".bytes)}
+  mixed = {
+    "a": Frames.Value.RawText(Hex.bytes_of("c3")),
+    "b": Frames.Value.Text("ok"),
+    "c": Frames.Value.RawText("".bytes),
+  }
+
   Test.eq(
-    Amqp.decode_table(Amqp.encode_table(mixed).unwrap!),
-    ok({"a": Amqp.Value.RawText(Hex.bytes_of("c3")), "b": Amqp.Value.Text("ok"), "c": Amqp.Value.Text("")}),
+    Table.decode(Table.encode(mixed).unwrap!),
+    ok({"a": Frames.Value.RawText(Hex.bytes_of("c3")), "b": Frames.Value.Text("ok"), "c": Frames.Value.Text("")}),
   )
 end
 
 def test_a_repeated_key_keeps_its_place_and_its_first_value() -> Result[Void]
   wire = Hex.bytes_of("0000000b 0161 74 01 0162 56 0161 74 00")
-  back = Amqp.decode_table(wire).unwrap!
-  try Test.eq(back, {"a": Amqp.Value.Flag(true), "b": Amqp.Value.Void})
+  back = Table.decode(wire).unwrap!
+  try Test.eq(back, {"a": Frames.Value.Flag(true), "b": Frames.Value.Void})
   Test.eq(back.keys, ["a", "b"])
 end
 
 def test_bytes_that_the_codec_does_not_read_as_written_are_errors() -> Result[Void]
   # A key that is not UTF-8 and a timestamp past the largest Int.
-  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000004 01ff 56 00"))), "amqp.protocol")
-  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of("0000000b 016b 54 8000000000000000"))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Table.decode(Hex.bytes_of("00000004 01ff 56 00"))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Table.decode(Hex.bytes_of("0000000b 016b 54 8000000000000000"))), "amqp.protocol")
   # Any other octet than 0 is a true flag, as in RabbitMQ.
-  Test.eq(Amqp.decode_table(Hex.bytes_of("00000004 016b 74 07")), ok(entry(Amqp.Value.Flag(true))))
+  Test.eq(Table.decode(Hex.bytes_of("00000004 016b 74 07")), ok(entry(Frames.Value.Flag(true))))
 end
 
 def test_a_span_outside_the_bytes_is_an_argument_error_and_never_halts() -> Result[Void]
@@ -260,16 +271,13 @@ end
 # middle table has 3 left: the other 3 are the entry "y" of the root, which the inner table must not read.
 def test_an_inner_table_cannot_read_the_bytes_of_its_grandparent() -> Result[Void]
   wire = "00000014 0178 46 0000000a 0169 46 00000006 016156 017956"
-  try Test.eq(Hex.outcome(Amqp.decode_table(Hex.bytes_of(wire))), "amqp.protocol")
+  try Test.eq(Hex.outcome(Table.decode(Hex.bytes_of(wire))), "amqp.protocol")
   # The same bytes with the size of the inner table that fits.
-  Test.eq(
-    Hex.outcome(Amqp.decode_table(Hex.bytes_of("00000014 0178 46 0000000a 0169 46 00000003 016156 017956"))),
-    "ok",
-  )
+  Test.eq(Hex.outcome(Table.decode(Hex.bytes_of("00000014 0178 46 0000000a 0169 46 00000003 016156 017956"))), "ok")
 end
 
 def test_an_unknown_letter_is_written_in_hex_and_never_as_the_peer_sent_it() -> Result[Void]
-  failed = Amqp.decode_table(Hex.bytes_of("00000004 016b 0a 00"))
+  failed = Table.decode(Hex.bytes_of("00000004 016b 0a 00"))
   try Test.eq(Hex.outcome(failed), "amqp.protocol")
   Test.assert(
     failed.message.include?("0x0A") and not failed.message.include?("\n"),
@@ -279,14 +287,14 @@ end
 
 # About the most that the default `max_bytes` holds: 16000 entries of 8 bytes or less, read and written again.
 def test_a_table_of_many_small_entries_round_trips_byte_for_byte() -> Result[Void]
-  table: Map[String, Amqp.Value] = {}
+  table: Map[String, Frames.Value] = {}
   for number in 1..16_000
-    table = table.put("k#{number}", Amqp.Value.Void)
+    table = table.put("k#{number}", Frames.Value.Void)
   end
 
-  wire = try Amqp.encode_table(table)
-  back = try Amqp.decode_table(wire)
+  wire = try Table.encode(table)
+  back = try Table.decode(wire)
   try Test.eq(back.size, 16_000)
   try Test.eq(back, table)
-  Test.eq(Amqp.encode_table(back), ok(wire))
+  Test.eq(Table.encode(back), ok(wire))
 end

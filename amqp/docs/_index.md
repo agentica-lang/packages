@@ -5,7 +5,7 @@ category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); consuming comes in a later part. It also has the codec of the wire (frames, field tables and the methods of the connection, its channels, exchanges and queues), the rules of the opening and of the heartbeat, and the parser of `amqp://` URLs. The codec functions are pure and return a `Result`: bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); consuming comes in a later part. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
@@ -15,9 +15,9 @@ There is no release yet, so there is no tag to add. It needs Agentica 0.42.0 or 
 
 A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, never by the message.
 
-- `amqp.protocol`: the bytes break the format. A frame that is cut, followed by more bytes, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels.
-- `amqp.too_large`: a frame or a table over its limit, found before it is written.
-- `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too, and a URL that `parse_url` cannot read.
+- `amqp.protocol`: the bytes of the broker break the format. A frame that is cut, over the `frame_max`, with an unknown type octet or a last octet that is not `0xCE`; a table with a length that points past the data, an unknown type letter, a key that is not UTF-8 or too many levels. `connect` returns it when this happens while the connection opens; for a connection that was open it is the error of its `Notice.Closed`, and the `cause` of the `amqp.closed.connection` that its calls get.
+- `amqp.too_large`: a method, a content header or a table over the `frame_max` of the connection (the `arguments` of a declare, the headers of a message), found before anything is written.
+- `amqp.argument`: a value that cannot be written or used: a key of a table (`arguments`, `headers`) over 255 bytes, a `Decimal` that does not fit, a table nested past 32 levels, a field of `Options` or of the URL outside its range (a `frame_max` outside 4096 to 4294967295 and not 0, a `channel_max` over 65535), and a URL that `parse_url` cannot read.
 - `amqp.connect`: the socket could not be opened (the `cause` has the error of the system).
 - `amqp.timeout`: the connection did not open in `connect_timeout_ms`, the broker did not answer `connection.close` in the time that `close` was given, it did not answer a call on a channel in `rpc_timeout_ms`, or a publish found no room in the connection in that time (nothing was queued) or its confirm did not come in the `timeout_ms` of `await_confirm`.
 - `amqp.limit`: `open` found no free channel id: all of `channel_max` (at most 4096) are open; a channel has 10 000 publishes that wait for the broker; `await_confirm` is for a number whose outcome is gone; or `await_confirms` finds that outcomes were dropped unread.
@@ -70,7 +70,7 @@ amqp.argument: amqp: amqps:// needs TLS, which this version does not have
 
 ### `Options`
 
-`heartbeat_s` (60), `frame_max` (131072), `channel_max` (2047), `connect_timeout_ms` (10000), `write_timeout_ms` (10000), `rpc_timeout_ms` (30000: the time that a call on a channel waits for the broker), `max_body` (536870912: the most bytes of message content that the client holds from the broker at any moment, in all its channels together; a content header that says more, or messages that together hold more, end the connection with the reply code 502, and a value outside 1 to 536870912 is `amqp.argument`) and `connection_name` (none: the name that the management page of RabbitMQ shows). For `channel_max` and `frame_max`, 0 means "no limit" and the broker's number is taken; for `heartbeat_s`, 0 takes the broker's value (off when it offers 0 too). A write that does not finish in `write_timeout_ms` ends the connection, so a broker that stops reading does not hold it for ever.
+`heartbeat_s` (60), `frame_max` (131072), `channel_max` (2047), `connect_timeout_ms` (10000), `write_timeout_ms` (10000), `rpc_timeout_ms` (30000: the time that a call on a channel waits for the broker), `max_body` (536870912: the most bytes of message content that the client holds from the broker at any moment, in all its channels together; a content header that says more, or messages that together hold more, end the connection with the reply code 502, and a value outside 1 to 536870912 is `amqp.argument`) and `connection_name` (none: the name that the management page of RabbitMQ shows). For `channel_max` and `frame_max`, 0 means "no limit" and the broker's number is taken (and 16 MiB for `frame_max` when it offers 0 too: no frame is read over 16 MiB, so a hostile size does not make the client read gigabytes); a `frame_max` outside 4096 to 4294967295 is `amqp.argument`; for `heartbeat_s`, 0 takes the broker's value (off when it offers 0 too). A write that does not finish in `write_timeout_ms` ends the connection, so a broker that stops reading does not hold it for ever.
 
 ### `Connection`
 
@@ -247,65 +247,9 @@ returned 312 NO_ROUTE from email
 2 bytes, persistent true
 ```
 
-## Frames
-
-A frame is a type octet, a channel, a payload and the end octet `0xCE`. The `frame_max` of a connection counts the whole frame, so the payload has at most `frame_max - 8` bytes.
-
-```agentica
-import Amqp from "pkg/amqp/amqp"
-
-def main() -> Void
-  beat = Amqp.Frame(kind: Amqp.FrameKind.Heartbeat, channel: 0, payload: "".bytes)
-  wire = Amqp.encode_frame(beat).unwrap!
-  puts(OpenSSL.Digest.hexencode(wire))
-  puts(Amqp.decode_frame(wire).unwrap! == beat)
-end
-```
-
-```output
-08000000000000ce
-true
-```
-
-### `MIN_FRAME_MAX`, `DEFAULT_FRAME_MAX` and `MAX_FRAME_MAX`
-
-`MIN_FRAME_MAX` is 4096, the least a peer may offer and the limit of the first frames of a connection. `MAX_FRAME_MAX` is 4294967295, since a size is 32 bits. `DEFAULT_FRAME_MAX` is 131072, the default of the calls below. A `frame_max` outside `MIN_FRAME_MAX` to `MAX_FRAME_MAX` is `amqp.argument`. A `frame_max` of 0 in the options of a connection means "no limit": the number of the broker is taken, and 16 MiB when it offers 0 too: no frame is ever read over 16 MiB (`MAX_AGREED_FRAME_MAX`), so a broker that sends a hostile size does not make the client read gigabytes.
-
-### `FrameKind`
-
-The kind of a frame: `Method` (type octet 1), `Header` (2), `Body` (3) and `Heartbeat` (8).
-
-### `Frame(kind: FrameKind, channel: Int, payload: Bytes)`
-
-One frame. `kind` is `Method`, `Header`, `Body` or `Heartbeat`. Channel 0 is the connection. A heartbeat has channel 0 and no payload. The payload is not read here: a method, a content header and a body are for the next parts.
-
-### `encode_frame(frame, frame_max = DEFAULT_FRAME_MAX) -> Result[Bytes]`
-
-The bytes of a frame. A payload over `frame_max - 8` is `amqp.too_large`. A channel outside 0 to 65535, a heartbeat with a channel or a payload, and a `frame_max` outside 4096 to 4294967295 are `amqp.argument`.
-
-### `decode_frame(buffer, frame_max = DEFAULT_FRAME_MAX) -> Result[Frame]`
-
-The frame that fills `buffer`, and nothing else. A `frame_max` outside 4096 to 4294967295 is `amqp.argument`. A buffer that is short, a buffer with bytes after the frame, a size over `frame_max`, an unknown type octet and a last octet that is not `0xCE` are `amqp.protocol`, and so is a heartbeat that has a channel or a payload.
-
-```agentica
-import Amqp from "pkg/amqp/amqp"
-
-def main() -> Void
-  wire = OpenSSL.Digest.hexdecode("01000000000004000a0033cf").unwrap!
-  case Amqp.decode_frame(wire)
-    ok(frame) -> puts(frame)
-    error(e) -> puts("#{e.kind}: #{e.message}")
-  end
-end
-```
-
-```output
-amqp.protocol: amqp: a frame ends with 0xCF, not 0xCE
-```
-
 ## Field tables
 
-A field table holds the arguments of a method and the headers of a message: names with values.
+A field table holds the arguments of a method and the headers of a message: names with values. The headers of a `Message` and the `arguments` of a declare or a bind are such tables, and `Value` is the type of their values.
 
 ### `Value`
 
@@ -331,36 +275,6 @@ One variant for each type letter of RabbitMQ, which are not all the letters of t
 A table keeps the order of its keys. A key is a short string of at most 255 bytes and must be valid UTF-8: a table with another key is an `amqp.protocol` error. A key that is repeated keeps its first place and its first value; a later part checks that against a real broker.
 
 RabbitMQ keeps an `S` value as bytes, and other clients send bytes as `S`. So a value that is not valid UTF-8 is not an error: it reads as `RawText`, and both `Text` and `RawText` are written as `S`, so a table that is read and written again has the same bytes. A `Text` read from bytes that you wrote as `RawText` is the same bytes. A flag is true for any octet but 0, as RabbitMQ reads it. A NaN is written as the canonical NaN, not with the bits it had. Tables and arrays may nest to 32 levels, the first table being level 1.
-
-
-```agentica
-import Amqp from "pkg/amqp/amqp"
-
-def main() -> Void
-  arguments = {
-    "x-message-ttl": Amqp.Value.Int32(60_000),
-    "x-queue-type": Amqp.Value.Text("quorum"),
-  }
-  wire = Amqp.encode_table(arguments).unwrap!
-  puts(OpenSSL.Digest.hexencode(wire))
-  puts(Amqp.decode_table(wire).unwrap! == arguments)
-end
-```
-
-```output
-0000002b0d782d6d6573736167652d74746c490000ea600c782d71756575652d74797065530000000671756f72756d
-true
-```
-
-### `encode_table(table, max_bytes = DEFAULT_FRAME_MAX) -> Result[Bytes]`
-
-The bytes of a table: its size (4 bytes) and its entries, in the order of the map. `max_bytes` limits the entries, not the size. Entries over it are `amqp.too_large`. A table nested too deep, a key over 255 bytes, a `Decimal` that does not fit and a negative `Timestamp` are `amqp.argument`.
-
-### `decode_table(data, max_bytes = DEFAULT_FRAME_MAX) -> Result[Map[String, Value]]`
-
-The table that fills `data`. A size over `max_bytes`, a length that points past the data (also in a nested table or array, which cannot use the bytes of its parent), an unknown type letter, a key that is not UTF-8, a timestamp past the greatest `Int`, too many levels and bytes after the table are `amqp.protocol`.
-
-`max_bytes` is the bound on the memory and the time of a read: a table of arrays of one-byte items takes about 90 times its size in memory. Pass the `frame_max` of the connection, never a large number for bytes you do not trust.
 
 ## Methods and replies of the broker
 
