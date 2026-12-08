@@ -9,7 +9,7 @@ keywords: [stream, concurrency, async_map, task, backpressure]
 
 ## Install
 
-Needs Agentica 0.41.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+The released version (0.1.0) needs Agentica 0.41.0 or later, and the next release needs Agentica 0.42.0-beta.2 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
 agentica add stream agentica-lang/packages --tag stream-0.1.0 --subdir stream
