@@ -1,8 +1,9 @@
 ## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
 ## heartbeat, and tells the owner what the broker says about the connection. It opens and closes channels (`open`,
-## `close_channel`), declares exchanges and queues and purges a queue; publishing and consuming come next. It also has
-## the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`,
-## and bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
+## `close_channel`), declares, binds, unbinds and deletes exchanges and queues, and purges a queue; publishing and
+## consuming come next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://`
+## URLs. Every call returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error,
+## so they never halt a program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
 ## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the
@@ -188,6 +189,68 @@ def purge(chan: Session.Chan, queue: String) -> Result[Int]
   answer = try Session.call(chan, Types.Method.QueuePurge(queue))
   case answer
     Types.Method.QueuePurgeOk(messages) -> ok(messages)
+    _ -> unexpected(answer)
+  end
+end
+
+## Binds a queue to an exchange with a routing key: the messages that the exchange routes with that key (or, for a
+## `headers` exchange, with those `arguments`) go to the queue. Binding again is `ok`. A queue or an exchange that does
+## not exist is `amqp.closed.not_found` (404) and closes the channel.
+def bind(
+  chan: Session.Chan,
+  queue: String,
+  exchange: String,
+  routing_key: String,
+  arguments: Map[String, Types.Value] = {},
+) -> Result[Void]
+  binding = Types.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
+  answer = try Session.call(chan, Types.Method.QueueBind(binding))
+  case answer
+    Types.Method.QueueBindOk -> ok()
+    _ -> unexpected(answer)
+  end
+end
+
+## Removes a binding made with the same queue, exchange, routing key and `arguments`. A binding that is not there is
+## `ok` on RabbitMQ.
+def unbind(
+  chan: Session.Chan,
+  queue: String,
+  exchange: String,
+  routing_key: String,
+  arguments: Map[String, Types.Value] = {},
+) -> Result[Void]
+  binding = Types.Binding(queue: queue, exchange: exchange, routing_key: routing_key, arguments: arguments)
+  answer = try Session.call(chan, Types.Method.QueueUnbind(binding))
+  case answer
+    Types.Method.QueueUnbindOk -> ok()
+    _ -> unexpected(answer)
+  end
+end
+
+## Deletes a queue and says how many messages it had. A queue that is not there is `ok` with 0 on RabbitMQ.
+## `if_unused` (it has no consumers) and `if_empty` (it has no messages) make the broker refuse the delete when that is
+## not so: `amqp.closed.precondition_failed` (406), which closes the channel.
+def delete_queue(chan: Session.Chan, name: String, if_unused: Bool = false, if_empty: Bool = false) -> Result[Int]
+  removal = Types.QueueRemoval(queue: name, if_unused: if_unused, if_empty: if_empty)
+  answer = try Session.call(chan, Types.Method.QueueDelete(removal))
+  case answer
+    Types.Method.QueueDeleteOk(messages) -> ok(messages)
+    _ -> unexpected(answer)
+  end
+end
+
+## Deletes an exchange, and the bindings that it has. An exchange that is not there is `ok` on RabbitMQ. With `if_unused`
+## the broker refuses the delete while the exchange has bindings: `amqp.closed.precondition_failed` (406), which closes
+## the channel.
+def delete_exchange(chan: Session.Chan, name: String, if_unused: Bool = false) -> Result[Void]
+  answer = try Session.call(
+    chan,
+    Types.Method.ExchangeDelete(Types.ExchangeRemoval(exchange: name, if_unused: if_unused)),
+  )
+
+  case answer
+    Types.Method.ExchangeDeleteOk -> ok()
     _ -> unexpected(answer)
   end
 end
