@@ -86,7 +86,8 @@ def returned(
   key: String = "k1",
   exchange: String = "x",
 ) -> Result[Confirms.Step[Int]]
-  returned_with(state, Confirms.with_number(Content.Properties(), number).unwrap!, key, exchange)
+  numbered = Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(number)}))
+  returned_with(state, numbered, key, exchange)
 end
 
 def kind_of[T](result: Result[T]) -> String
@@ -232,21 +233,80 @@ def test_a_return_that_no_publish_waits_for_is_a_breach() -> Result[Void]
   ]
 
   try Test.eq(bad.map { |result| kind_of(result) }, (1..14).map { |_| "amqp.protocol some(503)" })
-  Test.eq(told(try returned(state, 2)), [])
+  # A breach gives no state, so the one that the return was made with is what is left: it takes the right return.
+  try Test.eq(Confirms.outstanding(state), [1, 2])
+  try Test.eq(Confirms.numbers(state), [1, 2])
+  after = (try ack((try returned(state, 2)).state, 2, true)).state
+  Test.eq(try outcomes(after, [1, 2]), "1:A 2:R")
 end
 
-def test_the_number_goes_in_a_header_next_to_the_headers_of_the_caller() -> Result[Void]
-  caller = Content.Properties(content_type: some("a/b"), headers: some({"k": Types.Value.Text("v")}))
-  both = try Confirms.with_number(caller, 7)
-  try Test.eq(both.content_type, some("a/b"))
-  try Test.eq(both.headers, some({"k": Types.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(7)}))
-  # With no headers there is only the number, and a caller's header of that name is not replaced but refused.
-  try Test.eq(
-    (try Confirms.with_number(Content.Properties(), 7)).headers,
-    some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(7)}),
-  )
+def stamped(
+  state: Confirms.State[Int],
+  properties: Content.Properties,
+  mandatory: Bool = true,
+) -> Confirms.Published[Int]
+  Confirms.publish(state, "x", "k1", mandatory, properties).unwrap!
+end
 
-  Test.eq(kind_of(Confirms.with_number(both, 8)), "amqp.argument none")
+# What publish gives back is what goes on the wire, and the return of that message is joined to its number.
+def test_a_mandatory_publish_gives_back_its_properties_with_its_number_and_the_headers_of_the_caller() -> Result[Void]
+  caller = Content.Properties(content_type: some("a/b"), headers: some({"k": Types.Value.Text("v")}))
+  first = stamped(fresh(), caller)
+  second = stamped(first.state, caller)
+  number = Types.Value.Int64(second.number)
+  try Test.eq(second.number, 2)
+  try Test.eq(second.properties.content_type, some("a/b"))
+  try Test.eq(second.properties.headers, some({"k": Types.Value.Text("v"), Confirms.PUBLISH_NUMBER_HEADER: number}))
+  # With no headers there is only the number.
+  bare = stamped(second.state, Content.Properties())
+  try Test.eq(bare.properties.headers, some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(3)}))
+
+  returns = try returned_with(bare.state, second.properties)
+  try Test.eq(Confirms.outstanding(returns.state), [1, 2, 3])
+  same = try ack(returns.state, 3, true)
+  Test.eq(try outcomes(same.state, [1, 2, 3]), "1:A 2:R 3:A")
+end
+
+def test_a_publish_that_is_not_mandatory_is_not_stamped() -> Result[Void]
+  caller = Content.Properties(headers: some({"k": Types.Value.Text("v")}))
+  published = stamped(fresh(), caller, false)
+  try Test.eq(published.properties, caller)
+  try Test.eq(stamped(published.state, Content.Properties(), false).properties.headers, none)
+  # A return of a number that was not mandatory is refused.
+  Test.eq(
+    kind_of(
+      returned_with(
+        published.state,
+        Content.Properties(headers: some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(1)})),
+      ),
+    ),
+    "amqp.protocol some(503)",
+  )
+end
+
+# A message that is published again from a delivery has the number of its first publish, and so does one that went
+# through a Shovel or a dead-letter exchange: the new number replaces it, and the other headers stay.
+def test_the_header_of_a_relayed_message_is_replaced_and_the_other_headers_stay() -> Result[Void]
+  old = [Types.Value.Int64(99), Types.Value.Int32(5), Types.Value.Text("x"), Types.Value.Flag(true)]
+  for value in old
+    relayed = Content.Properties(
+      content_type: some("a/b"),
+      headers: some({"k": Types.Value.Text("v"), "n": Types.Value.Int64(1), Confirms.PUBLISH_NUMBER_HEADER: value}),
+    )
+
+    published = stamped(publishes(4, true), relayed)
+    try Test.eq(published.number, 5)
+    try Test.eq(published.properties.content_type, some("a/b"))
+    expected = {
+      "k": Types.Value.Text("v"),
+      "n": Types.Value.Int64(1),
+      Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(5),
+    }
+
+    try Test.eq(published.properties.headers, some(expected))
+  end
+
+  ok()
 end
 
 def test_a_limit_under_1_and_a_first_number_under_1_are_arguments() -> Result[Void]

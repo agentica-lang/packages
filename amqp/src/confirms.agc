@@ -6,12 +6,14 @@
 ##
 ## A return says where the message was published, not which number it has, and the same exchange and routing key can
 ## be routed one way for a number and another way for the next (a binding removed between them, a headers exchange). So
-## a `mandatory` publish carries its number in a header (`PUBLISH_NUMBER_HEADER`, which `with_number` adds to its
-## properties), the broker returns the message with it, and a return is joined to exactly that number. A header that
-## is missing or malformed, a number that is not an unreturned `mandatory` publish, or another exchange or key is a
-## breach, like a confirm of a number twice or of one that was never published: the error is `amqp.protocol` with the
-## reply code to tell the broker. A caller that gives up (`expire`) loses nothing: the number stays, so a later ack is
-## taken and the outcome can be read with another `await`; an outcome that is not read counts against `limit`.
+## `publish` gives a `mandatory` message its number in a header (`PUBLISH_NUMBER_HEADER`), in the properties that it
+## returns for the caller to publish with, and the tracker joins a return to exactly the number in the header of the
+## message that comes back. The name belongs to this package: a value that the caller has under it is replaced, and the
+## other headers stay. A header that is missing or malformed, a number that is not an unreturned `mandatory` publish, or
+## another exchange or key is a breach, like a confirm of a number twice or of one that was never published: the error
+## is `amqp.protocol` with the reply code to tell the broker. A caller that gives up (`expire`) loses nothing: the
+## number stays, so a later ack is taken and the outcome can be read with another `await`; an outcome that is not read
+## counts against `limit`.
 ##
 ## `W` is what names a caller, to give it its answer: the session uses the reply of an actor, and a test a number.
 
@@ -59,10 +61,12 @@ struct Step[W]
   answers: List[Answer[W]]
 end
 
-## The state after a publish, and the number it was given.
+## The state after a publish, the number it was given, and the properties to publish with: those of the caller, and for a
+## `mandatory` publish with the number in the header too.
 struct Published[W]
   state: State[W]
   number: Int
+  properties: Content.Properties
 end
 
 struct State[W]
@@ -88,7 +92,13 @@ end
 
 ## The next number, given to a publish. A channel that is closed is `amqp.closed.channel`, more than `limit` numbers
 ## that wait or are not read is `amqp.limit`, and so is a channel that has used the last number.
-def publish[W](state: State[W], exchange: String, routing_key: String, mandatory: Bool) -> Result[Published[W]]
+def publish[W](
+  state: State[W],
+  exchange: String,
+  routing_key: String,
+  mandatory: Bool,
+  properties: Content.Properties = Content.Properties(),
+) -> Result[Published[W]]
   return Errors.closed_channel("the channel is closed", state.closed) if state.closed.some?
 
   return Errors.limit("the channel has used the last number of a publish") if state.last == MAX_NUMBER
@@ -99,16 +109,9 @@ def publish[W](state: State[W], exchange: String, routing_key: String, mandatory
 
   number = state.last + 1
   entry = Entry(exchange: exchange, routing_key: routing_key, mandatory: mandatory, returned: none)
-  ok(Published(state: state.with(last: number, outstanding: state.outstanding.put(number, entry)), number: number))
-end
-
-## The properties of a publish with its number in the headers, next to the headers of the caller, which stay. The
-## caller that has a header of that name already has a reserved name: `amqp.argument`.
-def with_number(properties: Content.Properties, number: Int) -> Result[Content.Properties]
-  headers = properties.headers.unwrap_or({})
-  return Errors.argument("the header #{PUBLISH_NUMBER_HEADER} is reserved") if headers.has_key?(PUBLISH_NUMBER_HEADER)
-
-  ok(properties.with(headers: some(headers.put(PUBLISH_NUMBER_HEADER, Types.Value.Int64(number)))))
+  stamped = choose(mandatory, with_number(properties, number), properties)
+  moved = state.with(last: number, outstanding: state.outstanding.put(number, entry))
+  ok(Published(state: moved, number: number, properties: stamped))
 end
 
 ## What `ack` and `nack` of the broker do. A return comes with its message: it is `on_return`.
@@ -174,6 +177,20 @@ def numbers[W](state: State[W]) -> List[Int] = (state.outstanding.keys + state.s
 def outstanding[W](state: State[W]) -> List[Int] = state.outstanding.keys.sort()
 
 private
+
+def choose(usual: Bool, first: Content.Properties, second: Content.Properties) -> Content.Properties
+  return first if usual
+
+  second
+end
+
+# The number goes in the header next to the headers of the caller, which stay. A value that the caller has under that
+# name is replaced: a message that is published again from a delivery, or that went through a Shovel, a Federation or a
+# dead-letter exchange, still has the number of its first publish.
+def with_number(properties: Content.Properties, number: Int) -> Content.Properties
+  headers = properties.headers.unwrap_or({})
+  properties.with(headers: some(headers.put(PUBLISH_NUMBER_HEADER, Types.Value.Int64(number))))
+end
 
 def failed(e: Error) -> Result[Outcome] = error(e)
 
