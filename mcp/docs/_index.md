@@ -9,7 +9,7 @@ keywords: [mcp, model-context-protocol, json-rpc, llm, agents, tools]
 
 ## Status
 
-`mcp-0.4.1` is the current release; `mcp-0.1.0` was the first ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and 0.2.0 gives a tool the identity of its caller and caps the sessions of each identity ([packages#342](https://github.com/agentica-lang/packages/issues/342)), 0.3.0 serves Streamable HTTP with no sessions, for clients that open a session for every call, 0.4.0 serves the 2026-07-28 protocol version on HTTP, and 0.4.1 lets the client take servers that answer 2024-11-05. It speaks the protocol versions 2025-11-25, 2025-06-18 and 2025-03-26 on stdio and Streamable HTTP, and its HTTP server also speaks 2026-07-28 (tools only). The client also goes on with a server that answers `initialize` with 2024-11-05, on stdio and on Streamable HTTP, but not over the old HTTP+SSE transport of that version (a GET that gives an `endpoint` event); a server that answers `initialize` with any other version is `mcp.unavailable`:
+`mcp-0.5.0` is the current release; `mcp-0.1.0` was the first ([packages#333](https://github.com/agentica-lang/packages/issues/333)), and 0.2.0 gives a tool the identity of its caller and caps the sessions of each identity ([packages#342](https://github.com/agentica-lang/packages/issues/342)), 0.3.0 serves Streamable HTTP with no sessions, for clients that open a session for every call, 0.4.0 serves the 2026-07-28 protocol version on HTTP, and 0.4.1 lets the client take servers that answer 2024-11-05. It speaks the protocol versions 2025-11-25, 2025-06-18 and 2025-03-26 on stdio and Streamable HTTP, and its HTTP server also speaks 2026-07-28 (tools only). The client also goes on with a server that answers `initialize` with 2024-11-05, on stdio and on Streamable HTTP, but not over the old HTTP+SSE transport of that version (a GET that gives an `endpoint` event); a server that answers `initialize` with any other version is `mcp.unavailable`:
 
 - the server: tools, resources, resource templates and prompts declared as plain functions, served over stdio or Streamable HTTP, alone or mounted in another app (`pkg/mcp/server`); a tool tells its progress, logs to the client and stops when the client cancels it; a live registry changes while it is served and tells its clients;
 - the client (`pkg/mcp/mcp`): it starts a server on stdio, or opens a session with one on Streamable HTTP, lists its tools (every page) and calls them; it passes on the progress and log lines of a call and the lists that changed, and cancels a call that times out or that its caller cancels;
@@ -19,17 +19,17 @@ Not yet: the client lists and calls tools only (no resources or prompts), offers
 
 ## Install
 
-The released version (0.4.1) needs Agentica 0.40.0, and the next release needs Agentica 0.42.0-beta.2 or later. Add it in a project with an `agentica.toml`:
+This version needs Agentica 0.42.0-beta.2 or later; `mcp-0.4.1` is the last tag for Agentica 0.40 and 0.41. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add mcp https://github.com/agentica-lang/packages --tag mcp-0.4.1 --subdir mcp
+agentica add mcp https://github.com/agentica-lang/packages --tag mcp-0.5.0 --subdir mcp
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-mcp = { git = "https://github.com/agentica-lang/packages", tag = "mcp-0.4.1", subdir = "mcp" }
+mcp = { git = "https://github.com/agentica-lang/packages", tag = "mcp-0.5.0", subdir = "mcp" }
 ```
 
 ## Getting started
