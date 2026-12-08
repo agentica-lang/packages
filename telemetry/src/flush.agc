@@ -28,13 +28,24 @@ def barrier(timeout_ms: Int) -> Result[Void]
   waiting: List[Pending] = []
   for id in Routes.handler_ids()
     case Routes.HANDLERS.get(id)
-      ok(address) -> waiting = waiting.push(try queue(id, address, deadline))
+      ok(address) ->
+        case queue(id, address, deadline)
+          ok(pending) -> waiting = waiting.push(pending)
+          error(e) ->
+            leave(waiting)
+            return error(e)
+        end
+
       error(_) -> nil
     end
   end
 
   for pending in waiting
-    try answered(pending, deadline)
+    outcome = answered(pending, deadline)
+    if not outcome.ok?
+      leave(waiting)
+      return outcome
+    end
   end
 
   Hub.sync(deadline - Time.monotonic_ms)
@@ -68,7 +79,8 @@ def answered(pending: Pending, deadline: Int) -> Result[Void]
   while Routes.HANDLERS.has_key?(pending.id)
     left = deadline - Time.monotonic_ms
     if left <= 0
-      give_up(pending)
+      return ok() if give_up(pending)
+
       return late(deadline)
     end
 
@@ -89,13 +101,20 @@ def answered(pending: Pending, deadline: Int) -> Result[Void]
   ok()
 end
 
-# Closes the reply channel of a barrier that nobody waits for, so the handler's answer is not kept.
-def give_up(pending: Pending) -> Void
+# Gives up the barrier of every handler that is still waited for, so none can be answered after `flush` returned an
+# error: a request that was answered or given up already is left alone.
+def leave(waiting: List[Pending]) -> Void
+  for pending in waiting
+    _ = give_up(pending)
+  end
+end
+
+# Closes the reply channel of a barrier that nobody waits for, so it cannot be answered later. True when its answer
+# had landed at the last moment: it is not lost, and the handler caught up.
+def give_up(pending: Pending) -> Bool
   case pending.request
-    some(request) ->
-      _ = Actor.give_up(request)
-      nil
-    none -> nil
+    some(request) -> Actor.give_up(request).ok?
+    none -> false
   end
 end
 

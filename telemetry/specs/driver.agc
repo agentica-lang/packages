@@ -443,19 +443,22 @@ end
 def flush_budget() -> String
   silent_hub: Channel[Types.HubMsg] = Channel.new(4)
   silent_handler: Channel[Types.Msg] = Channel.new(4)
+  other_handler: Channel[Types.Msg] = Channel.new(4)
   Routes.HUB.put(Routes.HUB_KEY, silent_hub.address)
   Routes.HANDLERS.put("silent", silent_handler.address)
+  Routes.HANDLERS.put("other", other_handler.address)
   began = Time.monotonic_ms
   flushed = answer(Telemetry.flush(FLUSH_BUDGET_MS))
   took = Time.monotonic_ms - began
   Routes.clear()
   Routes.HUB.clear()
-  open = barrier_open?(silent_handler)
+  open = barrier_open?(silent_handler) or barrier_open?(other_handler)
   silent_hub.close
   silent_handler.close
+  other_handler.close
   return "flush gave #{flushed}, not error telemetry.timeout" if flushed != "error telemetry.timeout"
   return "flush of #{FLUSH_BUDGET_MS} ms took #{took} ms" if took > FLUSH_BUDGET_MS + FLUSH_SLACK_MS
-  return "the barrier could still be answered after flush gave up" if open
+  return "a barrier could still be answered after flush gave up" if open
 
   "ok"
 end
