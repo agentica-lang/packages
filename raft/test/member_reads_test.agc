@@ -8,6 +8,12 @@ import Rpc from "../src/rpc"
 # timeouts are the ticks of the group, except the one of a caller that gives up, which is a few milliseconds.
 private
 
+# The kind that a leader sends in a failed answer, and the kind that the caller gets.
+struct Failure
+  sent: String
+  got: String
+end
+
 def kind_of[T](result: Result[T]) -> String
   case result
     ok(_) -> "ok"
@@ -128,15 +134,14 @@ def test_a_caller_never_gets_a_kind_that_the_leader_made_up_for_a_forwarded_call
   leader = try Group.elect(group)
   follower = follower_of(group, leader)
   Group.deafen(group, leader)
-  sent = [Raft.BUSY, "db.constraint"]
-  expected = [Raft.BUSY, Raft.UNKNOWN]
-  for k in 1..sent.size
+  cases = [Failure(sent: Raft.BUSY, got: Raft.BUSY), Failure(sent: "db.constraint", got: Raft.UNKNOWN)]
+  for k in 1..cases.size
     asking = Task.spawn(&add_one, group.members[follower])
     try Group.wait_sent(group, follower, "forward:#{follower}", k)
-    failure = Rpc.Answer.Failed(sent[k - 1])
+    failure = Rpc.Answer.Failed(cases[k - 1].sent)
     id = Group.last_id(group, follower)
     try Group.inject(group, leader, follower, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: failure)))
-    try Test.eq(Task.await(asking), expected[k - 1])
+    try Test.eq(Task.await(asking), cases[k - 1].got)
   end
 
   leaves_no_tasks(before, group)

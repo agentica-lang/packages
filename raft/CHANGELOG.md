@@ -4,8 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Fix: a command whose entry `Term` cannot encode (past 64 MiB) was counted as 0 bytes and passed the `max_bytes` check, so a leader took it into its log; it is refused with `raft.too_large`.
-- Fix: the reads that were confirmed and wait for the state to reach their index now count in `max_pending` until they are answered, so a member no longer holds more than `max_pending` calls.
+- Fix: a command whose entry `Term` cannot encode (past 64 MiB) was counted as 0 bytes and passed the `max_bytes` check, so a leader took it into its log; it is refused with `raft.too_large`, and a restored log that holds such an entry is `raft.corrupt` at `recover`.
+- Fix: the reads that were confirmed and wait for the state to reach their index now count in `max_pending` until they are answered, so a member no longer holds more than `max_pending` calls. On a follower they count against the calls that it forwards too.
 - Fix: the kind of a failed answer to a forwarded call is read as one of the kinds of the package (`Raft.TOO_LARGE`, ...), and any other string that a peer sends is `raft.unknown`, so a peer cannot choose the kind that a caller sees.
 - **Breaking:** `Net.transport(...).send` to an address that is not a peer is `raft.closed` (it was `raft.argument`), as on `Memnet` for an address that nobody listens at.
 
