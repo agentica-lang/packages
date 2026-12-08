@@ -535,7 +535,7 @@ def selected[W](state: State[W], id: Int, slot: Slot[W], request: Frames.Method)
   return slot if slot.confirms.some? or request != Frames.Method.ConfirmSelect
 
   # `new` checked the limit, so the tracker begins.
-  begun: Result[Confirms.State[W]] = Confirms.begin(state.confirm_limit, channel: id)
+  begun: Result[Confirms.State[W]] = Confirms.begin(state.confirm_limit, id)
   slot.with(confirms: some(begun.unwrap!))
 end
 

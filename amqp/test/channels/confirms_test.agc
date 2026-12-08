@@ -9,6 +9,7 @@ import Replies from "../../src/channels/replies"
 private
 
 LIMIT = 100
+CHANNEL = 1
 PEER_MS = 20_000
 FIXTURES = "test/support/fixtures"
 MAX_NUMBER = 9_223_372_036_854_775_807
@@ -20,7 +21,7 @@ struct Ran
 end
 
 def begun(limit: Int, first: Int = 1) -> Confirms.State[Int]
-  state: Result[Confirms.State[Int]] = Confirms.begin(limit, first)
+  state: Result[Confirms.State[Int]] = Confirms.begin(limit, CHANNEL, first)
   state.unwrap!
 end
 
@@ -322,14 +323,14 @@ end
 
 def test_a_limit_under_1_and_a_first_number_under_1_are_arguments() -> Result[Void]
   bad: List[Result[Confirms.State[Int]]] = [
-    Confirms.begin(0),
-    Confirms.begin(-1),
-    Confirms.begin(10, 0),
-    Confirms.begin(10, -5),
+    Confirms.begin(0, CHANNEL),
+    Confirms.begin(-1, CHANNEL),
+    Confirms.begin(10, CHANNEL, 0),
+    Confirms.begin(10, CHANNEL, -5),
   ]
 
   try Test.eq(bad.map { |result| kind_of(result) }, (1..4).map { |_| "amqp.argument none" })
-  fine: Result[Confirms.State[Int]] = Confirms.begin(1, 1)
+  fine: Result[Confirms.State[Int]] = Confirms.begin(1, CHANNEL, 1)
   Test.eq(kind_of(fine), "ok")
 end
 

@@ -85,9 +85,9 @@ struct State[W]
 end
 
 ## A channel in confirm mode with nothing published. `limit` is the most numbers that wait for the broker, and how many
-## numbers an outcome is kept for. `first` is the number of the first publish (only a test starts anywhere but 1), and
-## `channel` the id that a `SettledAll` names.
-def begin[W](limit: Int, first: Int = 1, channel: Int = 0) -> Result[State[W]]
+## numbers an outcome is kept for. `channel` is the id that a `SettledAll` names, and `first` the number of the first
+## publish (only a test starts anywhere but 1).
+def begin[W](limit: Int, channel: Int, first: Int = 1) -> Result[State[W]]
   return Errors.argument("the limit of confirms is #{limit}, and it must be over 0") if limit <= 0
 
   return Errors.argument("the first number of a publish is #{first}, and it must be at least 1") if first < 1
@@ -106,8 +106,9 @@ def begin[W](limit: Int, first: Int = 1, channel: Int = 0) -> Result[State[W]]
   )
 end
 
-## The next number, given to a publish. `limit` numbers that wait for the broker is `amqp.limit`, and so is a channel that has used the last number. The outcome of the number
-## `limit` before it is dropped, read or not (when nobody read it, `await_all` tells).
+## The next number, given to a publish. `limit` numbers that wait for the broker is `amqp.limit`, and so is a channel
+## that has used the last number. The outcome of the number `limit` before it is dropped, read or not (when nobody read
+## it, `await_all` tells).
 def publish[W](
   state: State[W],
   exchange: String,
@@ -186,9 +187,9 @@ end
 
 ## A caller waits for the outcome of every number that has one to wait for or to read, until `deadline`: it is answered
 ## when all of them are settled, with all their outcomes read in that one step, and with `amqp.timeout` or the error
-## that closed the channel (`close`) when they are not (then nothing was read: a later call gets them all). A number that
-## somebody else reads before the last one settles is left out of the map. A channel with nothing to wait for gives an
-## empty map. An outcome that was dropped unread (see `publish`) is a loss that the map would not show: the call is
+## that closed the channel (`close`) when they are not (then nothing was read: a later call gets them all). A number
+## that somebody else reads before the last one settles is left out of the map. A channel with nothing to wait for
+## gives an empty map. An outcome that was dropped unread (see `publish`) is a loss that the map would not show: the call is
 ## answered with `amqp.limit` and reads nothing, once for all the outcomes dropped so far, and the next call gets the
 ## map.
 def await_all[W](state: State[W], who: W, deadline: Int) -> Step[W]
