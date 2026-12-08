@@ -2,7 +2,7 @@ import Messages from "../src/message"
 import Amqp from "../src/amqp"
 import Content from "../src/protocol/content"
 import Env from "env"
-import Session from "../src/session/session"
+import Client from "../src/session/client"
 import Frames from "../src/protocol/frames"
 
 # `publish` and its confirms on a real RabbitMQ, for what the scripted broker of the fast tier cannot show: that the
@@ -63,7 +63,7 @@ def test_a_published_message_is_read_back_with_its_properties_and_without_the_nu
 
   number = (try Amqp.publish(on.chan, "", on.queue, message, mandatory: true)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
-  got = (try Session.get(on.chan, on.queue)).unwrap!
+  got = (try Client.get(on.chan, on.queue)).unwrap!
   try Test.eq(Messages.message_of(got.content), message)
   try finish(on)
   ok()
@@ -131,7 +131,7 @@ def round_trip(on: Setup, size: Int) -> Result[Void]
 
   number = (try Amqp.publish(on.chan, "", on.queue, message)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
-  got = (try Session.get(on.chan, on.queue)).unwrap!
+  got = (try Client.get(on.chan, on.queue)).unwrap!
   try Test.eq(got.content.body.size, size)
   Test.eq(Messages.message_of(got.content), message)
 end
@@ -181,13 +181,13 @@ def test_four_tasks_publish_1000_messages_with_confirms_and_none_is_lost_or_doub
   try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, TASKS * PER_TASK)
   bodies: List[String] = []
   for _ in 1..(TASKS * PER_TASK)
-    got = (try Session.get(on.chan, on.queue)).unwrap!
+    got = (try Client.get(on.chan, on.queue)).unwrap!
     bodies = bodies.push(try String.from_bytes(got.content.body))
   end
 
   expected = (1..TASKS).flat_map { |task| (1..PER_TASK).map { |index| "#{task}-#{index}" } }
   try Test.eq(bodies.sort(), expected.sort())
-  try Test.eq(Session.get(on.chan, on.queue).unwrap!, none)
+  try Test.eq(Client.get(on.chan, on.queue).unwrap!, none)
   try finish(on)
   ok()
 end
@@ -258,13 +258,13 @@ def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_ch
   number = (try Amqp.publish(on.chan, "", on.queue, Amqp.Message(body: "keep".bytes))).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   taken = try Amqp.open(on.connection)
-  got = (try Session.get(taken, on.queue, false)).unwrap!
+  got = (try Client.get(taken, on.queue, false)).unwrap!
   try Test.eq(got.content.body, "keep".bytes)
   try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, 0)
   try Amqp.close_channel(taken)
   try wait_for_messages(on, 1)
   other = try Amqp.open(on.connection)
-  again = (try Session.get(other, on.queue)).unwrap!
+  again = (try Client.get(other, on.queue)).unwrap!
   try Test.eq(again.content.body, "keep".bytes)
   try finish(on)
   ok()
@@ -279,7 +279,7 @@ def test_the_expiration_that_rabbitmq_takes_ends_at_ten_years_of_milliseconds() 
   most = Amqp.Message(body: "last".bytes, expiration_ms: some(Messages.MAX_EXPIRATION_MS))
   number = (try Amqp.publish(on.chan, "", on.queue, most)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
-  got = (try Session.get(on.chan, on.queue)).unwrap!
+  got = (try Client.get(on.chan, on.queue)).unwrap!
   try Test.eq(Messages.message_of(got.content).expiration_ms, some(Messages.MAX_EXPIRATION_MS))
   older = Amqp.Message(body: "old".bytes, expiration_ms: some(4_294_967_296))
   number = (try Amqp.publish(on.chan, "", on.queue, older)).unwrap!
@@ -289,7 +289,7 @@ def test_the_expiration_that_rabbitmq_takes_ends_at_ten_years_of_milliseconds() 
 
   by_hand = Content.Content(body: "late".bytes, properties: Content.Properties(expiration: some("315360000001")))
   publication = Frames.Publication(exchange: "", routing_key: on.queue, mandatory: false)
-  number = (try Session.publish(on.chan, publication, by_hand)).unwrap!
+  number = (try Client.publish(on.chan, publication, by_hand)).unwrap!
   try Test.eq(Env.outcome(Amqp.await_confirm(on.chan, number, WAIT_MS)), "amqp.closed.channel some(406)")
   Amqp.close(on.connection)
 end
