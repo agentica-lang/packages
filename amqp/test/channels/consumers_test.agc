@@ -80,7 +80,15 @@ def delivered(step: Channels.Step[Int]) -> List[String]
 end
 
 def ended(step: Channels.Step[Int]) -> List[String]
-  step.ended.map { |item| "#{item.id} #{item.tag} #{item.cause.map { |cause| cause.kind }}" }
+  step.ended.map { |item| "#{item.id} #{item.tag} #{reason_of(item.reason)}" }
+end
+
+def reason_of(reason: Channels.Reason) -> String
+  case reason
+    Channels.Reason.Cancelled -> "cancelled"
+    Channels.Reason.CancelledByBroker -> "by broker"
+    Channels.Reason.Failed(e) -> "failed #{e.kind}"
+  end
 end
 
 def answers(step: Channels.Step[Int]) -> List[String]
@@ -90,7 +98,8 @@ end
 def shown(outcome: Result[Channels.Reply]) -> String
   case outcome
     ok(Channels.Reply.Answered(method)) -> "answered #{method.name}"
-    ok(Channels.Reply.Got(command)) -> "got #{command.method.name}"
+    ok(Channels.Reply.Got(_, _, command)) -> "got #{command.method.name}"
+    ok(Channels.Reply.Started(id, _, tag)) -> "started #{id} #{tag}"
     ok(_) -> "reply"
     error(e) -> e.kind
   end
@@ -116,7 +125,7 @@ def test_a_consume_is_a_call_whose_answer_starts_the_consumer_and_a_delivery_is_
   # Until `consume-ok` there is no consumer: a message for the tag is a breach.
   try Test.eq(kind_of(Channels.on_command(consuming.step.state, 1, deliver_of("c1", 1), NOW)), CLOSE_TO)
   answered = try Channels.on_method(consuming.step.state, 1, Frames.Method.BasicConsumeOk("c1"), NOW)
-  try Test.eq(answers(answered), ["7: answered BasicConsumeOk"])
+  try Test.eq(answers(answered), ["7: started 1 c1"])
 
   fresh_one = try Channels.on_command(answered.state, 1, deliver_of("c1", 1), NOW)
   try Test.eq(delivered(fresh_one), ["1 c1 1 redelivered false"])
@@ -168,7 +177,7 @@ def test_a_cancel_of_the_broker_ends_the_consumer_and_is_answered_unless_it_says
     NOW,
   )
 
-  try Test.eq(ended(asked), ["1 c1 none"])
+  try Test.eq(ended(asked), ["1 c1 by broker"])
   try Test.eq(written(asked), ["1 BasicCancelOk c1"])
 
   quiet = try Channels.on_method(
@@ -178,7 +187,7 @@ def test_a_cancel_of_the_broker_ends_the_consumer_and_is_answered_unless_it_says
     NOW,
   )
 
-  try Test.eq(ended(quiet), ["1 c1 none"])
+  try Test.eq(ended(quiet), ["1 c1 by broker"])
   try Test.eq(written(quiet), [])
 
   # It is over: what the broker sends for the tag then is a breach, and a cancel of ours has no consumer to cancel.
@@ -197,7 +206,9 @@ def test_a_cancel_of_the_broker_ends_the_consumer_and_is_answered_unless_it_says
   Test.eq(written(crossing), ["1 BasicCancelOk c1"])
 end
 
-def test_what_arrives_for_a_consumer_being_cancelled_goes_back_to_its_queue_unless_it_needs_no_ack() -> Result[Void]
+# The plan of #253: after our cancel is written, what the broker had already sent is still in the channel and can be
+# acked; only what comes after `cancel-ok` is a breach.
+def test_a_consumer_being_cancelled_still_gets_what_was_sent_until_cancel_ok() -> Result[Void]
   state = opened()
   state = started(state, "acks")
   state = started(state, "quiet", true)
@@ -205,27 +216,117 @@ def test_what_arrives_for_a_consumer_being_cancelled_goes_back_to_its_queue_unle
   try Test.eq(written(cancel), ["1 BasicCancel"])
   other = Channels.cancel(cancel.state, 1, 1, "quiet", 5, LATER, NOW)
 
-  # The cancel of "acks" is written; the one of "quiet" waits behind it, so "quiet" still takes its messages.
+  # The cancel of "acks" is written and the one of "quiet" waits behind it: both are given what comes.
+  taken = try Channels.on_command(other.state, 1, deliver_of("acks", 9), NOW)
+  try Test.eq(delivered(taken), ["1 acks 9 redelivered false"])
+  try Test.eq(written(taken), [])
+  try Test.eq(kind_of(settle(taken.state, Frames.Method.BasicAck(Frames.Ack(tag: 9, multiple: false)))), "ok")
   try Test.eq(
     delivered(try Channels.on_command(other.state, 1, deliver_of("quiet", 8), NOW)),
     ["1 quiet 8 redelivered false"],
   )
 
-  rejected = try Channels.on_command(other.state, 1, deliver_of("acks", 9), NOW)
-  try Test.eq(written(rejected), ["1 BasicReject 9 requeue true"])
-  try Test.eq(delivered(rejected), [])
-
-  # The answer ends the consumer, and writes the cancel of the next one, which then drops what it was sent.
-  done = try Channels.on_method(rejected.state, 1, Frames.Method.BasicCancelOk("acks"), NOW)
+  # The answer ends the consumer and writes the cancel of the next one, which is given what was sent as well.
+  done = try Channels.on_method(taken.state, 1, Frames.Method.BasicCancelOk("acks"), NOW)
   try Test.eq(answers(done), ["4: answered BasicCancelOk"])
-  try Test.eq(ended(done), ["1 acks none"])
+  try Test.eq(ended(done), ["1 acks cancelled"])
   try Test.eq(written(done), ["1 BasicCancel"])
-  dropped = try Channels.on_command(done.state, 1, deliver_of("quiet", 10), NOW)
-  try Test.eq(written(dropped) + delivered(dropped), [])
+  last = try Channels.on_command(done.state, 1, deliver_of("quiet", 10), NOW)
+  try Test.eq(delivered(last), ["1 quiet 10 redelivered false"])
+
+  # After `cancel-ok` nothing comes for the tag, and a tag that was not acked still can be (it is the channel's).
   try Test.eq(kind_of(Channels.on_command(done.state, 1, deliver_of("acks", 11), NOW)), CLOSE_TO)
+  try Test.eq(kind_of(settle(done.state, Frames.Method.BasicAck(Frames.Ack(tag: 9, multiple: false)))), "ok")
 
   # A cancel that gives a wrong tag back is a breach.
-  Test.eq(kind_of(Channels.on_method(cancel.state, 1, Frames.Method.BasicCancelOk("other"), NOW)), CLOSE_TO)
+  try Test.eq(kind_of(Channels.on_method(cancel.state, 1, Frames.Method.BasicCancelOk("other"), NOW)), CLOSE_TO)
+
+  # A second cancel of a consumer that is being cancelled, written or waiting, is an argument error.
+  try Test.eq(answers(Channels.cancel(cancel.state, 1, 1, "acks", 6, LATER, NOW)), ["6: amqp.argument"])
+  Test.eq(answers(Channels.cancel(other.state, 1, 1, "quiet", 7, LATER, NOW)), ["7: amqp.argument"])
+end
+
+# Our cancel is in flight and the broker cancels the same consumer: the consumer ends once, by the broker, and our
+# `cancel-ok` is the answer of our call, with nothing to end.
+def test_a_cancel_of_ours_that_crosses_the_cancel_of_the_broker_ends_the_consumer_once() -> Result[Void]
+  state = started(opened(), "c1")
+  ours = Channels.cancel(state, 1, 1, "c1", 4, LATER, NOW)
+  theirs = try Channels.on_method(
+    ours.state,
+    1,
+    Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: "c1", nowait: true)),
+    NOW,
+  )
+
+  try Test.eq(ended(theirs), ["1 c1 by broker"])
+  answered = try Channels.on_method(theirs.state, 1, Frames.Method.BasicCancelOk("c1"), NOW)
+  try Test.eq(answers(answered), ["4: answered BasicCancelOk"])
+  try Test.eq(ended(answered), [])
+  Test.eq(kind_of(Channels.on_command(answered.state, 1, deliver_of("c1", 1), NOW)), CLOSE_TO)
+end
+
+# A `consume-ok` that comes when nobody waits for it any more starts a consumer that nobody takes: its caller is told
+# `amqp.timeout`, `basic.cancel` is written, and what the broker sent before it answers goes back to its queue (it is
+# lost with `no_ack`, which cannot be saved).
+def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_sends_its_messages_back() -> Result[Void]
+  state = opened()
+  acks = try Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, NOW)
+  late = try Channels.on_method(acks.step.state, 1, Frames.Method.BasicConsumeOk("acks"), NOW + 10)
+  try Test.eq(answers(late), ["3: amqp.timeout"])
+  try Test.eq(written(late), ["1 BasicCancel"])
+
+  back = try Channels.on_command(late.state, 1, deliver_of("acks", 5), NOW + 11)
+  try Test.eq(written(back), ["1 BasicReject 5 requeue true"])
+  try Test.eq(delivered(back), [])
+  try Test.eq(
+    kind_of(settle(back.state, Frames.Method.BasicAck(Frames.Ack(tag: 5, multiple: false)))),
+    "amqp.argument none",
+  )
+
+  done = try Channels.on_method(back.state, 1, Frames.Method.BasicCancelOk("acks"), NOW + 12)
+  try Test.eq(answers(done), ["3: answered BasicCancelOk"])
+  try Test.eq(ended(done), ["1 acks cancelled"])
+  try Test.eq(kind_of(Channels.on_command(done.state, 1, deliver_of("acks", 6), NOW)), CLOSE_TO)
+
+  # With `no_ack` the message is lost: nothing to write. A cancel behind another call waits for it.
+  quiet = try Channels.consume(state, 1, 1, consume_of("quiet", true), 3, NOW + 10, NOW)
+  behind = Channels.call(quiet.step.state, 1, 1, call_on(get_for(true), 8, LATER), NOW)
+  gone = try Channels.on_method(behind.state, 1, Frames.Method.BasicConsumeOk("quiet"), NOW + 10)
+  try Test.eq(written(gone), ["1 BasicGet"])
+  dropped = try Channels.on_command(gone.state, 1, deliver_of("quiet", 7), NOW + 11)
+  try Test.eq(written(dropped) + delivered(dropped), [])
+  empty = try Channels.on_method(dropped.state, 1, Frames.Method.BasicGetEmpty, NOW + 12)
+  try Test.eq(written(empty), ["1 BasicCancel"])
+
+  # Nobody can cancel it twice.
+  Test.eq(answers(Channels.cancel(late.state, 1, 1, "acks", 9, LATER, NOW)), ["9: amqp.argument"])
+end
+
+# The same for a `consume-ok` that was in time but whose caller was gone when the session gave it (`untaken`), and
+# for a
+# `get-ok`: the message goes back, unless the get had `no_ack`.
+def test_an_answer_that_its_caller_did_not_take_leaves_nothing_with_the_broker() -> Result[Void]
+  state = opened()
+  consuming = try Channels.consume(state, 1, 1, consume_of("c1"), 3, LATER, NOW)
+  answered = try Channels.on_method(consuming.step.state, 1, Frames.Method.BasicConsumeOk("c1"), NOW)
+  try Test.eq(answers(answered), ["3: started 1 c1"])
+  left = Channels.untaken(answered.state, answered.answers[0])
+  try Test.eq(written(left), ["1 BasicCancel"])
+  back = try Channels.on_command(left.state, 1, deliver_of("c1", 4), NOW)
+  try Test.eq(written(back), ["1 BasicReject 4 requeue true"])
+
+  asked = Channels.call(state, 1, 1, call_on(get_for(false), 3, LATER), NOW)
+  got = try Channels.on_command(asked.state, 1, get_ok_command(21), NOW)
+  gone = Channels.untaken(got.state, got.answers[0])
+  try Test.eq(written(gone), ["1 BasicReject 21 requeue true"])
+  try Test.eq(
+    kind_of(settle(gone.state, Frames.Method.BasicAck(Frames.Ack(tag: 21, multiple: false)))),
+    "amqp.argument none",
+  )
+
+  quiet = Channels.call(state, 1, 1, call_on(get_for(true), 3, LATER), NOW)
+  taken = try Channels.on_command(quiet.state, 1, get_ok_command(22), NOW)
+  Test.eq(written(Channels.untaken(taken.state, taken.answers[0])), [])
 end
 
 def test_a_delivery_tag_is_settled_once_and_multiple_settles_all_up_to_it() -> Result[Void]
@@ -280,7 +381,7 @@ def test_the_end_of_a_channel_or_a_connection_ends_every_consumer_with_its_error
   state = (try Channels.on_command(state, 1, deliver_of("a", 1), NOW)).state
 
   closed = Channels.close(state, 1, 1, none)
-  try Test.eq(ended(closed), ["1 a some(\"amqp.closed.channel\")", "1 b some(\"amqp.closed.channel\")"])
+  try Test.eq(ended(closed), ["1 a failed amqp.closed.channel", "1 b failed amqp.closed.channel"])
   try Test.eq(
     kind_of(settle(closed.state, Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false)))),
     "amqp.closed.channel none",
@@ -293,13 +394,13 @@ def test_the_end_of_a_channel_or_a_connection_ends_every_consumer_with_its_error
     NOW,
   )
 
-  try Test.eq(ended(by_broker), ["1 a some(\"amqp.closed.channel\")", "1 b some(\"amqp.closed.channel\")"])
+  try Test.eq(ended(by_broker), ["1 a failed amqp.closed.channel", "1 b failed amqp.closed.channel"])
 
   gone: Result[Void] = error("the socket ended", kind: "amqp.closed.connection", code: 320)
   case gone
     error(e) ->
       lost = Channels.fail_all(state, e)
-      try Test.eq(ended(lost), ["1 a some(\"amqp.closed.connection\")", "1 b some(\"amqp.closed.connection\")"])
+      try Test.eq(ended(lost), ["1 a failed amqp.closed.connection", "1 b failed amqp.closed.connection"])
       Test.eq(
         kind_of(Channels.consume(lost.state, 1, 1, consume_of("c"), 0, LATER, NOW)),
         "amqp.closed.channel some(320)",

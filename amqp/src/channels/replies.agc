@@ -12,12 +12,14 @@ enum Outcome
 end
 
 ## What a caller gets back: the channel it opened (its id and its serial), the method that answered, or the method that
-## answered with its message (`get-ok`), or what the broker said of a publish, or of every publish of the channel `id`
+## answered with its message (`get-ok`, with the id and the serial of its channel), or the consumer that started (the
+## channel and the tag), or what the broker said of a publish, or of every publish of the channel `id`
 ## (`SettledAll(id, outcomes)`).
 enum Reply
   Opened(Int, Int)
   Answered(Frames.Method)
-  Got(Content.Command)
+  Got(Int, Int, Content.Command)
+  Started(Int, Int, String)
   Settled(Outcome)
   SettledAll(Int, Map[Int, Outcome])
 end
@@ -35,10 +37,17 @@ struct Delivered
   content: Content.Content
 end
 
-## A consumer of the channel `id` that is over: `cause` is none when the broker cancelled it, or answered our cancel,
-## and the error of the end of the channel or of the connection when that ended it.
+## Why a consumer is over: we cancelled it and the broker answered, the broker cancelled it (its queue was deleted), or
+## the channel or the connection ended with an error.
+enum Reason
+  Cancelled
+  CancelledByBroker
+  Failed(Error)
+end
+
+## A consumer of the channel `id` that is over.
 struct Ended
   id: Int
   tag: String
-  cause: Optional[Error]
+  reason: Reason
 end

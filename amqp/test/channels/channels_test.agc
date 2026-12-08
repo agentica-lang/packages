@@ -49,7 +49,8 @@ def show(outcome: Result[Channels.Reply]) -> String
   case outcome
     ok(Channels.Reply.Opened(id, serial)) -> "opened #{id} #{serial}"
     ok(Channels.Reply.Answered(method)) -> "answered #{method.name}"
-    ok(Channels.Reply.Got(command)) -> "got #{command.method.name}"
+    ok(Channels.Reply.Got(_, _, command)) -> "got #{command.method.name}"
+    ok(Channels.Reply.Started(id, _, tag)) -> "started #{id} #{tag}"
     ok(Channels.Reply.Settled(settled)) -> "settled #{outcome_text(settled)}"
     ok(Channels.Reply.SettledAll(_, all)) -> "settled all #{all.keys}"
     error(e) -> "#{e.kind} #{e.code} cause #{e.cause.map { |cause| cause.kind }}"
@@ -417,7 +418,7 @@ def test_a_get_gives_the_message_without_the_number_of_its_publish() -> Result[V
     sent = Content.Command(method: get_ok(), content: Content.Content(body: "hi".bytes, properties: properties))
     full = try Channels.on_command(asked.state, 1, sent, NOW)
     case full.answers[0].outcome
-      ok(Channels.Reply.Got(command)) -> try Test.eq(command.content.properties.headers, expected[index])
+      ok(Channels.Reply.Got(_, _, command)) -> try Test.eq(command.content.properties.headers, expected[index])
       _ -> return error("a get-ok was expected")
     end
   end

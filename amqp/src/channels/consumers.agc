@@ -1,9 +1,11 @@
 ## The consumers of one channel and the deliveries that wait for an ack, as pure rules. A consumer is `Active` from its
-## `consume-ok` until the broker cancels it, or until we send `basic.cancel`; then it is `Cancelling`, and what the
-## broker had already sent for it is not given to anybody: a message that needs an ack goes back to its queue
-## (`Route.Reject`, and the channel writes `basic.reject` with `requeue`), and one that does not is lost
-## (`Route.Drop`: the broker took it as delivered, so it cannot be saved). A delivery for a tag that is not a consumer
-## is a breach: the error is `amqp.protocol` with the reply code to tell the broker.
+## `consume-ok` until the broker cancels it, or until we send `basic.cancel`; then it is `Cancelling` until `cancel-ok`,
+## and what the broker had already sent for it is still given to it (and can be acked): only what comes after `cancel-ok`
+## is a breach. A consumer is `Orphaned` when nobody can take its messages (its `consume-ok` came after the caller left,
+## or went to nobody): a message for it that needs an ack goes back to its queue (`Route.Reject`, and the channel writes
+## `basic.reject` with `requeue`), and one that does not is lost (`Route.Drop`: the broker took it as delivered, so it
+## cannot be saved). A delivery for a tag that is not a consumer is a breach: the error is `amqp.protocol` with the
+## reply code to tell the broker.
 ##
 ## The delivery tags that wait for an ack, per channel, are kept here too: a tag is acked, nacked or rejected once, and
 ## the broker closes the channel (406) for one that it does not know, so a second ack is `amqp.argument` and nothing is
@@ -13,10 +15,12 @@ import Errors from "../errors"
 import Failure from "../protocol/failure"
 import Frames from "../protocol/frames"
 
-## Where a consumer is: it gets its deliveries, or we asked the broker to cancel it and wait for the answer.
+## Where a consumer is: it gets its deliveries; we asked the broker to cancel it and wait for the answer, and it still
+## gets what was sent before; or nobody takes its deliveries.
 enum Phase
   Active
   Cancelling
+  Orphaned
 end
 
 struct Consumer
@@ -57,7 +61,16 @@ def new() -> State = State(consumers: {}, outstanding: {}, counter: 0)
 ## The tags of the consumers, in no order.
 def tags(state: State) -> List[String] = state.consumers.keys
 
-def active?(state: State, tag: String) -> Bool = state.consumers.has_key?(tag)
+## Whether the tag is a consumer, in any phase.
+def known?(state: State, tag: String) -> Bool = state.consumers.has_key?(tag)
+
+## Whether the consumer is not `Active` any more: a cancel was written for it, or nobody takes its messages.
+def leaving?(state: State, tag: String) -> Bool
+  case state.consumers.get(tag)
+    some(consumer) -> consumer.phase != Phase.Active
+    none -> false
+  end
+end
 
 ## The delivery tags that wait for an ack, lowest first.
 def outstanding(state: State) -> List[Int] = state.outstanding.keys.sort()
@@ -74,22 +87,29 @@ def generate(state: State, taken: List[String]) -> Named
   Named(state: state.with(counter: counter + 1), tag: tag)
 end
 
-## The consumer of `consume-ok`. A tag that is a consumer already is a breach.
-def begin(state: State, tag: String, no_ack: Bool) -> Result[State]
+## The consumer of `consume-ok`, `Active` or, when nobody takes it, `Orphaned`. A tag that is a consumer already is a
+## breach.
+def begin(state: State, tag: String, no_ack: Bool, orphaned: Bool = false) -> Result[State]
   if state.consumers.has_key?(tag)
-    return Errors.breach("consume-ok names the consumer #{tag}, which exists", Failure.COMMAND_INVALID)
+    return Errors.breach(
+      "consume-ok names the consumer #{Failure.printable(tag)}, which exists",
+      Failure.COMMAND_INVALID,
+    )
   end
 
-  ok(state.with(consumers: state.consumers.put(tag, Consumer(no_ack: no_ack, phase: Phase.Active))))
+  phase = Phase.Active
+  if orphaned
+    phase = Phase.Orphaned
+  end
+
+  ok(state.with(consumers: state.consumers.put(tag, Consumer(no_ack: no_ack, phase: phase))))
 end
 
-## `basic.cancel` was written for the consumer: what comes for it is not given to anybody from now on.
-def cancelling(state: State, tag: String) -> State
-  case state.consumers.get(tag)
-    some(consumer) -> state.with(consumers: state.consumers.put(tag, consumer.with(phase: Phase.Cancelling)))
-    none -> state
-  end
-end
+## `basic.cancel` was written for the consumer: it waits for `cancel-ok`, and gets what was sent before.
+def cancelling(state: State, tag: String) -> State = moved(state, tag, Phase.Cancelling, true)
+
+## Nobody takes the messages of the consumer from now on.
+def orphan(state: State, tag: String) -> State = moved(state, tag, Phase.Orphaned, false)
 
 ## The consumer is over (the broker cancelled it or answered our cancel): the state without it, and whether it was one.
 def finish(state: State, tag: String) -> Finished
@@ -101,8 +121,9 @@ def route(state: State, deliver: Frames.Deliver) -> Result[Route]
   case state.consumers.get(deliver.consumer_tag)
     some(consumer) ->
       case consumer.phase
-        Phase.Cancelling -> ok(refusal(consumer))
+        Phase.Orphaned -> ok(refusal(consumer))
         Phase.Active -> ok(Route.Accept(track(state, deliver.tag, consumer.no_ack)))
+        Phase.Cancelling -> ok(Route.Accept(track(state, deliver.tag, consumer.no_ack)))
       end
 
     none ->
@@ -146,7 +167,20 @@ def clear(state: State) -> State = state.with(consumers: {}, outstanding: {})
 
 private
 
-# A message for a consumer that is being cancelled: lost when the broker took it as delivered, else put back.
+# The consumer in another phase. A cancel that is written only moves an `Active` consumer, so one that nobody
+# takes stays
+# so.
+def moved(state: State, tag: String, phase: Phase, only_active: Bool) -> State
+  case state.consumers.get(tag)
+    some(consumer) ->
+      return state if only_active and consumer.phase != Phase.Active
+
+      state.with(consumers: state.consumers.put(tag, consumer.with(phase: phase)))
+    none -> state
+  end
+end
+
+# A message for a consumer that nobody takes: lost when the broker took it as delivered, else put back.
 def refusal(consumer: Consumer) -> Route
   return Route.Drop if consumer.no_ack
 
