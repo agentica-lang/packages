@@ -549,11 +549,11 @@ def cancelling_tags[W](slot: Slot[W]) -> List[String]
   tags
 end
 
-# The frames of an `ack` or a `nack` of all up to a tag cover every tag of the channel that is not settled, the
-# ones that
-# a consumer nobody takes holds too (the broker would settle them, and their `reject` at `cancel-ok` would close the
-# channel with 406): when a held tag is covered, the tags that wait are settled one by one. Any other method is written
-# as it is.
+# The frames of an `ack` or a `nack` of all up to a tag cover every tag of the channel that is not settled, the ones
+# that a consumer nobody takes holds too (the broker would settle them, and their `reject` at `cancel-ok` would close
+# the channel with 406): when a held tag is covered, the tags that wait are settled one by one. While an orphan holds a
+# tag below the tag, a multiple settle is one frame per waiting tag (bounded by the outstanding set, until
+# `cancel-ok`). Any other method is written as it is.
 def settle_frames[W](state: State[W], id: Int, consumers: Consumers.State, method: Frames.Method) -> List[Bytes]
   case method
     Frames.Method.BasicAck(ack) if ack.multiple and holds_below?(consumers, ack.tag) ->
