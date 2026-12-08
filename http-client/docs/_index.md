@@ -9,7 +9,7 @@ keywords: [http, http2, client, sse]
 
 ## Install
 
-The released version needs Agentica 0.42.0-beta.1. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+The released version needs Agentica 0.42.0-beta.2. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
 agentica add http-client agentica-lang/packages --tag http-client-0.8.0 --subdir http-client

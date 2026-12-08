@@ -4,7 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- **Breaking:** needs Agentica 0.42.0-beta.1, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: an HTTP/2 request is sent with `Actor.send` and awaited, and a request that waits when the HTTP/2 origin ends gives `http_client.closed` as before.
+- **Breaking:** needs Agentica 0.42.0-beta.2, where an actor message carries an `Actor.Reply[R]` and not a `Channel[R]`: an HTTP/2 request is sent with `Actor.send` and awaited, and a request that waits when the HTTP/2 origin ends gives `http_client.closed` as before (the await of a request that the origin's watcher gave up ends with the kind `actor.given_up`).
 
 ## [0.8.0] - 2026-12-02
 

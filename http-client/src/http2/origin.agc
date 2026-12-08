@@ -90,6 +90,7 @@ def request(origin: Origin, req: Connection.Request, connect_ms: Int) -> Result[
   _ = Task.await(watcher)
   case result
     ok(response) -> response
+    error(e) if e.is_a?("actor.given_up") -> closed_error()
     error(_) if live?(origin) -> expired("http_client.timeout.request")
     error(_) -> closed_error()
   end
