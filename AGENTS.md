@@ -46,8 +46,9 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      acks, nacks, returns, who waits), src/channels/channels.agc the rules of the channels (pure: ids,
                      the call in flight of each, the tracker of each channel in confirm mode, what the broker's
                      methods do to them, the answer that nobody takes), src/channels/calls.agc the table of what
-                     answers each request, src/channels/replies.agc what a caller is told (Reply, Answer, Outcome), src/protocol/failure.agc the errors
-                     of a broker close by reply code,
+                     answers each request, src/channels/replies.agc what a caller is told (Reply, Answer, Outcome), src/protocol/failure.agc the reply codes,
+                     the errors of a broker close and the safe text of the bytes of a peer, src/protocol/reader.agc the
+                     bounds-checked readers,
                      src/protocol/frames.agc the frames and the methods with their records, src/message.agc Message and its conversion to and from the content, src/connect.agc
                      Options and Notice, src/connection/handshake.agc the opening rules, src/connection/heartbeat.agc the heartbeat
                      rules, src/connection/uri.agc the URLs,

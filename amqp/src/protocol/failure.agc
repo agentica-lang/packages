@@ -4,7 +4,7 @@
 ## printable ASCII, cut short.
 
 import Errors from "../errors"
-import Frames from "../protocol/frames"
+import Frames from "frames"
 
 ## The reply codes of `amqp0-9-1.xml`, with 312 of RabbitMQ (a message that cannot be routed): the only home of the
 ## numbers. The ones that this client tells the broker are those of a breach (`Errors.breach`): 501 and 502 for a frame

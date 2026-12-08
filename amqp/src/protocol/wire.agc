@@ -6,7 +6,7 @@
 import Binary from "std/binary"
 import Errors from "../errors"
 import Failure from "failure"
-import Frames from "../protocol/frames"
+import Frames from "frames"
 
 ## The bytes of the head of a frame: type, channel and payload size.
 HEAD_BYTES = 7
