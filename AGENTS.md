@@ -221,9 +221,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      check, the deletion of conflicting entries), src/rpc.agc the messages of Figure 2, their `Term` bytes
                      and the frames of an AppendEntries cut under `max_bytes`, src/core.agc the elections of the node
                      (`Core.step`: ticks and messages in, the next node and the effects out, `SaveVote` before any
-                     `Send`), src/rng.agc its seeded random numbers; test/ has the properties of the log against a model
-                     and of the messages, and of a small simulated cluster (one leader per term, one vote per term)
-                     in core_test.agc. A test file has a budget of steps: size the `prop` runs for the whole file
+                     `Send`; `recover` takes fresh entropy as the seed on each start), src/rng.agc its seeded random
+                     numbers; test/ has the properties of the log against a model and of the messages, and of a small
+                     simulated cluster (test/cluster.agc, no `_test` in its name: one leader per term, one vote per
+                     term, save before send; the real simulator is P1.4) in core_test.agc. A test file has a budget of
+                     a million steps per test it holds: size the `prop` runs for the whole file
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc

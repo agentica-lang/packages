@@ -15,6 +15,9 @@ import Types from "types"
 ## The options of a node. The times are in ticks: a follower that hears nothing for a time between `election_min` and
 ## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the
 ## paper's rule that the heartbeat is much shorter than the timeout, `heartbeat` must be below `election_min`.
+##
+## `me` is one of `members`, which lists every member of the group once. `seed` starts the random numbers of the
+## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 struct Config
   me: String
   members: List[String]
@@ -54,18 +57,22 @@ struct Node
   rng: Int
 end
 
+## What a node is told: the clock reached `now` ticks (never backwards: an earlier `now` changes nothing), or a message
+## came from a member.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
 end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
-## follow it, so a message never leaves before the term and vote it depends on are safe.
+## follow it, so a message never leaves before the term and vote it depends on are safe. `Send` is a message to send
+## to a member, at most once.
 enum Effect
   SaveVote(Int, Optional[String])
   Send(String, Rpc.Message)
 end
 
+## The node after an input, and what the shell must do, in order.
 struct Stepped
   node: Node
   effects: List[Effect]
@@ -78,9 +85,16 @@ def start(config: Config, now: Int) -> Result[Node]
   recover(config, now, Saved(term: 0, voted_for: none, log: Log.empty()))
 end
 
-## A node that comes back after a crash: a follower with what it had saved, and a new election timeout.
+## A node that comes back after a crash: a follower with what it had saved, and a new election timeout. An error of
+## kind `raft.corrupt` when what was saved cannot be: a vote for a node that is not a member, or a term below the last
+## term of the log.
+##
+## The core does not keep its random numbers across a crash, so the member passes fresh entropy as `config.seed` on
+## every start and every recover (a time or a random number, never a constant). The same seed gives the same
+## timeouts as before the crash, and members that restart together would then tie again.
 def recover(config: Config, now: Int, saved: Saved) -> Result[Node]
   try check(config)
+  try verify(config, saved)
   node = Node(
     config: config,
     peers: config.members.select(->(member) { member != config.me }),
@@ -100,6 +114,7 @@ end
 ## What `recover` needs to bring the node back.
 def saved(node: Node) -> Saved = Saved(term: node.term, voted_for: node.voted_for, log: node.log)
 
+## The next node and the effects of one input.
 def step(node: Node, input: Input) -> Stepped
   stepped = case input
     Input.Tick(now) -> tick(node.with(now: max(node.now, now)))
@@ -122,6 +137,16 @@ def check(config: Config) -> Result[Void]
       "#{config.heartbeat}, #{config.election_min}, #{config.election_max}",
       kind: Types.ARGUMENT,
     )
+  else
+    ok()
+  end
+end
+
+def verify(config: Config, saved: Saved) -> Result[Void]
+  if saved.voted_for.some? and not config.members.include?(saved.voted_for.unwrap!)
+    error("raft: the saved vote #{saved.voted_for} is not a member of #{config.members}", kind: Types.CORRUPT)
+  elsif saved.term < Log.last_term(saved.log)
+    error("raft: the saved term #{saved.term} is below the last term of the log", kind: Types.CORRUPT)
   else
     ok()
   end
@@ -238,7 +263,8 @@ def message_term(message: Rpc.Message) -> Int
   end
 end
 
-# Figure 2, all servers: a term ahead of ours makes us a follower in it, with no vote there yet.
+# Figure 2, all servers: a term ahead of ours makes us a follower in it, with no vote there yet. The timer re-arms on
+# any higher term on purpose, as etcd and LogCabin do; the pre-vote of P3.3 stops a disruptive server.
 def catch_up(node: Node, term: Int) -> Node
   if term > node.term
     arm(node.with(term: term, voted_for: none, role: Role.Follower(none)))
