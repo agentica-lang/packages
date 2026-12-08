@@ -535,10 +535,11 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
   ok()
 end
 
-# The time of a close is looked at whatever the load. A broker does not answer `connection.close`, and 60 tasks open
+# The time of a close is looked at whatever the load. A broker does not answer `connection.close`, and 20 tasks open
 # channels again and again (all refused, with no I/O), so the inbox of the session is never empty; the close still ends
 # the connection when its time is up, while the load goes on. It is the deadline of the actor (the heartbeat has the
-# same one, but a flood that lasts its half second spends more steps than a test has).
+# same one, but a flood that lasts its half second spends more steps than a test has): the close has 30 ms, since the
+# steps of a flood are the budget of the whole file.
 def test_a_flood_of_calls_does_not_hide_the_time_of_a_close() -> Result[Void]
   steps = Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Read(CLOSE_ANSWER_MS), Broker.Step.Eof(2_000)]
   setup = Broker.begin(steps)
@@ -550,8 +551,8 @@ def test_a_flood_of_calls_does_not_hide_the_time_of_a_close() -> Result[Void]
     stop.close
   end
 
-  flood = (1..60).map { |_| Task.spawn do keep_opening(connection, stop) end }
-  closer = Task.spawn do Amqp.close(connection, 100) end
+  flood = (1..20).map { |_| Task.spawn do keep_opening(connection, stop) end }
+  closer = Task.spawn do Amqp.close(connection, 30) end
   for task in flood
     _ = Task.await(task, 4_000)
   end
