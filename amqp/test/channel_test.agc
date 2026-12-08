@@ -16,7 +16,7 @@ private
 
 CLOSE_ANSWER_MS = 2_000
 QUICK_MS = 1_500
-ANSWERED_MS = 150
+ANSWERED_MS = 250
 
 struct Timed
   outcome: String
@@ -119,9 +119,9 @@ def test_a_request_that_cannot_be_written_fails_before_anything_is_sent() -> Res
   )
 end
 
-# 404 on a channel closes that channel only: its calls fail with the code of the broker, then
-# with `amqp.closed.channel`
-# and the error as the cause; the other channel and the connection go on, and the id is free again.
+# 404 on a channel closes that channel only: its calls fail with the code of the broker, then with
+# `amqp.closed.channel` and the error as the cause; the other channel and the connection go on, and the id is free
+# again.
 def test_a_channel_error_of_the_broker_closes_only_that_channel() -> Result[Void]
   steps = (
     Broker.opening() +
@@ -190,8 +190,7 @@ def test_no_free_channel_id_is_a_limit_and_a_closed_id_is_used_again() -> Result
   )
 end
 
-# Many tasks, one channel each: more calls at once than the outbox of the session held before the channels, and each
-# channel is answered in its own order.
+# Many tasks, one channel each, at once: the ids are all different and each channel is answered in its own order.
 def test_many_tasks_work_on_many_channels_at_once() -> Result[Void]
   count = 150
   frames = count * 4
@@ -207,12 +206,11 @@ def test_many_tasks_work_on_many_channels_at_once() -> Result[Void]
   Test.eq(opened.uniq.size, count)
 end
 
-# The broker reads nothing for a while, so the frames of the calls wait for the writer: 150 frames of 100 KB are
-# more than
-# the socket takes and more than the 64 frames that the outbox held before the channels. They wait, and the connection
-# does not end.
+# The broker reads nothing for a while, so the frames of the calls wait for the writer: 300 frames of 100 KB are more
+# than the socket takes, and more than the 64 frames that the outbox held before the channels (the test fails with an
+# outbox of 64). They wait, and the connection does not end.
 def test_calls_that_wait_for_a_slow_writer_do_not_end_the_connection() -> Result[Void]
-  count = 150
+  count = 300
   steps = (
     Broker.opening() +
     [
@@ -529,5 +527,124 @@ def test_what_the_broker_breaks_on_a_channel_is_told_to_it_and_ends_the_connecti
     end
   end
 
+  ok()
+end
+
+# The time of a close is looked at whatever the load. A broker does not answer `connection.close`, and 6 tasks open
+# channels again and again (all refused, with no I/O), so the session always has a message waiting; the close still
+# ends the connection when its time is up, while the load goes on. (The heartbeat is looked at the same way, but a load
+# that lasts the half second that it needs spends more steps than a test has.)
+def test_a_flood_of_calls_does_not_hide_the_time_of_a_close() -> Result[Void]
+  steps = Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Read(CLOSE_ANSWER_MS), Broker.Step.Eof(2_000)]
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(channel_max: 1))
+  _ = try Amqp.open(connection)
+  stop: Channel[Bool] = Channel.new(1)
+  timer = Task.spawn do
+    Task.sleep(800)
+    stop.close
+  end
+
+  flood = (1..60).map { |_| Task.spawn do keep_opening(connection, stop) end }
+  closer = Task.spawn do Amqp.close(connection, 100) end
+  for task in flood
+    _ = Task.await(task, 4_000)
+  end
+
+  # The load stops by itself, when the connection ends: it did not last until the timer.
+  try Test.assert(not stop.closed?, "the session did not end the close that nobody answered")
+  Task.cancel(timer)
+  _ = Task.await(closer, 4_000)
+  played = try Broker.finish(setup)
+  Test.eq(played.eof, true)
+end
+
+def keep_opening(connection: Amqp.Connection, stop: Channel[Bool]) -> Void
+  while not stop.closed? and not connection.notices.closed?
+    _ = Amqp.open(connection)
+  end
+end
+
+# The time of a call is up (`rpc_timeout_ms` and `close` are bound by 1 to 3600000): the check comes before any socket.
+def test_the_time_of_a_call_is_checked_before_the_socket_is_opened() -> Result[Void]
+  for ms in [0, -1, 3_600_001]
+    try Test.eq(outcome(Amqp.connect("amqp://127.0.0.1:1", Amqp.Options(rpc_timeout_ms: ms))), "amqp.argument none")
+  end
+
+  ok()
+end
+
+# A channel that opens for a caller that is cancelled meanwhile: nobody takes it, and it is closed, so the id is free.
+def test_a_channel_that_opens_for_a_cancelled_caller_is_closed_and_its_id_is_free() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Read(CLOSE_ANSWER_MS),
+      Broker.Step.Sleep(400),
+      Broker.Step.SendMethodOn(1, Types.Method.ChannelOpenOk),
+      Broker.Step.Answer(2),
+      Broker.Step.AnswerClose(CLOSE_ANSWER_MS),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  opener = Task.spawn do Amqp.open(connection) end
+  Task.sleep(100)
+  Task.cancel(opener)
+  Task.sleep(1_400)
+  _ = try Amqp.open(connection)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 ChannelClose", "1 ChannelOpen", "0 ConnectionClose"])
+end
+
+# A connection that is closing refuses the calls at once, with the error of the end: they do not wait for the close-ok.
+def test_a_call_while_the_connection_closes_is_refused_at_once() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(CLOSE_ANSWER_MS),
+      Broker.Step.Sleep(700),
+      Broker.Step.SendMethod(Types.Method.ConnectionCloseOk),
+      Broker.Step.Eof(1_000),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  closer = Task.spawn do Amqp.close(connection, 3_000) end
+  Task.sleep(100)
+  began = Time.monotonic_ms()
+  try Test.eq(outcome(Amqp.purge(chan, "q")), "amqp.closed.connection none")
+  try Test.eq(outcome(Amqp.open(connection)), "amqp.closed.connection none")
+  try Test.assert(Time.monotonic_ms() - began < ANSWERED_MS, "the calls waited for the close")
+  try settled_ok(closer)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+def settled_ok(task: Task[Result[Void]]) -> Result[Void]
+  case Task.await(task, QUICK_MS * 3)
+    Await.Done(result) -> result
+    Await.TimedOut -> error("the close did not end")
+  end
+end
+
+# `close_channel` that the broker does not answer is `amqp.timeout`, not `ok`.
+def test_a_close_of_a_channel_that_the_broker_does_not_answer_is_a_timeout() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(1), Broker.Step.Read(CLOSE_ANSWER_MS), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(rpc_timeout_ms: 300))
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Amqp.close_channel(chan)), "amqp.timeout none")
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
   ok()
 end

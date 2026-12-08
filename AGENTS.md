@@ -33,9 +33,8 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      unit tests in test/ and integration and smoke tests in it/ against a RabbitMQ in Docker
                      (`make -C amqp it`: 127.0.0.1, a random port, always removed; its own workflow amqp-rabbitmq.yml,
                      never part of `make test`).
-                     So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, open, close_channel, Chan,
-                     declare_exchange, declare_queue, purge, QueueState,
-                     encode_frame,
+                     So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, open, close_channel,
+                     Chan, declare_exchange, declare_queue, purge, QueueState, encode_frame,
                      decode_frame, encode_table, decode_table, Frame, FrameKind, Value, parse_url, Url),
                      src/wire.agc the frames, src/table.agc the field tables and strings with the type letters of
                      RabbitMQ, src/methods.agc the methods of

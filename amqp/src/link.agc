@@ -88,11 +88,9 @@ end
 private
 
 SEEN = "seen"
-# The frames that wait for the writer: a call writes one frame and its channel waits for the answer, so a channel
-# has at
-# most two frames here (a call and its close), and the session has the room for its own (a heartbeat, a close,
-# an answer
-# to `channel.flow`) that is left. A session that finds the outbox full has a writer that is stuck.
+# The frames that wait for the writer, as a budget: two for each channel that can be open (a call, and its close) and
+# 64 for the session's own (a heartbeat, a close, an answer to `channel.flow`). It is not a bound on one channel, and a
+# session that finds the outbox full has a writer that is stuck.
 FRAMES_PER_CHANNEL = 2
 SESSION_FRAMES = 64
 # TCP.send_bytes and TCP.recv_bytes take at most 1 MiB.

@@ -1,14 +1,15 @@
 ## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
-## heartbeat, and tells the owner what the broker says about the connection; channels, publishing and consuming come
-## next. It also has the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call
-## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
-## halt a program.
+## heartbeat, and tells the owner what the broker says about the connection. It opens and closes channels (`open`,
+## `close_channel`), declares exchanges and queues and purges a queue; publishing and consuming come next. It also has
+## the codec of the wire: the frames, the field tables and the parser of `amqp://` URLs. Every call returns a `Result`,
+## and bytes from the network that break the format give an `amqp.protocol` error, so they never halt a program.
 ##
 ## The errors have a kind, which a caller tests with `e.is_a?("amqp.closed")` and never by the message: `amqp.argument`
 ## for a value or a URL that cannot be used, `amqp.connect` (the socket could not be opened), `amqp.timeout` (the
-## connection did not open, or a close was not answered, in time), `amqp.auth` (the login was refused), `amqp.protocol`
-## (the peer broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and,
-## under `amqp.closed`, the end of a connection by the broker or by a lost socket.
+## connection did not open, a close was not answered, or the broker did not answer a call on a channel in
+## `rpc_timeout_ms`), `amqp.limit` (no free channel id), `amqp.auth` (the login was refused), `amqp.protocol` (the peer
+## broke the format), `amqp.too_large` (a frame or a table over its limit, found before it is written) and, under
+## `amqp.closed`, the end of a connection or a channel by the broker or by a lost socket.
 
 import Errors from "errors"
 import Handshake from "handshake"
@@ -96,10 +97,13 @@ def connect(url: String, options: Types.Options = Types.Options()) -> Result[Ses
 end
 
 ## Closes the connection: sends `connection.close` and waits at most `timeout_ms` for the broker to answer. A connection
-## that is already closed, also one that ends while the call waits, is `ok`; one whose socket is gone when the call is made, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not answer in time is
+## that is already closed, also one that ends while the call waits, is `ok`; one whose socket is gone when the call is
+## made, so that the broker cannot be told, is `amqp.closed.connection`. A broker that does not answer in time is
 ## `amqp.timeout` for the call, and the connection is closed all the same: when several tasks call `close`, each waits
-## for its own time, and the connection waits for the longest of them. The tasks of the connection are stopped right
-## after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is `amqp.argument`.
+## for its own time, and the connection waits for the longest of them. A connection that does not take the call in
+## `timeout_ms` (a full inbox) is `amqp.timeout` too, and then nothing was asked. The tasks of the connection are
+## stopped right after the answer, without waiting for anything. A `timeout_ms` outside 1 to 3600000 is
+## `amqp.argument`.
 def close(connection: Session.Connection, timeout_ms: Int = 5_000) -> Result[Void]
   Session.close(connection, timeout_ms)
 end
