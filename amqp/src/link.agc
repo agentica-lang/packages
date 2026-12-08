@@ -22,6 +22,8 @@ import Wire from "wire"
 
 # The most channels that a connection uses, whatever `channel_max` it agreed (the size of the outbox follows it).
 MAX_CHANNELS = 4_096
+## The publishes that may wait for the writer at once (`Session.Start` sets the room of a connection).
+PUBLISH_ITEMS = 1_024
 # The frames that the opening reads may be this big: the broker has not told its frame-max yet (a `connection.start` of
 # RabbitMQ has about 600 bytes). The frames that it writes are at most `Types.MIN_FRAME_MAX`, since the specification
 # makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
@@ -61,6 +63,7 @@ struct Dial
   config: Handshake.Config
   connect_timeout_ms: Int
   write_timeout_ms: Int
+  publish_items: Int = PUBLISH_ITEMS
   seen: ATS[String, Int]
   report: Fn[Event, Result[Void]]
 end
@@ -72,8 +75,11 @@ def new_seen() -> ATS[String, Int] = ATS.new()
 def last_read(seen: ATS[String, Int], default: Int) -> Int = seen.get(SEEN).unwrap_or(default)
 
 ## The bytes that the writer has written since the connection opened, in the `seen` table: the session counts what it
-## queued, and the difference is what waits.
+## queued, and the difference is what waits. The count is for one connection, since the table is made for each session.
 def written(seen: ATS[String, Int]) -> Int = seen.get(WRITTEN).unwrap_or(0)
+
+## The items (frames or blocks of frames) that the writer has written, counted in the same way.
+def written_items(seen: ATS[String, Int]) -> Int = seen.get(ITEMS).unwrap_or(0)
 
 ## The channels that the connection uses: the `channel_max` that was agreed, and at most `MAX_CHANNELS`.
 def channel_limit(tune: Types.Tune) -> Int = [tune.channel_max, MAX_CHANNELS].min.unwrap!
@@ -93,9 +99,11 @@ private
 
 SEEN = "seen"
 WRITTEN = "written"
-# The frames that wait for the writer, as a budget: two for each channel that can be open (a call, and its close) and
-# 64 for the session's own (a heartbeat, a close, an answer to `channel.flow`). It is not a bound on one channel, and a
-# session that finds the outbox full has a writer that is stuck.
+ITEMS = "items"
+# The items that wait for the writer, as a budget: two for each channel that can be open (a call, and its close) and
+# 64 for the session's own (a heartbeat, a close, an answer to `channel.flow`), which the session never holds back, and
+# `Dial.publish_items` for the publishes, which wait for room before they are queued. So a producer cannot fill the
+# queue that the session needs, and a session that finds the outbox full has a writer that is stuck.
 FRAMES_PER_CHANNEL = 2
 SESSION_FRAMES = 64
 # TCP.send_bytes and TCP.recv_bytes take at most 1 MiB.
@@ -294,7 +302,10 @@ end
 # The connection is open: the writer starts (and owns the socket and its channel), the session is told, and the frames
 # are read until the socket ends. The end is told once.
 def serve(dial: Dial, open: Open) -> Void
-  outbox: Channel[Bytes] = Channel.new(FRAMES_PER_CHANNEL * channel_limit(open.tune) + SESSION_FRAMES)
+  outbox: Channel[Bytes] = Channel.new(
+    FRAMES_PER_CHANNEL * channel_limit(open.tune) + SESSION_FRAMES + dial.publish_items,
+  )
+
   failed: Channel[Error] = Channel.new(1)
   ended: Channel[Bool] = Channel.new(1)
   writer = Task.spawn_owning(
@@ -413,13 +424,16 @@ end
 # socket by itself (the runtime does it), so what is still unread in the socket is lost then.
 def write_frames(writer: Writer) -> Void
   total = 0
+  items = 0
   while true
     case writer.outbox.recv(IDLE_MS)
       ok(bytes) ->
         case write_all(writer.socket, bytes, writer.timeout_ms)
           ok(_) ->
             total += bytes.size
+            items += 1
             writer.seen.put(WRITTEN, total)
+            writer.seen.put(ITEMS, items)
           error(e) ->
             _ = writer.failed.send(e, 0)
             writer.outbox.close

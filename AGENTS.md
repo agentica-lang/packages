@@ -42,13 +42,13 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      confirm, src/content.agc the content header, the split of a body into frames and the assembly of
                      a command (pure), src/confirms.agc the publisher confirms of a channel (pure: the numbers of the publishes,
                      acks, nacks, returns, who waits), src/channels.agc the rules of the channels (pure: ids,
-                     the call in flight of each, what the broker's methods do to them; the publish of the session is written as one block), src/failure.agc the errors
+                     the call in flight of each, what the broker's methods do to them), src/failure.agc the errors
                      of a broker close by reply code,
                      src/types.agc the records, src/handshake.agc the opening rules, src/heartbeat.agc the heartbeat
                      rules, src/uri.agc the URLs,
                      src/errors.agc the error kinds (all pure); src/link.agc the socket tasks (the link that opens
                      and reads, the writer), src/session.agc the actor that owns a connection and does no I/O
-                     (connect, close, notices, the heartbeat, the calls on channels), src/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
+                     (connect, close, notices, the heartbeat, the calls on channels, the publish written as one block, with room counted in bytes and items), src/request.agc what a caller does to ask it; test/ has the byte vectors of the specification, the round trips and
                      every malformed input, recorded.agc, the frames that a real RabbitMQ sent, and broker.agc, a scripted broker on
                      127.0.0.1 that the socket tests use; it/ has env.agc (the broker's URL), raw.agc (a publish on a plain socket, for the
                      cases that need a message in a queue) and the files that run on the real broker

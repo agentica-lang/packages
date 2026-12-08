@@ -60,6 +60,7 @@ def dial(
   write_ms: Int,
   seen: ATS[String, Int],
   report: Fn[Link.Event, Result[Void]],
+  publish_items: Int = Link.PUBLISH_ITEMS,
 ) -> Task[Void]
   args = Link.Dial(
     host: "127.0.0.1",
@@ -67,6 +68,7 @@ def dial(
     config: config,
     connect_timeout_ms: connect_ms,
     write_timeout_ms: write_ms,
+    publish_items: publish_items,
     seen: seen,
     report: report,
   )
@@ -503,7 +505,8 @@ def test_a_session_that_is_gone_ends_the_link_at_once() -> Result[Void]
   ok()
 end
 
-# The outbox is small (one channel, so 66 frames), so that a writer that stops taking frames shows in a send
+# The outbox is small (one channel and no place for publishes, so 66 frames), so that a writer that stops taking frames
+# shows in a send
 # that fails.
 def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() -> Result[Void]
   refused = Types.Close(code: 406, text: "PRECONDITION_FAILED", class_id: 0, method_id: 0)
@@ -530,6 +533,7 @@ def test_a_failed_write_does_not_lose_what_the_broker_said_before_it_closed() ->
     2_000,
     seen,
     ->(event) { events.send(event, 5_000) },
+    0,
   )
 
   peer = Broker.spawn(listener, steps)

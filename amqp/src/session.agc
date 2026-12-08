@@ -53,6 +53,8 @@ struct Start
   connect_timeout_ms: Int
   write_timeout_ms: Int
   rpc_timeout_ms: Int
+  room_bytes: Int = 8_388_608
+  room_items: Int = Link.PUBLISH_ITEMS
 end
 
 ## An open connection. `notices` is the channel of its notices (`Types.Notice`), which holds the newest 16: a reader
@@ -91,9 +93,9 @@ enum Msg
   OpenChannel(Who)
   Call(Int, Int, Channels.Call[Who]) # the id and the serial of the channel
   CloseChannel(Int, Int, Who)
-  # The frames of a command, as one block, for the channel with the id and the serial: queued (`true`), or not yet for
-  # lack of room (`false`).
-  Publish(Int, Int, Bytes, Actor.Reply[Result[Bool]])
+  # The frames of a command, as one block, for the channel with the id and the serial, and the time after which nobody
+  # waits for it: queued (`true`), or not yet for lack of room (`false`).
+  Publish(Int, Int, Bytes, Int, Actor.Reply[Result[Bool]])
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
@@ -188,20 +190,29 @@ end
 ## another command of the connection never come between them, and the call returns when they are queued for the writer
 ## (the broker has not answered anything: a publish has no answer, and its confirm is another call). The frames are
 ## made here, so a message that cannot be written (a header over `frame_max`) is `amqp.too_large` or `amqp.argument`
-## with nothing sent. A channel that is closed is `amqp.closed.channel`. The writer holds at most `OUTBOX_BYTES` of
-## commands that it has not written (a command of any size goes when nothing waits): a call that finds no room waits
-## for it, and is `amqp.timeout` when the `rpc_timeout_ms` of the connection runs out.
-def publish(chan: Chan, publication: Types.Publication, content: Content.Content) -> Result[Void]
+## with nothing sent. A channel that is closed is `amqp.closed.channel`. The writer holds at most `room_bytes` of
+## commands that it has not written and `room_items` of them (a command of any size goes when nothing waits): a call
+## that finds no room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and is `amqp.timeout` when the
+## `timeout_ms` of the call (the `rpc_timeout_ms` of the connection when none) runs out. `amqp.timeout` means that nothing was queued: the session writes a
+## message only for a caller that still waits for its answer, so the call can be made again.
+def publish(
+  chan: Chan,
+  publication: Types.Publication,
+  content: Content.Content,
+  timeout_ms: Optional[Int] = none,
+) -> Result[Void]
   method = Types.Method.BasicPublish(publication)
   frames = try Content.command_frames(chan.id, method, content, chan.connection.frame_max)
   block = Bytes.concat(frames)
-  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  deadline = Time.monotonic_ms() + timeout_ms.unwrap_or(chan.connection.rpc_timeout_ms)
+  pause = ROOM_WAIT_MS
   while true
     return ok() if try queued(chan, block, deadline)
 
     return Errors.timeout("the connection did not write the message in time") if Time.monotonic_ms() >= deadline
 
-    Task.sleep(ROOM_WAIT_MS)
+    Task.sleep(pause)
+    pause = [pause * 2, ROOM_WAIT_MAX_MS].min.unwrap!
   end
 
   ok()
@@ -223,9 +234,9 @@ private
 
 # The notices that wait for a reader.
 NOTICES = 16
-# The bytes of commands that the writer may hold unwritten, and the time between two looks for room.
-OUTBOX_BYTES = 8_388_608
+# The time between two looks for room in the writer: it doubles from the first to the last.
 ROOM_WAIT_MS = 5
+ROOM_WAIT_MAX_MS = 50
 OPEN_GRACE_MS = 2_000
 REPLY_SUCCESS = 200
 
@@ -236,6 +247,7 @@ struct Wires
   beat: Heartbeat.State
   channels: Channels.State[Who]
   queued: Int
+  items: Int
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -259,6 +271,8 @@ struct State
   keeper: Task[Void]
   seen: ATS[String, Int]
   flush_ms: Int
+  room_bytes: Int
+  room_items: Int
 end
 
 def check_timeout(name: String, value: Int) -> Result[Void]
@@ -299,6 +313,8 @@ def begin(
     keeper: keeper,
     seen: seen,
     flush_ms: start.write_timeout_ms,
+    room_bytes: start.room_bytes,
+    room_items: start.room_items,
   )
 end
 
@@ -329,7 +345,7 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         reply,
         ->(channels: Channels.State[Who]) { Channels.close(channels, id, serial, some(reply)) },
       )
-    Msg.Publish(id, serial, block, reply) -> on_publish(state, id, serial, block, reply)
+    Msg.Publish(id, serial, block, deadline, reply) -> on_publish(state, id, serial, block, deadline, reply)
   end
 end
 
@@ -371,7 +387,7 @@ def while_opening(state: State, event: Link.Event) -> Actor.Step[State]
       beat = Heartbeat.start(tune.heartbeat, Time.monotonic_ms())
       _ = state.ready.send(ok(tune), 0)
       channels: Channels.State[Who] = Channels.new(Link.channel_limit(tune), tune.frame_max)
-      wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, queued: 0)
+      wires = Wires(tune: tune, outbox: outbox, beat: beat, channels: channels, queued: 0, items: 0)
       Actor.continue(state.with(phase: Phase.Open(wires)))
     Link.Event.Failed(e) -> lost(state, e)
     Link.Event.Ended(e) -> lost(state, e)
@@ -461,11 +477,21 @@ def on_channel_method(state: State, wires: Wires, id: Int, method: Types.Method)
   end
 end
 
-# A publish is written when the channel is open and the writer has room: the frames of the command are one item of the
-# outbox, so nothing comes between them.
-def on_publish(state: State, id: Int, serial: Int, block: Bytes, reply: Actor.Reply[Result[Bool]]) -> Actor.Step[State]
+# A publish is written when the channel is open, the writer has room and its caller still waits: the frames of the
+# command are one item of the outbox, so nothing comes between them. The caller is told before the write, and a caller
+# that gave up (`Actor.reply` is false) or whose time is over has nothing written for it, so an `amqp.timeout` of the
+# call means that nothing was queued. The room is for publishes only: the session's own frames are never held back, and
+# the outbox has the items for them besides `room_items`.
+def on_publish(
+  state: State,
+  id: Int,
+  serial: Int,
+  block: Bytes,
+  deadline: Int,
+  reply: Actor.Reply[Result[Bool]],
+) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) -> publish_open(state, wires, id, serial, block, reply)
+    Phase.Open(wires) -> publish_open(state, wires, id, serial, block, deadline, reply)
     _ ->
       refused: Result[Bool] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(reply, refused)
@@ -479,6 +505,7 @@ def publish_open(
   id: Int,
   serial: Int,
   block: Bytes,
+  deadline: Int,
   reply: Actor.Reply[Result[Bool]],
 ) -> Actor.Step[State]
   case Channels.writable(wires.channels, id, serial)
@@ -486,21 +513,27 @@ def publish_open(
       _ = Actor.reply(reply, error(e))
       Actor.continue(state)
     ok(_) ->
-      waits = wires.queued - Link.written(state.seen)
-      if waits > 0 and waits + block.size > OUTBOX_BYTES
+      if Time.monotonic_ms() >= deadline or not room_for(state, wires, block)
         _ = Actor.reply(reply, ok(false))
         return Actor.continue(state)
       end
 
+      return Actor.continue(state) if not Actor.reply(reply, ok(true))
+
       case write(wires, block)
-        ok(written) ->
-          _ = Actor.reply(reply, ok(true))
-          Actor.continue(state.with(phase: Phase.Open(written)))
-        error(e) ->
-          _ = Actor.reply(reply, error(e))
-          lost_if_open(state, wires, e)
+        ok(written) -> Actor.continue(state.with(phase: Phase.Open(written)))
+        error(e) -> lost_if_open(state, wires, e)
       end
   end
+end
+
+# Room for a publish: nothing waits, or what waits and the block are within both budgets.
+def room_for(state: State, wires: Wires, block: Bytes) -> Bool
+  items = wires.items - Link.written_items(state.seen)
+  return false if items >= state.room_items
+
+  bytes = wires.queued - Link.written(state.seen)
+  bytes == 0 or bytes + block.size <= state.room_bytes
 end
 
 # A write that fails because the writer ended is not the end yet: the link tells it when it has read what the broker
@@ -722,7 +755,14 @@ end
 
 def write(wires: Wires, frame: Bytes) -> Result[Wires]
   case wires.outbox.send(frame, 0)
-    ok(_) -> ok(wires.with(beat: Heartbeat.sent(wires.beat, Time.monotonic_ms()), queued: wires.queued + frame.size))
+    ok(_) ->
+      ok(
+        wires.with(
+          beat: Heartbeat.sent(wires.beat, Time.monotonic_ms()),
+          queued: wires.queued + frame.size,
+          items: wires.items + 1,
+        ),
+      )
     error(e) -> Errors.closed_by("the connection cannot be written", e)
   end
 end
@@ -848,7 +888,7 @@ end
 
 # Whether the session queued the block (it may have no room yet).
 def queued(chan: Chan, block: Bytes, deadline: Int) -> Result[Bool]
-  make = ->(reply: Actor.Reply[Result[Bool]]) { Msg.Publish(chan.id, chan.serial, block, reply) }
+  make = ->(reply: Actor.Reply[Result[Bool]]) { Msg.Publish(chan.id, chan.serial, block, deadline, reply) }
   outcome = try Request.ask(chan.connection.callee, deadline, make)
   outcome
 end
