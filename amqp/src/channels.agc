@@ -207,6 +207,17 @@ def await[W](state: State[W], id: Int, serial: Int, number: Int, who: W, deadlin
   end
 end
 
+## The numbers of the publishes of a channel that have an outcome to wait for or to read (the ones that wait for the
+## broker and the ones that it settled and nobody read), lowest first. A channel that is not open is
+## `amqp.closed.channel`, and one that is not in confirm mode is `amqp.argument`.
+def numbers[W](state: State[W], id: Int, serial: Int) -> Result[List[Int]]
+  try writable(state, id, serial)
+  case named(state, id, serial).unwrap!.confirms
+    some(tracker) -> ok(Confirms.numbers(tracker))
+    none -> Errors.argument("the channel is not in confirm mode")
+  end
+end
+
 ## The callers whose time is over are answered with `amqp.timeout`.
 def expire[W](state: State[W], now: Int) -> Step[W]
   answers: List[Answer[W]] = []

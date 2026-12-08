@@ -311,3 +311,78 @@ def test_a_publish_made_while_confirm_select_waits_for_its_answer_and_is_numbere
   _ = try Broker.finish(setup)
   ok()
 end
+
+# The public calls: a persistent message with headers and a message with nothing go out with the properties that a
+# `Message` stands for (the second has no header table at all), `mandatory` is told to the broker, and
+# `await_confirms` gives every outcome by number, lowest first: an ack, a nack and a return then its ack.
+def test_the_public_calls_publish_messages_and_wait_for_all_the_confirms() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(2)] +
+    reads(9) +
+    [
+      ack(1),
+      Broker.Step.SendMethodOn(1, Types.Method.BasicNack(Types.Nack(tag: 2, multiple: false, requeue: false))),
+    ] +
+    [back(numbered(3)), ack(3), Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Amqp.await_confirms(chan)), "amqp.argument none")
+  try Amqp.confirm_select(chan)
+  try Test.eq(try Amqp.await_confirms(chan), {})
+  first = Amqp.Message(
+    body: "one".bytes,
+    content_type: some("text/plain"),
+    persistent: true,
+    headers: {"k": Amqp.Value.Text("v")},
+    message_id: some("m1"),
+  )
+
+  try Test.eq(try Amqp.publish(chan, "x", "k1", first), some(1))
+  try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "two".bytes)), some(2))
+  try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "three".bytes), mandatory: true), some(3))
+  found = try Amqp.await_confirms(chan)
+  try Test.eq(found.keys, [1, 2, 3])
+  try Test.eq(text(ok(found.get(1).unwrap!)), "acked")
+  try Test.eq(text(ok(found.get(2).unwrap!)), "nacked")
+  try Test.eq(text(ok(found.get(3).unwrap!)), "returned 312 x k1")
+  try Test.eq(try Amqp.await_confirms(chan), {})
+  try Test.eq(outcome(Amqp.await_confirm(chan, 1, 0)), "amqp.argument none")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  heads = headers_read(played)
+  try Test.eq(heads[0].delivery_mode, some(2))
+  try Test.eq(heads[0].headers, some({"k": Types.Value.Text("v")}))
+  try Test.eq(heads[0].content_type, some("text/plain"))
+  try Test.eq(heads[1], Content.Properties())
+  try Test.eq(heads[2].headers, some({Confirms.PUBLISH_NUMBER_HEADER: Types.Value.Int64(3)}))
+  ok()
+end
+
+# `await_confirms` has `timeout_ms` for all the numbers together: the first that the broker does not confirm in time is
+# `amqp.timeout`. The number 1 was read before it, so it is lost to the caller (as the docs say), and the number 2 is
+# still there for the next call, which gets the late ack.
+def test_await_confirms_times_out_as_a_whole_and_keeps_the_numbers() -> Result[Void]
+  steps = (
+    Broker.opening() +
+    [Broker.Step.Answer(2)] +
+    reads(6) +
+    [ack(1), Broker.Step.Sleep(LATE_MS), ack(2), Broker.Step.AnswerClose(CLOSE_MS)]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup)
+  chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
+  try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "one".bytes)), some(1))
+  try Test.eq(try Amqp.publish(chan, "x", "k1", Amqp.Message(body: "two".bytes)), some(2))
+  try Test.eq(outcome(Amqp.await_confirms(chan, 100)), "amqp.timeout none")
+  found = try Amqp.await_confirms(chan)
+  try Test.eq(found.keys, [2])
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end

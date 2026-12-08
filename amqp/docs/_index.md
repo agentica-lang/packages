@@ -19,8 +19,8 @@ A failed call has one of these kinds. Test it with `e.is_a?("amqp.protocol")`, n
 - `amqp.too_large`: a frame or a table over its limit, found before it is written.
 - `amqp.argument`: a value that cannot be written, such as a channel over 65535, a key over 255 bytes, a decimal that does not fit or a table nested past 32 levels; also a `frame_max` that cannot be negotiated, which `decode_frame` refuses too, and a URL that `parse_url` cannot read.
 - `amqp.connect`: the socket could not be opened (the `cause` has the error of the system).
-- `amqp.timeout`: the connection did not open in `connect_timeout_ms`, the broker did not answer `connection.close` in the time that `close` was given, or it did not answer a call on a channel in `rpc_timeout_ms`.
-- `amqp.limit`: `open` found no free channel id: all of `channel_max` (at most 4096) are open.
+- `amqp.timeout`: the connection did not open in `connect_timeout_ms`, the broker did not answer `connection.close` in the time that `close` was given, it did not answer a call on a channel in `rpc_timeout_ms`, or a publish found no room in the connection in that time (nothing was queued) or its confirm did not come in the `timeout_ms` of `await_confirm`.
+- `amqp.limit`: `open` found no free channel id: all of `channel_max` (at most 4096) are open; a channel has 10 000 publishes that wait for the broker; or `await_confirm` is for a number whose outcome is gone.
 - `amqp.auth`: the broker refused the login, which is reply code 403 while the connection opens. The same code 403 on a channel is `amqp.closed.access_refused`. It has the `code` too. The opening also gives it when the broker offers no PLAIN login or asks a challenge that PLAIN does not have, and when the broker closes the socket cleanly, between two frames, right after the login (RabbitMQ does it without `authentication_failure_close`).
 - `amqp.closed`: the broker closed the connection or a channel (`connection.close` or `channel.close`). Test `e.is_a?("amqp.closed")` to catch all of them; the `code` of the error is the reply code. A connection that is lost with no word from the broker (the socket ends, a write fails, the broker is silent for two heartbeat intervals) is `amqp.closed.connection` with no `code`. The kind says more: `amqp.closed.connection` and `amqp.closed.channel` for any code (such as 320 or 530), and for a channel close `amqp.closed.access_refused` (403), `amqp.closed.not_found` (404), `amqp.closed.resource_locked` (405) and `amqp.closed.precondition_failed` (406). A call on a channel that is closed or closing, or whose connection ended, is `amqp.closed.channel` or `amqp.closed.connection`, and the error that closed it is the `cause` (for a connection that ended, its reply code is the `code` too).
 
@@ -162,6 +162,89 @@ Deletes an exchange and the bindings that it has. With `if_unused` the broker re
 
 `Chan` is a handle that can be shared by tasks: the state of the channel is the connection's. `QueueState(name: String, messages: Int, consumers: Int)`.
 
+## Publishing
+
+A message is published to an exchange with a routing key (the default exchange is the empty name, and its routing key is the name of a queue). A publish has no answer from the broker, so `publish` returns when the message is queued for the connection. To know that the broker has the message, put the channel in confirm mode: the broker then confirms each publish, and `publish` gives the number of the one that it just made.
+
+```agentica {mode="check"}
+import Amqp from "pkg/amqp/amqp"
+
+def main() -> Void
+  connection = Amqp.connect("amqp://app:secret@localhost/").unwrap!
+  chan = Amqp.open(connection).unwrap!
+  Amqp.confirm_select(chan).unwrap!
+  message = Amqp.Message(body: "hello".bytes, content_type: some("text/plain"), persistent: true)
+  number = Amqp.publish(chan, "jobs", "email", message, mandatory: true).unwrap!.unwrap!
+  case Amqp.await_confirm(chan, number, 5_000)
+    ok(Amqp.Outcome.Acked) -> puts("the broker has it")
+    ok(Amqp.Outcome.Nacked) -> puts("the broker could not keep it")
+    ok(Amqp.Outcome.Returned(returned)) -> puts("no queue took it: #{returned.code} #{returned.text}")
+    error(e) -> puts("no confirm: #{e.kind}")
+  end
+
+  _ = Amqp.close(connection)
+end
+```
+
+### `confirm_select(chan) -> Result[Void]`
+
+Puts the channel in confirm mode (`confirm.select`), until it closes. A second call changes nothing. A `publish` that is made while the call waits for its answer waits for it too, so the numbers stay right.
+
+### `publish(chan, exchange, routing_key, message, mandatory = false) -> Result[Optional[Int]]`
+
+Publishes `message`. In confirm mode the result is `some(number)` (1, 2, 3, ... for the channel), and outside it `none`. `mandatory: true` asks the broker to return a message that no queue takes, instead of dropping it silently; it needs confirm mode (`amqp.argument` otherwise, with nothing sent), and the return is the `Returned` outcome of the number. The message goes out as one block, so the frames of another publish never come between its frames, also when many tasks publish.
+
+A publish waits for room when the connection has 8 MiB or 256 messages that it has not written, asking again after 5, 10, 20, 40 and then every 50 ms. It is `amqp.timeout` after the `rpc_timeout_ms` of `Options` and that means that nothing was queued and no number was used, so it can be made again. A channel has at most 10 000 publishes that wait for the broker: the next is `amqp.limit` until the broker confirms some. These numbers are fixed: they are not in `Options`. A name over 255 bytes or a message that cannot be written (a header table bigger than a frame) is `amqp.argument` or `amqp.too_large` with nothing sent, a channel that is closed is `amqp.closed.channel`, and a connection that ended is `amqp.closed.connection`.
+
+### `Message`
+
+`Message(body: Bytes, content_type = none, persistent = false, headers = {}, correlation_id = none, reply_to = none, message_id = none, expiration = none)`. `persistent: true` is `delivery_mode` 2 (the broker writes it to disk when the queue is durable); `headers` is a table of `Value`s that is not sent when it has no entries. The other properties of the specification are not here yet. The client checks the 512 MiB cap of a body; a broker has its own limit on the size of a message and closes the channel for one over it, which is the error of that close.
+
+### `await_confirm(chan, number, timeout_ms = 30000) -> Result[Outcome]`
+
+What the broker said of the publish with `number`, waiting for it at most `timeout_ms` (1 to 3600000, else `amqp.argument`): `Acked` (the broker took it), `Nacked` (it could not) or `Returned(Return)` (`mandatory`, and no queue took it: `Return` has the `code` and the `text` that the broker gave, and the `exchange` and `routing_key` it was published with; the message is not kept, you have it). An outcome is read once.
+
+`amqp.timeout` means that the confirm did not come yet: the number stays and the confirm that comes later can be waited for again. If the channel closes, or the connection ends, every wait fails once with `amqp.closed.channel` or `amqp.closed.connection` (with the error that closed it as the `cause`), and a wait after that fails the same way: a confirm that was settled and not read is lost when the channel closes, so read them before closing it. A channel that is not in confirm mode, a number that was never published and one that was read already are `amqp.argument`.
+
+Read as you go. The client keeps the outcome of the last 10 000 publishes of a channel: when 10 000 more have been made, the outcome of a number that nobody read is dropped, and waiting for it is `amqp.limit`. A publisher that never reads its confirms does not stall, but one that publishes more than 10 000 messages and then reads the first must read in between. A number that still waits for the broker can be waited for however old it is.
+
+### `await_confirms(chan, timeout_ms = 30000) -> Result[Map[Int, Outcome]]`
+
+The outcomes of every publish of the channel that has one to wait for or to read, as a map from the number to the outcome, lowest number first, waiting at most `timeout_ms` in all. It is how a batch is flushed: publish many, then call it once. The first error ends the call (`amqp.timeout` when the broker did not confirm them all in time), and the outcomes that it had read before the error are not returned, so a caller that must not lose one waits number by number with `await_confirm`. A channel that is not in confirm mode is `amqp.argument`, and one with nothing to wait for gives an empty map.
+
+### `Outcome` and `Return`
+
+`Outcome` is `Acked`, `Nacked` or `Returned(Return)`, and `Return(code, text, exchange, routing_key)` is what a `basic.return` said. Both are plain values to match on, and this runs with no broker:
+
+```agentica
+import Amqp from "pkg/amqp/amqp"
+
+def describe(outcome: Amqp.Outcome) -> String
+  case outcome
+    Amqp.Outcome.Acked -> "acked"
+    Amqp.Outcome.Nacked -> "nacked"
+    Amqp.Outcome.Returned(returned) -> "returned #{returned.code} #{returned.text} from #{returned.routing_key}"
+  end
+end
+
+def main() -> Void
+  gone = Amqp.Return(code: 312, text: "NO_ROUTE", exchange: "jobs", routing_key: "email")
+  for outcome in [Amqp.Outcome.Acked, Amqp.Outcome.Nacked, Amqp.Outcome.Returned(gone)]
+    puts(describe(outcome))
+  end
+
+  message = Amqp.Message(body: "hi".bytes, persistent: true)
+  puts("#{message.body.size} bytes, persistent #{message.persistent}")
+end
+```
+
+```output
+acked
+nacked
+returned 312 NO_ROUTE from email
+2 bytes, persistent true
+```
+
 ## Frames
 
 A frame is a type octet, a channel, a payload and the end octet `0xCE`. The `frame_max` of a connection counts the whole frame, so the payload has at most `frame_max - 8` bytes.
@@ -291,7 +374,7 @@ A delivery tag is 64 bits unsigned on the wire and an `Int` here: one over 2^63 
 
 ## The publisher confirms
 
-`src/confirms.agc` is the state of the confirms of one channel, as pure rules (internal until `publish`). After `confirm.select` each publish has the number after the last one, from 1. The broker answers a number with `basic.ack` or `basic.nack`, one number or all that are outstanding up to it (`multiple`: one that covers nothing is not an error). A message that `mandatory` could not route comes back in a `basic.return` before its ack, and the number settles as `Returned` when it is acked (a nack stays a nack). A return says where the message was published, not which number it has, and the same exchange and key can be routed one way for one number and another way for the next (a binding removed between them, a headers exchange), so the key cannot tell them apart. Instead every `mandatory` publish carries its number in the header `x-amqp-publish-number` (an `Int64` that `publish` adds to the properties it gives back, next to the headers of the caller, which stay; a publish that is not `mandatory` is not stamped), and the tracker joins a return to exactly the publish that its header names. The name belongs to this package: a value that the caller has under it (a message published again from a delivery, or one that came through a Shovel, a Federation or a dead-letter exchange) is replaced by the new number. Consumers of the message see that header too. The tracker needs the properties that follow `basic.return` (the content header), and takes the number from them; the wire part of the client, which comes later, is where the broker is seen to return the header. At most `limit` publishes wait for the broker (`amqp.limit` past that), and an outcome is kept for the last `limit` numbers: one that nobody reads (a publisher that never waits for its confirms) is dropped when the number `limit` after it is published, so it never fills the tracker, and a number is read once. A wait on a number that was never published, or whose outcome was read just now, is `amqp.argument`, and on one whose outcome is gone (it was published more than `limit` publishes ago and was read or dropped) is `amqp.limit`: a publisher that pipelines more than `limit` publishes must read its outcomes as it goes, since the last `limit` are kept. A number that still waits for the broker can be awaited however old it is. A caller that waits has a time: when it runs out the caller is told `amqp.timeout`, and the number stays, so the ack that comes late is taken and another wait reads it. When the channel ends every caller that waits is told with the error that ended it, once, and an outstanding number fails at its next wait.
+`src/confirms.agc` is the state of the confirms of one channel, as pure rules (its calls are in `Amqp`; the module is internal). After `confirm.select` each publish has the number after the last one, from 1. The broker answers a number with `basic.ack` or `basic.nack`, one number or all that are outstanding up to it (`multiple`: one that covers nothing is not an error). A message that `mandatory` could not route comes back in a `basic.return` before its ack, and the number settles as `Returned` when it is acked (a nack stays a nack). A return says where the message was published, not which number it has, and the same exchange and key can be routed one way for one number and another way for the next (a binding removed between them, a headers exchange), so the key cannot tell them apart. Instead every `mandatory` publish carries its number in the header `x-amqp-publish-number` (an `Int64` that `publish` adds to the properties it gives back, next to the headers of the caller, which stay; a publish that is not `mandatory` is not stamped), and the tracker joins a return to exactly the publish that its header names. The name belongs to this package: a value that the caller has under it (a message published again from a delivery, or one that came through a Shovel, a Federation or a dead-letter exchange) is replaced by the new number. Consumers of the message see that header too. The tracker needs the properties that follow `basic.return` (the content header), and takes the number from them; the wire part of the client, which comes later, is where the broker is seen to return the header. At most `limit` publishes wait for the broker (`amqp.limit` past that), and an outcome is kept for the last `limit` numbers: one that nobody reads (a publisher that never waits for its confirms) is dropped when the number `limit` after it is published, so it never fills the tracker, and a number is read once. A wait on a number that was never published, or whose outcome was read just now, is `amqp.argument`, and on one whose outcome is gone (it was published more than `limit` publishes ago and was read or dropped) is `amqp.limit`: a publisher that pipelines more than `limit` publishes must read its outcomes as it goes, since the last `limit` are kept. A number that still waits for the broker can be awaited however old it is. A caller that waits has a time: when it runs out the caller is told `amqp.timeout`, and the number stays, so the ack that comes late is taken and another wait reads it. When the channel ends every caller that waits is told with the error that ended it, once, and an outstanding number fails at its next wait.
 
 A confirm for a number that is not outstanding (never published, or settled), an ack of the number 0, a tag past the last publish and a nack after an ack are `amqp.protocol` with the reply code 406, and a return that no unreturned `mandatory` publish waits for, with this exchange and key, whose header is missing, is not an `Int64` or names another number, is `amqp.protocol` with 503 and changes nothing. A `limit` under 1 or a first number under 1 is `amqp.argument`. The numbers go up to 2^63 - 1, and the channel that has used the last one is `amqp.limit`.
 
@@ -309,15 +392,15 @@ A channel that closes (by us or by the broker) tells the callers that wait with 
 
 The answer to a request is the one that its row of the table in `src/channels.agc` names (`get-ok` and `get-empty` for a `basic.get`, `confirm.select-ok` for a `confirm.select`), not a name made from the request's. A `get-ok` or a `return` on a channel that we are closing is dropped with the connection open, so a broker can stream messages at a closing channel: the memory stays bounded only while the session takes what the link reads as fast as the link reads it (one message at a time, none kept), which it does until `deliver` has consumers.
 
-## Publishing
+## How a publish is written
 
-`publish` of the session (internal until 6e2, so it is not in `Amqp` yet) takes a `Publication` (exchange, routing key, `mandatory`) and a message (its properties and its body). The frames of the command (`basic.publish`, the content header and the body frames, each with at most `frame_max - 8` bytes of the body) are made in the task of the caller (the header again in the session for a `mandatory` message, which has its number in it) and go to the writer as one block, so the frames of another command never come between them, also when many tasks publish on many channels. A message that cannot be written (a header over `frame_max`, a name over 255 bytes) is `amqp.too_large` or `amqp.argument` and nothing is sent; a channel that is closed is `amqp.closed.channel`. A publish has no answer, so it does not wait behind a call that is in flight on the channel, and it returns when the block is queued for the writer, not when the broker has read it.
+`publish` of the session takes a `Publication` (exchange, routing key, `mandatory`) and a message (its properties and its body). The frames of the command (`basic.publish`, the content header and the body frames, each with at most `frame_max - 8` bytes of the body) are made in the task of the caller (the header again in the session for a `mandatory` message, which has its number in it) and go to the writer as one block, so the frames of another command never come between them, also when many tasks publish on many channels. A message that cannot be written (a header over `frame_max`, a name over 255 bytes) is `amqp.too_large` or `amqp.argument` and nothing is sent; a channel that is closed is `amqp.closed.channel`. A publish has no answer, so it does not wait behind a call that is in flight on the channel, and it returns when the block is queued for the writer, not when the broker has read it.
 
 The writer holds at most 8 MiB of commands that it has not written, and at most 256 of them (a command bigger than the room goes alone, when nothing waits). The session keeps its own places in the queue of the writer (for a heartbeat, a close, an answer to `channel.flow` and the calls of the channels), so a producer of small messages cannot fill them: a publish that finds no room waits for it, asking again after 5, 10, 20, 40 and then every 50 ms, and is `amqp.timeout` when `rpc_timeout_ms` runs out. `amqp.timeout` from a publish means that nothing was queued: the session writes a message only for a caller that still waits for its answer, so the call can be made again without sending the message twice. The waiters are not served in order, so a very large message can time out under a steady load of small publishers: it goes only when nothing waits. The room counts what is queued for the writer, not the blocks that wait in the callers, and a publish holds about two copies of the body while it builds its block (the frames, and the block that joins them), so the memory of the client is bounded for the writer and not for the tasks that publish.
 
 ## Getting a message
 
-`get` of the session (internal until `publish`, `get` and the confirms are exported together) is `basic.get` on a queue: a message with what the broker says of it (its `get-ok`: delivery tag, redelivered, exchange, routing key, messages left) and its properties and body, or none when the queue is empty (`get-empty`). It is a call of the channel, so it waits behind the call in flight and has the `rpc_timeout_ms` of the connection. The properties come without the header `x-amqp-publish-number` that `publish` puts in a `mandatory` message when the confirms are on: the name belongs to the package, so it is taken out whoever set it (a message that came through a Shovel or a dead-letter exchange with one included), and a table that has nothing else left is none. There is no `ack` yet, so `no_ack` stays true until there is one.
+`get` of the session (internal: it is not in `Amqp` yet, and comes with `ack` and `consume`, since a message taken with `no_ack` false needs an `ack`) is `basic.get` on a queue: a message with what the broker says of it (its `get-ok`: delivery tag, redelivered, exchange, routing key, messages left) and its properties and body, or none when the queue is empty (`get-empty`). It is a call of the channel, so it waits behind the call in flight and has the `rpc_timeout_ms` of the connection. The properties come without the header `x-amqp-publish-number` that `publish` puts in a `mandatory` message when the confirms are on: the name belongs to the package, so it is taken out whoever set it (a message that came through a Shovel or a dead-letter exchange with one included), and a table that has nothing else left is none. There is no `ack` yet, so `no_ack` stays true until there is one.
 
 The link puts the message together: `get-ok` (also `return` and `publish`, the methods that a message follows) waits for its content header and its bodies, one frame at a time, for each channel. A heartbeat on channel 0 may come anywhere in between and is not part of it. A header or a body with no method before it, a method or a second header in the middle, a body past the size that the header said, and more than 16 bodies with no bytes after one header (a peer could send them for ever) end the connection with the reply code 505; a header over `max_body` is 502. The size that a header says costs nothing until the bytes come, and `max_body` bounds the content that the link holds for the broker while it puts messages together, per connection: the memory of the partial messages of all channels together never passes it (past it the connection ends with 502, as for a header over it), and a message that is whole gives its memory back. A body frame that waits counts as its payload or 64 bytes, whichever is more, since a frame that waits holds a list item besides its bytes: so frames of one byte cannot hold more than the limit, and the number of frames is bounded too (the message is still whole at the size its header said). The frame that completes a message counts its payload only, because the parts are joined at once and given back: a message within `max_body` is never refused for the shape of its frames. It counts the messages that are being assembled, not the ones already given to the session, which ends the connection at the first one that no call asked for. While a message is made whole its body is in the parts and in the whole, so a message holds about twice its size for a moment. Two refusals come where a message begins, before any byte of it is held: a `basic.publish` from the broker (only a client sends one) is 503, and a message on a channel above the limit of the connection (it cannot be open) is 504. A `get-ok` or a `return` on a channel that is not open, or that no call asked for, is held (within `max_body`) until it is whole, and is then `amqp.protocol` with 503 or 504, as the other methods that have no place.
 

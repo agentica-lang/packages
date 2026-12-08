@@ -299,3 +299,18 @@ def test_a_method_that_answers_another_request_is_a_breach() -> Result[Void]
 
   ok()
 end
+
+# The numbers that a channel has outcomes for, lowest first, with the ones that wait for the broker and the ones that
+# it settled and nobody read; a channel that is not in confirm mode is an argument, and one that is closed is not open.
+def test_a_channel_lists_the_numbers_that_have_an_outcome() -> Result[Void]
+  state = published(selecting(true), 3)
+  try Test.eq(try Channels.numbers(state, 1, 1), [1, 2, 3])
+  settled = (try ack(state, 2)).state
+  try Test.eq(try Channels.numbers(settled, 1, 1), [1, 2, 3])
+  read = Channels.await(settled, 1, 1, 2, 0, LATER).state
+  try Test.eq(try Channels.numbers(read, 1, 1), [1, 3])
+  plain = Channels.on_method(Channels.open(fresh(), 0).state, 1, Types.Method.ChannelOpenOk, NOW).unwrap!.state
+  try Test.eq(kind_of(Channels.numbers(plain, 1, 1)), "amqp.argument none")
+  try Test.eq(kind_of(Channels.numbers(Channels.close(state, 1, 1, none).state, 1, 1)), "amqp.closed.channel none")
+  Test.eq(kind_of(Channels.numbers(state, 1, 9)), "amqp.closed.channel none")
+end

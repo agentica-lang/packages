@@ -521,3 +521,40 @@ end
 def test_the_default_max_body_is_the_cap_of_the_content() -> Result[Void]
   Test.eq(Types.Options().max_body, Content.MAX_BODY)
 end
+
+# What `publish` gives is what the broker reads, and what is read comes back as the message: a `Message` goes through
+# its properties and the codec of the content header and returns equal, for a message with every field, one with none,
+# a persistent one and one with an empty table of headers (which is not sent, so it is the same as none).
+def test_a_message_goes_through_its_properties_and_the_codec_and_back() -> Result[Void]
+  full = Types.Message(
+    body: "b".bytes,
+    content_type: some("text/plain"),
+    persistent: true,
+    headers: {"n": Types.Value.Int64(7), "s": Types.Value.Text("t")},
+    correlation_id: some("c"),
+    reply_to: some("r"),
+    message_id: some("m"),
+    expiration: some("60000"),
+  )
+
+  messages = [full, Types.Message(body: "".bytes), Types.Message(body: "x".bytes, persistent: true)]
+  for message in messages
+    content = Content.of_message(message)
+    header = Content.Header(body_size: content.body.size, properties: content.properties)
+    again = Content.message_of(
+      Content.Content(
+        body: content.body,
+        properties: (try Content.decode_header(try Content.encode_header(header))).properties,
+      ),
+    )
+
+    try Test.eq(again, message)
+  end
+
+  try Test.eq(Content.of_message(full).properties.delivery_mode, some(2))
+  try Test.eq(Content.of_message(Types.Message(body: "".bytes)).properties, Content.Properties())
+  try Test.eq(Content.of_message(Types.Message(body: "".bytes, persistent: true)).properties.headers, none)
+  # A delivery mode that is not 2 is not persistent, and the properties that a message has not are dropped.
+  odd = Content.Properties(delivery_mode: some(1), priority: some(5), app_id: some("a"))
+  Test.eq(Content.message_of(Content.Content(body: "".bytes, properties: odd)), Types.Message(body: "".bytes))
+end

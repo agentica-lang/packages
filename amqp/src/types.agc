@@ -154,6 +154,20 @@ struct Publication
   mandatory: Bool
 end
 
+## A message to publish. `persistent` asks the broker to keep it on disk when the queue is durable (the property
+## `delivery_mode` 2), and a `headers` table with no entries is not sent. The other properties of the specification are
+## not here yet.
+struct Message
+  body: Bytes
+  content_type: Optional[String] = none
+  persistent: Bool = false
+  headers: Map[String, Value] = {}
+  correlation_id: Optional[String] = none
+  reply_to: Optional[String] = none
+  message_id: Optional[String] = none
+  expiration: Optional[String] = none
+end
+
 ## The arguments of `basic.return`: a message that `mandatory` could not route, with the reason of the broker and where
 ## the publisher sent it. The message itself follows in a content header and bodies.
 struct Return

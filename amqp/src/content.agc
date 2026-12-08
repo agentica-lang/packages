@@ -81,6 +81,48 @@ enum Progress
   Complete(Command)
 end
 
+## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none, as
+## the broker takes it as transient), and a `headers` table with no entries is none.
+def of_message(message: Types.Message) -> Content
+  headers: Optional[Map[String, Types.Value]] = none
+  if message.headers.size > 0
+    headers = some(message.headers)
+  end
+
+  delivery_mode: Optional[Int] = none
+  if message.persistent
+    delivery_mode = some(2)
+  end
+
+  properties = Properties(
+    content_type: message.content_type,
+    headers: headers,
+    delivery_mode: delivery_mode,
+    correlation_id: message.correlation_id,
+    reply_to: message.reply_to,
+    expiration: message.expiration,
+    message_id: message.message_id,
+  )
+
+  Content(body: message.body, properties: properties)
+end
+
+## The message of a content: the inverse of `of_message` for what a `Message` has. A `delivery_mode` of 2 is persistent
+## and anything else is not; the properties that a `Message` does not have are dropped.
+def message_of(content: Content) -> Types.Message
+  properties = content.properties
+  Types.Message(
+    body: content.body,
+    content_type: properties.content_type,
+    persistent: properties.delivery_mode == some(2),
+    headers: properties.headers.unwrap_or({}),
+    correlation_id: properties.correlation_id,
+    reply_to: properties.reply_to,
+    message_id: properties.message_id,
+    expiration: properties.expiration,
+  )
+end
+
 ## The payload of a content header frame. A size or a priority that does not fit its field, a short string over 255
 ## bytes and a table nested too deep are `amqp.argument`.
 def encode_header(header: Header) -> Result[Bytes]
