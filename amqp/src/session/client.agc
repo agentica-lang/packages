@@ -261,13 +261,16 @@ def await_confirm(chan: Chan, number: Int, timeout_ms: Int = CONFIRM_WAIT_MS) ->
   end
 end
 
-## One message of a queue, or none when it is empty (`basic.get`). The properties come without the header that
-## `Confirms.publish` puts in a message. With `no_ack` false the broker keeps the message as unacknowledged until the
-## channel closes: there is no `ack` yet. The call is a call of the channel, so it waits behind the one in flight and
-## has the `rpc_timeout_ms`; a message that comes after the caller gave up is lost to it.
-def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Content.Command]]
+## One message of a queue, or none when it is empty (`basic.get`), as a `Delivery` with an empty consumer tag. The
+## properties come without the header that `Confirms.publish` puts in a message. Without `no_ack` (the default) the
+## message waits for `ack`, `nack` or `reject`, on this channel of this connection, and the broker puts it back in its
+## queue when the channel closes; with `no_ack` the broker takes it as delivered and there is nothing to settle. The
+## call is a call of the channel, so it waits behind the one in flight and has the `rpc_timeout_ms`; a message that
+## comes after the caller gave up goes back to its queue (`basic.reject` with `requeue`), or is lost with `no_ack`,
+## since the broker took it as delivered.
+def get(chan: Chan, queue: String, no_ack: Bool = false) -> Result[Optional[Messages.Delivery]]
   case try call_reply(chan, Frames.Method.BasicGet(Frames.Get(queue: queue, no_ack: no_ack)))
-    Channels.Reply.Got(_, _, command) -> ok(some(command))
+    Channels.Reply.Got(id, serial, command) -> got(chan, id, serial, command)
     Channels.Reply.Answered(Frames.Method.BasicGetEmpty) -> ok(none)
     Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers a basic.get")
     Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers a basic.get")
@@ -359,7 +362,9 @@ def ack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false) -> Resu
 end
 
 ## Refuses a delivery (`basic.nack`), or all the deliveries up to it with `multiple`, and puts it back in its queue
-## unless `requeue` is false (then it is dead-lettered or dropped). The same rule for the tag as `ack`.
+## unless `requeue` is false (then it is dead-lettered or dropped). The same rule for the tag as `ack`. `basic.nack` is
+## a RabbitMQ extension of AMQP 0-9-1: a broker that did not say in its capabilities that it has it makes the call
+## `amqp.argument` with nothing written and the tag still waiting; `reject` (one message) works on any broker.
 def nack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false, requeue: Bool = true) -> Result[Void]
   settle(
     chan,
@@ -393,12 +398,22 @@ private
 
 # The most that `basic.qos` takes (an unsigned 16 bit number).
 MAX_PREFETCH = 65_535
+
 # The notices that wait for a reader.
 NOTICES = 16
 # The time between two looks for room in the writer: it doubles from the first to the last.
 ROOM_WAIT_MS = 5
 ROOM_WAIT_MAX_MS = 50
 OPEN_GRACE_MS = 2_000
+
+# The delivery of the message that a `basic.get` answered, for the channel that it came from.
+def got(chan: Chan, id: Int, serial: Int, command: Content.Command) -> Result[Optional[Messages.Delivery]]
+  case command.method
+    Frames.Method.BasicGetOk(found) ->
+      ok(some(Messages.get_delivery_of(found, command.content, chan.connection.task.id, id, serial)))
+    _ -> Errors.protocol("#{command.method.name} answers a basic.get")
+  end
+end
 
 def check_room(name: String, value: Int) -> Result[Void]
   return ok() if value >= 1

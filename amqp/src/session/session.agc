@@ -153,6 +153,7 @@ REPLY_SUCCESS = 200
 # What the connection can send and read once it is open.
 struct Wires
   tune: Frames.Tune
+  nack: Bool
   outbox: Channel[Bytes]
   beat: Heartbeat.State
   channels: Channels.State[Who]
@@ -297,9 +298,12 @@ def on_consume(
   end
 end
 
-# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack (`amqp.argument`) or the
-# writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was, so the call can be made again),
-# and the caller is told which. A caller that left has nothing written and its tag stays as it was.
+# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack or the channel is not open
+# (the errors of `Channels.acknowledge`), a `nack` is asked of a broker that did not say that it has `basic.nack`
+# (`amqp.argument`), or the writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was,
+# so the
+# call can be made again). The caller is told which. A caller that left has nothing written and its tag stays as
+# it was.
 def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
   case state.phase
     Phase.Open(wires) ->
@@ -307,13 +311,30 @@ def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Metho
         error(e) ->
           _ = Actor.reply(who, error(e))
           Actor.continue(state)
-        ok(step) -> settle_written(state, wires, who, method, step, now)
+        ok(step) ->
+          if not wires.nack and nack?(method)
+            without: Result[Channels.Reply] = Errors.argument(
+              "the broker did not say that it has basic.nack: use reject",
+            )
+
+            _ = Actor.reply(who, without)
+            return Actor.continue(state)
+          end
+
+          settle_written(state, wires, who, method, step, now)
       end
 
     _ ->
       refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(who, refused)
       Actor.continue(state)
+  end
+end
+
+def nack?(method: Frames.Method) -> Bool
+  case method
+    Frames.Method.BasicNack(_) -> true
+    _ -> false
   end
 end
 
@@ -378,7 +399,7 @@ end
 
 def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State]
   case event
-    Link.Event.Opened(tune, outbox) ->
+    Link.Event.Opened(tune, outbox, nack) ->
       beat = Heartbeat.start(tune.heartbeat, now)
       _ = state.ready.send(ok(tune), 0)
       made: Result[Channels.State[Who]] = Channels.new(Channels.limit_of(tune), tune.frame_max)
@@ -386,6 +407,7 @@ def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State
         ok(channels) ->
           wires = Wires(
             tune: tune,
+            nack: nack,
             outbox: outbox,
             beat: beat,
             channels: channels,
@@ -413,7 +435,7 @@ def while_open(state: State, wires: Wires, event: Link.Event, now: Int) -> Actor
     Link.Event.ChannelCommand(id, command) -> on_channel_command(state, wires, id, command, now)
     Link.Event.Other(frame) -> unexpected(state, wires, frame, now)
     Link.Event.Ended(e) -> told_if_protocol(state, wires, e, now)
-    Link.Event.Opened(_, _) -> Actor.continue(state)
+    Link.Event.Opened(_, _, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
   end
 end
@@ -436,7 +458,7 @@ def while_closing(
     Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
     Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
-    Link.Event.Opened(_, _) -> Actor.continue(state)
+    Link.Event.Opened(_, _, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
   end
 end
@@ -450,7 +472,7 @@ def while_draining(state: State, closers: List[Actor.Reply[Result[Void]]], event
     Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
     Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
     Link.Event.Other(_) -> Actor.continue(state)
-    Link.Event.Opened(_, _) -> Actor.continue(state)
+    Link.Event.Opened(_, _, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
   end
 end

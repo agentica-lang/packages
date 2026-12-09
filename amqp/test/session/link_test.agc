@@ -97,7 +97,7 @@ def next_event(run: Run) -> Result[Link.Event] = run.events.recv(EVENT_MS)
 # The first event must be `Opened`: the channel of the writer.
 def opened(run: Run) -> Result[Channel[Bytes]]
   case try next_event(run)
-    Link.Event.Opened(_, outbox) -> ok(outbox)
+    Link.Event.Opened(_, outbox, _) -> ok(outbox)
     Link.Event.Failed(e) -> error("the opening failed: #{e.kind} #{e.message}")
     _ -> error("the first event is not Opened")
   end
@@ -426,7 +426,7 @@ def test_a_header_that_asks_for_gigabytes_ends_the_link_without_reading_them() -
   )
 
   case try next_event(run)
-    Link.Event.Opened(tune, _) -> try Test.eq(tune.frame_max, Handshake.MAX_AGREED_FRAME_MAX)
+    Link.Event.Opened(tune, _, _) -> try Test.eq(tune.frame_max, Handshake.MAX_AGREED_FRAME_MAX)
     _ -> return error("the first event is not Opened")
   end
 

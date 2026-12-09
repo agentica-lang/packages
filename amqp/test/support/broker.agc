@@ -68,10 +68,10 @@ end
 
 ## The frames of an opening: start, then (after the start-ok) tune with the heartbeat in seconds, then (after the
 ## tune-ok and open) open-ok. With `slow`, each frame is written one byte at a time. The broker offers `frame_max`.
-def opening(heartbeat: Int = 60, slow: Bool = false, frame_max: Int = 131_072) -> List[Step]
+def opening(heartbeat: Int = 60, slow: Bool = false, frame_max: Int = 131_072, nack: Bool = true) -> List[Step]
   tune = Frames.Tune(channel_max: 2047, frame_max: frame_max, heartbeat: heartbeat)
   [
-    say(start(), slow),
+    say(start(nack), slow),
     Step.Read(READ_MS),
     say(Frames.Method.ConnectionTune(tune), slow),
     Step.Read(READ_MS),
@@ -92,8 +92,24 @@ def command(channel: Int, method: Frames.Method, content: Content.Content, frame
   Step.Send(Bytes.concat(Content.command_frames(channel, method, content, frame_max).unwrap!))
 end
 
-## The `connection.start` that RabbitMQ 4.2.9 sent (recorded.agc).
-def start() -> Frames.Method = Recorded.start()
+## The `connection.start` that RabbitMQ 4.2.9 sent (recorded.agc). Without `nack` its capabilities do not say that the
+## broker has `basic.nack`, as a broker that is not RabbitMQ may.
+def start(nack: Bool = true) -> Frames.Method
+  recorded = Recorded.start()
+  return recorded if nack
+
+  case recorded
+    Frames.Method.ConnectionStart(found) ->
+      case found.properties.get("capabilities")
+        some(Frames.Value.Table(table)) ->
+          properties = found.properties.put("capabilities", Frames.Value.Table(table.delete("basic.nack")))
+          Frames.Method.ConnectionStart(found.with(properties: properties))
+        _ -> recorded
+      end
+
+    _ -> recorded
+  end
+end
 
 ## The bytes of a method frame on channel 0.
 def frame_of(method: Frames.Method) -> Bytes = Methods.frame(0, method, Frames.DEFAULT_FRAME_MAX).unwrap!

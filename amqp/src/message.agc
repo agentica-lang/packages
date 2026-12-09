@@ -119,6 +119,21 @@ def from?(delivery: Delivery, connection: Int, id: Int, serial: Int) -> Bool
   delivery.connection == connection and delivery.id == id and delivery.serial == serial
 end
 
+## The delivery of a `basic.get-ok` and its content: as a consumer's, with an empty consumer tag.
+def get_delivery_of(found: Frames.GetOk, content: Content.Content, connection: Int, id: Int, serial: Int) -> Delivery
+  Delivery(
+    consumer_tag: "",
+    delivery_tag: found.tag,
+    redelivered: found.redelivered,
+    exchange: found.exchange,
+    routing_key: found.routing_key,
+    message: message_of(content),
+    connection: connection,
+    id: id,
+    serial: serial,
+  )
+end
+
 ## The delivery of a `basic.deliver` and its content, with the message as `message_of` gives it, for the channel `id`
 ## with its `serial` of the `connection` (the id of its session task, which no other connection of the run has).
 def delivery_of(deliver: Frames.Deliver, content: Content.Content, connection: Int, id: Int, serial: Int) -> Delivery

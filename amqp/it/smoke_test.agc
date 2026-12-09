@@ -1,4 +1,3 @@
-import Messages from "../src/message"
 import Amqp from "../src/amqp"
 import Env from "env"
 import Client from "../src/session/client"
@@ -56,7 +55,7 @@ def test_a_message_published_with_a_confirm_is_read_back_the_same() -> Result[Vo
   number = (try Amqp.publish(chan, "", name, message)).unwrap!
   try Test.eq(try Amqp.await_confirm(chan, number, 5_000), Amqp.Outcome.Acked)
   got = (try Client.get(chan, name)).unwrap!
-  try Test.eq(Messages.message_of(got.content), message)
+  try Test.eq(got.message, message)
   try Amqp.delete_queue(chan, name)
   Amqp.close(connection)
 end
