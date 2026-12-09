@@ -1,6 +1,7 @@
 import Cluster from "cluster"
 import Core from "../src/core"
 import Log from "../src/log"
+import Shell from "shell"
 import Sim from "sim"
 import Types from "../src/types"
 
@@ -145,6 +146,112 @@ def test_a_leader_that_crashes_with_a_command_on_its_way_loses_the_write_and_the
   )
 
   Test.eq(done.cluster.history.committed.size, Log.last_index(done.cluster.nodes[0].log))
+end
+
+# The outcomes of the calls that clients made, sorted: "done", "serve" or the kind of the failure.
+def outcomes(s: Sim.Sim) -> List[String] = s.cluster.ledger.outcomes.values.sort
+
+def answered(s: Sim.Sim, limit: Int) -> Result[Sim.Sim]
+  Sim.until(s, s.clock + limit, ->(x) { Shell.pending(x.cluster.ledger).empty? }, "calls were not answered")
+end
+
+def test_a_command_and_a_read_given_to_any_node_are_answered_through_the_leader() -> Result[Void]
+  s = try stable(3, 7)
+  asked = s
+  for node in 0...3
+    asked = try Sim.act(asked, Sim.Act.Call(node, 0))
+    asked = try Sim.act(asked, Sim.Act.Call(node, 1))
+  end
+
+  try Test.eq(Shell.pending(asked.cluster.ledger).size, 6)
+  done = try answered(asked, 60)
+  try Test.eq(outcomes(done), ["done", "done", "done", "serve", "serve", "serve"])
+  # The three commands are in the log of every node, once each.
+  try Test.assert(done.cluster.nodes.all?(->(node) { Log.last_index(node.log) >= 4 }), "a command is not in the log")
+  Test.eq(done.cluster.history.committed.size, Log.last_index(done.cluster.nodes[leader_of(done)].log))
+end
+
+def test_calls_given_to_followers_of_a_leader_that_is_cut_off_are_each_answered_once_or_given_up() -> Result[Void]
+  s = try stable(3, 9)
+  cut = try Sim.act(s, Sim.Act.Isolate(0, 200))
+  asked = cut
+  for node in 0...3
+    asked = try Sim.act(asked, Sim.Act.Call(node, 0))
+    asked = try Sim.act(asked, Sim.Act.Call(node, 1))
+  end
+
+  done = try answered(asked, 300)
+  try Test.eq(outcomes(done).size, 6)
+  # The leader that is cut off holds its calls until it is deposed, or time runs out; no call is lost.
+  try Test.assert(
+    outcomes(done).all?(
+      ->(outcome) { ["done", "serve", Types.UNKNOWN, Types.NOT_LEADER, Types.TIMEOUT].include?(outcome) },
+    ),
+    "a call ended another way: #{outcomes(done)}",
+  )
+
+  try Test.assert(
+    done.cluster.ledger.outcomes.values.any?(->(outcome) { outcome != "done" and outcome != "serve" }),
+    "a cut did nothing",
+  )
+
+  ok()
+end
+
+# A read through a follower that was cut off while the group committed: the leader gives it the index of the read, and
+# the follower holds the read until it has applied up to it.
+def lagging(seed: Int) -> Sim.Plan
+  Sim.Plan(
+    size: 3,
+    sim_seed: seed,
+    batch: 1,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 6),
+    moves: [],
+    tail: 100_000,
+  )
+end
+
+def applied_most(s: Sim.Sim) -> Int = s.cluster.shells.map(->(shell) { shell.applied }).max.unwrap_or(0)
+
+# The index that the leader gave to the read, what the follower had applied when it came, and what it had applied when
+# the read was answered (with `serve`: the ledger checks that no read is served before its index).
+def lagged_read(seed: Int) -> Result[List[Int]]
+  s = try Sim.until(Sim.start(lagging(seed)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
+  old = leader_of(s)
+  f = (old + 1) % 3
+  cut = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 30))
+  commands = cut
+  for _ in 0...6
+    commands = try Sim.act(commands, Sim.Act.Propose(0))
+  end
+
+  healed = try Sim.until(commands, commands.clock + 100, ->(x) { x.blocked.empty? }, "the cut did not heal")
+  behind = try Sim.until(
+    healed,
+    healed.clock + 100,
+    ->(x) { Core.forward_to(x.cluster.nodes[f]).some? and x.cluster.shells[f].applied < applied_most(x) },
+    "the follower never knew a leader while it was behind",
+  )
+
+  made = try Sim.act(behind, Sim.Act.Call(f, 1))
+  token = made.cluster.ledger.asked.keys[0]
+  told = try Sim.until(
+    made,
+    made.clock + 100,
+    ->(x) { x.cluster.ledger.asked[token].index > 0 or not Shell.pending(x.cluster.ledger).include?(token) },
+    "the leader never gave an index",
+  )
+
+  done = try answered(told, 100)
+  try Test.eq(done.cluster.ledger.outcomes[token], "serve")
+  ok([told.cluster.ledger.asked[token].index, told.cluster.shells[f].applied, done.cluster.shells[f].applied])
+end
+
+def test_a_read_through_a_follower_that_lags_is_served_after_it_applied_the_index_of_the_leader() -> Result[Void]
+  seen = try lagged_read(1)
+  index = seen[0]
+  try Test.assert(seen[1] < index, "the follower had applied #{seen[1]} of #{index} when the index came")
+  Test.assert(seen[2] >= index, "the follower served the read at #{seen[2]}, before #{index}")
 end
 
 def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void]

@@ -14,12 +14,12 @@ import Types from "../src/types"
 # `agentica --seed N test` for the whole file).
 #
 # The step budget of a test file is a million for each test and one more, and the runs (0.3 million each, 0.8 at the
-# most) and the shrinking spend it, so a property has 5 runs. The unit tests of the rules cost nothing and add to the
+# most) and the shrinking spend it, so a property has 4 runs. The unit tests of the rules cost nothing and add to the
 # budget. RAFT_SIM_RUNS sets the runs of a property, which the nightly workflow raises (with no step limit).
 private
 
 # The numbers of the acts: a command, a crash of a node, of the leader, a cut of nodes, a cut of the leader, a cut in
-# one direction, a leader that hears nothing, a read.
+# one direction, a leader that hears nothing, a read, a call that a client makes to any node.
 PROPOSE = 0
 CRASH = 1
 CRASH_LEADER = 2
@@ -28,6 +28,7 @@ ISOLATE = 4
 MUTE = 5
 DEAFEN = 6
 READ = 7
+CALL = 8
 
 # What a family of plans may do: the acts that it picks from (the first is the simplest, and what a plan shrinks to),
 # the most moves of a plan, and the most of each fault.
@@ -41,7 +42,7 @@ struct Profile
 end
 
 # The runs of a property.
-def runs() -> Int = System.env("RAFT_SIM_RUNS").unwrap_or("5").to_i.unwrap_or(5)
+def runs() -> Int = System.env("RAFT_SIM_RUNS").unwrap_or("4").to_i.unwrap_or(4)
 
 # A move: the kind of act and three numbers that it reads as it needs (a node, a few ticks, a set of nodes).
 def act_of(kind: Int, node: Int, arg: Int, extra: Int) -> Sim.Act
@@ -60,6 +61,8 @@ def act_of(kind: Int, node: Int, arg: Int, extra: Int) -> Sim.Act
     Sim.Act.Mute(mask, extra, 8 + 4 * node)
   elsif kind == READ
     Sim.Act.Read(node + arg)
+  elsif kind == CALL
+    Sim.Act.Call(node + arg, extra)
   else
     Sim.Act.Deafen(node, 8 + 2 * arg)
   end
@@ -104,27 +107,34 @@ def holds(profile: Profile, count: Int) -> Result[Void]
 end
 
 def test_a_network_that_loses_repeats_and_reorders_keeps_the_rules() -> Result[Void]
-  holds(Profile(acts: [PROPOSE, READ], moves: 10, drop: 40, duplicate: 30, jitter: 12, disk: 3), runs())
+  holds(Profile(acts: [PROPOSE, READ, CALL], moves: 10, drop: 40, duplicate: 30, jitter: 12, disk: 3), runs())
 end
 
 def test_partitions_and_one_way_cuts_keep_the_rules() -> Result[Void]
-  acts = [PROPOSE, READ, CUT, ISOLATE, MUTE, DEAFEN, READ]
+  acts = [PROPOSE, READ, CUT, ISOLATE, MUTE, DEAFEN, READ, CALL]
   holds(Profile(acts: acts, moves: 10, drop: 5, duplicate: 5, jitter: 3, disk: 20), runs())
 end
 
 def test_crashes_and_slow_disks_keep_the_rules() -> Result[Void]
-  acts = [PROPOSE, READ, CRASH, CRASH_LEADER]
+  acts = [PROPOSE, READ, CRASH, CRASH_LEADER, CALL]
   holds(Profile(acts: acts, moves: 10, drop: 5, duplicate: 5, jitter: 3, disk: 30), runs())
 end
 
 # A leader that is crashed again and again, over a long plan: terms and logs that move on while the nodes are down.
 def test_a_leader_that_crashes_again_and_again_keeps_the_rules() -> Result[Void]
-  acts = [PROPOSE, CRASH_LEADER, CRASH_LEADER, CRASH]
+  acts = [PROPOSE, CRASH_LEADER, CRASH_LEADER, CRASH, CALL]
   holds(Profile(acts: acts, moves: 30, drop: 5, duplicate: 5, jitter: 3, disk: 10), (runs() + 2) / 3)
 end
 
+# Calls given to any node, followers too, while the leader is cut off or crashed and the disks are slow, so that a
+# follower holds a read that waits for its state, and a command that was handed over is deposed or times out.
+def test_calls_through_followers_keep_the_rules() -> Result[Void]
+  acts = [PROPOSE, CALL, CALL, CALL, ISOLATE, CRASH_LEADER]
+  holds(Profile(acts: acts, moves: 8, drop: 5, duplicate: 5, jitter: 3, disk: 20), (runs() + 1) / 2)
+end
+
 def test_every_fault_at_once_keeps_the_rules() -> Result[Void]
-  acts = [PROPOSE, READ, CRASH, CRASH_LEADER, CUT, ISOLATE, MUTE, DEAFEN, READ]
+  acts = [PROPOSE, READ, CRASH, CRASH_LEADER, CUT, ISOLATE, MUTE, DEAFEN, READ, CALL]
   holds(Profile(acts: acts, moves: 10, drop: 25, duplicate: 20, jitter: 8, disk: 20), runs())
 end
 

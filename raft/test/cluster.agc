@@ -3,10 +3,12 @@
 ## one step at a time; `sim.agc` is the simulator, which has a clock and faults and moves this cluster by `drive`,
 ## `flush` and `restart`.
 
+import Calls from "../src/calls"
 import Core from "../src/core"
 import Invariants from "invariants"
 import Log from "../src/log"
 import Rpc from "../src/rpc"
+import Shell from "shell"
 import Types from "../src/types"
 
 ## A step of a run: tick a node by some ticks, deliver, drop or duplicate the message at an index of the network
@@ -34,7 +36,8 @@ end
 ## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` effect
 ## waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits. `history` is what the rules
 ## remember of the run. `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals`
-## the commands given, `reads` the reads asked, and `batch` is the most entries of a message.
+## the commands given, `reads` the reads asked, and `batch` is the most entries of a message. `shells` hold what each
+## node does for the callers that wait (see `shell.agc`) and `ledger` the calls that clients made to them.
 struct Cluster
   names: List[String]
   seed: Int
@@ -47,6 +50,8 @@ struct Cluster
   writes: List[List[Core.Effect]]
   wire: List[Flight]
   history: Invariants.History
+  shells: List[Shell.Shell]
+  ledger: Shell.Ledger
 end
 
 def config(names: List[String], me: String, seed: Int, batch: Int = 64) -> Core.Config
@@ -109,6 +114,8 @@ def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster
     writes: saved.map(->(_) { [] }),
     wire: [],
     history: Invariants.empty(saved.size),
+    shells: saved.map(->(_) { Shell.new(0) }),
+    ledger: Shell.empty(),
   )
 end
 
@@ -181,7 +188,7 @@ def deliver(c: Cluster, k: Int) -> Result[Cluster]
   t = taken(c, k)
   case t.flight
     none -> ok(c)
-    some(f) -> drive(t.cluster, f.to, Core.Input.Received(c.names[f.from], f.message))
+    some(f) -> hear(t.cluster, f.to, f.from, f.message)
   end
 end
 
@@ -277,11 +284,37 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
     history: Invariants.restarted(c.history, i),
   )
 
-  note_vote(back, i)
+  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts)
+  note_vote(try shelled(back, i, closed), i)
 end
 
-## One step of node `i`, and every rule that the step must keep.
-def drive(c: Cluster, i: Int, input: Core.Input) -> Result[Cluster]
+## A message comes to node `j` from node `from`. The calls that members forward are the shell's, as in `Inbound`; the
+## others are for the core.
+def hear(c: Cluster, j: Int, from: Int, message: Rpc.Message) -> Result[Cluster]
+  case message
+    Rpc.Message.Forward(forward) ->
+      shelled(c, j, try Shell.forwarded(held_by(c, j), j, c.history, c.nodes[j], c.names[from], forward))
+
+    Rpc.Message.Forwarded(reply) ->
+      shelled(c, j, try Shell.answered(held_by(c, j), j, c.history, c.nodes[j], c.names[from], reply))
+
+    Rpc.Message.Request(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Voted(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Append(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Appended(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+  end
+end
+
+## A client makes a call to node `i`: a read, or a command with bytes of its own.
+def call(c: Cluster, i: Int, read: Bool) -> Result[Cluster]
+  asking = Shell.asking(c.shells[i], c.ledger, i, read, c.history.committed.size)
+  held = Shell.carried(asking.shell, asking.ledger)
+  shelled(c, i, try Shell.arrive(held, i, c.history, c.nodes[i], asking.who, asking.ask))
+end
+
+## One step of node `i`, and every rule that the step must keep. `client` is the caller of the command that is the
+## input.
+def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = none) -> Result[Cluster]
   before = c.nodes[i]
   stepped = Core.step(before, input)
   try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
@@ -314,7 +347,7 @@ def drive(c: Cluster, i: Int, input: Core.Input) -> Result[Cluster]
     moved = moved.with(history: try Invariants.leading(moved.history, c.names.size, stepped.node))
   end
 
-  ok(moved)
+  shelled(moved, i, try Shell.stepped(held_by(moved, i), i, moved.history, stepped.node, stepped.effects, client))
 end
 
 private
@@ -327,6 +360,24 @@ end
 struct Taken
   cluster: Cluster
   flight: Optional[Flight]
+end
+
+def held_by(c: Cluster, i: Int) -> Shell.Carried = Shell.carried(c.shells[i], c.ledger)
+
+# What the shell of node `i` did: its state and the ledger, the messages that it sent, and then the inputs that
+# the core
+# of the node takes, each with its own checks.
+def shelled(c: Cluster, i: Int, done: Shell.Carried) -> Result[Cluster]
+  sent = done.sent.map(
+    ->(message) { Flight(to: c.names.index(message.to).unwrap!, from: i, message: message.message) },
+  )
+
+  current = c.with(shells: c.shells.set(i, done.shell), ledger: done.ledger, wire: c.wire + sent)
+  for next in done.inputs
+    current = try drive(current, i, next.input, next.client)
+  end
+
+  ok(current)
 end
 
 def taken(c: Cluster, k: Int) -> Taken

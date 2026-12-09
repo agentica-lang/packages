@@ -234,9 +234,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      src/calls.agc (pure, imports no Actor, Channel or Task: the calls that wait, as the one record
                      `Calls`, and the rules as functions `Calls -> Step(calls, actions)`: `arrive` (hands the call to
                      the leader, or gives the core a command or a read as its own: an `Arrival`), `answered`, `settle`
-                     (parked reads, term moved, timeout), `hear` (what an effect of the core means for the calls),
-                     `applied`, `deposed`, `unsent`, `closed`; one `room?` admits a call in each lane of
-                     `max_pending`; a caller is a token and an `Action` is data: `Done`, `Fail` (it says if its token
+                     (parked reads, term moved, timeout), `hear` (what an effect of the core means for the calls,
+                     `Deposed` included: one rule fails the commands and the reads of a member that stopped leading),
+                     `applied`, `unsent`, `closed`; one `room?` admits a call in each lane of `max_pending`; a caller is a token and an `Action` is data: `Done`, `Fail` (it says if its token
                      is of a command or of a read), `Serve`, `Tell`, `Hand`, `Abandon`), src/effects.agc (`run`: one
                      input to the core, its effects carried out in order; `enact` does the actions of a rule: it finds
                      the reply handle of a token and answers, or posts, and never runs the core) and src/inbound.agc
@@ -261,10 +261,12 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      leader, the commit, the follower's AppendEntries with the durability of its reply (its follower
                      half may become a leaf, follower.agc, later), and `serve`, which puts the sends of the round that
                      the reads asked for, the effects of the step and `ReadReady` in that order, src/election.agc the
-                     votes and the terms, src/core.agc the front of them (`Read` in, `ReadReady` or `ReadFailed` out; a
-                     round number in AppendEntries and its reply;
+                     votes and the terms, src/core.agc the front of them (`Read` in, `ReadReady` or `ReadFailed` out, and
+                     `Deposed` once when a leader stops leading, for what the shell holds for its callers; a round
+                     number in AppendEntries and its reply;
                      `Core.step`: ticks, messages, commands and `Persisted`
-                     reports in, the next node and the effects out: `SaveVote` first, then `Persist`, `Send`,
+                     reports in, the next node and the effects out: `SaveVote` first, then `Deposed` (before the entries of
+                     the new leader are applied), `Persist`, `Send`,
                      `Apply` (it carries the committed entries), so a slow state machine never delays a reply; the
                      shell reads a node only through `Core.role`, `leader`, `status` and the other accessors, never
                      its fields; a follower replies after its disk, a
@@ -282,13 +284,23 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      cut off, a minority leader overwritten, a leader that hears no answer, a crash during replication),
                      reads_test.agc the rules of the reads in the core (the simulator's `Read` act asks every leader, and
                      `Invariants.reading` checks that an answer shows what the run had committed when it was asked and
-                     that a deposed leader answers none).
-                     A test file has a budget of a million steps per test and a million more, and a simulator run costs
-                     0.3 million of it (0.8 at most; with the reads, a test of sim_test.agc at 5 runs stays under 0.8
-                     million, 25 runs of the file passed at `--max-steps 800000`): size the `prop` runs for the file
-                     (5 a property; RAFT_SIM_RUNS and
-                     the nightly workflow raise them, with `--max-steps unlimited`; `--max-steps 2000000` runs one test
-                     alone with `--only`). `prop` cannot be imported by a module that is not a `*_test.agc`, so the
+                     that a deposed leader says `Deposed` once and answers none), calls_test.agc the rules of the pure
+                     `Calls` (forwarding, term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell
+                     of a member for the simulator (the rules of `Calls` with no actor, and a ledger of the calls that the
+                     `Call` act makes to any node, a follower too, trying again while the node has no leader: each is
+                     answered once, a command with its own bytes and only when committed once, a read only when the node
+                     has applied what the run had committed when it was made and the index that the leader gave it, and
+                     every call is answered or given up when the faults stop; a `Forward` is never repeated by the
+                     simulated network, since the leader keeps no id of the calls it took, and memnet and net do not
+                     repeat messages; what the simulator does not model: the reply handles, the state machine of the
+                     user, the transport that refuses a message, the storage of the shell).
+                     A test file has a budget of a million steps per test and a million more, pooled for the file: the
+                     run of a test file may use up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3
+                     million of it (0.8 at most). sim_test.agc at 4 runs a property passed 50 runs of the file in a
+                     row at the default, and 80 in a row at 800 thousand steps a test: size the `prop` runs for the
+                     file (4 a property, 2 for the calls; RAFT_SIM_RUNS and the nightly workflow raise them, with
+                     `--max-steps unlimited`; `--max-steps 2000000` runs one test alone with `--only`). `prop` cannot be
+                     imported by a module that is not a `*_test.agc`, so the
                      generators of plans are in sim_test.agc; the member is tested on real actors with no
                      sleep: test/group.agc a group on memnet and a manual clock (it checks every message that a
                      member sends against its storage and counts the forwarded calls), test/slow.agc a disk that holds

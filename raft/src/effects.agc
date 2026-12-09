@@ -20,8 +20,7 @@ def run[S](held: Held[S], input: Core.Input, client: Optional[Calls.Who]) -> Res
     current = try carry(current, effect, client)
   end
 
-  unled = try deposed(current)
-  enact(unled, Calls.settle(unled.calls, Calls.view(unled.node, unled.applied)))
+  enact(current, Calls.settle(current.calls, Calls.view(current.node, current.applied)))
 end
 
 ## The calls after a rule of `Calls`, and its actions done in order.
@@ -62,15 +61,7 @@ def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Calls.Who]) ->
     Core.Effect.Rejected(_) -> heard(held, effect, client)
     Core.Effect.ReadReady(_, _) -> heard(held, effect, client)
     Core.Effect.ReadFailed(_, _) -> heard(held, effect, client)
-  end
-end
-
-# A member that is not the leader after a step holds no command of a caller.
-def deposed[S](held: Held[S]) -> Result[Held[S]]
-  if Core.role(held.node) == Types.Role.Leader or held.calls.waiting.empty?
-    ok(held)
-  else
-    enact(held, Calls.deposed(held.calls))
+    Core.Effect.Deposed -> heard(held, effect, client)
   end
 end
 
@@ -233,8 +224,9 @@ def apply_all[S](held: Held[S], entries: List[Types.Entry]) -> Result[Held[S]]
 end
 
 # A command goes to the state machine; the other entries only move the index. The caller that waits for an entry
-# gets its reply: a leader keeps its log and `deposed` drops the callers of a member that is not the leader, so the
-# entry at an index that someone waits for is the command that it gave.
+# gets its reply: a leader keeps its log and `Deposed`, which comes before the entries of its successor are applied,
+# drops the callers of a member that stopped leading, so the entry at an index that someone waits for is the command
+# that it gave.
 def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
   case entry.kind
     Types.EntryKind.Command ->

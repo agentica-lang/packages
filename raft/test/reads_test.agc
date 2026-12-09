@@ -57,6 +57,7 @@ def shape(effects: List[Core.Effect]) -> List[String]
         Core.Effect.Rejected(_) -> "rejected"
         Core.Effect.ReadReady(id, _) -> "ready #{id}"
         Core.Effect.ReadFailed(id, _) -> "failed #{id}"
+        Core.Effect.Deposed -> "deposed"
       end
     },
   )
@@ -68,6 +69,7 @@ def readies(effects: List[Core.Effect]) -> List[Core.Effect]
       case effect
         Core.Effect.ReadReady(_, _) -> true
         Core.Effect.ReadFailed(_, _) -> true
+        Core.Effect.Deposed -> true
         _ -> false
       end
     },
@@ -130,13 +132,14 @@ def test_the_sends_of_a_round_go_before_the_read_that_an_ack_answers() -> Result
   Test.eq(shape(hear(second.node, "b", reply(1)).effects), ["send 2", "send 2", "ready 7"])
 end
 
-def test_a_leader_that_steps_down_fails_the_reads_it_holds() -> Result[Void]
+def test_a_leader_that_steps_down_says_so_once_and_drops_the_reads_it_holds() -> Result[Void]
   waiting = Core.step(leader(), Core.Input.Read(1)).node
   round = Core.step(Core.step(committed(), Core.Input.Read(2)).node, Core.Input.Read(3)).node
   higher = Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: false))
-  try Test.eq(readies(hear(waiting, "b", higher).effects), [Core.Effect.ReadFailed(1, none)])
+  try Test.eq(readies(hear(waiting, "b", higher).effects), [Core.Effect.Deposed])
   stopped = hear(round, "c", higher)
-  try Test.eq(readies(stopped.effects), [Core.Effect.ReadFailed(2, none), Core.Effect.ReadFailed(3, none)])
+  try Test.eq(readies(stopped.effects), [Core.Effect.Deposed])
+  try Test.eq(hear(stopped.node, "c", higher).effects, [])
   try Test.eq(stopped.node.reads, [])
   # A read that is late finds a node that follows nobody.
   Test.eq(Core.step(stopped.node, Core.Input.Read(4)).effects, [Core.Effect.ReadFailed(4, none)])
