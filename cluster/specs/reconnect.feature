@@ -24,6 +24,7 @@ Feature: Peers of the list that go away and come back
     And the node "beta" starts again on the port of its first run with the cookie "the-cookie-of-the-cluster"
     Then "alpha" has the peers "beta" within 5000 ms
     And the events of "alpha" within 3000 ms:
+      | node_up beta   |
       | node_down beta |
       | node_up beta   |
 

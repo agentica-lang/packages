@@ -45,6 +45,13 @@ Feature: Messages to the mailboxes of other nodes
     And the mailbox "jobs" of "beta" has received within 3000 ms:
       | job 2 kept from alpha |
 
+  Scenario: A mailbox that is unregistered takes no more messages, and they are dropped and counted
+    Given "beta" has the mailbox "jobs"
+    When "beta" unregisters the mailbox "jobs"
+    And "beta" unregisters the mailbox "jobs"
+    And "alpha" sends "beta" the job 4 named "late" in the mailbox "jobs"
+    Then "beta" has dropped 1 messages within 3000 ms
+
   Scenario: A mailbox that is registered again takes the next messages
     Given "beta" has the mailbox "jobs"
     And "beta" has the mailbox "jobs" again

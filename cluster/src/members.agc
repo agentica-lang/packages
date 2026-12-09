@@ -54,7 +54,8 @@ def start_state(options: Types.Options, counts: ATS[String, Int]) -> Types.State
     peers: {},
     dialing: {},
     mailboxes: {},
-    watchers: [],
+    watchers: {},
+    watches: 0,
     kept: {},
     joined: {},
     departed: {},
@@ -103,8 +104,10 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
       Actor.continue(deliver(state, Types.Delivery(from: from, mailbox: mailbox, body: body)))
     Types.Msg.Register(name, take, reply) ->
       answer(state.with(mailboxes: state.mailboxes.put(name, take)), reply, true)
+    Types.Msg.Unregister(name, reply) -> answer(unregistered(state, name), reply, true)
     Types.Msg.Route(name, reply) -> answer(state, reply, socket_of(state, name))
-    Types.Msg.Watch(tell, reply) -> answer(state.with(watchers: state.watchers.push(tell)), reply, true)
+    Types.Msg.Watch(tell, reply) -> watched(state, tell, reply)
+    Types.Msg.Unwatch(id, reply) -> answer(state.with(watchers: state.watchers.delete(id)), reply, true)
     Types.Msg.Advertise(address) -> Actor.continue(advertised(state, address))
     Types.Msg.Addressed(name, id, address) -> Actor.continue(addressed(state, name, id, address))
     Types.Msg.AskedMembers(name) -> Actor.continue(asked_members(state, name))
@@ -342,13 +345,35 @@ def down(state: Types.State, name: String) -> Types.State = told(state, Types.Ev
 def told(state: Types.State, event: Types.Event) -> Types.State
   return state if state.leaving
 
-  for tell in state.watchers
-    if not tell.call(event)
-      _ = state.config.counts.add(Types.DROPPED, 1)
-    end
+  for tell in state.watchers.values
+    _ = counted(state, tell.call(event))
   end
 
   state
+end
+
+# A new watcher hears first that each peer of now is up, before any other event, so a watch misses no peer: the actor
+# tells nothing else in between.
+def watched(state: Types.State, tell: Fn[Types.Event, Bool], reply: Actor.Reply[Int]) -> Actor.Step[Types.State]
+  if not state.leaving
+    for name in state.peers.keys.sort
+      _ = counted(state, tell.call(Types.Event.NodeUp(name)))
+    end
+  end
+
+  id = state.watches + 1
+  answer(state.with(watchers: state.watchers.put(id, tell), watches: id), reply, id)
+end
+
+# A mailbox that goes leaves its groups too, as a membership needs a registered mailbox (`join`), and the peers
+# are told.
+def unregistered(state: Types.State, name: String) -> Types.State
+  gone = state.with(mailboxes: state.mailboxes.delete(name))
+  kept = gone.groups.select { |entry| entry.mailbox != name }
+  return gone if kept.size == gone.groups.size
+
+  changed = gone.with(groups: kept, version: gone.version + 1)
+  told_groups(changed, changed.senders.values)
 end
 
 # An address that is linked, or a name that is linked (even if the peer dialed this node), answers at once; one that is

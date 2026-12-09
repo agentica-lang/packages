@@ -34,6 +34,20 @@ Feature: Groups of mailboxes
     Then the members of the group "workers" on "beta" are "" within 3000 ms
     And the members of the group "workers" on "alpha" are "" within 3000 ms
 
+  Scenario: A mailbox that is unregistered leaves its groups
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
+    And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    And "alpha" has the mailbox "jobs"
+    And "alpha" has the mailbox "audit"
+    And "alpha" joins the group "workers" with the mailbox "jobs"
+    And "alpha" joins the group "auditors" with the mailbox "jobs"
+    And "alpha" joins the group "workers" with the mailbox "audit"
+    And the members of the group "workers" on "beta" are "alpha/audit, alpha/jobs" within 5000 ms
+    When "alpha" unregisters the mailbox "jobs"
+    Then the members of the group "workers" on "beta" are "alpha/audit" within 3000 ms
+    And the members of the group "auditors" on "beta" are "" within 3000 ms
+    And the members of the group "workers" on "alpha" are "alpha/audit" within 100 ms
+
   Scenario: The members of a node that goes down are gone
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
     And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
