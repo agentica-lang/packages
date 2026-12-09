@@ -1,0 +1,251 @@
+import Amqp from "../../src/amqp"
+import Broker from "../support/broker"
+import Client from "../../src/session/client"
+import Content from "../../src/protocol/content"
+import Frames from "../../src/protocol/frames"
+import Messages from "../../src/message"
+
+# Consumers against the broker of the tests (broker.agc), through the session: what is written, what the events of a
+# consumer hold, and the end of a consumer whatever ends first (the caller, the channel, the connection). The rules of
+# the consumers are proven in consumers_test.agc and the bytes of the methods in methods_test.agc.
+private
+
+READ_MS = 2_000
+CLOSE_ANSWER_MS = 2_000
+TAG = "agentica.1"
+
+def reads(count: Int) -> List[Broker.Step] = (1..count).map { |_| Broker.Step.Read(READ_MS) }
+
+def on_channel(method: Frames.Method) -> Broker.Step = Broker.Step.SendMethodOn(1, method)
+
+def deliver(tag: Int, body: String, consumer: String = TAG) -> Broker.Step
+  deliver = Frames.Deliver(consumer_tag: consumer, tag: tag, redelivered: false, exchange: "x", routing_key: "k")
+  content = Content.Content(body: body.bytes, properties: Content.Properties())
+  Broker.command(1, Frames.Method.BasicDeliver(deliver), content)
+end
+
+# What a consumer read, in order: a message as `m:body`, the end of the consumer as its event, or the error that the
+# closed events gave.
+def read_all(consumer: Client.Consumer, limit: Int = 10) -> List[String]
+  seen: List[String] = []
+  for _ in 1..limit
+    case consumer.events.recv(READ_MS)
+      ok(Messages.Event.Delivered(delivery)) -> seen = seen.push("m#{delivery.delivery_tag}")
+      ok(Messages.Event.Cancelled(tag)) -> seen = seen.push("cancelled #{tag}")
+      ok(Messages.Event.Ended(e)) -> seen = seen.push("ended #{e.kind}")
+      error(e) ->
+        seen = seen.push(e.kind)
+        break
+    end
+  end
+
+  seen
+end
+
+def outcome[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> "#{e.kind} #{e.code}"
+  end
+end
+
+def delivery_of(consumer: Client.Consumer) -> Messages.Delivery
+  case consumer.events.recv(READ_MS)
+    ok(Messages.Event.Delivered(delivery)) -> delivery
+    _ ->
+      Messages.Delivery(
+        consumer_tag: "",
+        delivery_tag: 0,
+        redelivered: false,
+        exchange: "",
+        routing_key: "",
+        message: Messages.Message(body: "".bytes),
+      )
+  end
+end
+
+def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefetch() -> Result[Void]
+  script = Broker.opening() + [Broker.Step.Answer(3), deliver(7, "one"), deliver(8, "two")]
+  setup = Broker.begin(script + reads(2) + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  consumer = try Client.consume(chan, "q")
+  try Test.eq(consumer.tag, TAG)
+  first = delivery_of(consumer)
+  second = delivery_of(consumer)
+  try Test.eq([first.delivery_tag, second.delivery_tag], [7, 8])
+  try Test.eq(first.message.body, "one".bytes)
+  try Client.ack(chan, first)
+
+  # A tag is settled once: the second ack is an argument error and nothing is written for it.
+  try Test.eq(outcome(Client.ack(chan, first)), "amqp.argument none")
+  try Client.nack(chan, second, multiple: true, requeue: false)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  methods = Broker.methods(played).drop(6)
+  try Test.eq(
+    Broker.methods(played).drop(4).take(2),
+    [
+      Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: 100, global: false)),
+      Frames.Method.BasicConsume(
+        Frames.Consume(
+          queue: "q",
+          consumer_tag: TAG,
+          no_local: false,
+          no_ack: false,
+          exclusive: false,
+          nowait: false,
+          arguments: {},
+        ),
+      ),
+    ],
+  )
+
+  try Test.eq(
+    methods.take(2),
+    [
+      Frames.Method.BasicAck(Frames.Ack(tag: 7, multiple: false)),
+      Frames.Method.BasicNack(Frames.Nack(tag: 8, multiple: true, requeue: false)),
+    ],
+  )
+
+  Test.eq(methods.size, 3)
+end
+
+# A cancel of ours crosses a message that the broker had sent: the message is still read and can be acked, and the
+# events close at `cancel-ok` with no end event.
+def test_a_message_in_flight_when_the_consumer_is_cancelled_is_still_read_and_acked() -> Result[Void]
+  script = Broker.opening() + [Broker.Step.Answer(3), deliver(1, "one"), Broker.Step.Read(READ_MS)]
+  crossing = [Broker.Step.Read(READ_MS), deliver(2, "two"), on_channel(Frames.Method.BasicCancelOk(TAG))]
+  setup = Broker.begin(script + crossing + [Broker.Step.Read(READ_MS), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  consumer = try Client.consume(chan, "q")
+  try Client.ack(chan, delivery_of(consumer))
+  try Client.cancel(chan, consumer)
+  second = delivery_of(consumer)
+  try Test.eq(second.delivery_tag, 2)
+  try Client.ack(chan, second)
+  try Test.eq(read_all(consumer).size, 1)
+  try Test.eq(outcome(Client.cancel(chan, consumer)), "amqp.argument none")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(
+    Broker.methods(played).drop(6),
+    [
+      Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false)),
+      Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false)),
+      Frames.Method.BasicAck(Frames.Ack(tag: 2, multiple: false)),
+      Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
+    ],
+  )
+end
+
+# The caller of `consume` left (its time ran out) before `consume-ok`: the consumer is cancelled and the message that
+# comes first goes back to its queue, once the broker has answered the cancel.
+def test_a_consumer_that_starts_after_its_caller_left_is_cancelled_and_its_message_put_back() -> Result[Void]
+  opening = [Broker.Step.Read(READ_MS), on_channel(Frames.Method.ChannelOpenOk)]
+  consuming = [Broker.Step.Read(READ_MS), on_channel(Frames.Method.BasicQosOk), Broker.Step.Read(READ_MS)]
+  late = [Broker.Step.Sleep(300), on_channel(Frames.Method.BasicConsumeOk(TAG)), deliver(9, "late")]
+  setup = Broker.begin(
+    Broker.opening() +
+    opening +
+    consuming +
+    late +
+    [
+      Broker.Step.Read(READ_MS),
+      on_channel(Frames.Method.BasicCancelOk(TAG)),
+      Broker.Step.Read(READ_MS),
+      Broker.Step.AnswerClose(CLOSE_ANSWER_MS),
+    ],
+  )
+
+  connection = try Amqp.connect(setup.url, Amqp.Options(rpc_timeout_ms: 150))
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Client.consume(chan, "q")), "amqp.timeout none")
+  Task.sleep(800)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(
+    Broker.methods(played).drop(6),
+    [
+      Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false)),
+      Frames.Method.BasicReject(Frames.Reject(tag: 9, requeue: true)),
+      Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
+    ],
+  )
+end
+
+# The channel closes with a consumer on it: it reads what came, and then its end, with the error of the close; what was
+# not acked can no longer be.
+def test_a_channel_that_closes_ends_its_consumers_and_leaves_their_tags() -> Result[Void]
+  close = Frames.Close(code: 404, text: "NOT_FOUND - no queue 'q'", class_id: 60, method_id: 20)
+  script = Broker.opening() + [Broker.Step.Answer(3), deliver(1, "one"), on_channel(Frames.Method.ChannelClose(close))]
+  setup = Broker.begin(script + [Broker.Step.Read(READ_MS), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  consumer = try Client.consume(chan, "q")
+  first = delivery_of(consumer)
+  try Test.eq(read_all(consumer).take(1), ["ended amqp.closed.channel"])
+  try Test.eq(outcome(Client.ack(chan, first)), "amqp.closed.channel some(404)")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(Broker.methods(played).drop(6).take(1), [Frames.Method.ChannelCloseOk])
+end
+
+# The socket is lost with messages that were not acked: the consumer is told, and nothing can be acked.
+def test_a_connection_that_is_lost_ends_its_consumers() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), deliver(1, "one"), Broker.Step.Close])
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  consumer = try Client.consume(chan, "q")
+  first = delivery_of(consumer)
+  try Test.eq(read_all(consumer).take(1), ["ended amqp.closed.connection"])
+  try Test.eq(outcome(Client.ack(chan, first)).start_with?("amqp.closed"), true)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(Broker.methods(played).drop(3).size, 3)
+end
+
+# The broker cancels the consumer (its queue was deleted): the reader gets the event, and `cancel-ok` is written.
+def test_the_cancel_of_the_broker_is_an_event_and_is_answered() -> Result[Void]
+  cancel = Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false))
+  setup = Broker.begin(
+    Broker.opening() +
+    [Broker.Step.Answer(3), on_channel(cancel), Broker.Step.Read(READ_MS), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)],
+  )
+
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  consumer = try Client.consume(chan, "q")
+  try Test.eq(read_all(consumer).take(1), ["cancelled #{TAG}"])
+  try Test.eq(outcome(Client.cancel(chan, consumer)), "amqp.argument none")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(Broker.methods(played).drop(6).take(1), [Frames.Method.BasicCancelOk(TAG)])
+end
+
+# A reader that does not read: the events hold the prefetch and 2 more, so the fourth message of a consumer with
+# `qos(1)` and no ack finds them full. The consumer is cancelled and its events close with `amqp.limit`, after the
+# three messages that were in. The session never waited for the reader.
+def test_a_consumer_that_does_not_read_is_cancelled_when_its_events_are_full() -> Result[Void]
+  sent = (1..5).map { |number| deliver(number, "m") }
+  script = Broker.opening() + [Broker.Step.Answer(3)] + sent + [Broker.Step.Read(READ_MS)]
+  setup = Broker.begin(
+    script + [on_channel(Frames.Method.BasicCancelOk(TAG)), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)],
+  )
+
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  try Client.qos(chan, 1)
+  consumer = try Client.consume(chan, "q", no_ack: true)
+  Task.sleep(400)
+  try Test.eq(read_all(consumer), ["m1", "m2", "m3", "amqp.limit"])
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(
+    Broker.methods(played).drop(6).take(1),
+    [Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false))],
+  )
+end

@@ -10,6 +10,7 @@ import Connect from "../connect"
 import Content from "../protocol/content"
 import Errors from "../errors"
 import Frames from "../protocol/frames"
+import Messages from "../message"
 import Methods from "../protocol/methods"
 import Request from "request"
 import Session from "session"
@@ -44,6 +45,16 @@ struct Chan
   connection: Connection
   id: Int
   serial: Int
+end
+
+## A consumer of a channel: the tag that names it (the one the caller gave, or one made for it), and its events, which
+## the caller reads with `consumer.events.recv(ms)`: the messages, and then its end, once (`Messages.Event`). The events
+## hold the prefetch of the channel and 2 more (`DEFAULT_PREFETCH` when no `qos` was set), so a consumer that acks what
+## it reads never fills them; one that does fill them (it reads too slowly, or has `no_ack`) is cancelled, and its
+## events close with `amqp.limit`.
+struct Consumer
+  tag: String
+  events: Channel[Messages.Event]
 end
 
 ## Opens a connection: starts the session, which starts the link, and waits until the connection is open. A failure is
@@ -263,6 +274,87 @@ def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Conte
   end
 end
 
+## Sets the prefetch of the consumers that start on the channel from now on (`basic.qos`): at most `prefetch_count`
+## messages that are not acked for each of them, or for the whole channel with `global`. 0 is no limit, and then the
+## events of a consumer hold 1000 messages. A count over 65535 is `amqp.argument`.
+def qos(chan: Chan, prefetch_count: Int, global: Bool = false) -> Result[Void]
+  if prefetch_count < 0 or prefetch_count > MAX_PREFETCH
+    return Errors.argument("the prefetch #{prefetch_count} is not from 0 to #{MAX_PREFETCH}")
+  end
+
+  _ = try call(
+    chan,
+    Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: prefetch_count, global: global)),
+  )
+
+  ok()
+end
+
+## Starts a consumer on a queue (`basic.consume`). `tag` names it (empty: one is made, `agentica.N`, which no other
+## consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each
+## message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`,
+## `nack` or `reject`. A channel that had no `qos` gets the default prefetch of 100 first. The call is a call of the
+## channel and has its `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers.
+def consume(
+  chan: Chan,
+  queue: String,
+  tag: String = "",
+  exclusive: Bool = false,
+  no_ack: Bool = false,
+) -> Result[Consumer]
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  request = Frames.Consume(
+    queue: queue,
+    consumer_tag: tag,
+    no_local: false,
+    no_ack: no_ack,
+    exclusive: exclusive,
+    nowait: false,
+    arguments: {},
+  )
+
+  ask = ->(reply: Actor.Reply[Int]) { Session.Msg.Prefetch(chan.id, chan.serial, reply) }
+  prefetch = try Request.ask(chan.connection.callee, deadline, ask)
+  events: Channel[Messages.Event] = Channel.new(events_capacity(prefetch))
+  make = ->(reply: Session.Who) { Session.Msg.Consume(chan.id, chan.serial, reply, request, events, deadline) }
+  reply = try await(chan.connection, deadline, make)
+  case reply
+    Channels.Reply.Started(_, _, started) -> ok(Consumer(tag: started, events: events))
+    _ -> mismatch(reply, "a basic.consume")
+  end
+end
+
+## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the
+## events and can be acked; nothing comes after, and the events close. A consumer that is not one of the channel (the
+## broker cancelled it, or it is being cancelled) is `amqp.argument`.
+def cancel(chan: Chan, consumer: Consumer) -> Result[Void]
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  make = ->(reply: Session.Who) { Session.Msg.Cancel(chan.id, chan.serial, reply, consumer.tag, deadline) }
+  reply = try await(chan.connection, deadline, make)
+  case reply
+    Channels.Reply.Answered(Frames.Method.BasicCancelOk(_)) -> ok()
+    _ -> mismatch(reply, "a basic.cancel")
+  end
+end
+
+## Acks a delivery of the channel (`basic.ack`), or all the deliveries up to it with `multiple`. A tag that does not
+## wait for an ack on the channel (it was settled, its consumer has `no_ack`, or it never was delivered) is
+## `amqp.argument` and nothing is written, since the broker would close the channel for it.
+def ack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false) -> Result[Void]
+  settle(chan, Frames.Method.BasicAck(Frames.Ack(tag: delivery.delivery_tag, multiple: multiple)))
+end
+
+## Refuses a delivery (`basic.nack`), or all the deliveries up to it with `multiple`, and puts it back in its queue
+## unless `requeue` is false (then it is dead-lettered or dropped). The same rule for the tag as `ack`.
+def nack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false, requeue: Bool = true) -> Result[Void]
+  settle(chan, Frames.Method.BasicNack(Frames.Nack(tag: delivery.delivery_tag, multiple: multiple, requeue: requeue)))
+end
+
+## Refuses one delivery (`basic.reject`). The same rule for the tag as `ack`.
+def reject(chan: Chan, delivery: Messages.Delivery, requeue: Bool = true) -> Result[Void]
+  settle(chan, Frames.Method.BasicReject(Frames.Reject(tag: delivery.delivery_tag, requeue: requeue)))
+end
+
 ## Closes a channel: `channel.close` goes out and the call ends at `close-ok`, when the id is free again. A channel
 ## that is closed or closing, and a connection that is closed, have nothing to close: `ok`. The calls that wait on the
 ## channel fail with `amqp.closed.channel`.
@@ -281,6 +373,9 @@ end
 
 private
 
+# The most that `basic.qos` takes (an unsigned 16 bit number), and the room of the events of a consumer with no limit.
+MAX_PREFETCH = 65_535
+UNLIMITED_EVENTS = 1_000
 # The notices that wait for a reader.
 NOTICES = 16
 # The time between two looks for room in the writer: it doubles from the first to the last.
@@ -322,4 +417,33 @@ def queued(chan: Chan, job: Session.Job) -> Result[Session.Sent]
   make = ->(reply: Actor.Reply[Result[Session.Sent]]) { Session.Msg.Publish(job, reply) }
   outcome = try Request.ask(chan.connection.callee, job.deadline, make)
   outcome
+end
+
+# The events of a consumer hold the prefetch and 2 more: its end, which is an event, has room.
+def events_capacity(prefetch: Int) -> Int
+  return UNLIMITED_EVENTS if prefetch <= 0
+
+  prefetch + 2
+end
+
+def settle(chan: Chan, method: Frames.Method) -> Result[Void]
+  deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
+  make = ->(reply: Session.Who) { Session.Msg.Settle(chan.id, chan.serial, reply, method) }
+  reply = try await(chan.connection, deadline, make)
+  case reply
+    Channels.Reply.Answered(_) -> ok()
+    _ -> mismatch(reply, method.name)
+  end
+end
+
+# A reply that is not the one that the call can have.
+def mismatch[T](reply: Channels.Reply, what: String) -> Result[T]
+  case reply
+    Channels.Reply.Answered(method) -> Errors.protocol("#{method.name} answers #{what}")
+    Channels.Reply.Opened(_, _) -> Errors.protocol("a channel.open-ok answers #{what}")
+    Channels.Reply.Got(_, _, command) -> Errors.protocol("#{command.method.name} answers #{what}")
+    Channels.Reply.Started(_, _, _) -> Errors.protocol("a consumer starts for #{what}")
+    Channels.Reply.Settled(_) -> Errors.protocol("a confirm answers #{what}")
+    Channels.Reply.SettledAll(_, _) -> Errors.protocol("the confirms answer #{what}")
+  end
 end

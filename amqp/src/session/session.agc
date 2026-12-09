@@ -40,12 +40,18 @@ import Handshake from "../connection/handshake"
 import Heartbeat from "../connection/heartbeat"
 import Link from "link"
 import Methods from "../protocol/methods"
+import Messages from "../message"
 import Request from "request"
 import Rooms from "../channels/room"
 import Shutdown from "shutdown"
+import Sinks from "sinks"
 import Frames from "../protocol/frames"
 import Connect from "../connect"
 import Wire from "../protocol/wire"
+
+## The messages that a channel lets a consumer have unacked when no `qos` was set before its first `consume`: the
+## session sets it (`basic.qos` with this count, for each consumer) so that a forgotten `qos` is not an unbounded queue.
+DEFAULT_PREFETCH = 100
 
 ## What a connection needs to open: where, how it opens, and the time of the opening and of each write.
 struct Start
@@ -98,6 +104,15 @@ enum Msg
   # A caller that waits for the confirm of a number: the id and the serial of the channel, the number and the time
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
+  # The prefetch that the consumers of a channel start with, for the caller to size the events of a consumer.
+  Prefetch(Int, Int, Actor.Reply[Int])
+  # A consumer for a caller: the channel (id and serial), who asked, the request, its events and the time it
+  # waits until.
+  Consume(Int, Int, Who, Frames.Consume, Channel[Messages.Event], Int)
+  # The cancel of a consumer: the channel, who asked, the tag and the time it waits until.
+  Cancel(Int, Int, Who, String, Int)
+  # An `ack`, `nack` or `reject`: the channel, who asked and the method.
+  Settle(Int, Int, Who, Frames.Method)
 end
 
 ## The state of the actor. Internal: the caller side starts it with `behaviour`.
@@ -143,6 +158,8 @@ struct Wires
   beat: Heartbeat.State
   channels: Channels.State[Who]
   room: Rooms.Room
+  sinks: Sinks.Sinks
+  prefetch: Map[Int, Int]
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -207,7 +224,7 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Call(id, serial, who, request, frame, deadline) ->
       call = Channels.Call(request: request, frame: frame, reply: some(who), deadline: deadline)
       with_channels(
-        state,
+        noting(state, id, request),
         who,
         ->(channels: Channels.State[Who]) { Channels.call(channels, id, serial, call, now) },
         now,
@@ -234,6 +251,132 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
         now,
       )
+    Msg.Prefetch(id, _, reply) -> on_prefetch(state, id, reply)
+    Msg.Consume(id, serial, who, request, events, deadline) ->
+      on_consume(state, id, serial, who, request, events, deadline, now)
+    Msg.Cancel(id, serial, who, tag, deadline) ->
+      with_channels(
+        state,
+        who,
+        ->(channels: Channels.State[Who]) { Channels.cancel(channels, id, serial, tag, who, deadline, now) },
+        now,
+      )
+    Msg.Settle(id, serial, who, method) -> on_settle(state, id, serial, who, method, now)
+  end
+end
+
+# A `basic.qos` of a caller sets the prefetch that the consumers of its channel start with.
+def noting(state: State, id: Int, request: Frames.Method) -> State
+  case state.phase
+    Phase.Open(wires) ->
+      case request
+        Frames.Method.BasicQos(qos) ->
+          state.with(phase: Phase.Open(wires.with(prefetch: wires.prefetch.put(id, qos.prefetch_count))))
+        _ -> state
+      end
+
+    _ -> state
+  end
+end
+
+def on_prefetch(state: State, id: Int, reply: Actor.Reply[Int]) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) -> _ = Actor.reply(reply, wires.prefetch.get(id).unwrap_or(DEFAULT_PREFETCH))
+    _ -> _ = Actor.reply(reply, DEFAULT_PREFETCH)
+  end
+
+  Actor.continue(state)
+end
+
+# A consumer starts: the channel sets the default prefetch first when no `qos` was set (a call before the
+# `consume`, for
+# nobody), the events of the consumer are kept from the `consume`, and they go when its start does not (`untaken`, a
+# late `consume-ok`, the end of the channel).
+def on_consume(
+  state: State,
+  id: Int,
+  serial: Int,
+  who: Who,
+  request: Frames.Consume,
+  events: Channel[Messages.Event],
+  deadline: Int,
+  now: Int,
+) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) -> consume_open(state, wires, id, serial, who, request, events, deadline, now)
+    _ ->
+      refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
+      _ = Actor.reply(who, refused)
+      Actor.continue(state)
+  end
+end
+
+def consume_open(
+  state: State,
+  wires: Wires,
+  id: Int,
+  serial: Int,
+  who: Who,
+  request: Frames.Consume,
+  events: Channel[Messages.Event],
+  deadline: Int,
+  now: Int,
+) -> Actor.Step[State]
+  first = default_prefetch(wires, id, serial, deadline, now)
+  case Channels.consume(first.state, id, serial, request, who, deadline, now)
+    error(e) ->
+      _ = Actor.reply(who, error(e))
+      apply(state, wires, first, now)
+    ok(consuming) ->
+      step = consuming.step
+      joined = step.with(frames: first.frames + step.frames, answers: first.answers + step.answers)
+      sinks = wires.sinks
+      if step.answers.empty?
+        sinks = Sinks.add(sinks, id, consuming.tag, events)
+      end
+
+      prefetch = wires.prefetch
+      if not prefetch.has_key?(id)
+        prefetch = prefetch.put(id, DEFAULT_PREFETCH)
+      end
+
+      apply(state, wires.with(sinks: sinks, prefetch: prefetch), joined, now)
+  end
+end
+
+# The `basic.qos` that a channel gets before its first consumer when no `qos` was set: a call that nobody waits for.
+def default_prefetch(wires: Wires, id: Int, serial: Int, deadline: Int, now: Int) -> Channels.Step[Who]
+  nothing = Channels.Step(state: wires.channels, frames: [], answers: [])
+  return nothing if wires.prefetch.has_key?(id)
+
+  method = Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: DEFAULT_PREFETCH, global: false))
+  case Methods.frame(id, method, wires.tune.frame_max)
+    ok(bytes) ->
+      nobody: Optional[Who] = none
+      call = Channels.Call(request: method, frame: bytes, reply: nobody, deadline: deadline)
+      Channels.call(wires.channels, id, serial, call, now)
+    error(_) -> nothing
+  end
+end
+
+# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack (`amqp.argument`, nothing is
+# written), and the caller is told which.
+def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) ->
+      case Channels.acknowledge(wires.channels, id, serial, method)
+        error(e) ->
+          _ = Actor.reply(who, error(e))
+          Actor.continue(state)
+        ok(step) ->
+          _ = Actor.reply(who, ok(Channels.Reply.Answered(method)))
+          apply(state, wires, step, now)
+      end
+
+    _ ->
+      refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
+      _ = Actor.reply(who, refused)
+      Actor.continue(state)
   end
 end
 
@@ -283,6 +426,8 @@ def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State
             beat: beat,
             channels: channels,
             room: Rooms.new(state.room_bytes, state.room_items),
+            sinks: Sinks.new(),
+            prefetch: {},
           )
 
           Actor.continue(state.with(phase: Phase.Open(wires)))
@@ -521,18 +666,69 @@ end
 def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Actor.Step[State]
   channels = step.state
   frames = step.frames
+  dropped = step.dropped
   for answer in step.answers
     if not Actor.reply(answer.to, answer.outcome)
       left = Channels.untaken(channels, answer)
       channels = left.state
       frames = frames + left.frames
+      dropped = dropped + left.dropped
     end
   end
 
-  case flush(state, wires.with(channels: channels), frames, now)
-    ok(next) -> Actor.continue(next)
-    error(e) -> lost(state.with(phase: Phase.Open(wires.with(channels: channels))), e)
+  sinks = wires.sinks
+  for delivered in step.deliveries
+    if not Sinks.deliver(sinks, delivered)
+      unread = Channels.unread(channels, delivered.id, delivered, now)
+      channels = unread.state
+      frames = frames + unread.frames
+      sinks = Sinks.overflow(sinks, delivered.id, delivered.deliver.consumer_tag)
+    end
   end
+
+  for ended in step.ended + dropped
+    sinks = Sinks.finish(sinks, ended)
+  end
+
+  moved = wires.with(
+    channels: channels,
+    sinks: closed_sinks(channels, sinks),
+    prefetch: open_prefetch(channels, wires.prefetch),
+  )
+
+  case flush(state, moved, frames, now)
+    ok(next) -> Actor.continue(next)
+    error(e) -> lost(state.with(phase: Phase.Open(moved)), e)
+  end
+end
+
+# The consumers of a channel that is not open any more (the ones that were started have their end told already) end
+# with `amqp.closed.channel`: one that did not start has no end of its own.
+def closed_sinks(channels: Channels.State[Who], sinks: Sinks.Sinks) -> Sinks.Sinks
+  left = sinks
+  for id in Sinks.ids(sinks)
+    if not Channels.open?(channels, id)
+      gone: Result[Void] = Errors.closed_channel("the channel is closed", none)
+      case gone
+        error(e) -> left = Sinks.release(left, id, e)
+        ok(_) -> nil
+      end
+    end
+  end
+
+  left
+end
+
+# The prefetch of the channels that are open: the id of a channel that closed may be given to another.
+def open_prefetch(channels: Channels.State[Who], prefetch: Map[Int, Int]) -> Map[Int, Int]
+  kept = prefetch
+  for id in prefetch.keys
+    if not Channels.open?(channels, id)
+      kept = kept.delete(id)
+    end
+  end
+
+  kept
 end
 
 # The frames are written. A queue that is closed is a writer that ended: the state is kept, as for a heartbeat, and the
@@ -548,9 +744,17 @@ def flush(state: State, wired: Wires, frames: List[Bytes], now: Int) -> Result[S
 end
 
 def fail_channels(wires: Wires, e: Error) -> Void
-  for answer in Channels.fail_all(wires.channels, e).answers
+  step = Channels.fail_all(wires.channels, e)
+  for answer in step.answers
     _ = Actor.reply(answer.to, answer.outcome)
   end
+
+  sinks = wires.sinks
+  for ended in step.ended
+    sinks = Sinks.finish(sinks, ended)
+  end
+
+  Sinks.release_all(sinks, e)
 end
 
 def write_frames(wires: Wires, frames: List[Bytes], now: Int) -> Result[Wires]
@@ -847,9 +1051,22 @@ end
 
 def terminate(state: State) -> Void
   case state.phase
-    Phase.Open(wires) -> Shutdown.release(state.notices, some(wires.outbox))
-    Phase.Closing(wires, _, _) -> Shutdown.release(state.notices, some(wires.outbox))
+    Phase.Open(wires) ->
+      release_sinks(wires)
+      Shutdown.release(state.notices, some(wires.outbox))
+    Phase.Closing(wires, _, _) ->
+      release_sinks(wires)
+      Shutdown.release(state.notices, some(wires.outbox))
     Phase.Draining(_, _) -> Shutdown.release(state.notices, none)
     Phase.Opening -> Shutdown.release(state.notices, none)
+  end
+end
+
+# The session ends in any way (also a crash or a cancel): the consumers that still read are told, and not left to wait.
+def release_sinks(wires: Wires) -> Void
+  ending: Result[Void] = Errors.closed("the connection ended")
+  case ending
+    error(e) -> Sinks.release_all(wires.sinks, e)
+    ok(_) -> nil
   end
 end

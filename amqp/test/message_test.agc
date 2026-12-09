@@ -73,3 +73,22 @@ def test_the_expiration_of_a_message_is_milliseconds_as_digits() -> Result[Void]
 
   ok()
 end
+
+# A delivery has what the broker said of it, and the message as `message_of` gives it (the properties that a `Message`
+# has, and not the others).
+def test_a_delivery_has_the_words_of_the_broker_and_the_message_of_its_content() -> Result[Void]
+  deliver = Frames.Deliver(consumer_tag: "c", tag: 12, redelivered: true, exchange: "x", routing_key: "k")
+  properties = Content.Properties(message_id: some("m1"), delivery_mode: some(2), expiration: some("5000"))
+  content = Content.Content(body: "hi".bytes, properties: properties)
+  Test.eq(
+    Messages.delivery_of(deliver, content),
+    Messages.Delivery(
+      consumer_tag: "c",
+      delivery_tag: 12,
+      redelivered: true,
+      exchange: "x",
+      routing_key: "k",
+      message: Messages.Message(body: "hi".bytes, persistent: true, message_id: some("m1"), expiration_ms: some(5000)),
+    ),
+  )
+end

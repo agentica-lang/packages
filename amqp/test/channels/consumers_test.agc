@@ -412,6 +412,30 @@ def test_a_cancel_of_the_broker_puts_back_what_an_orphan_holds() -> Result[Void]
   Test.eq(ended(ours), [])
 end
 
+# A message that its consumer cannot take (its events are full): it goes back to its queue and its tag no longer waits,
+# the consumer is cancelled as one that nobody takes, and what comes before `cancel-ok` is held and put back at it. The
+# consumer is told to the session as dropped, for it to forget what it set up. With `no_ack` the message is lost.
+def test_a_message_that_the_consumer_cannot_take_goes_back_and_the_consumer_is_cancelled() -> Result[Void]
+  state = started(started(opened(), "acks"), "quiet", true)
+  first = try Channels.on_command(state, 1, deliver_of("acks", 5), NOW)
+  unread = Channels.unread(first.state, 1, first.deliveries[0], NOW)
+  try Test.eq(written(unread), ["1 BasicReject 5 requeue true", "1 BasicCancel"])
+  try Test.eq(unread.dropped.map { |gone| "#{gone.id} #{gone.tag}" }, ["1 acks"])
+  try Test.eq(
+    kind_of(settle(unread.state, Frames.Method.BasicAck(Frames.Ack(tag: 5, multiple: false)))),
+    "amqp.argument none",
+  )
+
+  more = try Channels.on_command(unread.state, 1, deliver_of("acks", 6), NOW)
+  try Test.eq(written(more) + delivered(more), [])
+  done = try Channels.on_method(more.state, 1, Frames.Method.BasicCancelOk("acks"), NOW)
+  try Test.eq(written(done), ["1 BasicReject 6 requeue true"])
+  try Test.eq(ended(done), [])
+
+  quiet = try Channels.on_command(state, 1, deliver_of("quiet", 7), NOW)
+  Test.eq(written(Channels.unread(quiet.state, 1, quiet.deliveries[0], NOW)), ["1 BasicCancel"])
+end
+
 def test_a_delivery_tag_is_settled_once_and_multiple_settles_all_up_to_it() -> Result[Void]
   state = started(started(opened(), "c1"), "noack", true)
   for number in [1, 2, 3, 4]

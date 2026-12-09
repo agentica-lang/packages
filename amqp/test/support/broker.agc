@@ -218,6 +218,9 @@ def answer_for(method: Frames.Method) -> Optional[Frames.Method]
     Frames.Method.QueuePurge(_) -> some(Frames.Method.QueuePurgeOk(3))
     Frames.Method.QueueDelete(_) -> some(Frames.Method.QueueDeleteOk(2))
     Frames.Method.ConfirmSelect -> some(Frames.Method.ConfirmSelectOk)
+    Frames.Method.BasicQos(_) -> some(Frames.Method.BasicQosOk)
+    Frames.Method.BasicConsume(consume) -> some(Frames.Method.BasicConsumeOk(consume.consumer_tag))
+    Frames.Method.BasicCancel(cancel) -> some(Frames.Method.BasicCancelOk(cancel.consumer_tag))
     _ -> none
   end
 end

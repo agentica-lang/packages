@@ -57,13 +57,16 @@ struct Call[W]
   deadline: Int
 end
 
-## What a rule decided: the next state, the frames to write (in order) and the answers to give.
+## What a rule decided: the next state, the frames to write (in order) and the answers to give, the messages for the
+## consumers, the consumers that are over, and the consumers that started for nobody (`dropped`: no caller knew them, so
+## the session sets nothing up for them, and what it set up for the start goes, as for a consumer that was cancelled).
 struct Step[W]
   state: State[W]
   frames: List[Bytes]
   answers: List[Replies.Answer[W]]
   deliveries: List[Replies.Delivered] = []
   ended: List[Replies.Ended] = []
+  dropped: List[Replies.Ended] = []
 end
 
 ## A consumer that is starting: the step of its `basic.consume` (written now or queued behind the call in flight) and
@@ -364,11 +367,34 @@ def open?[W](state: State[W], id: Int) -> Bool
   end
 end
 
-## What an answer that its caller did not take (it gave up as it was answered) leaves to do: a channel opened for
-## nobody is closed at once, or its id would be lost, and the outcomes read for a wait for all the confirms are unread
-## again (`give_back`). A consumer that started for nobody is cancelled, and its messages go back to their queue until
-## then, and so does the message of a `get` (`basic.reject` with `requeue`, unless the get had `no_ack`). Any other answer
-## is dropped.
+## A message that its consumer cannot take (the reader of its events left, or does not read): it goes back to its queue
+## (`basic.reject` with `requeue`, unless the consumer has `no_ack`, and then it is lost), and the consumer is
+## cancelled as one that nobody takes, so the messages that come before `cancel-ok` go back too.
+def unread[W](state: State[W], id: Int, delivered: Replies.Delivered, now: Int) -> Step[W]
+  tag = delivered.deliver.consumer_tag
+  found = state.slots.get(id)
+  case found
+    some(slot) ->
+      back: List[Bytes] = []
+      kept = state
+      case Consumers.settle(slot.consumers, delivered.deliver.tag, false)
+        ok(consumers) ->
+          kept = put(state, id, slot.with(consumers: consumers))
+          back = put_back(state, id, [delivered.deliver.tag])
+        error(_) -> nil
+      end
+
+      step = orphaning(kept, id, kept.slots.get(id), tag)
+      step.with(frames: back + step.frames)
+    none -> Step(state: state, frames: [], answers: [])
+  end
+end
+
+## What an answer that its caller did not take (it gave up as it was answered) leaves to do: a channel opened for nobody
+## is closed at once, or its id would be lost, and the outcomes read for a wait for all the confirms are unread again
+## (`give_back`). A consumer that started for nobody is cancelled, and its messages go back to their queue until then,
+## and so does the message of a `get` (`basic.reject` with `requeue`, unless the get had `no_ack`). Any other answer is
+## dropped.
 def untaken[W](state: State[W], answer: Replies.Answer[W]) -> Step[W]
   case answer.outcome
     ok(Replies.Reply.Opened(id, serial)) -> close(state, id, serial, none)
@@ -765,12 +791,22 @@ def cancel_orphan[W](step: Step[W], id: Int, tag: String, now: Int) -> Step[W]
   cancel = Call(request: method, frame: method_frame(step.state, id, method), reply: nobody, deadline: NEVER)
   slot = step.state.slots.get(id).unwrap!
   queued = place(step.state, id, slot, cancel, now)
-  step.with(state: queued.state, frames: step.frames + queued.frames)
+  step.with(
+    state: queued.state,
+    frames: step.frames + queued.frames,
+    dropped: step.dropped + [Replies.Ended(id: id, tag: tag, reason: Replies.Reason.Cancelled)],
+  )
 end
 
 # The consumer of a `consume-ok` that nobody took (`untaken`): nobody takes its messages, and it is cancelled.
 def abandon_started[W](state: State[W], id: Int, serial: Int, tag: String) -> Step[W]
-  case named(state, id, serial)
+  orphaning(state, id, named(state, id, serial), tag)
+end
+
+# The consumer `tag` of a slot, when it is one and the channel is open: nobody takes its messages from now on, and
+# `basic.cancel` is queued.
+def orphaning[W](state: State[W], id: Int, found: Optional[Slot[W]], tag: String) -> Step[W]
+  case found
     some(slot) ->
       if Consumers.known?(slot.consumers, tag) and usable(slot).ok?
         orphaned = put(state, id, slot.with(consumers: Consumers.orphan(slot.consumers, tag)))
