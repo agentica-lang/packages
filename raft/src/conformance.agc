@@ -14,10 +14,12 @@
 ## a `save_vote` or a `save_snapshot` after it is `raft.closed` and calls no `done`; a batch over 1 MiB is whole; and
 ## what was written is there after a close and a new storage over the same place.
 ##
-## A snapshot is what `load` gives with the log after it (`Log.based` at its index), the entries below it are gone for
-## good, a `write` after it carries the indexes that follow it and cannot cut below it, a `Tail.Drop` replaces the log
-## whatever it held (a snapshot past the end of the log too), a `Tail.Keep` of a log that has not got the entry (by its index: the term is the business of the caller, and the
-## base of the log takes the one of the snapshot) is `raft.argument`, it is reported in the order of the writes, and one over 1 MiB is whole.
+## A snapshot is what `load` gives with the log after it (`Log.based` at its index), its `machine_version` included,
+## the entries below it are gone for good, a `write` after it carries the indexes that follow it and cannot cut below
+## it, a `Tail.Drop` replaces the log whatever it held (a snapshot past the end of the log too), a `Tail.Keep` of a log
+## that ends below its index is `raft.argument` (the index alone says what is kept: the term is the caller's business,
+## and the base of the log takes the one of the snapshot), it is reported in the order of the writes, and one over
+## 1 MiB is whole.
 
 import Log from "core/log"
 import Ports from "ports"
@@ -102,6 +104,7 @@ def cases() -> List[Case]
     Case(name: "a snapshot that replaces the log leaves no entry", body: &replaces_the_log),
     Case(name: "a kept tail is told by the index, and the snapshot gives the term", body: &keeps_by_index),
     Case(name: "a snapshot over 1 MiB is whole", body: &holds_a_big_snapshot),
+    Case(name: "a snapshot keeps the version of the machine that made it", body: &keeps_the_machine_version),
   ]
 end
 
@@ -491,6 +494,23 @@ def keeps_by_index(place: Place) -> Result[Void]
       try disk.save_snapshot.call(snapshot(2, 5, 8), Types.Tail.Keep, nothing())
       expect(try based_at(disk, 2, 5) and try log_of(disk) == [entry(3, 1)], "a kept tail of another term")
     },
+  )
+end
+
+def keeps_the_machine_version(place: Place) -> Result[Void]
+  versioned = snapshot(2, 1, 40).with(machine_version: 7)
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      try disk.save_snapshot.call(versioned, Types.Tail.Keep, nothing())
+      expect(try snapshot_of(disk) == some(versioned), "the snapshot with its machine version")
+    },
+  )
+
+  using(
+    place,
+    ->(disk: Ports.Storage) { expect(try snapshot_of(disk) == some(versioned), "the machine version after a reopen") },
   )
 end
 

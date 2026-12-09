@@ -50,7 +50,8 @@ end
 
 ## InstallSnapshot RPC, arguments (Figure 13): one chunk of the snapshot of the leader that holds the entries up to
 ## `last_index`, whose term is `last_term`, and the `members` of the group then. `offset` is where `data` starts in the
-## bytes of the snapshot and `done` says that it is the last chunk. `round` is that of `AppendEntries`.
+## bytes of the snapshot and `done` says that it is the last chunk. `round` is that of `AppendEntries`, and
+## `machine_version` that of the snapshot.
 struct InstallSnapshot
   term: Int
   leader: String
@@ -61,6 +62,7 @@ struct InstallSnapshot
   data: Bytes
   done: Bool
   round: Int = 0
+  machine_version: Int = Types.MACHINE_VERSION
 end
 
 ## InstallSnapshot RPC, results, for a chunk that did not finish the install: `received` is how many bytes of the
@@ -233,6 +235,7 @@ def install_overhead(group: String, leader: String, members: List[String]) -> Re
     data: Bytes.from_list([]).unwrap!,
     done: true,
     round: WIDEST_INT,
+    machine_version: WIDEST_INT,
   )
 
   envelope = Envelope(group: group, from: leader, message: Message.Install(widest))

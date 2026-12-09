@@ -53,16 +53,16 @@ end
 ## does not start where the one before ended, one that is not what its name says, one that is empty and not the last.
 ## The first segment starts at 1, or at or below the index after the `snapshot` (the segments below it may not have
 ## been deleted yet, and the entries in them are not given). A log that the snapshot has replaced, because it ends
-## below it or has another term at its index (a `Tail.Drop` that was cut short), is deleted with a warning. An empty
+## below it or the snapshot dropped it (a `Tail.Drop` that was cut short), is deleted with a warning. An empty
 ## directory gets its first segment.
-def recover(dir: String, limit: Int, snapshot: Optional[Types.Snapshot]) -> Result[Recovered]
+def recover(dir: String, limit: Int, snapshot: Optional[Snapshot.Stored]) -> Result[Recovered]
   try Dir.mkdir(dir, IO_MS)
   names = try Dir.list(dir, IO_MS)
   for name in names.select(&leftover?)
     try Path.remove("#{dir}/#{name}", IO_MS)
   end
 
-  base = snapshot.map(->(held) { held.index }).unwrap_or(0)
+  base = snapshot.map(->(held) { held.snapshot.index }).unwrap_or(0)
   firsts = try firsts_of(names)
   return fresh(dir, limit, base) if firsts.empty?
 
@@ -83,7 +83,7 @@ def recover(dir: String, limit: Int, snapshot: Optional[Types.Snapshot]) -> Resu
   end
 
   last = firsts[0] - 1 + entries.size
-  if replaced?(snapshot, firsts[0], entries, last)
+  if replaced?(snapshot, firsts[0], last)
     Logger.warning(
       "raft: the disk store deleted the log that its snapshot replaced",
       {"snapshot_index": base.to_s, "last": last.to_s},
@@ -301,18 +301,12 @@ def fresh(dir: String, limit: Int, base: Int) -> Result[Recovered]
   ok(Recovered(segments: segments, entries: []))
 end
 
-# The log does not reach the snapshot, or has another term at its index.
-def replaced?(snapshot: Optional[Types.Snapshot], first: Int, entries: List[Types.Entry], last: Int) -> Bool
+# The log does not reach the snapshot, or the snapshot dropped it: a `Tail.Drop` deletes every segment before it makes
+# the first one after the snapshot, and the oldest segment of a log starts at or below the snapshot before it.
+def replaced?(snapshot: Optional[Snapshot.Stored], first: Int, last: Int) -> Bool
   case snapshot
     none -> false
-    some(held) ->
-      if last < held.index
-        true
-      elsif held.index >= first
-        entries[held.index - first].term != held.term
-      else
-        false
-      end
+    some(held) -> last < held.snapshot.index or (held.tail == Types.Tail.Drop and first <= held.snapshot.index)
   end
 end
 

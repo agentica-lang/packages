@@ -345,7 +345,10 @@ def test_a_command_at_the_limit_of_a_frame_is_sent_and_one_over_is_refused_for_a
   max = 4_096
   group = try Group.start(3, max, name)
   leader = try Group.elect(group)
-  room = max - try Rpc.append_overhead(name, leader)
+  # One limit serves the entries and the chunks of a snapshot, so the wider of the two messages sets it.
+  overhead = try Rpc.install_overhead(name, leader, group.names)
+  try Test.assert(overhead > try Rpc.append_overhead(name, leader), "a chunk carries more than an append")
+  room = max - overhead
   # The largest command that the group takes: it is near what a frame holds, and the followers get it.
   size = room
   taken = false

@@ -13,11 +13,19 @@ import Types from "../src/types"
 private
 
 MEMBERS = ["a", "b", "c"]
+# Not the version of the package, so a snapshot that a follower puts together shows that it carried the leader's.
+VERSION = 3
 
 def bytes_of(size: Int) -> Bytes = Bytes.concat(List.repeat(Bytes.from_list([7]).unwrap!, size))
 
 def snapshot(index: Int, term: Int, size: Int) -> Types.Snapshot
-  Types.Snapshot(index: index, term: term, members: MEMBERS, bytes: bytes_of(size).slice(0, size))
+  Types.Snapshot(
+    index: index,
+    term: term,
+    members: MEMBERS,
+    bytes: bytes_of(size).slice(0, size),
+    machine_version: VERSION,
+  )
 end
 
 def install(snapshot: Types.Snapshot, chunk: Snapshots.Chunk, term: Int = 1) -> Rpc.InstallSnapshot
@@ -30,6 +38,7 @@ def install(snapshot: Types.Snapshot, chunk: Snapshots.Chunk, term: Int = 1) -> 
     offset: chunk.offset,
     data: chunk.data,
     done: chunk.done,
+    machine_version: snapshot.machine_version,
   )
 end
 
@@ -104,6 +113,26 @@ def test_the_chunks_of_a_snapshot_put_together_are_the_snapshot_whatever_their_s
     end
 
     Test.assert(whole == some(made), "the snapshot was not put together")
+  end
+end
+
+# The shell gives the core a `max_bytes` of the frame less `Rpc.install_overhead`: every chunk but the last is that
+# long, the last is not longer, and each one's frame, with the widest numbers a message can carry, fits the frame.
+def test_every_chunk_but_the_last_fills_the_frame_and_no_frame_is_over_it() -> Result[Void]
+  overhead = try Rpc.install_overhead("g", "b", MEMBERS)
+  Prop.check(Prop.pair(Prop.int(1, 400), Prop.int(1, 60)), Prop.Config(runs: 200)) do |p|
+    limit = p.second
+    widest = snapshot(Rpc.WIDEST_INT, Rpc.WIDEST_INT, p.first).with(machine_version: Rpc.WIDEST_INT)
+    parts = chunks(widest, limit)
+    try Prop.eq(parts.take(parts.size - 1).all?(->(part) { part.data.size == limit }), true)
+    try Prop.eq(parts.last.data.size >= 1 and parts.last.data.size <= limit, true)
+    for part in parts
+      sent = install(widest, part, Rpc.WIDEST_INT).with(offset: Rpc.WIDEST_INT, round: Rpc.WIDEST_INT)
+      frame = try Rpc.encode(Rpc.Envelope(group: "g", from: "b", message: Rpc.Message.Install(sent)))
+      try Prop.eq(frame.size <= limit + overhead, true)
+    end
+
+    ok()
   end
 end
 

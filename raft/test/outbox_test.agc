@@ -8,8 +8,10 @@ private
 
 # A pusher sends its number and the number of each message in its order (`stamped`).
 PUSHERS = 4
-EACH = 3_000
+# Sized so that a test with a reader stays near half of its million steps.
+EACH = 1_500
 CAPACITY = 8
+WAIT_MS = 5
 
 struct Model
   held: List[Int]
@@ -102,11 +104,12 @@ def push_all(job: Pusher) -> Result[Void]
   ok()
 end
 
-# Takes what is there until the pushers are done and nothing is left.
+# Takes what is there until the pushers are done and nothing is left. It waits for a message rather than polls, since
+# a poll spends the steps of the test while the pushers run.
 def take_all(job: Taker) -> List[Int]
   taken: List[Int] = []
   while true
-    case Outbox.take(job.outbox, 0)
+    case Outbox.take(job.outbox, WAIT_MS)
       ok(bytes) -> taken = taken.push(seen(bytes))
       error(_) -> break if job.pushing.get("done").unwrap_or(0) == 1
     end

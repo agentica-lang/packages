@@ -105,7 +105,7 @@ struct Disk
 end
 
 struct Found
-  snapshot: Optional[Types.Snapshot]
+  snapshot: Optional[Snapshot.Stored]
   recovered: Segments.Recovered
 end
 
@@ -382,7 +382,7 @@ def stored(
   tail: Types.Tail,
 ) -> Result[Segments.Segments]
   segments = try opened(writer, current)
-  try Snapshot.save(writer.dir, snapshot)
+  try Snapshot.save(writer.dir, snapshot, tail)
   Segments.trim(segments, snapshot, tail)
 end
 
@@ -431,7 +431,8 @@ def recover(
 
   case found(writer)
     ok(found) ->
-      _ = reply.send(saved(writer.dir, found.snapshot, found.recovered.entries), SEND_MS)
+      snapshot = found.snapshot.map(->(stored) { stored.snapshot })
+      _ = reply.send(saved(writer.dir, snapshot, found.recovered.entries), SEND_MS)
       some(found.recovered.segments)
 
     error(e) ->

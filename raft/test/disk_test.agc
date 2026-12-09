@@ -264,7 +264,7 @@ def test_a_snapshot_that_is_durable_with_the_log_below_it_still_there_is_loaded_
     ->(dir: String) {
       try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
       try Test.assert(segments_of(dir).size > 2, "the log is in one segment")
-      try Snapshot.save(dir, snapshot_at(4, 1))
+      try Snapshot.save(dir, snapshot_at(4, 1), Types.Tail.Keep)
       saved = try loaded_saved(dir)
       try Test.eq(saved.snapshot, some(snapshot_at(4, 1)))
       try Test.eq(Log.base_index(saved.log), 4)
@@ -286,7 +286,7 @@ def test_a_snapshot_file_that_is_damaged_or_a_log_that_starts_after_it_is_corrup
   within(
     ->(dir: String) {
       try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
-      try Snapshot.save(dir, snapshot_at(2, 1))
+      try Snapshot.save(dir, snapshot_at(2, 1), Types.Tail.Keep)
       bytes = try File.binread("#{dir}/snapshot")
       flipped = Bytes.from_list([(bytes[bytes.size - 1] + 1) % 256]).unwrap!
       try File.replace("#{dir}/snapshot", Bytes.concat([bytes.take(bytes.size - 1), flipped]))
@@ -301,18 +301,18 @@ def test_a_snapshot_file_that_is_damaged_or_a_log_that_starts_after_it_is_corrup
   )
 end
 
-# A `Tail.Drop` that was cut short leaves segments that the snapshot replaced: they end below it, or have another
-# term at its index.
+# A `Tail.Drop` that was cut short leaves segments that the snapshot replaced: they start at or below it, or end
+# below it.
 def test_a_log_that_its_snapshot_replaced_is_deleted_whole_when_the_store_loads() -> Result[Void]
   within(
     ->(dir: String) {
       try written(dir, [entries(1, 4)], 100)
-      try Snapshot.save(dir, snapshot_at(3, 2))
+      try Snapshot.save(dir, snapshot_at(3, 2), Types.Tail.Drop)
       other_term = try loaded_saved(dir)
       try Test.eq(Log.base_term(other_term.log), 2)
       try Test.eq(Log.last_index(other_term.log), 3)
       try written(dir, [[entry(4, 2)]], 100)
-      try Snapshot.save(dir, snapshot_at(9, 2))
+      try Snapshot.save(dir, snapshot_at(9, 2), Types.Tail.Drop)
       past = try loaded_saved(dir)
       try Test.eq(Log.last_index(past.log), 9)
       try written(dir, [[entry(10, 2)]], 100)

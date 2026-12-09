@@ -12,6 +12,7 @@ struct Incoming
   last_index: Int
   last_term: Int
   members: List[String]
+  machine_version: Int
   parts: List[Bytes]
   received: Int
 end
@@ -93,6 +94,7 @@ def begin(term: Int, install: Rpc.InstallSnapshot) -> Incoming
     last_index: install.last_index,
     last_term: install.last_term,
     members: install.members,
+    machine_version: install.machine_version,
     parts: [],
     received: 0,
   )
@@ -106,6 +108,7 @@ def add(incoming: Incoming, install: Rpc.InstallSnapshot) -> Taken
       term: grown.last_term,
       members: grown.members,
       bytes: Bytes.concat(grown.parts),
+      machine_version: grown.machine_version,
     )
 
     Taken(incoming: none, received: grown.received, snapshot: some(whole))

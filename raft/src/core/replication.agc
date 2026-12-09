@@ -192,6 +192,7 @@ def send_chunk(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
     data: chunk.data,
     done: chunk.done,
     round: node.round,
+    machine_version: snapshot.machine_version,
   )
 
   Stepped(
