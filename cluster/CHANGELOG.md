@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-09
 
 - A `send` or `group_send` whose task is cancelled in the middle of a frame leaves no half frame on the link: the runtime finishes the write. A test checks it now, and `protocol.md` says so.
 - Add `Cluster.frame_overhead(mailbox)`: the most bytes that a mail frame adds to a body against `max_frame_bytes` (25 for `raft`), so a caller can size its messages.
