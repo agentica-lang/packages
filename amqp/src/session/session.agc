@@ -38,6 +38,7 @@ import Errors from "../errors"
 import Failure from "../protocol/failure"
 import Handshake from "../connection/handshake"
 import Heartbeat from "../connection/heartbeat"
+import Lifecycle from "../connection/lifecycle"
 import Link from "link"
 import Methods from "../protocol/methods"
 import Messages from "../message"
@@ -70,6 +71,9 @@ end
 ## Who a caller of a channel waits for: the answer is a channel that opened or a method, or the error of a call.
 type Who = Actor.Reply[Result[Channels.Reply]]
 
+# The caller of `close`, who waits for the end of the connection.
+type Closer = Actor.Reply[Result[Void]]
+
 ## A publish for the session to write: the frames of its command (made by the caller; the header frame is made again
 ## here for a `mandatory` message, which has its number in the properties), the publication and properties that the
 ## number and the header need, the size in bytes (for the room of the writer) and the time after which nobody waits.
@@ -94,7 +98,7 @@ end
 enum Msg
   FromLink(Link.Event)
   LinkDown(TaskDown)
-  Close(Actor.Reply[Result[Void]], Int) # the deadline of the caller (monotonic ms)
+  Close(Closer, Int) # the deadline of the caller (monotonic ms)
   OpenChannel(Who)
   Call(Int, Int, Who, Frames.Method, Bytes, Int) # channel id and serial, who asked, request, frame, deadline
   CloseChannel(Int, Int, Who)
@@ -162,17 +166,13 @@ struct Wires
   sinks: Sinks.Sinks
 end
 
-# `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
-# it and closes the socket, which ends the link (it tells its end once, so the link returning is the end of the drain
-# when the end was told before). The time is the deadline of the last frame. A caller of `close` that comes while the
-# connection drains has nothing to wait for: it is answered at once.
-enum Phase
-  Opening
-  Open(Wires)
-  # The time is the latest that a caller of `close` waits until.
-  Closing(Wires, Int, List[Actor.Reply[Result[Void]]])
-  Draining(Int, List[Actor.Reply[Result[Void]]])
-end
+# The phases are the rules of `connection/lifecycle.agc`, with the wires of an open connection and the callers
+# of `close`
+# that this session answers. `Draining` is the end of a connection whose last frame (`connection.close` or its answer)
+# is queued: the writer sends it and closes the socket, which ends the link (it tells its end once, so the link
+# returning is the end of the drain when the end was told before). A caller of `close` that comes while the connection
+# drains has nothing to wait for: it is answered at once.
+type Phase = Lifecycle.Phase[Wires, Closer]
 
 def begin(
   start: Start,
@@ -200,7 +200,7 @@ def begin(
   keeper = Task.spawn_owning(&Shutdown.own, notices)
 
   State(
-    phase: Phase.Opening,
+    phase: Lifecycle.Phase.Opening,
     ready: ready,
     notices: notices,
     ended: ended,
@@ -278,7 +278,7 @@ def on_consume(
   now: Int,
 ) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) ->
+    Lifecycle.Phase.Open(wires) ->
       case Channels.consume(wires.channels, id, serial, request, who, deadline, DEFAULT_PREFETCH, now)
         error(e) ->
           _ = Actor.reply(who, error(e))
@@ -307,7 +307,7 @@ end
 # it was.
 def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) ->
+    Lifecycle.Phase.Open(wires) ->
       case Channels.acknowledge(wires.channels, id, serial, method)
         error(e) ->
           _ = Actor.reply(who, error(e))
@@ -354,7 +354,7 @@ def settle_written(
   end
 
   fresh = wires.with(room: written_room(state, wires))
-  stored = state.with(phase: Phase.Open(fresh))
+  stored = state.with(phase: Lifecycle.Phase.Open(fresh))
   if not Rooms.fits?(fresh.room, step.frames.map { |frame| frame.size }.sum)
     full: Result[Channels.Reply] = Errors.limit("the writer holds too many frames to take the #{method.name}")
     _ = Actor.reply(who, full)
@@ -369,9 +369,9 @@ end
 # The link returns after it told its end (once) and the writer is done, so for a connection that is draining it is the
 # end of the last frame going out.
 def link_down(state: State, down: TaskDown) -> Actor.Step[State]
-  case state.phase
-    Phase.Draining(_, closers) -> closed_clean(state, closers)
-    _ -> lost_by(state, link_lost(down))
+  case Lifecycle.drained(state.phase)
+    some(closers) -> closed_clean(state, closers)
+    none -> lost_by(state, link_lost(down))
   end
 end
 
@@ -390,15 +390,36 @@ def link_lost(down: TaskDown) -> Result[Void]
 end
 
 def on_event(state: State, event: Link.Event, now: Int) -> Actor.Step[State]
-  case state.phase
-    Phase.Opening -> while_opening(state, event, now)
-    Phase.Open(wires) -> while_open(state, wires, event, now)
-    Phase.Closing(wires, _, closers) -> while_closing(state, wires, closers, event, now)
-    Phase.Draining(_, closers) -> while_draining(state, closers, event)
+  case Lifecycle.react(state.phase, lifecycle_event(event))
+    Lifecycle.Move.Stay -> Actor.continue(state)
+    Lifecycle.Move.Start -> opened(state, event, now)
+    Lifecycle.Move.Handle(wires) -> while_open(state, wires, event, now)
+    Lifecycle.Move.Lose(e) -> lost(state, e)
+    Lifecycle.Move.Tell(wires, e, code, text) -> told(state, wires, e, code, text, now)
+    Lifecycle.Move.Finish(closers) -> closed_clean(state, closers)
+    Lifecycle.Move.Cross(wires, closers) ->
+      _ = queue(wires, Frames.Method.ConnectionCloseOk, now)
+      drain(state, wires, closers, now)
   end
 end
 
-def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State]
+# What the link said, as the rules of the phases see it.
+def lifecycle_event(event: Link.Event) -> Lifecycle.Event
+  case event
+    Link.Event.Opened(_, _, _) -> Lifecycle.Event.Opened
+    Link.Event.Failed(e) -> Lifecycle.Event.Failed(e)
+    Link.Event.Ended(e) -> Lifecycle.Event.Ended(e)
+    Link.Event.Command(Frames.Method.ConnectionCloseOk) -> Lifecycle.Event.CloseOk
+    Link.Event.Command(Frames.Method.ConnectionClose(_)) -> Lifecycle.Event.BrokerClose
+    Link.Event.Command(_) -> Lifecycle.Event.Traffic
+    Link.Event.ChannelMethod(_, _) -> Lifecycle.Event.Traffic
+    Link.Event.ChannelCommand(_, _) -> Lifecycle.Event.Traffic
+    Link.Event.Other(_) -> Lifecycle.Event.Traffic
+  end
+end
+
+# The link opened the connection: the wires, the heartbeat and the channels start, and `connect` gets the tune.
+def opened(state: State, event: Link.Event, now: Int) -> Actor.Step[State]
   case event
     Link.Event.Opened(tune, outbox, nack) ->
       beat = Heartbeat.start(tune.heartbeat, now)
@@ -416,63 +437,22 @@ def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State
             sinks: Sinks.new(),
           )
 
-          Actor.continue(state.with(phase: Phase.Open(wires)))
+          Actor.continue(state.with(phase: Lifecycle.Phase.Open(wires)))
         error(e) -> lost(state, e)
       end
 
-    Link.Event.Failed(e) -> lost(state, e)
-    Link.Event.Ended(e) -> lost(state, e)
-    Link.Event.Command(_) -> Actor.continue(state)
-    Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
-    Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
-    Link.Event.Other(_) -> Actor.continue(state)
+    _ -> Actor.continue(state)
   end
 end
 
+# A frame of the link while the connection is open.
 def while_open(state: State, wires: Wires, event: Link.Event, now: Int) -> Actor.Step[State]
   case event
     Link.Event.Command(method) -> on_method(state, wires, method, now)
     Link.Event.ChannelMethod(id, method) -> on_channel_method(state, wires, id, method, now)
     Link.Event.ChannelCommand(id, command) -> on_channel_command(state, wires, id, command, now)
     Link.Event.Other(frame) -> unexpected(state, wires, frame, now)
-    Link.Event.Ended(e) -> told_if_protocol(state, wires, e, now)
-    Link.Event.Opened(_, _, _) -> Actor.continue(state)
-    Link.Event.Failed(_) -> Actor.continue(state)
-  end
-end
-
-# Once `connection.close` is sent, everything but its answer, and the close of the broker that crosses it, is ignored.
-def while_closing(
-  state: State,
-  wires: Wires,
-  closers: List[Actor.Reply[Result[Void]]],
-  event: Link.Event,
-  now: Int,
-) -> Actor.Step[State]
-  case event
-    Link.Event.Command(Frames.Method.ConnectionCloseOk) -> closed_clean(state, closers)
-    Link.Event.Command(Frames.Method.ConnectionClose(_)) ->
-      _ = queue(wires, Frames.Method.ConnectionCloseOk, now)
-      drain(state, wires, closers, now)
-    Link.Event.Ended(_) -> closed_clean(state, closers)
-    Link.Event.Command(_) -> Actor.continue(state)
-    Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
-    Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
-    Link.Event.Other(_) -> Actor.continue(state)
-    Link.Event.Opened(_, _, _) -> Actor.continue(state)
-    Link.Event.Failed(_) -> Actor.continue(state)
-  end
-end
-
-# The last frame is queued: nothing more is written, and the connection ends when the socket does (`Ended`, if the link
-# has not told it yet) or when the link returns (`LinkDown`).
-def while_draining(state: State, closers: List[Actor.Reply[Result[Void]]], event: Link.Event) -> Actor.Step[State]
-  case event
-    Link.Event.Ended(_) -> closed_clean(state, closers)
-    Link.Event.Command(_) -> Actor.continue(state)
-    Link.Event.ChannelMethod(_, _) -> Actor.continue(state)
-    Link.Event.ChannelCommand(_, _) -> Actor.continue(state)
-    Link.Event.Other(_) -> Actor.continue(state)
+    Link.Event.Ended(_) -> Actor.continue(state)
     Link.Event.Opened(_, _, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
   end
@@ -533,7 +513,7 @@ end
 # for them besides `room_items`.
 def on_publish(state: State, job: Job, reply: Actor.Reply[Result[Sent]], now: Int) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) -> publish_open(state, wires, job, reply, now)
+    Lifecycle.Phase.Open(wires) -> publish_open(state, wires, job, reply, now)
     _ ->
       refused: Result[Sent] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(reply, refused)
@@ -554,7 +534,7 @@ def publish_open(state: State, wires: Wires, job: Job, reply: Actor.Reply[Result
       end
 
       fresh = wires.with(room: written_room(state, wires))
-      stored = state.with(phase: Phase.Open(fresh))
+      stored = state.with(phase: Lifecycle.Phase.Open(fresh))
       if now >= job.deadline or not Rooms.fits?(fresh.room, job.bytes)
         _ = Actor.reply(reply, ok(Sent.Later))
         return Actor.continue(stored)
@@ -602,8 +582,8 @@ def publish_write(
   return Actor.continue(state) if not Actor.reply(reply, ok(Sent.Queued(numbered.number)))
 
   case write(wires.with(channels: numbered.state), block, now)
-    ok(written) -> Actor.continue(state.with(phase: Phase.Open(written)))
-    error(e) -> lost_if_open(state.with(phase: Phase.Open(wires.with(channels: numbered.state))), wires, e)
+    ok(written) -> Actor.continue(state.with(phase: Lifecycle.Phase.Open(written)))
+    error(e) -> lost_if_open(state.with(phase: Lifecycle.Phase.Open(wires.with(channels: numbered.state))), wires, e)
   end
 end
 
@@ -638,7 +618,7 @@ def with_channels(
   now: Int,
 ) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) -> apply(state, wires, decide.call(wires.channels), now)
+    Lifecycle.Phase.Open(wires) -> apply(state, wires, decide.call(wires.channels), now)
     _ ->
       refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(reply, refused)
@@ -686,7 +666,7 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
 
   case flush(state, moved, frames, now)
     ok(next) -> Actor.continue(next)
-    error(e) -> lost(state.with(phase: Phase.Open(moved)), e)
+    error(e) -> lost(state.with(phase: Lifecycle.Phase.Open(moved)), e)
   end
 end
 
@@ -704,11 +684,11 @@ end
 # end comes from the link with what the broker said before it closed.
 def flush(state: State, wired: Wires, frames: List[Bytes], now: Int) -> Result[State]
   case write_frames(wired, frames, now)
-    ok(written) -> ok(state.with(phase: Phase.Open(written)))
+    ok(written) -> ok(state.with(phase: Lifecycle.Phase.Open(written)))
     error(e) ->
       return error(e) if not wired.outbox.closed?
 
-      ok(state.with(phase: Phase.Open(wired)))
+      ok(state.with(phase: Lifecycle.Phase.Open(wired)))
   end
 end
 
@@ -755,9 +735,9 @@ def told_why(state: State, wires: Wires, code: Int, text: String, now: Int) -> A
 end
 
 def told_if_protocol(state: State, wires: Wires, e: Error, now: Int) -> Actor.Step[State]
-  case e.code
-    some(code) if e.is_a?(Errors.PROTOCOL) -> told(state, wires, e, code, e.message, now)
-    _ -> lost(state, e)
+  case Lifecycle.verdict(e)
+    Lifecycle.Verdict.Tell(code, text) -> told(state, wires, e, code, text, now)
+    Lifecycle.Verdict.Lose -> lost(state, e)
   end
 end
 
@@ -772,32 +752,21 @@ def told(state: State, wires: Wires, e: Error, code: Int, text: String, now: Int
   ended_flushed(state, wires, e, now)
 end
 
-def on_close(state: State, reply: Actor.Reply[Result[Void]], deadline: Int, now: Int) -> Actor.Step[State]
-  case state.phase
-    Phase.Opening ->
+def on_close(state: State, reply: Closer, deadline: Int, now: Int) -> Actor.Step[State]
+  case Lifecycle.close(state.phase, reply, deadline)
+    Lifecycle.Close.Answer ->
       _ = Actor.reply(reply, ok())
       Actor.continue(state)
-    Phase.Open(wires) -> begin_close(state, wires, reply, deadline, now)
-    Phase.Closing(wires, current, closers) ->
-      later = [current, deadline].max.unwrap!
-      Actor.continue(state.with(phase: Phase.Closing(wires, later, closers.push(reply))))
-    Phase.Draining(_, _) ->
-      _ = Actor.reply(reply, ok())
-      Actor.continue(state)
+    Lifecycle.Close.Begin(wires) -> begin_close(state, wires, reply, deadline, now)
+    Lifecycle.Close.Join(joined) -> Actor.continue(state.with(phase: joined))
   end
 end
 
-def begin_close(
-  state: State,
-  wires: Wires,
-  reply: Actor.Reply[Result[Void]],
-  deadline: Int,
-  now: Int,
-) -> Actor.Step[State]
+def begin_close(state: State, wires: Wires, reply: Closer, deadline: Int, now: Int) -> Actor.Step[State]
   fail_closing(wires)
   goodbye = Frames.Close(code: REPLY_SUCCESS, text: "Goodbye", class_id: 0, method_id: 0)
   case queue(wires, Frames.Method.ConnectionClose(goodbye), now)
-    ok(written) -> Actor.continue(state.with(phase: Phase.Closing(written, deadline, [reply])))
+    ok(written) -> Actor.continue(state.with(phase: Lifecycle.closing(written, deadline, reply)))
     error(e) -> closed_with(state, [reply], error(e))
   end
 end
@@ -811,12 +780,10 @@ def fail_closing(wires: Wires) -> Void
 end
 
 # The close that the caller asked for is over, and the link is stopped.
-def closed_clean(state: State, closers: List[Actor.Reply[Result[Void]]]) -> Actor.Step[State]
-  closed_with(state, closers, ok())
-end
+def closed_clean(state: State, closers: List[Closer]) -> Actor.Step[State] = closed_with(state, closers, ok())
 
 # The same, with the answer for the callers of `close`: an error when the broker could not be told.
-def closed_with(state: State, closers: List[Actor.Reply[Result[Void]]], outcome: Result[Void]) -> Actor.Step[State]
+def closed_with(state: State, closers: List[Closer], outcome: Result[Void]) -> Actor.Step[State]
   answer(closers, outcome)
   Shutdown.stop_tasks(state.link, state.keeper, state.flush_ms)
   Actor.done(state)
@@ -842,32 +809,25 @@ def ended_flushed(state: State, wires: Wires, e: Error, now: Int) -> Actor.Step[
   drain(state, wires, [], now)
 end
 
-def drain(state: State, wires: Wires, closers: List[Actor.Reply[Result[Void]]], now: Int) -> Actor.Step[State]
+def drain(state: State, wires: Wires, closers: List[Closer], now: Int) -> Actor.Step[State]
   wires.outbox.close
-  Actor.continue(state.with(phase: Phase.Draining(now + state.flush_ms, closers)))
+  Actor.continue(state.with(phase: Lifecycle.draining(now, state.flush_ms, closers)))
 end
 
 # Tells who is waiting what came of it: the call to `connect` (an error), the owner (`Notice.Closed`), or the callers
 # of `close`, who asked for the end and get an error only when the broker did not answer in time.
 def conclude(state: State, e: Error) -> Void
-  case state.phase
-    Phase.Opening -> _ = state.ready.send(error(e), 0)
-    Phase.Open(wires) ->
-      Request.record_end(state.ended, e)
-      notify(state.notices, Connect.Notice.Closed(e))
-      fail_channels(wires, e)
-    Phase.Closing(_, _, closers) -> answer(closers, closing_outcome(e))
-    Phase.Draining(_, closers) -> answer(closers, ok())
+  case Lifecycle.conclude(state.phase, e)
+    Lifecycle.Conclusion.Refuse(refused) -> _ = state.ready.send(error(refused), 0)
+    Lifecycle.Conclusion.End(wires, ended) ->
+      Request.record_end(state.ended, ended)
+      notify(state.notices, Connect.Notice.Closed(ended))
+      fail_channels(wires, ended)
+    Lifecycle.Conclusion.Answered(closers, outcome) -> answer(closers, outcome)
   end
 end
 
-def closing_outcome(e: Error) -> Result[Void]
-  return error(e) if e.is_a?(Errors.TIMEOUT)
-
-  ok()
-end
-
-def answer(closers: List[Actor.Reply[Result[Void]]], outcome: Result[Void]) -> Void
+def answer(closers: List[Closer], outcome: Result[Void]) -> Void
   for reply in closers
     _ = Actor.reply(reply, outcome)
   end
@@ -897,9 +857,9 @@ end
 # The state after a frame that was queued while the connection is open: the time of the write is kept.
 def written(state: State, queued: Result[Wires]) -> State
   case state.phase
-    Phase.Open(_) ->
+    Lifecycle.Phase.Open(_) ->
       case queued
-        ok(wires) -> state.with(phase: Phase.Open(wires))
+        ok(wires) -> state.with(phase: Lifecycle.Phase.Open(wires))
         error(_) -> state
       end
 
@@ -911,16 +871,10 @@ end
 # an error. Every chunk that the link read counts, so the state is refreshed first.
 def watch(state: State, now: Int) -> Result[State]
   case state.phase
-    Phase.Open(wires) -> watch_open(state, wires, now)
-    Phase.Closing(_, deadline, _) ->
-      return Errors.timeout("the broker did not answer connection.close in time") if now >= deadline
-
+    Lifecycle.Phase.Open(wires) -> watch_open(state, wires, now)
+    _ ->
+      try Lifecycle.overdue(state.phase, now)
       ok(state)
-    Phase.Draining(deadline, _) ->
-      return Errors.timeout("the last frame was not written in time") if now >= deadline
-
-      ok(state)
-    Phase.Opening -> ok(state)
   end
 end
 
@@ -930,7 +884,7 @@ def watch_open(state: State, wires: Wires, now: Int) -> Result[State]
     Heartbeat.Action.Dead ->
       Errors.closed("the broker sent nothing for #{Heartbeat.MISSED_TIMEOUTS} heartbeat intervals")
     Heartbeat.Action.Send -> heartbeat(state, wires.with(beat: beat), now)
-    Heartbeat.Action.Wait(_) -> ok(state.with(phase: Phase.Open(wires.with(beat: beat))))
+    Heartbeat.Action.Wait(_) -> ok(state.with(phase: Lifecycle.Phase.Open(wires.with(beat: beat))))
     Heartbeat.Action.Off -> ok(state)
   end
 end
@@ -941,12 +895,12 @@ end
 # time of the try is kept, so that it is not tried again at once.
 def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
   case write(wires, Wire.heartbeat(), now)
-    ok(written) -> ok(state.with(phase: Phase.Open(written)))
+    ok(written) -> ok(state.with(phase: Lifecycle.Phase.Open(written)))
     error(e) ->
       return error(e) if not wires.outbox.closed?
 
       tried = Heartbeat.sent(wires.beat, now)
-      ok(state.with(phase: Phase.Open(wires.with(beat: tried))))
+      ok(state.with(phase: Lifecycle.Phase.Open(wires.with(beat: tried))))
   end
 end
 
@@ -963,11 +917,9 @@ end
 def wait_ms(state: State) -> Optional[Int]
   now = Time.monotonic_ms()
   case state.phase
-    Phase.Opening -> none
-    Phase.Open(wires) ->
+    Lifecycle.Phase.Open(wires) ->
       sooner(beat_wait(Heartbeat.step(refreshed(wires.beat, state.seen), now)), confirm_wait(wires, now))
-    Phase.Closing(_, deadline, _) -> some([deadline - now, 0].max.unwrap!)
-    Phase.Draining(deadline, _) -> some([deadline - now, 0].max.unwrap!)
+    _ -> Lifecycle.deadline_ms(state.phase).map { |deadline| [deadline - now, 0].max.unwrap! }
   end
 end
 
@@ -1003,27 +955,23 @@ end
 # The callers of a confirm whose time is over are answered with `amqp.timeout`.
 def expired(state: State, now: Int) -> State
   case state.phase
-    Phase.Open(wires) ->
+    Lifecycle.Phase.Open(wires) ->
       step = Channels.expire(wires.channels, now)
       for answer in step.answers
         _ = Actor.reply(answer.to, answer.outcome)
       end
 
-      state.with(phase: Phase.Open(wires.with(channels: step.state)))
+      state.with(phase: Lifecycle.Phase.Open(wires.with(channels: step.state)))
     _ -> state
   end
 end
 
 def terminate(state: State) -> Void
-  case state.phase
-    Phase.Open(wires) ->
+  case Lifecycle.wired(state.phase)
+    some(wires) ->
       release_sinks(wires)
       Shutdown.release(state.notices, some(wires.outbox))
-    Phase.Closing(wires, _, _) ->
-      release_sinks(wires)
-      Shutdown.release(state.notices, some(wires.outbox))
-    Phase.Draining(_, _) -> Shutdown.release(state.notices, none)
-    Phase.Opening -> Shutdown.release(state.notices, none)
+    none -> Shutdown.release(state.notices, none)
   end
 end
 
