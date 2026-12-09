@@ -29,6 +29,7 @@ export Connect.Notice
 export Messages.Message
 export Messages.Delivery
 export Messages.Event
+export Messages.OnEnd
 export Client.Consumer
 export Connect.Options
 export Frames.QueueState
@@ -298,15 +299,21 @@ def qos(chan: Client.Chan, prefetch_count: Int, global: Bool = false) -> Result[
 end
 
 ## Starts a consumer on a queue (`basic.consume`) and returns it with its events: read them with
-## `consumer.events.recv(timeout_ms)`. See `Consumer`, `Delivery` and `Event`.
+## `consumer.events.recv(timeout_ms)`. See `Consumer`, `Delivery` and `Event`. `on_end` is what happens to the task that
+## called `consume` when the session ends with no word (a crash, or a cancel of the task that opened the connection):
+## `Close` (the default) puts `Ended` in the events after the messages that were in; `OnEnd.Link` also cancels the task
+## (an await or a monitor of it sees a cancel, not a crash), and what was buffered is not delivered to it. A close of the
+## connection and a lost socket cancel nothing: the events get their error. `Link` is `amqp.argument` in `main`, which
+## cannot be cancelled.
 def consume(
   chan: Client.Chan,
   queue: String,
   tag: String = "",
   exclusive: Bool = false,
   no_ack: Bool = false,
+  on_end: Messages.OnEnd = Messages.OnEnd.Close,
 ) -> Result[Client.Consumer]
-  Client.consume(chan, queue, tag, exclusive, no_ack)
+  Client.consume(chan, queue, tag, exclusive, no_ack, on_end)
 end
 
 ## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the

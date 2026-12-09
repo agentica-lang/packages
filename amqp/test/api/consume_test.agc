@@ -432,6 +432,138 @@ def test_a_cancelled_session_ends_the_events_of_a_reader_with_ended() -> Result[
   ok()
 end
 
+# The reader of a consumer with `Link` is a task of its own: it asks for the consumer, hands it to the test
+# (which reads
+# its events) and waits for ever, so only a cancel stops it.
+def read_linked(chans: Channel[Amqp.Chan], given: Channel[Client.Consumer]) -> Void
+  chan = chans.recv(5_000).unwrap!
+  consumer = Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link).unwrap!
+  _ = given.send(consumer, 1_000)
+  while true
+    Task.sleep(50)
+  end
+end
+
+def open_and_give(url: String, chans: Channel[Amqp.Chan]) -> Void
+  connection = Amqp.connect(url).unwrap!
+  _ = chans.send(Amqp.open(connection).unwrap!, 1_000)
+  Task.sleep(60_000)
+end
+
+# With `Link` the task that called `consume` falls with the session, also when the session is cancelled (a link of
+# tasks carries only a crash), and its watcher is gone after it. The events still get `Ended`, for a task that
+# reads them.
+def test_a_cancelled_session_cancels_the_reader_with_link() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.Eof(5_000)])
+  chans: Channel[Amqp.Chan] = Channel.new(1)
+  given: Channel[Client.Consumer] = Channel.new(1)
+  opener = Task.spawn do open_and_give(setup.url, chans) end
+  reader = Task.spawn do read_linked(chans, given) end
+  consumer = try given.recv(5_000)
+  try Test.eq(Task.alive?(reader), true)
+  Task.cancel(opener)
+  for _ in 1..50
+    break if not Task.alive?(reader)
+
+    Task.sleep(100)
+  end
+
+  try Test.eq(read_all(consumer, 1), ["ended amqp.closed.connection"])
+  _ = try Broker.finish(setup)
+  Test.eq(Task.alive?(reader), false)
+end
+
+# A clean close of the connection tells the events their error and cancels nobody: the connection is over, the reader
+# is told, and it decides.
+def test_a_close_of_the_connection_does_not_cancel_a_reader_with_link() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  connection = try Amqp.connect(setup.url)
+  chans: Channel[Amqp.Chan] = Channel.new(1)
+  given: Channel[Client.Consumer] = Channel.new(1)
+  before = Task.pending_count()
+  try chans.send(try Amqp.open(connection), 1_000)
+  reader = Task.spawn do read_linked(chans, given) end
+  _ = try given.recv(5_000)
+  try Amqp.close(connection)
+  Task.sleep(300)
+  alive = Task.alive?(reader)
+  try Test.assert(settled(before + 1), "the watcher is left after the close, with its reader still there")
+  Task.cancel(reader)
+  _ = try Broker.finish(setup)
+  Test.eq(alive, true)
+end
+
+# A task that asks for a consumer with `Link` and then does what it is told: the outcome of the call, and a sign
+# that it
+# was not cancelled by it.
+def consume_linked(chan: Amqp.Chan, told: Channel[String]) -> Void
+  _ = told.send(outcome(Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link)), 1_000)
+  _ = told.send("not cancelled", 1_000)
+end
+
+# A consume on a connection that is dead returns its error, and nothing is watching yet, so the caller is
+# not cancelled.
+def test_a_consume_with_link_on_a_dead_connection_gives_its_error_and_cancels_nobody() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Close])
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  Task.sleep(300)
+  before = Task.pending_count()
+  told: Channel[String] = Channel.new(2)
+  _ = Task.spawn do consume_linked(chan, told) end
+  try Test.eq(try told.recv(5_000), "amqp.closed.connection none")
+  try Test.eq(try told.recv(5_000), "not cancelled")
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  try Test.eq(Task.pending_count() <= before, true)
+  ok()
+end
+
+# The watcher of a reader is a task that ends with its purpose: when the consumer is cancelled (the reader stays), when
+# the reader returns without that, and when the connection closes.
+def watched_and_cancelled(chan: Amqp.Chan, done: Channel[Bool]) -> Void
+  consumer = Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link).unwrap!
+  Amqp.cancel(chan, consumer).unwrap!
+  _ = done.send(true, 1_000)
+  Task.sleep(60_000)
+end
+
+def watched_and_gone(chan: Amqp.Chan, done: Channel[Bool]) -> Void
+  _ = Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link).unwrap!
+  _ = done.send(true, 1_000)
+end
+
+# Waits until the tasks that the runtime holds are down to `count`.
+def settled(count: Int) -> Bool
+  for _ in 1..50
+    return true if Task.pending_count() <= count
+
+    Task.sleep(50)
+  end
+
+  false
+end
+
+def test_the_watcher_of_a_reader_ends_with_the_cancel_of_its_consumer_with_its_reader_and_with_the_close() -> Result[Void]
+  script = Broker.opening() + [Broker.Step.Answer(4), Broker.Step.Answer(3), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)]
+  setup = Broker.begin(script)
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  before = Task.pending_count()
+  done: Channel[Bool] = Channel.new(2)
+  staying = Task.spawn do watched_and_cancelled(chan, done) end
+  try done.recv(5_000)
+  try Test.assert(settled(before + 1), "a watcher is left after a cancel, with its reader still there")
+  Task.cancel(staying)
+  other = try Amqp.open(connection)
+  _ = Task.spawn do watched_and_gone(other, done) end
+  try done.recv(5_000)
+  try Test.assert(settled(before), "a watcher is left after its reader returned")
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
+end
+
 # A delivery is settled on the channel that it came from: with another channel that has the same tag outstanding, or
 # with a channel that was closed and opened again with the same id, it is `amqp.argument` and nothing is written.
 def test_a_delivery_is_settled_only_on_its_own_channel() -> Result[Void]

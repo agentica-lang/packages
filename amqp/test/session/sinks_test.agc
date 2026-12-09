@@ -17,7 +17,7 @@ end
 # A consumer that started with events for `prefetch` (and 2 more): the session gave them through the handoff.
 def started(sinks: Sinks.Sinks, id: Int, tag: String, prefetch: Int) -> Opened
   handoff: Channel[Channel[Messages.Event]] = Channel.new(1)
-  waiting = Sinks.Waiting(id: id, tag: tag, handoff: handoff)
+  waiting = Sinks.Waiting(id: id, tag: tag, handoff: Sinks.Handoff(events: handoff, signal: none))
   begun = Sinks.begin(Sinks.wait(sinks, waiting), id, tag, prefetch)
   Opened(sinks: begun, events: handoff.recv(0).unwrap!)
 end
@@ -129,7 +129,7 @@ end
 def test_a_consumer_that_never_started_is_forgotten_and_one_that_started_is_kept() -> Result[Void]
   mine = started(Sinks.new(), 1, "mine", 1)
   handoff: Channel[Channel[Messages.Event]] = Channel.new(1)
-  late = Sinks.Waiting(id: 1, tag: "late", handoff: handoff)
+  late = Sinks.Waiting(id: 1, tag: "late", handoff: Sinks.Handoff(events: handoff, signal: none))
   waiting = Sinks.wait(mine.sinks, late)
   try Test.eq(Sinks.starting?(waiting), true)
   left = Sinks.stale(waiting, ->(_: Int, _: String) { false })

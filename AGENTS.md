@@ -39,7 +39,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, open, close_channel,
                      Chan, declare_exchange, declare_queue, bind, unbind, delete_queue, delete_exchange, purge,
                      QueueState, confirm_select, publish, await_confirm, await_confirms, Message, Outcome, Return,
-                     consume, cancel, ack, nack, reject, qos, get, Consumer, Delivery, Event,
+                     consume (with on_end: OnEnd), cancel, ack, nack, reject, qos, get, Consumer, Delivery, Event, OnEnd,
                      Value, parse_url, Url),
                      src/protocol/wire.agc the frames, src/protocol/table.agc the field tables and strings with the type letters of
                      RabbitMQ, src/protocol/methods.agc the methods of connection, channel, exchange, queue, basic and
@@ -57,7 +57,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      rules, src/connection/uri.agc the URLs,
                      src/errors.agc the error kinds (all pure); src/session/link.agc the socket tasks (the link that opens
                      and reads, the writer), src/session/session.agc the actor that owns a connection and does no I/O
-                     (notices, the heartbeat, the channels' messages, the publish written as one block, with room counted in bytes and items), src/session/client.agc the caller side (connect, close, the calls on channels, `get`, publish and the confirms), src/session/shutdown.agc how its tasks stop, src/session/sinks.agc the events channels of the consumers, src/session/request.agc what a caller does to ask it; test/ mirrors src/ (protocol/, connection/, channels/, session/), api/ has the tests of the public API against the scripted broker and support/ the helpers; the unit tests have the byte vectors of the specification, the round trips and
+                     (notices, the heartbeat, the channels' messages, the publish written as one block, with room counted in bytes and items), src/session/watch.agc the watcher that cancels a `Link` reader, src/session/client.agc the caller side (connect, close, the calls on channels, `get`, publish and the confirms), src/session/shutdown.agc how its tasks stop, src/session/sinks.agc the events channels of the consumers, src/session/request.agc what a caller does to ask it; test/ mirrors src/ (protocol/, connection/, channels/, session/), api/ has the tests of the public API against the scripted broker and support/ the helpers; the unit tests have the byte vectors of the specification, the round trips and
                      every malformed input, support/recorded.agc, the frames that a real RabbitMQ sent, and support/broker.agc, a scripted broker on
                      127.0.0.1 that the socket tests use; it/ has env.agc (the broker's URL) and the files that run on the real broker
 bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);

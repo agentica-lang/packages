@@ -15,6 +15,7 @@ import Methods from "../protocol/methods"
 import Request from "request"
 import Session from "session"
 import Shutdown from "shutdown"
+import Watch from "watch"
 
 export Session.Start
 
@@ -307,14 +308,23 @@ end
 ## get `Ended` (`amqp.closed.connection`) after the messages that were in, which stay readable; `Ended` is final and the
 ## events may stay open, so stop reading at it. Acking those messages fails, and the broker puts back what was not acked
 ## when a connection is lost. A reader that closes its events does not cancel the consumer, but the session cancels it at
-## its next delivery (use `cancel`).
+## its next delivery (use `cancel`). `on_end` is `Link` to cancel the task that called `consume` too when the session
+## ends with no word (a crash, or a cancel of the task that opened the connection): an await or a monitor of it sees a
+## cancel, not a crash, and what was buffered is not delivered to it. The events still get `Ended`, for another task that
+## reads them. A close of the connection and a lost socket tell their error and do not cancel the reader. The `Link` of
+## `main` is `amqp.argument`, since `main` cannot be cancelled.
 def consume(
   chan: Chan,
   queue: String,
   tag: String = "",
   exclusive: Bool = false,
   no_ack: Bool = false,
+  on_end: Messages.OnEnd = Messages.OnEnd.Close,
 ) -> Result[Consumer]
+  if on_end == Messages.OnEnd.Link and Task.current().id == MAIN_TASK_ID
+    return Errors.argument("the task `main` cannot be cancelled, so on_end Link is for another task")
+  end
+
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   request = Frames.Consume(
     queue: queue,
@@ -327,10 +337,25 @@ def consume(
   )
 
   handoff: Channel[Channel[Messages.Event]] = Channel.new(1)
-  make = ->(reply: Session.Who) { Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, deadline) }
+  signal: Optional[Channel[Watch.Signal]] = none
+  if on_end == Messages.OnEnd.Link
+    signal = some(Channel.new(NOTICES))
+  end
+
+  make = ->(reply: Session.Who) {
+    Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, signal, deadline)
+  }
+
   reply = try await(chan.connection, deadline, make)
   case reply
-    Channels.Reply.Started(_, _, started) -> taken(handoff, started)
+    Channels.Reply.Started(_, _, started) ->
+      consumer = try taken(handoff, started)
+      case signal
+        some(watcher) -> Watch.start(watcher)
+        none -> nil
+      end
+
+      ok(consumer)
     _ -> mismatch(reply, "a basic.consume")
   end
 end
@@ -401,6 +426,10 @@ MAX_PREFETCH = 65_535
 
 # The notices that wait for a reader.
 NOTICES = 16
+# The id of the task `main`, which cannot be cancelled. It relies on the order of the ids of the VM: `main` is
+# the first
+# task, 1.
+MAIN_TASK_ID = 1
 # The time between two looks for room in the writer: it doubles from the first to the last.
 ROOM_WAIT_MS = 5
 ROOM_WAIT_MAX_MS = 50
