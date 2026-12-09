@@ -225,10 +225,15 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      first", so there is no specs/ folder and no .feature file; its tests are `agentica test` files in test/,
                      `prop` properties first, then unit and integration tests. The shell: src/raft.agc the API (start,
                      command, query, local_query, leader, status, stop, manual; re-exports the types and the error kinds),
-                     src/member.agc the actor of one member (runs `Core.step` and carries out the effects in order; a
-                     crash of the user's `apply` ends the member; a follower that knows the leader forwards a command or
-                     a query to it, one hop: the leader answers with the reply of `apply` or with the read index, which
-                     the follower waits for in its own state), src/ports.agc the records of the ports (Machine, Transport,
+                     src/member.agc the actor of one member (the API, the loop, status and `terminate`; a crash of the
+                     user's `apply` ends the member; a follower that knows the leader forwards a command or a query to
+                     it, one hop: the leader answers with the reply of `apply` or with the read index, which the
+                     follower waits for in its own state), with its parts, each importing only the ones named:
+                     src/held.agc (`Held`, the record the actor threads, and the call types), src/mailbox.agc
+                     (`Msg`, `Mailbox`, `tell`, `join`, `watch`), src/wire.agc (`post` a message to a peer,
+                     `reply_command`), src/calls.agc (the held calls: forward, reads, parked, expiry, deposed),
+                     src/effects.agc (`run`: one input to the core, its effects carried out in order) and
+                     src/inbound.agc (decode, forwarded calls, `read`), src/ports.agc the records of the ports (Machine, Transport,
                      Storage, `Saved` what the storage holds; `Core.Saved` re-exports it) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
                      when no message is left on its way), src/memnet.agc the network of members in one program,
                      src/net.agc the transport on `cluster` (one mailbox for all the groups of a node, a task that routes a
