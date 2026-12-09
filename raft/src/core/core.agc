@@ -13,6 +13,7 @@
 
 import Ports from "../ports"
 import Types from "../types"
+import Compaction from "compaction"
 import Election from "election"
 import Log from "log"
 import Nodes from "node"
@@ -48,6 +49,7 @@ enum Input
   Read(Int)
   Abandon(List[Int])
   Reached(String)
+  Snapshotted(Types.Snapshot)
 end
 
 ## A node that starts at tick `now` with an empty log, as a follower in term 0. An error of kind `raft.argument` when
@@ -61,8 +63,8 @@ end
 ## kind `raft.corrupt` when what was saved cannot be: a vote for a node that is not a member, a term below the last
 ## term of the log, or an entry that cannot be encoded.
 ##
-## Its commit index is 0, so the shell applies the entries again from index 1 as they are committed (until there are
-## snapshots), starting its state machine over.
+## Its commit index is the end of its snapshot (0 with none), where the state machine of the shell starts from (the
+## shell restores the snapshot), and the shell applies the entries after it again as they are committed.
 ##
 ## The core does not keep its random numbers across a crash, so the member passes fresh entropy as `config.seed` on
 ## every start and every recover (a time or a random number, never a constant). The same seed gives the same
@@ -77,13 +79,15 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     voted_for: saved.voted_for,
     role: Role.Follower(none),
     log: saved.log,
-    commit_index: 0,
+    commit_index: Log.base_index(saved.log),
     persisted: Log.last_index(saved.log),
     progress: {},
     ack: none,
     round: 0,
     queued: [],
     reads: [],
+    snapshot: saved.snapshot,
+    incoming: none,
     now: now,
     deadline: now,
     heartbeat_at: now,
@@ -94,7 +98,12 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
 end
 
 ## What `recover` needs to bring the node back.
-def saved(node: Node) -> Ports.Saved = Ports.Saved(term: node.term, voted_for: node.voted_for, log: node.log)
+def saved(node: Node) -> Ports.Saved
+  Ports.Saved(term: node.term, voted_for: node.voted_for, log: node.log, snapshot: node.snapshot)
+end
+
+## The members of the group.
+def members(node: Node) -> List[String] = node.config.members
 
 ## The name of the node in its group.
 def me(node: Node) -> String = node.config.me
@@ -151,9 +160,13 @@ def step(node: Node, input: Input) -> Stepped
     Input.Read(id) -> Replication.serve(Reads.read(node, id))
     Input.Abandon(ids) -> Reads.abandoned(node, ids)
     Input.Reached(peer) -> reached(node, peer)
+    Input.Snapshotted(snapshot) -> Compaction.taken(node, snapshot)
   end
 
-  Stepped(node: stepped.node, effects: saving(node, stepped.node) + stepped.effects)
+  Stepped(
+    node: stepped.node,
+    effects: saving(node, stepped.node) + stepped.effects + snapshotting(input, stepped.node),
+  )
 end
 
 private
@@ -163,8 +176,8 @@ def check(config: Config) -> Result[Void]
     error("raft: #{config.me} is not one of the members #{config.members}", kind: Types.ARGUMENT)
   elsif config.members.uniq.size != config.members.size
     error("raft: a member is twice in #{config.members}", kind: Types.ARGUMENT)
-  elsif config.max_entries < 1 or config.max_bytes < 1
-    error("raft: max_entries and max_bytes must be at least 1", kind: Types.ARGUMENT)
+  elsif config.max_entries < 1 or config.max_bytes < 1 or config.snapshot_every < 1
+    error("raft: max_entries, max_bytes and snapshot_every must be at least 1", kind: Types.ARGUMENT)
   elsif config.heartbeat < 1 or config.heartbeat >= config.election_min or config.election_min > config.election_max
     error(
       "raft: the times must be 0 < heartbeat < election_min <= election_max, not " +
@@ -179,12 +192,31 @@ end
 def verify(config: Config, saved: Ports.Saved) -> Result[Void]
   if saved.voted_for.some? and not config.members.include?(saved.voted_for.unwrap!)
     error("raft: the saved vote #{saved.voted_for} is not a member of #{config.members}", kind: Types.CORRUPT)
+  elsif not snapshot_fits?(saved)
+    error("raft: the saved snapshot is not the base of the saved log", kind: Types.CORRUPT)
   elsif saved.term < Log.last_term(saved.log)
     error("raft: the saved term #{saved.term} is below the last term of the log", kind: Types.CORRUPT)
   elsif Log.to_list(saved.log).any?(->(entry) { not Rpc.entry_size(entry).ok? })
     error("raft: the saved log has an entry that cannot be encoded", kind: Types.CORRUPT)
   else
     ok()
+  end
+end
+
+# The snapshot is the base of the log, whose entries start after it.
+def snapshot_fits?(saved: Ports.Saved) -> Bool
+  case saved.snapshot
+    some(snapshot) -> snapshot.index == Log.base_index(saved.log) and snapshot.term == Log.base_term(saved.log)
+    none -> Log.base_index(saved.log) == 0
+  end
+end
+
+# The `Snapshot` effect goes last, after the step's own effects and the reads, and not after the snapshot that it
+# asked for.
+def snapshotting(input: Input, node: Node) -> List[Effect]
+  case input
+    Input.Snapshotted(_) -> []
+    _ -> Compaction.wanted(node)
   end
 end
 
@@ -239,6 +271,8 @@ def dispatch(node: Node, from: String, message: Rpc.Message) -> Stepped
     Rpc.Message.Voted(reply) -> Election.counted(node, from, reply)
     Rpc.Message.Append(append) -> Replication.heard(node, from, append)
     Rpc.Message.Appended(reply) -> Replication.acked(node, from, reply)
+    Rpc.Message.Install(install) -> Replication.installing(node, from, install)
+    Rpc.Message.Installed(reply) -> Replication.chunk_acked(node, from, reply)
     # The forwarded calls are the shell's: it handles them before they reach the core.
     Rpc.Message.Forward(_) -> idle(node)
     Rpc.Message.Forwarded(_) -> idle(node)
@@ -251,6 +285,8 @@ def message_term(message: Rpc.Message) -> Int
     Rpc.Message.Voted(reply) -> reply.term
     Rpc.Message.Append(append) -> append.term
     Rpc.Message.Appended(reply) -> reply.term
+    Rpc.Message.Install(install) -> install.term
+    Rpc.Message.Installed(reply) -> reply.term
     # The forwarded calls are the shell's and carry no term.
     Rpc.Message.Forward(_) -> 0
     Rpc.Message.Forwarded(_) -> 0

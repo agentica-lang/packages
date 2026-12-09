@@ -30,6 +30,9 @@ DEAFEN = 6
 READ = 7
 CALL = 8
 
+# A `snapshot_every` that a run never reaches.
+NEVER = 1_000_000
+
 # What a family of plans may do: the acts that it picks from (the first is the simplest, and what a plan shrinks to),
 # the most moves of a plan, and the most of each fault.
 struct Profile
@@ -78,11 +81,15 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
   numbers = Prop.pair(Prop.int(0, 6), Prop.pair(Prop.int(0, 31), Prop.int(0, 127)))
   move = Prop.pair(Prop.int(0, 6), Prop.pair(Prop.one_of(profile.acts), numbers))
   script = Prop.pair(Prop.list(move, profile.moves), Prop.int(0, 12))
-  Prop.map_shown(Prop.pair(Prop.pair(head, rates), script), &Sim.show) do |p|
+  # No snapshot in the runs that a plan shrinks to, then one every few entries, so that most runs have them.
+  every = Prop.one_of([NEVER, 3, 6])
+  Prop.map_shown(Prop.pair(Prop.pair(Prop.pair(head, rates), script), every), &Sim.show) do |all|
+    p = all.first
     Sim.Plan(
       size: p.first.first.first.first,
       sim_seed: p.first.first.second,
       batch: p.first.first.first.second,
+      snapshot_every: all.second,
       rates: Sim.Rates(
         drop: p.first.second.first.first,
         duplicate: p.first.second.first.second,
@@ -228,7 +235,7 @@ def test_the_state_machines_are_handed_the_same_commands_in_order() -> Result[Vo
   handed = Invariants.applying(Invariants.empty(3), names, 0, stepped).unwrap!
   try Test.eq(handed.applied[0], [seven])
   # A node that starts again is handed them from the first.
-  Test.eq(Invariants.restarted(handed, 0).applied[0], [])
+  Test.eq(Invariants.restarted(handed, 0, disk_with([])).applied[0], [])
 end
 
 def test_a_reply_is_not_sent_before_the_disk_or_for_entries_not_sent_nor_a_vote_not_held() -> Result[Void]
@@ -269,4 +276,31 @@ def test_logs_that_agree_on_a_term_agree_on_what_comes_before_it_and_a_leader_ke
   )
 
   Invariants.append_only(leader, leader.with(log: Log.append(Log.empty(), [entry(1, 1, 7), entry(2, 1, 8)])))
+end
+
+def snapshot_node(entries: List[Types.Entry], term: Int) -> Core.Node
+  held = Invariants.snapshot_of(entries, term, ["n0", "n1", "n2"])
+  saved = Core.Saved(term: 3, voted_for: none, log: Log.based(held.index, term), snapshot: some(held))
+  Core.recover(Cluster.config(["n0", "n1", "n2"], "n0", 1), 0, saved).unwrap!
+end
+
+def test_a_snapshot_must_hold_what_the_run_committed_and_what_the_other_state_machines_were_handed() -> Result[Void]
+  seven = entry(1, 1, 7)
+  names = ["n0", "n1", "n2"]
+  history = Invariants.empty(3).with(committed: [entry(1, 2, 7)])
+  before = node_with([])
+  held = [disk_with([]), disk_with([]), disk_with([])]
+  restoring = Core.Stepped(
+    node: snapshot_node([seven], 1).with(commit_index: 1),
+    effects: [Core.Effect.Restore(Invariants.snapshot_of([seven], 1, names))],
+  )
+
+  # A snapshot whose last entry has the term of another entry than the one that the run committed at its index.
+  try refused(Invariants.commits(history, names, 0, before, restoring, held), "not the one that was committed")
+  other = Invariants.empty(3).with(applied: [[], [entry(1, 1, 9)], []])
+  try refused(Invariants.applying(other, names, 0, restoring), "applied different commands")
+  restored = Invariants.applying(Invariants.empty(3), names, 0, restoring).unwrap!
+  try Test.eq(restored.applied[0], [seven])
+  # A restart has the state of its snapshot, and its log is checked against what the others hold from there.
+  Test.eq(Invariants.restarted(restored, 0, Core.saved(restoring.node)).applied[0], [seven])
 end

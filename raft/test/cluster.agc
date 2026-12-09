@@ -33,8 +33,14 @@ struct Flight
   message: Rpc.Message
 end
 
-## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` effect
-## waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits. `history` is what the rules
+## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a snapshot
+## too).
+##
+## `installs` counts the snapshots of a leader that a node restored.
+##
+## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` or
+## `SaveSnapshot` effect waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits;
+## `enqueued` counts what was put there, for the node. `history` is what the rules
 ## remember of the run. `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals`
 ## the commands given, `reads` the reads asked, and `batch` is the most entries of a message. `shells` hold what each
 ## node does for the callers that wait (see `shell.agc`) and `ledger` the calls that clients made to them.
@@ -42,20 +48,41 @@ struct Cluster
   names: List[String]
   seed: Int
   batch: Int
+  every: Int
+  bytes: Int
   starts: Int
+  installs: Int
   proposals: Int
   reads: Int
   nodes: List[Core.Node]
   saved: List[Core.Saved]
   writes: List[List[Core.Effect]]
+  enqueued: List[Int]
   wire: List[Flight]
   history: Invariants.History
   shells: List[Shell.Shell]
   ledger: Shell.Ledger
 end
 
-def config(names: List[String], me: String, seed: Int, batch: Int = 64) -> Core.Config
-  Core.Config(me: me, members: names, election_min: 5, election_max: 10, heartbeat: 2, seed: seed, max_entries: batch)
+def config(
+  names: List[String],
+  me: String,
+  seed: Int,
+  batch: Int = 64,
+  every: Int = 4_096,
+  bytes: Int = 262_144,
+) -> Core.Config
+  Core.Config(
+    me: me,
+    members: names,
+    election_min: 5,
+    election_max: 10,
+    heartbeat: 2,
+    seed: seed,
+    max_entries: batch,
+    max_bytes: bytes,
+    snapshot_every: every,
+  )
 end
 
 def log_of(terms: List[Int]) -> Log.Log
@@ -99,19 +126,30 @@ def branch_logs(shape: List[Int], holds: List[List[Int]]) -> List[List[Int]]
 end
 
 ## The nodes n0, n1, ... with what each has on its disk, at tick 0, and a silent network.
-def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster
+def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster = shaped(seed, batch, saved, 4_096, 262_144)
+
+## The same, with a node that asks for a snapshot every `every` entries and sends at most `bytes` of a snapshot or of the
+## entries of a message.
+def shaped(seed: Int, batch: Int, saved: List[Core.Saved], every: Int, bytes: Int) -> Cluster
   names = (0...saved.size).map(->(k) { "n#{k}" })
-  nodes = (0...saved.size).map(->(k) { Core.recover(config(names, names[k], seed, batch), 0, saved[k]).unwrap! })
+  nodes = (0...saved.size).map(
+    ->(k) { Core.recover(config(names, names[k], seed, batch, every, bytes), 0, saved[k]).unwrap! },
+  )
+
   Cluster(
     names: names,
     seed: seed,
     batch: batch,
+    every: every,
+    bytes: bytes,
     starts: 0,
+    installs: 0,
     proposals: 0,
     reads: 0,
     nodes: nodes,
     saved: saved,
     writes: saved.map(->(_) { [] }),
+    enqueued: saved.map(->(_) { 0 }),
     wire: [],
     history: Invariants.empty(saved.size),
     shells: saved.map(->(_) { Shell.new(0) }),
@@ -180,7 +218,25 @@ def flush(c: Cluster, i: Int) -> Result[Cluster]
       end
 
       drive(moved, i, Core.Input.Persisted(last.index, last.term))
-    _ -> error("a write that is not a Persist")
+
+    Core.Effect.SaveSnapshot(snapshot, tail) ->
+      disk = c.saved[i]
+      try must(
+        tail == Types.Tail.Drop or Log.term_at(disk.log, snapshot.index) == some(snapshot.term),
+        "#{c.names[i]} saved a snapshot at #{snapshot.index} that keeps the entries after an entry that its disk has not",
+      )
+
+      log = case tail
+        Types.Tail.Keep -> Log.compact(disk.log, snapshot.index, snapshot.term)
+        Types.Tail.Drop -> Log.based(snapshot.index, snapshot.term)
+      end
+
+      written = disk.with(log: log, snapshot: some(snapshot))
+      moved = c.with(saved: c.saved.set(i, written), writes: c.writes.set(i, c.writes[i].drop(1)))
+      try Invariants.durable(moved.history, moved.saved)
+      drive(moved, i, Core.Input.Persisted(snapshot.index, snapshot.term))
+
+    _ -> error("a write that is not a Persist or a SaveSnapshot")
   end
 end
 
@@ -273,7 +329,7 @@ end
 def restart(c: Cluster, i: Int) -> Result[Cluster]
   before = c.nodes[i]
   entropy = c.seed + 7919 * (c.starts + 1)
-  node = try Core.recover(config(c.names, c.names[i], entropy, c.batch), before.now, c.saved[i])
+  node = try Core.recover(config(c.names, c.names[i], entropy, c.batch, c.every, c.bytes), before.now, c.saved[i])
   try must(node.term >= before.term, "#{c.names[i]} came back in term #{node.term} from term #{before.term}")
   nodes = c.nodes.set(i, node)
   try Invariants.log_matching(nodes, i)
@@ -281,10 +337,10 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
     nodes: nodes,
     writes: c.writes.set(i, []),
     starts: c.starts + 1,
-    history: Invariants.restarted(c.history, i),
+    history: Invariants.restarted(c.history, i, c.saved[i]),
   )
 
-  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts)
+  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
   note_vote(try shelled(back, i, closed), i)
 end
 
@@ -302,6 +358,8 @@ def hear(c: Cluster, j: Int, from: Int, message: Rpc.Message) -> Result[Cluster]
     Rpc.Message.Voted(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
     Rpc.Message.Append(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
     Rpc.Message.Appended(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Install(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Installed(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
   end
 end
 
@@ -331,8 +389,10 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     nodes: nodes,
     saved: disks,
     writes: c.writes.set(i, replayed.writes),
+    enqueued: c.enqueued.set(i, c.enqueued[i] + replayed.writes.size - c.writes[i].size),
     wire: c.wire + sent,
     history: history,
+    installs: c.installs + restores(stepped.effects),
   )
 
   if stepped.node.log != before.log
@@ -347,7 +407,13 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     moved = moved.with(history: try Invariants.leading(moved.history, c.names.size, stepped.node))
   end
 
-  shelled(moved, i, try Shell.stepped(held_by(moved, i), i, moved.history, stepped.node, stepped.effects, client))
+  shelled_up = try shelled(
+    moved,
+    i,
+    try Shell.stepped(held_by(moved, i), i, moved.history, stepped.node, stepped.effects, client),
+  )
+
+  snapshotted(shelled_up, i, stepped.effects)
 end
 
 private
@@ -360,6 +426,45 @@ end
 struct Taken
   cluster: Cluster
   flight: Optional[Flight]
+end
+
+# The state machine of the node gives its state at the index that the core asked for: the entries that it was handed,
+# which must be what the run committed up to there.
+def snapshotted(c: Cluster, i: Int, effects: List[Core.Effect]) -> Result[Cluster]
+  current = c
+  for effect in effects
+    case effect
+      Core.Effect.Snapshot(index, term) ->
+        entries = current.history.applied[i]
+        try must(
+          entries.size == index,
+          "#{current.names[i]} was asked for a snapshot at #{index} after #{entries.size}",
+        )
+
+        try must(
+          entries == current.history.committed.take(index),
+          "#{current.names[i]} would snapshot what the run did not commit",
+        )
+
+        snapshot = Invariants.snapshot_of(entries, term, current.names)
+        current = try drive(current, i, Core.Input.Snapshotted(snapshot))
+
+      _ -> next
+    end
+  end
+
+  ok(current)
+end
+
+def restores(effects: List[Core.Effect]) -> Int
+  effects.select(
+    ->(effect) {
+      case effect
+        Core.Effect.Restore(_) -> true
+        _ -> false
+      end
+    },
+  ).size
 end
 
 def held_by(c: Cluster, i: Int) -> Shell.Carried = Shell.carried(c.shells[i], c.ledger)
@@ -416,6 +521,7 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
+      Core.Effect.SaveSnapshot(_, _) -> writes = writes.push(effect)
       Core.Effect.Send(to, message) ->
         try must(
           now.term == stepped.node.term and now.voted_for == stepped.node.voted_for,

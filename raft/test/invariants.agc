@@ -36,6 +36,11 @@ struct Mark
   floor: Int
 end
 
+## What the snapshot of a state machine holds: the entries that it was handed.
+struct State
+  entries: List[Types.Entry]
+end
+
 def empty(size: Int) -> History
   History(
     leaders: {},
@@ -67,7 +72,8 @@ end
 def append_only(before: Core.Node, after: Core.Node) -> Result[Void]
   if before.role == Core.Role.Leader and after.term == before.term
     must(
-      Log.to_list(after.log).take(Log.last_index(before.log)) == Log.to_list(before.log),
+      Log.last_index(after.log) >= Log.last_index(before.log) and
+      same_entries(after.log, before.log, Log.last_index(before.log)),
       "#{after.config.me} changed its log as the leader of term #{after.term}",
     )
   else
@@ -76,22 +82,37 @@ def append_only(before: Core.Node, after: Core.Node) -> Result[Void]
 end
 
 ## Log Matching: two logs that have the same term at an index have the same entries up to it. The highest such index
-## says it for every lower one. Checked for the node `i` against each of the others, when its log has changed.
+## says it for every lower one. Checked for the node `i` against each of the others, when its log has changed, on the
+## entries that both still hold (a snapshot has replaced the others, and they were committed).
 def log_matching(nodes: List[Core.Node], i: Int) -> Result[Void]
   mine = nodes[i].log
   for j in 0...nodes.size
     theirs = nodes[j].log
-    same = (1..min(Log.last_index(mine), Log.last_index(theirs))).select(
+    low = max(Log.base_index(mine), Log.base_index(theirs)) + 1
+    same = (low..min(Log.last_index(mine), Log.last_index(theirs))).select(
       ->(k) { Log.term_at(mine, k) == Log.term_at(theirs, k) },
     )
 
     if not same.empty?
       top = same[same.size - 1]
       try must(
-        Log.to_list(mine).take(top) == Log.to_list(theirs).take(top),
+        same_entries(mine, theirs, top),
         "#{nodes[i].config.me} and #{nodes[j].config.me} have the same term at #{top} and different entries before",
       )
     end
+
+    # What a snapshot replaced was committed: it ends in the term of the entry that the other log has there, once that
+    # one is committed too (a node that has not learned it yet may hold an entry of an old term, which it will lose).
+    under = Log.term_at(mine, low - 1)
+    other = Log.term_at(theirs, low - 1)
+    try must(
+      under.none? or
+      other.none? or
+      under == other or
+      nodes[i].commit_index < low - 1 or
+      nodes[j].commit_index < low - 1,
+      "#{nodes[i].config.me} and #{nodes[j].config.me} have different terms at #{low - 1}",
+    )
   end
 
   ok()
@@ -104,6 +125,12 @@ def hearing(h: History, stepped: Core.Stepped, input: Core.Input) -> History
     Core.Input.Received(from, Rpc.Message.Append(append)) if taken?(stepped, from, append) ->
       at = hearing_key(stepped.node.config.me, stepped.node.term, from)
       h.with(heard: h.heard.put(at, max(h.heard.get(at, 0), append.prev_index + append.entries.size)))
+
+    # A chunk of a snapshot of the leader vouches for the entries that the snapshot holds.
+    Core.Input.Received(from, Rpc.Message.Install(install)) if install.term == stepped.node.term ->
+      at = hearing_key(stepped.node.config.me, stepped.node.term, from)
+      h.with(heard: h.heard.put(at, max(h.heard.get(at, 0), install.last_index)))
+
     _ -> h
   end
 end
@@ -122,8 +149,7 @@ def message(
   case message
     Rpc.Message.Appended(reply) if reply.success ->
       try must(
-        Log.to_list(disk.log).take(reply.match_index) == Log.to_list(node.log).take(reply.match_index) and
-        Log.last_index(disk.log) >= reply.match_index,
+        Log.last_index(disk.log) >= reply.match_index and same_entries(disk.log, node.log, reply.match_index),
         "#{node.config.me} acked up to #{reply.match_index} before its disk had it",
       )
 
@@ -158,20 +184,7 @@ def commits(
   node = stepped.node
   name = names[i]
   try must(node.commit_index >= before.commit_index, "#{name} went back from commit #{before.commit_index}")
-  applied = stepped.effects.select(
-    ->(effect) {
-      case effect
-        Core.Effect.Apply(_) -> true
-        _ -> false
-      end
-    },
-  )
-
-  try must(
-    applied == expected_applies(node.log, before.commit_index, node.commit_index),
-    "#{name} applied #{applied} for the commit from #{before.commit_index} to #{node.commit_index}",
-  )
-
+  try applied_as_committed(name, before, stepped)
   if before.role == Core.Role.Leader and node.role == Core.Role.Leader and node.commit_index > before.commit_index
     try must(
       Log.term_at(node.log, node.commit_index) == some(node.term),
@@ -182,36 +195,48 @@ def commits(
   # What a node has committed is cut only with its log, and a commit index that moves is a new check below.
   return ok(h) if node.commit_index == before.commit_index and node.log == before.log
 
-  prefix = Log.to_list(node.log).take(node.commit_index)
+  base = Log.base_index(node.log)
   try must(
-    prefix.size == node.commit_index,
+    base <= h.committed.size,
+    "#{name} has a snapshot at #{base}, and the run had committed #{h.committed.size}",
+  )
+
+  try must(
+    base == 0 or Log.base_term(node.log) == h.committed[base - 1].term,
+    "#{name} has a snapshot at #{base} of the term #{Log.base_term(node.log)}, not the one that was committed there",
+  )
+
+  prefix = Log.from(node.log, base + 1).take(node.commit_index - base)
+  try must(
+    prefix.size == node.commit_index - base,
     "#{name} committed #{node.commit_index} and does not have so many entries",
   )
 
-  shared = min(prefix.size, h.committed.size)
+  seen = h.committed.drop(base)
+  shared = min(prefix.size, seen.size)
   try must(
-    prefix.take(shared) == h.committed.take(shared),
-    "#{name} has committed #{prefix.take(shared)} and the run had committed #{h.committed.take(shared)}",
+    prefix.take(shared) == seen.take(shared),
+    "#{name} has committed #{prefix.take(shared)} and the run had committed #{seen.take(shared)}",
   )
 
-  for k in (before.commit_index + 1)..node.commit_index
-    held = disks.select(->(disk) { Log.entry_at(disk.log, k) == some(prefix[k - 1]) }).size
+  for k in (max(before.commit_index, base) + 1)..node.commit_index
+    held = disks.select(->(disk) { holds?(disk, prefix[k - base - 1]) }).size
     try must(held * 2 > names.size, "#{name} committed #{k} with it on the disk of #{held} of #{names.size}")
-    try given(h, prefix[k - 1])
+    try given(h, prefix[k - base - 1])
   end
 
-  if prefix.size > h.committed.size
-    ok(h.with(committed: prefix))
+  if base + prefix.size > h.committed.size
+    ok(h.with(committed: h.committed.take(base) + prefix))
   else
     ok(h)
   end
 end
 
 ## The commit of a majority holds on the disks for ever: when a disk has cut its log, every committed entry is still on
-## the disks of a majority.
+## the disks of a majority, in its log or in the snapshot that replaced it.
 def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
   for entry in h.committed
-    held = disks.select(->(disk) { Log.entry_at(disk.log, entry.index) == some(entry) }).size
+    held = disks.select(->(disk) { holds?(disk, entry) }).size
     try must(
       held * 2 > disks.size,
       "the committed entry #{entry.index} of term #{entry.term} is on the disk of #{held} of #{disks.size}",
@@ -244,16 +269,26 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
     case effect
       Core.Effect.Apply(entries) ->
         try must(
-          Log.to_list(stepped.node.log).drop(mine.size).take(entries.size) == entries,
+          Log.from(stepped.node.log, mine.size + 1).take(entries.size) == entries,
           "#{names[i]} was handed #{entries.map(->(entry) { entry.index })} after #{mine.size} entries",
         )
 
         mine = mine + entries
+
+      Core.Effect.Restore(snapshot) ->
+        held = try restored(snapshot)
+        try must(
+          held.size == snapshot.index and (held.empty? or held[held.size - 1].term == snapshot.term),
+          "#{names[i]} restored a snapshot at #{snapshot.index} that holds #{held.size} entries",
+        )
+
+        mine = held
+
       _ -> next
     end
   end
 
-  return ok(h) if mine.size == h.applied[i].size
+  return ok(h) if mine == h.applied[i]
 
   for j in 0...names.size
     shared = min(mine.size, h.applied[j].size)
@@ -266,8 +301,37 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
   ok(h.with(applied: h.applied.set(i, mine)))
 end
 
-## A node that starts again hands its state machine the entries from the first, and has lost the reads it held.
-def restarted(h: History, i: Int) -> History = h.with(applied: h.applied.set(i, []), reads: dropped(h.reads, i))
+## A node that starts again has the state machine of its snapshot, if it has one, and is handed the entries after it;
+## it has lost the reads it held.
+def restarted(h: History, i: Int, saved: Core.Saved) -> History
+  nothing: List[Types.Entry] = []
+  state = case saved.snapshot
+    some(snapshot) -> restored(snapshot).unwrap_or(nothing)
+    none -> nothing
+  end
+
+  h.with(applied: h.applied.set(i, state), reads: dropped(h.reads, i))
+end
+
+## The state machine of the simulator is the entries that it was handed, and its snapshot their `Term` bytes.
+def snapshot_of(entries: List[Types.Entry], term: Int, members: List[String]) -> Types.Snapshot
+  Types.Snapshot(
+    index: entries.size,
+    term: term,
+    members: members,
+    bytes: Term.encode(State(entries: entries)).unwrap!,
+  )
+end
+
+def restored(snapshot: Types.Snapshot) -> Result[List[Types.Entry]]
+  state = try Term.decode(snapshot.bytes, State)
+  ok(state.entries)
+end
+
+## Whether `disk` has the entry in its log, or has a snapshot that replaced it.
+def holds?(disk: Core.Saved, entry: Types.Entry) -> Bool
+  Log.entry_at(disk.log, entry.index) == some(entry) or Log.base_index(disk.log) >= entry.index
+end
 
 ## The reads of node `i`. A read is asked of a node with `Read(id)`: it is in flight until a step of the node says
 ## `ReadReady`, `ReadFailed` or `Deposed`, or until the shell gives it up with `Abandon`. A read that is ready is of a
@@ -328,6 +392,13 @@ def reading(
   said = stepped.effects.select(->(effect) { effect == Core.Effect.Deposed }).size
   try must(said == deposals(stopped), "#{names[i]} said Deposed #{said} times, and stopped leading: #{stopped}")
   ok(current)
+end
+
+## The two logs have the same entries up to `upto`, those that both still hold: a snapshot replaced the others, and
+## they were committed.
+def same_entries(a: Log.Log, b: Log.Log, upto: Int) -> Bool
+  low = max(Log.base_index(a), Log.base_index(b)) + 1
+  (low..upto).all?(->(k) { Log.entry_at(a, k) == Log.entry_at(b, k) })
 end
 
 ## A vote is kept with the log of the voter at that moment, which is what the election restriction compares.
@@ -417,9 +488,45 @@ end
 # `applying`, which compares them with the log of the node.
 def expected_applies(log: Log.Log, before: Int, after: Int) -> List[Core.Effect]
   if after > before
-    [Core.Effect.Apply(Log.to_list(log).drop(before).take(after - before))]
+    [Core.Effect.Apply(Log.from(log, before + 1).take(after - before))]
   else
     []
+  end
+end
+
+# What a step that commits did for the state machine: the entries that it committed are `Apply`, in order, or
+# the commit
+# is a snapshot that the node restored, with no entry.
+def applied_as_committed(name: String, before: Core.Node, stepped: Core.Stepped) -> Result[Void]
+  node = stepped.node
+  applies = stepped.effects.select(
+    ->(effect) {
+      case effect
+        Core.Effect.Apply(_) -> true
+        _ -> false
+      end
+    },
+  )
+
+  restores = stepped.effects.select(
+    ->(effect) {
+      case effect
+        Core.Effect.Restore(_) -> true
+        _ -> false
+      end
+    },
+  )
+
+  if restores.empty?
+    must(
+      applies == expected_applies(node.log, before.commit_index, node.commit_index),
+      "#{name} applied #{applies} for the commit from #{before.commit_index} to #{node.commit_index}",
+    )
+  else
+    must(
+      applies.empty? and node.commit_index == Log.base_index(node.log) and node.commit_index > before.commit_index,
+      "#{name} restored a snapshot and went from commit #{before.commit_index} to #{node.commit_index}",
+    )
   end
 end
 
@@ -435,8 +542,11 @@ end
 # elect it were on their way.
 def complete(h: History, leader: Core.Node) -> Result[Void]
   before = h.committed.take_while(->(entry) { entry.term < leader.term })
+  base = Log.base_index(leader.log)
   must(
-    Log.to_list(leader.log).take(before.size) == before,
+    Log.last_index(leader.log) >= before.size and
+    (base == 0 or base > before.size or Log.base_term(leader.log) == before[base - 1].term) and
+    ((base + 1)..before.size).all?(->(k) { Log.entry_at(leader.log, k) == some(before[k - 1]) }),
     "#{leader.config.me} leads term #{leader.term} without all that was committed",
   )
 end

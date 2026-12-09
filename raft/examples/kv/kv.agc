@@ -64,6 +64,11 @@ STATUS_OF_KIND = {
 
 type Data = Map[String, String]
 
+# What a snapshot holds: `Term` takes a struct, not a map.
+struct Dump
+  data: Data
+end
+
 # A command of the state machine, as the log holds it.
 enum Op
   Put(String, String)
@@ -140,6 +145,14 @@ def apply(data: Data, command: Bytes) -> Raft.Applied[Data]
   end
 end
 
+# The snapshot of a map is its `Term` bytes, which every replica reads back as the same map.
+def snapshot(data: Data) -> Bytes = Term.encode(Dump(data: data)).unwrap!
+
+def restore(bytes: Bytes) -> Result[Data]
+  dump = try Term.decode(bytes, Dump)
+  ok(dump.data)
+end
+
 # The names of the members are the names of the nodes, which discovery finds, so the group starts once the links are
 # there.
 def run() -> Result[Void]
@@ -170,7 +183,7 @@ def serve(settings: Settings) -> Result[Void]
   net = try Net.start(node, peers)
   member = try Raft.start(
     Raft.Config(members: names),
-    Raft.Machine(init: &empty, apply: &apply),
+    Raft.Machine(init: &empty, apply: &apply, snapshot: &snapshot, restore: &restore),
     Net.transport(net, "raft"),
     Memstore.storage(Memstore.new()),
     Raft.Ticks.Every(TICK_MS),

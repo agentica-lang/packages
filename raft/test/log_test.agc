@@ -188,3 +188,63 @@ def test_entries_and_the_last_term_are_read_by_index() -> Result[Void]
   try Prop.eq(Log.last_term(log), 3)
   Prop.eq(Log.last_term(log_of([])), 0)
 end
+
+# The term that a log with a snapshot at `base` can tell: the ones that it replaced are gone.
+def visible(whole: Log.Log, base: Int, index: Int) -> Optional[Int]
+  if index < base
+    none
+  else
+    Log.term_at(whole, index)
+  end
+end
+
+def agreed(c: Case) -> Int
+  held = (0...c.follower.size).take_while(->(k) { k < c.leader.size and c.follower[k] == c.leader[k] })
+  held.size
+end
+
+# A snapshot replaces entries that were committed, which the leader and the follower agree on.
+def test_a_log_after_a_snapshot_answers_as_the_whole_log_does_above_its_base() -> Result[Void]
+  Prop.check(Prop.pair(cases(), Prop.int(0, 8)), Prop.Config(runs: 300)) do |p|
+    c = p.first
+    base = p.second.clamp(0, agreed(c))
+    whole = log_of(c.follower)
+    cut = Log.compact(whole, base, term_before(c.follower, base))
+    try Prop.eq(Log.last_index(cut), Log.last_index(whole))
+    try Prop.eq(Log.base_index(cut), base)
+    for index in 0..(c.follower.size + 1)
+      try Prop.eq(Log.term_at(cut, index), visible(whole, base, index))
+    end
+
+    try same(Log.from(cut, 1), c.follower.drop(base))
+    sent = c.leader.drop(c.prev).take(c.count)
+    prev_term = term_before(c.leader, c.prev)
+    a = Log.accept(whole, c.prev, prev_term, sent)
+    b = Log.accept(cut, c.prev, prev_term, sent)
+    try Prop.eq(a.some?, b.some?)
+    if a.some?
+      try same(Log.from(b.unwrap!.log, base + 1), Log.from(a.unwrap!.log, base + 1))
+      try Prop.eq(b.unwrap!.truncated_after, a.unwrap!.truncated_after)
+      try Prop.eq(Log.last_index(b.unwrap!.log), Log.last_index(a.unwrap!.log))
+    end
+
+    ok()
+  end
+end
+
+def test_a_log_that_starts_after_a_snapshot_has_its_base_for_an_empty_prefix() -> Result[Void]
+  log = Log.append(Log.based(5, 2), entries([2, 3], 6))
+  try Prop.eq(Log.last_index(log), 7)
+  try Prop.eq(Log.term_at(log, 5), some(2))
+  try Prop.eq(Log.term_at(log, 4), none)
+  try Prop.eq(Log.term_at(log, 0), none)
+  try Prop.eq(Log.entry_at(log, 5).some?, false)
+  try Prop.eq(Log.last_term(Log.based(5, 2)), 2)
+  try Prop.eq(Log.last_index(Log.truncate_after(log, 3)), 5)
+  try Prop.eq(Log.last_index(Log.truncate_after(log, 6)), 6)
+  # The entries that the snapshot covers are skipped, and the ones after it taken.
+  merge = Log.accept(log, 3, 1, entries([1, 2], 4) + entries([2, 4], 6)).unwrap!
+  try Prop.eq(merge.truncated_after, some(6))
+  try same(merge.added, entries([4], 7))
+  same(Log.to_list(merge.log), entries([2, 4], 6))
+end

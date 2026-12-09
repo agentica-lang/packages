@@ -5,6 +5,7 @@ import Types from "../types"
 import Log from "log"
 import Rng from "rng"
 import Rpc from "rpc"
+import Snapshots from "snapshots"
 
 ## The options of a node. The times are in ticks: a follower that hears nothing for a time between `election_min` and
 ## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the
@@ -14,8 +15,12 @@ import Rpc from "rpc"
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
-## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames`), and a leader refuses a command whose
-## entry is over it, so that no entry is too large to send.
+## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames` and `Rpc.install_overhead`), and a
+## leader refuses a command whose entry is over it, so that no entry is too large to send. A chunk of a snapshot is
+## `max_bytes` too.
+##
+## When the commit index is `snapshot_every` entries or more past the snapshot (the log base), the node asks for a new
+## snapshot (the `Snapshot` effect), which replaces the entries up to it.
 struct Config
   me: String
   members: List[String]
@@ -25,6 +30,7 @@ struct Config
   seed: Int
   max_entries: Int = 64
   max_bytes: Int = 262_144
+  snapshot_every: Int = 4_096
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -37,12 +43,14 @@ end
 
 ## What a leader knows of a peer: the next index to send it, the last index known to be the same in its log and in the
 ## leader's, and whether a message of it is out without a reply: a new entry is sent only to a peer that has none, and
-## the heartbeat sends again whatever the reply.
+## the heartbeat sends again whatever the reply. A peer whose next index is at or below the base of the log gets the
+## snapshot, and `offset` is how many bytes of it the peer holds.
 struct Progress
   next_index: Int
   match_index: Int
   inflight: Bool = false
   acked_round: Int = 0
+  offset: Int = 0
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
@@ -66,7 +74,9 @@ end
 ## and `persisted` the last index such that the disk has the log up to it. A leader has a `progress` for each peer, and
 ## a follower may have an `ack` to send; both go when the term changes. `round` is the last round of heartbeats that a
 ## leader started for its reads, `queued` are the reads that wait for an entry of its term to be committed and `reads`
-## those that wait for a majority; they are failed, and the round starts over, when it steps down.
+## those that wait for a majority; they are failed, and the round starts over, when it steps down. `snapshot` is the
+## latest snapshot (the log starts after it, so it is there whenever the log has a base) and `incoming` the chunks of one
+## that a leader is sending; the term changing drops them.
 struct Node
   config: Config
   peers: List[String]
@@ -81,6 +91,8 @@ struct Node
   round: Int
   queued: List[Int]
   reads: List[Read]
+  snapshot: Optional[Types.Snapshot]
+  incoming: Optional[Snapshots.Incoming]
   now: Int
   deadline: Int
   heartbeat_at: Int
@@ -93,7 +105,12 @@ end
 ## out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to send to a
 ## member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine applies in
 ## order, none empty and the indexes consecutive: the shell does it after the sends, so a slow state machine never
-## delays a reply. `Accepted(index, term)` is where a command went in the log of the leader
+## delays a reply. `Snapshot(index, term)` asks the shell for the state of the machine, which has applied up to `index`
+## (the entry's term is `term`), and it answers with `Snapshotted`; `SaveSnapshot(snapshot, tail)` is that snapshot, or
+## one that came from the leader, to hand to the storage, which drops the entries up to it (and the ones after it when
+## the `tail` says so) and reports in the order of the writes with `Persisted(index, term)` of the snapshot;
+## `Restore(snapshot)` says that the state machine is replaced by the snapshot from the leader, so that it has applied
+## up to `snapshot.index`. `Accepted(index, term)` is where a command went in the log of the leader
 ## that took it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and
 ## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
 ## `max_bytes`. `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has
@@ -103,7 +120,8 @@ end
 ## it had not answered and the commands whose entries were not applied, is lost to it. A read has no effect to undo, so
 ## the caller may ask again. `Deposed` comes right after `SaveVote`, before the entries of the node that replaces it
 ## are applied, so that a command that it took is never answered with the reply of another. The order of the effects
-## of a step is `SaveVote`, `Deposed`, `Persist`, `Send`, `Apply`, and then the reads.
+## of a step is `SaveVote`, `Deposed`, `Persist` or `SaveSnapshot`, `Send`, `Apply` or `Restore`, then the reads, and
+## `Snapshot` after all, as it needs what `Apply` did.
 ##
 ## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
@@ -112,6 +130,9 @@ enum Effect
   Persist(Optional[Int], List[Types.Entry])
   Send(String, Rpc.Message)
   Apply(List[Types.Entry])
+  Snapshot(Int, Int)
+  SaveSnapshot(Types.Snapshot, Types.Tail)
+  Restore(Types.Snapshot)
   Accepted(Int, Int)
   NotLeader(Optional[String])
   Rejected(String)

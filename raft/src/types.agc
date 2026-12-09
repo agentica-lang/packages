@@ -29,6 +29,23 @@ struct Entry
   data: Bytes
 end
 
+## The state machine of the user at `index`, as its own bytes: what a snapshot replaces the log up to and including
+## `index` with. `term` is the term of the entry at `index`, and `members` the members of the group then.
+struct Snapshot
+  index: Int
+  term: Int
+  members: List[String]
+  bytes: Bytes
+end
+
+## What a storage keeps of the log after it saves a snapshot: `Keep` the entries after the snapshot (the log has the
+## entry at `snapshot.index`, with its term), or `Drop` them all, for a log that the snapshot replaces (it is shorter
+## than the snapshot, or has another entry at its index).
+enum Tail
+  Keep
+  Drop
+end
+
 ## What a member is now in the group.
 enum Role
   Follower

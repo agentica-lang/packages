@@ -8,6 +8,7 @@ import Types from "../types"
 import Log from "log"
 import Reads from "reads"
 import Rpc from "rpc"
+import Snapshots from "snapshots"
 import {Ack, Effect, Node, Role, Stepped, arm, idle, progress_of, quorum} from "node"
 
 ## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
@@ -29,25 +30,15 @@ def heartbeat(node: Node) -> Stepped
   broadcast(beat, true)
 end
 
-## What the leader sends a peer: the entries from its next index, after the one before it, and the commit index. The
-## peer has a message in flight until it replies.
+## What the leader sends a peer: the entries from its next index, after the one before it, and the commit index; when
+## the peer needs entries that a snapshot replaced, a chunk of the snapshot. The peer has a message in flight until it
+## replies.
 def send_to(node: Node, peer: String) -> Stepped
   before = progress_of(node, peer)
-  prev = before.next_index - 1
-  append = Rpc.AppendEntries(
-    term: node.term,
-    leader: node.config.me,
-    prev_index: prev,
-    prev_term: Log.term_at(node.log, prev).unwrap_or(0),
-    entries: batch(node, before.next_index),
-    leader_commit: node.commit_index,
-    round: node.round,
-  )
-
-  Stepped(
-    node: node.with(progress: node.progress.put(peer, before.with(inflight: true))),
-    effects: [Effect.Send(peer, Rpc.Message.Append(append))],
-  )
+  case node.snapshot
+    some(snapshot) if before.next_index <= Log.base_index(node.log) -> send_chunk(node, peer, snapshot)
+    _ -> send_entries(node, peer)
+  end
 end
 
 def propose(node: Node, data: Bytes) -> Stepped
@@ -82,10 +73,12 @@ def heard(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
   end
 end
 
-## The disk has the log up to `index`, unless the entry there was replaced since it was written. A follower sends the
+## The disk has the log up to `index` (or the snapshot at it), unless the entry there was replaced since it was
+## written. A follower sends the
 ## reply that waited for it; a leader may have a majority now.
 def written(node: Node, index: Int, term: Int) -> Stepped
-  if index <= node.persisted or Log.term_at(node.log, index) != some(term)
+  # An entry that a snapshot replaced was committed, so the report of its write needs no check of its term.
+  if index <= node.persisted or (index > Log.base_index(node.log) and Log.term_at(node.log, index) != some(term))
     idle(node)
   else
     durable = node.with(persisted: index)
@@ -114,6 +107,41 @@ def acked(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
   end
 end
 
+## InstallSnapshot receiver (Figure 13). A message of an older term is refused, and the reply carries ours so that the
+## sender steps down.
+def installing(node: Node, leader: String, install: Rpc.InstallSnapshot) -> Stepped
+  if install.term < node.term
+    reply = Rpc.SnapshotReply(term: node.term, last_index: install.last_index, received: 0, round: install.round)
+    Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Installed(reply))])
+  else
+    case node.role
+      Role.Leader -> idle(node)
+      _ -> receive_chunk(arm(node.with(role: Role.Follower(some(leader)))), leader, install)
+    end
+  end
+end
+
+## The reply of a follower to a chunk, in our term: the leader sends the next chunk from where the follower is.
+def chunk_acked(node: Node, from: String, reply: Rpc.SnapshotReply) -> Stepped
+  if node.role != Role.Leader or reply.term != node.term
+    idle(node)
+  else
+    known = progress_of(node, from)
+    noted = node.with(progress: node.progress.put(from, known.with(acked_round: max(known.acked_round, reply.round))))
+    case node.snapshot
+      some(snapshot) if snapshot.index == reply.last_index and known.next_index <= Log.base_index(node.log) ->
+        held = known.with(
+          acked_round: max(known.acked_round, reply.round),
+          offset: min(reply.received, snapshot.bytes.size),
+        )
+
+        serve(send_chunk(noted.with(progress: noted.progress.put(from, held)), from, snapshot))
+
+      _ -> serve(idle(noted))
+    end
+  end
+end
+
 ### What the reads of a leader do after a step, put in the order of the contract: the heartbeats of a round that they
 ## start, the effects of the step (which end with `Apply`), and then `ReadReady`.
 def serve(stepped: Stepped) -> Stepped
@@ -127,6 +155,98 @@ def serve(stepped: Stepped) -> Stepped
 end
 
 private
+
+def send_entries(node: Node, peer: String) -> Stepped
+  before = progress_of(node, peer)
+  prev = before.next_index - 1
+  append = Rpc.AppendEntries(
+    term: node.term,
+    leader: node.config.me,
+    prev_index: prev,
+    prev_term: Log.term_at(node.log, prev).unwrap_or(0),
+    entries: batch(node, before.next_index),
+    leader_commit: node.commit_index,
+    round: node.round,
+  )
+
+  Stepped(
+    node: node.with(progress: node.progress.put(peer, before.with(inflight: true))),
+    effects: [Effect.Send(peer, Rpc.Message.Append(append))],
+  )
+end
+
+def send_chunk(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
+  before = progress_of(node, peer)
+  chunk = Snapshots.chunk(snapshot, before.offset, node.config.max_bytes)
+  install = Rpc.InstallSnapshot(
+    term: node.term,
+    leader: node.config.me,
+    last_index: snapshot.index,
+    last_term: snapshot.term,
+    members: snapshot.members,
+    offset: chunk.offset,
+    data: chunk.data,
+    done: chunk.done,
+    round: node.round,
+  )
+
+  Stepped(
+    node: node.with(progress: node.progress.put(peer, before.with(inflight: true))),
+    effects: [Effect.Send(peer, Rpc.Message.Install(install))],
+  )
+end
+
+# A chunk of a snapshot that the leader sends: one that the follower has in its log already is confirmed, the others
+# are put together, and the whole snapshot replaces what it covers.
+def receive_chunk(node: Node, leader: String, install: Rpc.InstallSnapshot) -> Stepped
+  if install.last_index <= node.commit_index
+    held = node.with(incoming: none, ack: waiting(node, leader, install.last_index, node.persisted, install.round))
+    Stepped(node: held, effects: replies(held, leader, install.last_index, install.round))
+  else
+    taken = Snapshots.take(node.incoming, node.term, install)
+    case taken.snapshot
+      some(snapshot) -> replace(node.with(incoming: none), leader, snapshot, install.round)
+      none ->
+        reply = Rpc.SnapshotReply(
+          term: node.term,
+          last_index: install.last_index,
+          received: taken.received,
+          round: install.round,
+        )
+
+        Stepped(
+          node: node.with(incoming: taken.incoming),
+          effects: [Effect.Send(leader, Rpc.Message.Installed(reply))],
+        )
+    end
+  end
+end
+
+# The snapshot is newer than what the follower has committed. The entries after it stay when the log has the entry that
+# it ends with (section 7 of the paper), else the whole log goes. The reply waits for the disk, which has the
+# snapshot when it reports `Persisted` at its index.
+def replace(node: Node, leader: String, snapshot: Types.Snapshot, round: Int) -> Stepped
+  keeps = Log.term_at(node.log, snapshot.index) == some(snapshot.term)
+  log = replaced_log(node.log, snapshot, keeps)
+  durable = replaced_persisted(node, keeps)
+  tail = tail_of(keeps)
+  follower = node.with(
+    log: log,
+    snapshot: some(snapshot),
+    commit_index: snapshot.index,
+    persisted: durable,
+    ack: waiting(node, leader, snapshot.index, durable, round),
+  )
+
+  Stepped(
+    node: follower,
+    effects: (
+      [Effect.SaveSnapshot(snapshot, tail)] +
+      replies(follower, leader, snapshot.index, round) +
+      [Effect.Restore(snapshot)]
+    ),
+  )
+end
 
 def broadcast(node: Node, all: Bool) -> Stepped
   current = node
@@ -248,7 +368,7 @@ end
 def matched(node: Node, peer: String, index: Int) -> Stepped
   before = progress_of(node, peer)
   match = max(before.match_index, min(index, Log.last_index(node.log)))
-  progress = before.with(next_index: max(before.next_index, match + 1), match_index: match, inflight: false)
+  progress = before.with(next_index: max(before.next_index, match + 1), match_index: match, inflight: false, offset: 0)
   leader = node.with(progress: node.progress.put(peer, progress))
   counted = committing(leader)
   # A peer that moved and is still behind gets the next entries at once; a repeated reply is not an answer to resend.
@@ -269,7 +389,7 @@ def backed_off(node: Node, peer: String, hint: Int) -> Stepped
   before = progress_of(node, peer)
   start = max(before.match_index + 1, min(before.next_index - 1, hint + 1))
   if start < before.next_index
-    send_to(node.with(progress: node.progress.put(peer, before.with(next_index: start))), peer)
+    send_to(node.with(progress: node.progress.put(peer, before.with(next_index: start, offset: 0))), peer)
   else
     idle(node.with(progress: node.progress.put(peer, before.with(inflight: false))))
   end
@@ -303,5 +423,30 @@ def min(a: Int, b: Int) -> Int
     a
   else
     b
+  end
+end
+
+def replaced_log(log: Log.Log, snapshot: Types.Snapshot, keeps: Bool) -> Log.Log
+  if keeps
+    Log.compact(log, snapshot.index, snapshot.term)
+  else
+    Log.based(snapshot.index, snapshot.term)
+  end
+end
+
+# The entries that the disk has stay when they do, and else only the old snapshot is there.
+def replaced_persisted(node: Node, keeps: Bool) -> Int
+  if keeps
+    node.persisted
+  else
+    min(node.persisted, Log.base_index(node.log))
+  end
+end
+
+def tail_of(keeps: Bool) -> Types.Tail
+  if keeps
+    Types.Tail.Keep
+  else
+    Types.Tail.Drop
   end
 end

@@ -37,6 +37,7 @@ import Actor from "std/actor"
 import Logger from "std/logger"
 import Calls from "../core/calls"
 import Core from "../core/core"
+import Log from "../core/log"
 import Rpc from "../core/rpc"
 import Ports from "../ports"
 import Types from "../types"
@@ -63,7 +64,11 @@ def start[S](
   clock: Ports.Clock,
 ) -> Result[Ref[S]]
   saved = try storage.load.call()
-  overhead = try Rpc.append_overhead(config.group, transport.me)
+  overhead = max(
+    try Rpc.append_overhead(config.group, transport.me),
+    try Rpc.install_overhead(config.group, transport.me, config.members),
+  )
+
   if overhead >= transport.max_bytes
     return error(
       "raft: a message of #{transport.max_bytes} bytes cannot hold a frame of the group #{config.group}",
@@ -80,9 +85,11 @@ def start[S](
     heartbeat: config.heartbeat,
     seed: config.seed.unwrap_or(Random.int(0, SEED_MAX)),
     max_bytes: transport.max_bytes - overhead,
+    snapshot_every: config.snapshot_every,
   )
 
   node = try Core.recover(core, 0, saved)
+  state = try started_state(machine, saved)
   held = Held(
     machine: machine,
     transport: transport,
@@ -90,8 +97,8 @@ def start[S](
     clock: clock,
     group: config.group,
     node: node,
-    state: machine.init.call(),
-    applied: 0,
+    state: state,
+    applied: Log.base_index(saved.log),
     calls: Calls.start(Random.int(0, ID_MAX), config.max_pending),
     commands: {},
     queries: {},
@@ -186,6 +193,23 @@ def timer[S](clock: Ports.Clock) -> Optional[Actor.Timeout[Held[S]]]
       some(Actor.Timeout(after_ms: ->(_held: Held[S]) { some(ms) }, handle: &beat, kind: Actor.TimeoutKind.Deadline))
 
     none -> none
+  end
+end
+
+# The state machine starts from the snapshot that the storage holds, and the entries after it are applied as they are
+# committed.
+def started_state[S](machine: Ports.Machine[S], saved: Ports.Saved) -> Result[S]
+  case saved.snapshot
+    some(snapshot) -> machine.restore.call(snapshot.bytes)
+    none -> ok(machine.init.call())
+  end
+end
+
+def max(a: Int, b: Int) -> Int
+  if a > b
+    a
+  else
+    b
   end
 end
 

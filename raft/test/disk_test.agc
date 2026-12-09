@@ -3,8 +3,10 @@ import Disk from "../src/adapters/disk"
 import Log from "../src/core/log"
 import Memnet from "../src/adapters/memnet"
 import Places from "places"
+import Ports from "../src/ports"
 import Raft from "../src/raft"
 import Record from "../src/adapters/record"
+import Snapshot from "../src/adapters/disk/snapshot"
 import Types from "../src/types"
 import Logger from "std/logger"
 
@@ -244,6 +246,81 @@ end
 
 def test_a_batch_in_which_a_write_fails_reports_none_of_its_writes() -> Result[Void] = within(&batch_with_a_failure)
 
+def snapshot_at(index: Int, term: Int) -> Types.Snapshot
+  Types.Snapshot(index: index, term: term, members: ["a", "b", "c"], bytes: "state at #{index}".bytes)
+end
+
+def loaded_saved(dir: String) -> Result[Ports.Saved]
+  disk = try Disk.storage(dir)
+  saved = disk.load.call()
+  disk.close.call()
+  saved
+end
+
+# A snapshot that was made durable and a crash before the segments below it were deleted: the entries in them are not
+# given, and the log goes on after them.
+def test_a_snapshot_that_is_durable_with_the_log_below_it_still_there_is_loaded_with_the_entries_after_it() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
+      try Test.assert(segments_of(dir).size > 2, "the log is in one segment")
+      try Snapshot.save(dir, snapshot_at(4, 1))
+      saved = try loaded_saved(dir)
+      try Test.eq(saved.snapshot, some(snapshot_at(4, 1)))
+      try Test.eq(Log.base_index(saved.log), 4)
+      try Test.eq(Log.to_list(saved.log), entries(5, 6))
+      try written(dir, [[entry(7)]], 100)
+      try Test.eq(Log.to_list((try loaded_saved(dir)).log), entries(5, 7))
+      # The next snapshot deletes what the first segments held.
+      disk = try Disk.storage(dir, Disk.Options(segment_bytes: 100))
+      try disk.load.call()
+      try disk.save_snapshot.call(snapshot_at(6, 1), Types.Tail.Keep, -> { nil })
+      disk.close.call()
+      try Test.assert(segments_of(dir).size < 3, "the segments below the snapshot are still there")
+      Test.eq(Log.to_list((try loaded_saved(dir)).log), [entry(7)])
+    },
+  )
+end
+
+def test_a_snapshot_file_that_is_damaged_or_a_log_that_starts_after_it_is_corrupt() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
+      try Snapshot.save(dir, snapshot_at(2, 1))
+      bytes = try File.binread("#{dir}/snapshot")
+      flipped = Bytes.from_list([(bytes[bytes.size - 1] + 1) % 256]).unwrap!
+      try File.replace("#{dir}/snapshot", Bytes.concat([bytes.take(bytes.size - 1), flipped]))
+      try Test.eq(kind_of(loaded_saved(dir)), Types.CORRUPT)
+      try File.replace("#{dir}/snapshot", bytes)
+      try Test.eq(Log.base_index((try loaded_saved(dir)).log), 2)
+      # The segments of the entries 1 to 4 are gone, and the snapshot reaches only 2: the entries 3 and 4 are lost.
+      try Path.remove(path_of(dir, 0))
+      try Path.remove(path_of(dir, 0))
+      Test.eq(kind_of(loaded_saved(dir)), Types.CORRUPT)
+    },
+  )
+end
+
+# A `Tail.Drop` that was cut short leaves segments that the snapshot replaced: they end below it, or have another
+# term at its index.
+def test_a_log_that_its_snapshot_replaced_is_deleted_whole_when_the_store_loads() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 4)], 100)
+      try Snapshot.save(dir, snapshot_at(3, 2))
+      other_term = try loaded_saved(dir)
+      try Test.eq(Log.base_term(other_term.log), 2)
+      try Test.eq(Log.last_index(other_term.log), 3)
+      try written(dir, [[entry(4, 2)]], 100)
+      try Snapshot.save(dir, snapshot_at(9, 2))
+      past = try loaded_saved(dir)
+      try Test.eq(Log.last_index(past.log), 9)
+      try written(dir, [[entry(10, 2)]], 100)
+      Test.eq(Log.to_list((try loaded_saved(dir)).log), [entry(10, 2)])
+    },
+  )
+end
+
 def start(
   names: List[String],
   dirs: Map[String, String],
@@ -253,9 +330,10 @@ def start(
   members: Map[String, Raft.Ref[List[Int]]] = {}
   for name in names
     storage = try Disk.storage(dirs[name], Disk.Options(segment_bytes: 300))
+    config = Raft.Config(members: names, snapshot_every: 4)
     members = members.put(
       name,
-      try Raft.start(Raft.Config(members: names), Group.machine(), Memnet.transport(net, name), storage, clock.ticks),
+      try Raft.start(config, Group.machine(), Memnet.transport(net, name), storage, clock.ticks),
     )
   end
 
@@ -272,6 +350,28 @@ def elect(names: List[String], members: Map[String, Raft.Ref[List[Int]]], clock:
   end
 
   error("no leader", kind: Types.TIMEOUT)
+end
+
+# Ticks, until each member has applied `count` commands: a follower learns that a command is committed from the next
+# heartbeat, once its disk has it.
+def applied_everywhere(
+  names: List[String],
+  members: Map[String, Raft.Ref[List[Int]]],
+  clock: Raft.Manual,
+  count: Int,
+) -> Result[Void]
+  for _ in 1..100
+    done = true
+    for name in names
+      done = done and (try Raft.local_query(members[name], ->(state: List[Int]) { state })).size == count
+    end
+
+    return ok() if done
+
+    try clock.advance.call(1)
+  end
+
+  error("the members did not apply #{count} commands", kind: Types.TIMEOUT)
 end
 
 def stop_all(members: Map[String, Raft.Ref[List[Int]]]) -> Result[Void]
@@ -298,23 +398,39 @@ def test_a_group_on_disk_stops_restarts_on_the_same_directories_and_still_has_wh
   result
 end
 
+# After ten commands with a snapshot every four, the directory holds a snapshot and the log after it, and the segments
+# that held only what the snapshot replaced are gone.
+def snapshot_replaced_the_start(dir: String) -> Result[Void]
+  disk = try Disk.storage(dir)
+  saved = try disk.load.call()
+  disk.close.call()
+  try Test.eq(saved.snapshot.some?, true)
+  try Test.assert(Log.base_index(saved.log) >= 8, "the snapshot is at #{Log.base_index(saved.log)}")
+  Test.assert(segments_of(dir)[0] != "00000000000000000001.log", "the first segment is still there")
+end
+
 def group_on_disk(before: Int, names: List[String], dirs: Map[String, String]) -> Result[Void]
   net = Memnet.new()
   clock = Raft.manual()
   members = try start(names, dirs, net, clock)
   leader = try elect(names, members, clock)
-  try Test.eq(Group.sum_of(try Raft.command(members[leader], Group.command(5))), 5)
-  try Test.eq(Group.sum_of(try Raft.command(members[leader], Group.command(7))), 12)
+  for number in 1..10
+    try Test.eq(Group.sum_of(try Raft.command(members[leader], Group.command(number))), (number * (number + 1)) / 2)
+  end
+
   try clock.advance.call(2)
   try stop_all(members)
   try Test.eq(Task.pending_count(), before)
+  for name in names
+    try snapshot_replaced_the_start(dirs[name])
+  end
 
   again = try start(names, dirs, net, clock)
   next = try elect(names, again, clock)
-  try Test.eq(Group.sum_of(try Raft.command(again[next], Group.command(1))), 13)
-  try clock.advance.call(2)
+  try Test.eq(Group.sum_of(try Raft.command(again[next], Group.command(1))), 56)
+  try applied_everywhere(names, again, clock, 11)
   for name in names
-    try Test.eq(try Raft.local_query(again[name], ->(state: List[Int]) { state }), [5, 7, 1])
+    try Test.eq(try Raft.local_query(again[name], ->(state: List[Int]) { state }), (1..10).to_a + [1])
   end
 
   try stop_all(again)

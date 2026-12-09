@@ -12,7 +12,13 @@ import {Effect, Node, Progress, Role, Stepped, arm, idle, quorum} from "node"
 ## and `catch_up` is the only way out of leading, so there is none to clear.
 def campaign(node: Node) -> Stepped
   candidate = arm(
-    node.with(term: node.term + 1, voted_for: some(node.config.me), role: Role.Candidate([node.config.me]), ack: none),
+    node.with(
+      term: node.term + 1,
+      voted_for: some(node.config.me),
+      role: Role.Candidate([node.config.me]),
+      ack: none,
+      incoming: none,
+    ),
   )
 
   if quorum(candidate) <= 1
@@ -43,6 +49,7 @@ def catch_up(node: Node, term: Int) -> Node
         role: Role.Follower(none),
         progress: {},
         ack: none,
+        incoming: none,
         round: 0,
         queued: [],
         reads: [],
