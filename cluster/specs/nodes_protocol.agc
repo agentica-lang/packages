@@ -194,6 +194,7 @@ enum Request
   Watch(String)
   Unwatch(String)
   Unregister(Mailbox)
+  UnregisterFails(Mailbox, String)
   Join(Joining)
   JoinFails(Joining, String)
   Leave(Joining)

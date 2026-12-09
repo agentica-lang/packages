@@ -158,7 +158,8 @@ native-gen/          the C header of an `extern module` block: cli.agc is the co
 cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): src/cluster.agc is the API (start, new, listen, connect,
                      join, nodes, port, refused, register, unregister, send, group_join, group_leave, group_members,
                      group_send, watch, unwatch, dropped, leave, stop, the error kinds), src/members.agc the actor of a
-                     node (its peers, mailboxes, watchers, groups, dials in flight and reconnects, which of two links stays, the peers that left), src/listener.agc
+                     node (its peers, mailboxes, watchers, groups, dials in flight and reconnects, which of two links
+                     stays, the peers that left), src/listener.agc
                      the accept loop (with the cap of handshakes), src/discover.agc the lookup of a name for the nodes,
                      src/link.agc one connection (the handshake as client or server, then the reading and its
                      heartbeat), src/check.agc the checks of the options (plain TCP only on this machine),

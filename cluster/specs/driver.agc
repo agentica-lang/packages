@@ -125,6 +125,7 @@ def act(
     Request.Watch(node) -> failed_or_done(nodes, watch(nodes, watches, received, node))
     Request.Unwatch(node) -> failed_or_done(nodes, unwatch(nodes, watches, node))
     Request.Unregister(mailbox) -> failed_or_done(nodes, unregister(nodes, mailbox))
+    Request.UnregisterFails(mailbox, kind) -> failed_or_done(nodes, unregister_fails(nodes, mailbox, kind))
     Request.Join(joining) -> failed_or_done(nodes, joined(nodes, joining))
     Request.JoinFails(joining, kind) -> failed_or_done(nodes, join_fails(nodes, joining, kind))
     Request.Leave(joining) -> failed_or_done(nodes, left(nodes, joining))
@@ -728,6 +729,13 @@ def unregister(nodes: Map[String, Cluster.Node], mailbox: Mailbox) -> String
   case Cluster.unregister(nodes[mailbox.node], mailbox.name)
     ok(_) -> Protocol.OK
     error(e) -> "the mailbox was not unregistered: #{e.message}"
+  end
+end
+
+def unregister_fails(nodes: Map[String, Cluster.Node], mailbox: Mailbox, kind: String) -> String
+  case Cluster.unregister(nodes[mailbox.node], mailbox.name)
+    ok(_) -> "the mailbox was unregistered and it should not have been"
+    error(e) -> failed_reply(e, kind)
   end
 end
 

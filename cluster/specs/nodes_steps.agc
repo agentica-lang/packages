@@ -108,6 +108,7 @@ def steps() -> List[BDD.Step]
     BDD.step("{string} stops watching", &unwatches),
     BDD.step("the watch that {string} ended has the events:", &had_events),
     BDD.step("{string} unregisters the mailbox {string}", &unregisters),
+    BDD.step("{string} cannot unregister the mailbox {string} and it fails with {string}", &unregister_fails),
     BDD.step("the last event of {string} is {string} within {int} ms", &has_last_event),
     BDD.step("{string} has the mailbox {string} with room for {int} messages and nobody reads it", &registers_unread),
     BDD.step("the replaced mailbox {string} of {string} has received nothing", &replaced_is_empty),
@@ -429,6 +430,10 @@ end
 
 def unregisters(ctx: BDD.Context, args: List[String]) -> BDD.Context
   send(ctx, Request.Unregister(Mailbox(node: args[0], name: args[1])))
+end
+
+def unregister_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.UnregisterFails(Mailbox(node: args[0], name: args[1]), args[2]))
 end
 
 def has_last_event(ctx: BDD.Context, args: List[String]) -> BDD.Context

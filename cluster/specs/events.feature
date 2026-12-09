@@ -12,14 +12,16 @@ Feature: Events of the peers
       | node_up beta   |
       | node_down beta |
 
-  Scenario: A watch that starts after a peer linked is told of that peer first
+  Scenario: A watch that starts after its peers linked is told of each of them first, in order of name
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster" and a heartbeat of 100 ms
+    And the node "gamma" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
     And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
-    And "alpha" has the peers "beta" within 5000 ms
+    And "alpha" has the peers "beta, gamma" within 5000 ms
     When "alpha" watches the peers coming and going
     And the node "beta" stops
     Then the events of "alpha" within 3000 ms:
       | node_up beta   |
+      | node_up gamma  |
       | node_down beta |
 
   Scenario: A watch that ended hears nothing more, and nothing is dropped for it
@@ -29,6 +31,7 @@ Feature: Events of the peers
     And the events of "alpha" within 5000 ms:
       | node_up beta |
     When "alpha" stops watching
+    And "alpha" stops watching
     And "alpha" watches the peers coming and going
     And the node "beta" stops
     Then the events of "alpha" within 3000 ms:

@@ -89,3 +89,4 @@ Feature: Messages to the mailboxes of other nodes
 
   Scenario: A mailbox needs a name
     Then "beta" cannot have the mailbox "" and it fails with "cluster.argument"
+    And "beta" cannot unregister the mailbox "" and it fails with "cluster.argument"
