@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - **Breaking:** needs Agentica 0.42.0. No behaviour change.
+- **Breaking:** `Cluster.watch` gives the id of the watch (`Result[Int]`, was `Result[Void]`), and a new watch first hears a `NodeUp` for each connected peer, in order of name, so it misses no peer whenever it starts. A watcher that started after its peers linked now hears a `NodeUp` for each of them.
+- Add `Cluster.unwatch(node, id)`: the watch ends, and its address hears no more events, so a stopped watcher is no longer counted in `dropped` and a second start does not double the events.
+- Add `Cluster.unregister(node, name)`: the mailbox goes, and out of each group that it is in (the peers are told); a message for it is then dropped and counted, as for a name that was never registered.
 
 ## [0.5.0] - 2026-12-08
 

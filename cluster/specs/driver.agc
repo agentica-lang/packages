@@ -15,6 +15,7 @@ import Wire from "../src/wire"
 def main() -> Void
   nodes: Map[String, Cluster.Node] = {}
   holes: ATS[String, Int] = ATS.new()
+  watches: ATS[String, Int] = ATS.new()
   received: ATS[String, List[String]] = ATS.new()
   line = IO.gets
   while line.ok?
@@ -22,7 +23,7 @@ def main() -> Void
     case JSON.decode(line.unwrap_or(""), Request)
       error(e) -> reply = "bad request: #{e.message}"
       ok(request) ->
-        handled = act(nodes, holes, received, request)
+        handled = act(nodes, holes, watches, received, request)
         nodes = handled.nodes
         reply = handled.reply
     end
@@ -92,6 +93,7 @@ def failed(nodes: Map[String, Cluster.Node], reply: String) -> Handled = Handled
 def act(
   nodes: Map[String, Cluster.Node],
   holes: ATS[String, Int],
+  watches: ATS[String, Int],
   received: ATS[String, List[String]],
   request: Request,
 ) -> Handled
@@ -120,7 +122,10 @@ def act(
     Request.InOrder(node, mailbox, count, within_ms) ->
       failed_or_done(nodes, expect_in_order(received, node, mailbox, count, within_ms))
     Request.Drops(drops) -> failed_or_done(nodes, expect_drops(nodes, drops))
-    Request.Watch(node) -> failed_or_done(nodes, watch(nodes, received, node))
+    Request.Watch(node) -> failed_or_done(nodes, watch(nodes, watches, received, node))
+    Request.Unwatch(node) -> failed_or_done(nodes, unwatch(nodes, watches, node))
+    Request.Unregister(mailbox) -> failed_or_done(nodes, unregister(nodes, mailbox))
+    Request.UnregisterFails(mailbox, kind) -> failed_or_done(nodes, unregister_fails(nodes, mailbox, kind))
     Request.Join(joining) -> failed_or_done(nodes, joined(nodes, joining))
     Request.JoinFails(joining, kind) -> failed_or_done(nodes, join_fails(nodes, joining, kind))
     Request.Leave(joining) -> failed_or_done(nodes, left(nodes, joining))
@@ -657,6 +662,10 @@ def expect_received(
   expected: Received,
 ) -> String
   key = current_key(received, expected.node, expected.mailbox)
+  if expected.earlier
+    key = "#{key_of(expected.node, expected.mailbox)}##{generation(received, expected.node, expected.mailbox) - 1}"
+  end
+
   deadline = Time.monotonic_ms() + expected.within_ms
   while not matches?(lines_of(received, key), expected) and Time.monotonic_ms() < deadline
     Task.sleep(POLL_MS)
@@ -716,17 +725,45 @@ def expect_replaced_empty(received: ATS[String, List[String]], node: String, mai
   Protocol.OK
 end
 
-# The events of a node are kept like the messages of a mailbox called `events`: one line for each, in order.
-def watch(nodes: Map[String, Cluster.Node], received: ATS[String, List[String]], node: String) -> String
+def unregister(nodes: Map[String, Cluster.Node], mailbox: Mailbox) -> String
+  case Cluster.unregister(nodes[mailbox.node], mailbox.name)
+    ok(_) -> Protocol.OK
+    error(e) -> "the mailbox was not unregistered: #{e.message}"
+  end
+end
+
+def unregister_fails(nodes: Map[String, Cluster.Node], mailbox: Mailbox, kind: String) -> String
+  case Cluster.unregister(nodes[mailbox.node], mailbox.name)
+    ok(_) -> "the mailbox was unregistered and it should not have been"
+    error(e) -> failed_reply(e, kind)
+  end
+end
+
+# The events of a node are kept like the messages of a mailbox called `events`: one line for each, in order. The id of
+# its last watch is kept for `unwatch`.
+def watch(
+  nodes: Map[String, Cluster.Node],
+  watches: ATS[String, Int],
+  received: ATS[String, List[String]],
+  node: String,
+) -> String
   inbox: Channel[Cluster.Event] = Channel.new(64)
   case Cluster.watch(nodes[node], inbox.address, ->(event) { event })
     error(e) -> "the node cannot be watched: #{e.message}"
-    ok(_) ->
+    ok(id) ->
+      watches.put(node, id)
       _ = received.push("registered/#{key_of(node, EVENTS)}", "registered")
       key = current_key(received, node, EVENTS)
       received.put(key, [])
       _ = Task.spawn(&collect_events, Events(inbox: inbox, table: received, key: key))
       Protocol.OK
+  end
+end
+
+def unwatch(nodes: Map[String, Cluster.Node], watches: ATS[String, Int], node: String) -> String
+  case Cluster.unwatch(nodes[node], watches.get(node).unwrap_or(0))
+    ok(_) -> Protocol.OK
+    error(e) -> "the watch did not end: #{e.message}"
   end
 end
 

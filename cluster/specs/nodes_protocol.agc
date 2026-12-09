@@ -124,13 +124,15 @@ struct Mailbox
   reading: Bool = true
 end
 
-## What the mailbox must have received within `within_ms`, in order (`lines`, in the text of `Collected`).
+## What the mailbox must have received within `within_ms`, in order (`lines`, in the text of `Collected`). `earlier` is
+## the registration before the last one of that name (a watch that ended, a mailbox that was replaced).
 struct Received
   node: String
   mailbox: String
   lines: List[String]
   within_ms: Int
   last_only: Bool = false
+  earlier: Bool = false
 end
 
 ## How many messages a node must have dropped within `within_ms`.
@@ -190,6 +192,9 @@ enum Request
   RegisterFails(Mailbox, String)
   ReplacedEmpty(String, String)
   Watch(String)
+  Unwatch(String)
+  Unregister(Mailbox)
+  UnregisterFails(Mailbox, String)
   Join(Joining)
   JoinFails(Joining, String)
   Leave(Joining)

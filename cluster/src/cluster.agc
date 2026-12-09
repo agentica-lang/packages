@@ -175,6 +175,18 @@ def register[M](node: Types.Node, name: String, address: Address[M], wrap: Fn[Ty
   ok()
 end
 
+## Takes the mailbox `name` of this node away, and out of each group that it is in (the peers are told): a message for
+## it from then on is dropped and counted, as for a name that never was registered. A name that is not registered is
+## not an error. It fails with `cluster.argument` (a name that is not valid) or `cluster.closed` (the node is stopped).
+def unregister(node: Types.Node, name: String) -> Result[Void]
+  if not Names.mailbox_name?(name)
+    return error("cluster: a mailbox name has 1 to #{Types.MAX_MAILBOX_BYTES} bytes", kind: Types.ARGUMENT)
+  end
+
+  _ = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Unregister(name, reply) })
+  ok()
+end
+
 ## Sends `body` to the mailbox `mailbox` of the connected peer `peer`. The body is the bytes of `Term.encode(value)`:
 ## the receiver decodes them into its own type with `Term.decode`, so what does not fit is an error there, not a crash.
 ## The call returns once the bytes are in the socket, which says nothing about the mailbox: delivery is at most once,
@@ -196,8 +208,8 @@ end
 ## Puts the registered mailbox `mailbox` of this node in the group `group` (a name of 1 to 255 bytes, as a mailbox
 ## has), and tells the connected peers; the ones that connect later hear it when they connect. Joining twice is one
 ## membership. It fails with `cluster.argument` (a name that is not valid, or a mailbox that is not registered here) or
-## `cluster.too_large` (the groups of the node do not fit in a frame). The membership stays until `group_leave`, even
-## if the mailbox is registered again; a message for a mailbox that is gone is dropped and counted.
+## `cluster.too_large` (the groups of the node do not fit in a frame). The membership stays until `group_leave` or
+## `unregister`, even if the mailbox is registered again.
 def group_join(node: Types.Node, group: String, mailbox: String) -> Result[Void]
   try named_group(group, mailbox)
   joined = try ask(node, ->(reply: Actor.Reply[Result[Void]]) { Types.Msg.Join(group, mailbox, reply) })
@@ -256,16 +268,22 @@ def group_send(node: Types.Node, group: String, body: Bytes, timeout_ms: Int = A
 end
 
 ## Tells `address` when a peer comes or goes: `Event.NodeUp(name)` when the first link to a peer is kept, with the
-## groups that the peer was in when the link opened known by then,
-## `Event.NodeDown(name)` when its link ends (the socket closed, or it was silent for 3 heartbeats), and
-## `Event.NodeLeft(name)` when the peer said that it leaves (`leave`).
-## `wrap` makes the message of that address from the event, and it runs in the actor of the node, so it must be pure
-## and cheap. As with a mailbox, a watcher that cannot take an event at once misses it, so the capacity of its channel
-## is its bound. A link that replaces another one of the same peer is not an event. Events start from the call: a peer
-## that is already connected is not told.
-def watch[M](node: Types.Node, address: Address[M], wrap: Fn[Types.Event, M]) -> Result[Void]
+## groups that the peer was in when the link opened known by then, `Event.NodeDown(name)` when its link ends (the
+## socket closed, or it was silent for 3 heartbeats), and `Event.NodeLeft(name)` when the peer said that it leaves
+## (`leave`). `wrap` makes the message of that address from the event, and it runs in the actor of the node, so it must
+## be pure and cheap. As with a mailbox, a watcher that cannot take an event at once misses it, so the capacity of its
+## channel is its bound. A link that replaces another one of the same peer is not an event. A peer that is connected
+## when the watch starts is told first, as a `NodeUp`, in order of name, so a watch misses no peer. It gives the id of
+## the watch, for `unwatch`, and fails with `cluster.closed` when the node is stopped.
+def watch[M](node: Types.Node, address: Address[M], wrap: Fn[Types.Event, M]) -> Result[Int]
   tell = ->(event: Types.Event) { address.send(wrap.call(event), 0).ok? }
-  _ = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Watch(tell, reply) })
+  ask(node, ->(reply: Actor.Reply[Int]) { Types.Msg.Watch(tell, reply) })
+end
+
+## Ends the watch `id` that `watch` gave: its address hears no more events. An id that does not watch (it ended
+## already) is not an error. It fails with `cluster.closed` when the node is stopped.
+def unwatch(node: Types.Node, id: Int) -> Result[Void]
+  _ = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Unwatch(id, reply) })
   ok()
 end
 

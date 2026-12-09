@@ -208,8 +208,10 @@ enum Msg
   Refusals(Actor.Reply[Int])
   Deliver(String, String, Bytes)
   Register(String, Fn[Delivery, Bool], Actor.Reply[Bool])
+  Unregister(String, Actor.Reply[Bool])
   Route(String, Actor.Reply[Optional[TCP.Socket]])
-  Watch(Fn[Event, Bool], Actor.Reply[Bool])
+  Watch(Fn[Event, Bool], Actor.Reply[Int])
+  Unwatch(Int, Actor.Reply[Bool])
   Keep(List[Endpoint])
   Remember(List[Endpoint])
   Discover(Endpoint)
@@ -248,17 +250,18 @@ end
 ## left, with the time until which a join does not keep them. `delays` is the last wait for each address of `kept` (it grows until
 ## `reconnect_max_ms`, and starts over when a link is kept) and `timers` are the waits that are running. `own` are the
 ## addresses where a dial reached this very node, with the time (`Time.monotonic_ms`) until which they are left alone.
-## `groups` are the memberships of this node and `version` counts their changes; `remote` has what each peer said of its
-## own, until its link ends, and `senders` the writer of each link. `left` are the addresses of the peers that left,
-## with the time until which discovery leaves them alone. `advertise` is the address of this node that its peers are
-## told, `addresses` the one that each peer told, until its link ends, and `awaiting` the joins that wait for the
-## members of a seed.
+## `watchers` are by the id that `watch` gave, and `watches` is the last id given. `groups` are the memberships of this
+## node and `version` counts their changes; `remote` has what each peer said of its own, until its link ends, and
+## `senders` the writer of each link. `left` are the addresses of the peers that left, with the time until which
+## discovery leaves them alone. `advertise` is the address of this node that its peers are told, `addresses` the one
+## that each peer told, until its link ends, and `awaiting` the joins that wait for the members of a seed.
 struct State
   config: Config
   peers: Map[String, Peer]
   dialing: Map[String, Dialing]
   mailboxes: Map[String, Fn[Delivery, Bool]]
-  watchers: List[Fn[Event, Bool]]
+  watchers: Map[Int, Fn[Event, Bool]]
+  watches: Int
   kept: Map[String, Endpoint]
   joined: Map[String, Int]
   departed: Map[String, Int]

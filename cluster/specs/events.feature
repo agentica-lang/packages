@@ -12,6 +12,35 @@ Feature: Events of the peers
       | node_up beta   |
       | node_down beta |
 
+  Scenario: A watch that starts after its peers linked is told of each of them first, in order of name
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster" and a heartbeat of 100 ms
+    And the node "gamma" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    And "alpha" has the peers "beta, gamma" within 5000 ms
+    When "alpha" watches the peers coming and going
+    And the node "beta" stops
+    Then the events of "alpha" within 3000 ms:
+      | node_up beta   |
+      | node_up gamma  |
+      | node_down beta |
+
+  Scenario: A watch that ended hears nothing more, and nothing is dropped for it
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster" and a heartbeat of 100 ms
+    And "alpha" watches the peers coming and going
+    And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
+    And the events of "alpha" within 5000 ms:
+      | node_up beta |
+    When "alpha" stops watching
+    And "alpha" stops watching
+    And "alpha" watches the peers coming and going
+    And the node "beta" stops
+    Then the events of "alpha" within 3000 ms:
+      | node_up beta   |
+      | node_down beta |
+    And the watch that "alpha" ended has the events:
+      | node_up beta |
+    And "alpha" has dropped 0 messages within 100 ms
+
   Scenario: A link with no traffic stays up for longer than the time that a silent peer is given
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster" and a heartbeat of 200 ms
     And "alpha" watches the peers coming and going
