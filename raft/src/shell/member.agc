@@ -216,6 +216,9 @@ def serve_or_end[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
   if held.lost.has_key?(LOST)
     Logger.err("raft: the member ends, a report of its storage was lost", {"member": Core.me(held.node)})
     Actor.done(held)
+  elsif held.storage.failed.call()
+    Logger.err("raft: the member ends, its storage failed", {"member": Core.me(held.node)})
+    Actor.done(held)
   else
     serve(held, message)
   end

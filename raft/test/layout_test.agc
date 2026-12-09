@@ -1,6 +1,7 @@
 # The layers of src/: the core is pure and imports only itself, `types` and `ports`; the shell (the actor) imports the
 # core and the ports; the adapters fill the ports and import neither (`adapters/record` fills none: it is the pure
-# format of the disk log); `raft.agc` puts them together. Paths are relative to raft/, where `agentica test` runs.
+# format of the disk log); `raft.agc` puts them together; `conformance.agc` is public, for the storages of others, and
+# imports the ports and the types. Paths are relative to raft/, where `agentica test` runs.
 #
 # `ports` imports `core/log` (for `Saved`, which holds a `Log`) and the core imports `ports`: that is intended, and
 # there is no cycle as `log` imports only `types`. `Saved` cannot move to `types` for the same reason.
@@ -8,15 +9,15 @@ private
 
 SRC = "src"
 # A new file of src/ is added to the list of its folder (or to ROOT_FILES, with the rule that its imports must follow).
-ROOT_FILES = ["types", "ports", "raft", "memnet", "memstore", "net"]
+ROOT_FILES = ["types", "ports", "raft", "conformance", "disk", "memnet", "memstore", "net"]
 CORE_FILES = ["calls", "core", "election", "log", "node", "reads", "replication", "rng", "rpc"]
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
-ADAPTER_FILES = ["memnet", "memstore", "net", "outbox", "record", "registry", "ticks"]
+ADAPTER_FILES = ["disk", "memnet", "memstore", "net", "outbox", "record", "registry", "segments", "ticks", "vote"]
 # What a pure module never touches: tasks, channels, tables, clocks, files, entropy and actors. They are builtins, so
 # no import shows them.
 IMPURE = ["Task.", "Channel", "ATS", "Time.", "File.", "Random.", "Actor"]
 # The public paths of the adapters (`pkg/raft/net`, ...): a file at the root that does nothing but re-export.
-PUBLIC_PATHS = ["memnet", "memstore", "net"]
+PUBLIC_PATHS = ["disk", "memnet", "memstore", "net"]
 # What an adapter may reach: its own folder, the ports it fills, the types, and the log that a store reads.
 ADAPTER_IMPORTS = ["adapters/", "ports", "types", "core/log"]
 
@@ -157,6 +158,10 @@ def test_the_record_format_is_pure_and_imports_only_the_types_and_the_binary_mod
   record = "#{SRC}/adapters/record.agc"
   try Test.eq(try impure_uses([record]), [])
   Test.eq(try breaches([record], ["types"], ["std/binary"], false), [])
+end
+
+def test_the_conformance_suite_imports_only_the_ports_the_types_and_the_log() -> Result[Void]
+  Test.eq(try breaches([root_file("conformance")], ["ports", "types", "core/log"], [], false), [])
 end
 
 def test_the_shell_imports_the_core_the_ports_and_the_types_never_an_adapter() -> Result[Void]

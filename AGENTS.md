@@ -234,11 +234,19 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      intended, and no cycle, as log imports only `types`) and raft.agc, the one importer of shell/ and
                      the one that gives the ticks their clock port, as the API;
                      adapters/record.agc the record format of the disk log
-                     (pure, with `std/binary` as its only import; its one user is the disk store of P2.2, which reads
-                     the facts of `decode_all` as its header says: `Decoded.tail` is `Clean`, `Torn` or `Hole`; a sealed
-                     segment with any tail but `Clean` is corrupt; the active one is truncated at `offset`, fsynced
-                     before any append, opened, and a warning logs the bytes dropped and whether a hole was seen; only a
-                     whole record that is wrong is `raft.corrupt`); src/memnet.agc, memstore.agc and
+                     (pure, with `std/binary` as its only import; its one user is the disk store, which reads the facts
+                     of `decode_all` as its header says: `Decoded.tail` is `Clean`, `Torn` or `Hole`; a sealed segment
+                     with any tail but `Clean` is corrupt; the active one is truncated at `offset`, fsynced before any
+                     append, opened, and a warning logs the bytes dropped and whether a hole was seen; only a whole
+                     record that is wrong is `raft.corrupt`); src/adapters/disk.agc the storage on files (`Disk.storage`;
+                     one writer task per storage owns the lock, the files and every `done`: it drains the queue, writes,
+                     fsyncs once, reports in order; `close` closes the job channel and awaits it, so it waits for what
+                     was accepted), with src/adapters/disk/segments.agc (the segment files: names by first index, roll,
+                     cut, recovery by the policy of `Record`; a directory fsync is a rename over a small file with
+                     `Path.replace`, the one std gives) and src/adapters/disk/vote.agc (term and vote in one file with a
+                     crc, replaced whole); src/conformance.agc is public (`pkg/raft/conformance`: the cases that every
+                     `Storage` passes, on a `Place` that a `Maker` gives; it imports only ports, types and core/log, so
+                     a user who writes a storage runs it); src/memnet.agc, memstore.agc, disk.agc and
                      net.agc only re-export the adapters of the same name, to keep the paths `pkg/raft/net` and the
                      others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (start,
                      `Member.command`, `query`, `local_query`, `leader`, `status` and `stop` re-exported, manual;
@@ -260,7 +268,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      does the actions of a rule: it finds the reply handle of a token and answers, or posts, and never
                      runs the core) and src/shell/inbound.agc (decode, `call`: a call of a caller or of a member that
                      forwarded it, given to `Calls`, and the `Arrival` run on the core), src/ports.agc the records of
-                     the ports (Machine, Transport, Storage with `close`, `Clock` the clock of a member that
+                     the ports (Machine, Transport, Storage with `failed` and `close`, `Clock` the clock of a member that
                      `Ticks.clock` fills, `Saved` what the storage holds; `Core.Saved` re-exports it) and Config,
                      src/adapters/ticks.agc the ticks (a timer, or a manual source whose `advance` returns when no
                      message is left on its way; `Mailbox.counted?` says which `Msg` it counts),
@@ -326,7 +334,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
                      disk that holds its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
-                     ports_test.agc the memory network, disk and ticks alone; record_test.agc the record format (byte
+                     ports_test.agc the memory network, disk and ticks alone; storage_test.agc the conformance suite on the
+                     memory store and on the disk store (two segment sizes), disk_test.agc the disk across a restart (a torn
+                     tail and a hole cut with a warning, a sealed segment, a gap or a vote that is damaged is corrupt, a cut
+                     never comes back, a directory held once, a failed disk, a group of three on disk restarted),
+                     fsync_test.agc the order of the fsyncs (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims; Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
                      vectors written by hand and properties of round trip, truncation and flipped bytes); the transport
                      on `cluster` is tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the
                      outbox against a list,

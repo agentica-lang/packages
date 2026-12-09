@@ -1,0 +1,355 @@
+## The disk of a member on files: one directory for the member, with the term and the vote in `vote` and the
+## log in segments (`disk/vote`, `disk/segments`). `Disk.storage(dir)` is the storage port; a directory belongs to one
+## storage at a time (a lock file), and a member that runs on it has what it kept across the restart of its program.
+##
+## One writer task owns the files of the log: `write` encodes its entries (in the task of the member) and queues them,
+## and the writer takes everything that is queued, writes it, fsyncs once, and then calls the `done` of each write in
+## the order of the writes. So a batch of writes costs one fsync, and a write is reported only when it is on the disk.
+## A disk that fails (a write or an fsync that gives an error) ends the store: the writer logs it, the writes that were
+## not reported never are, and every call after it is `raft.closed`, so the member ends instead of waiting for them.
+## What `fsync` left in an unknown state is not retried.
+##
+## What is durable, and when:
+##
+## - `save_vote` returns after the vote is fsynced in a new file, which is renamed over the old one, and the directory
+##   is fsynced (`Path.replace`).
+## - A `write` is reported (its `done`) after the fsync of the active segment, with every earlier segment sealed:
+##   fsynced, and its directory entry too (see `disk/segments`). A write that cuts the log makes the cut durable first,
+##   by the fsync of a rewritten segment and of the directory, as stale records that came back would be a log that
+##   never was.
+## - `close` waits for the writes that it accepted, so they are durable, and their `done` was called, when it returns.
+##
+## A power loss leaves the log as the last fsync made it, plus maybe some of the later bytes of the active segment,
+## which `load` cuts (see `Record`). The directory itself is made by `Dir.mkdir`, which std does not fsync in its
+## parent: create it before you rely on the store (as the one `mkdir` of a deploy), or the first seconds of a new
+## directory may be lost with it. The fsync of a directory is that of `Path.replace`, which is none on Windows, and a
+## failure of it is not reported by std.
+##
+## `load` is `raft.corrupt` for a sealed segment that is not whole, a gap or an overlap of the indexes, or a vote file
+## that is damaged or cannot be read (only a missing one is no vote): the log was damaged after it was made durable,
+## and nothing here repairs it. The operator keeps the directory and does not edit the segments by hand. Starting
+## the member on an empty directory is a member with no memory: it may vote again in a term in which it voted (see
+## the page of the package for when that is acceptable).
+
+import Log from "../core/log"
+import Ports from "../ports"
+import Segments from "disk/segments"
+import Types from "../types"
+import Vote from "disk/vote"
+import Logger from "std/logger"
+
+## `segment_bytes` is the size at which the active segment is sealed and the next one is started (a segment may be over
+## it by a batch). A smaller segment is a smaller rewrite when a follower cuts its log, a larger one fewer files.
+struct Options
+  segment_bytes: Int = 16_777_216
+end
+
+## The storage on the directory `dir`, made if it is not there. An error is `raft.argument` for a bad option or a
+## directory that another storage holds, or what the disk says. The writer is a task of the caller, so make the storage
+## in the task that closes it; close it when the member is not going to run (`Raft.start` closes it after an ok).
+def storage(dir: String, options: Options = Options()) -> Result[Ports.Storage]
+  if options.segment_bytes < 1
+    return error("raft: segment_bytes is #{options.segment_bytes}, it must be at least 1", kind: Types.ARGUMENT)
+  end
+
+  # Unbounded: `write` must never wait, and what is queued is bounded by what the member has in flight.
+  jobs: Channel[Job] = Channel.new()
+  started: Channel[Bool] = Channel.new(1)
+  flags: ATS[String, Int] = ATS.new()
+  task = Task.spawn(&serve, Writer(dir: dir, limit: options.segment_bytes, jobs: jobs, started: started, flags: flags))
+  case started.recv(OPEN_MS)
+    ok(_) -> nil
+    error(e) ->
+      jobs.close
+      _ = Task.await(task)
+      return error(e)
+  end
+
+  disk = Disk(dir: dir, jobs: jobs, flags: flags, task: task)
+  ok(
+    Ports.Storage(
+      load: -> { load(disk) },
+      save_vote: ->(term: Int, vote: Optional[String]) { save_vote(disk, term, vote) },
+      write: ->(after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) {
+        write(disk, after, entries, done)
+      },
+      failed: -> { broken?(disk) },
+      close: -> { close(disk) },
+    ),
+  )
+end
+
+private
+
+IO_MS = 30_000
+OPEN_MS = 60_000
+# Recovery reads the whole log.
+LOAD_MS = 600_000
+SEND_MS = 1_000
+IDLE_MS = 60_000
+FAILED = "failed"
+# The last index that the caller has handed over, so that a write that does not follow the log is refused at once.
+LAST = "last"
+
+struct Disk
+  dir: String
+  jobs: Channel[Job]
+  flags: ATS[String, Int]
+  task: Task[Result[Void]]
+end
+
+enum Job
+  Write(Optional[Int], List[Segments.Encoded], Fn[Void])
+  Load(Channel[Result[Ports.Saved]])
+end
+
+struct Writer
+  dir: String
+  limit: Int
+  jobs: Channel[Job]
+  started: Channel[Bool]
+  flags: ATS[String, Int]
+end
+
+def closed() -> Result[Void] = error("raft: the disk store is closed", kind: Types.CLOSED)
+
+# The writer ended with no one asking it to, as a crash would end it: the store is as failed as after an error.
+def broken?(disk: Disk) -> Bool = disk.flags.get(FAILED).ok? or (not disk.jobs.closed? and not disk.task.alive?)
+
+def usable(disk: Disk) -> Result[Void]
+  return closed() if disk.jobs.closed? or broken?(disk)
+
+  ok()
+end
+
+def submit(disk: Disk, job: Job) -> Result[Void]
+  try usable(disk)
+  case disk.jobs.send(job, SEND_MS)
+    ok(_) -> ok()
+    error(_) -> closed()
+  end
+end
+
+def load(disk: Disk) -> Result[Ports.Saved]
+  reply: Channel[Result[Ports.Saved]] = Channel.new(1)
+  try submit(disk, Job.Load(reply))
+  case reply.recv(LOAD_MS)
+    ok(result) ->
+      saved = try result
+      disk.flags.put(LAST, Log.last_index(saved.log))
+      ok(saved)
+
+    error(_) -> error("raft: the disk store did not answer a load", kind: Types.CLOSED)
+  end
+end
+
+def save_vote(disk: Disk, term: Int, vote: Optional[String]) -> Result[Void]
+  try usable(disk)
+  Vote.save(disk.dir, Vote.Vote(term: term, voted_for: vote))
+end
+
+def write(disk: Disk, after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) -> Result[Void]
+  try usable(disk)
+  try follows(disk, after, entries)
+  try submit(disk, Job.Write(after, try Segments.encode(entries), done))
+  remember(disk, after, entries)
+  ok()
+end
+
+# Before a load the store does not know the log, so only a cut that is given can be checked.
+def follows(disk: Disk, after: Optional[Int], entries: List[Types.Entry]) -> Result[Void]
+  known = disk.flags.get(LAST)
+  return ok() if not known.ok? and after.none?
+
+  base = after.unwrap_or(known.unwrap_or(0))
+  if base < 0 or (known.ok? and base > known.unwrap!) or not Log.consecutive?(base, entries)
+    return error(
+      "raft: a write of #{entries.size} entries after #{base} does not follow the log",
+      kind: Types.ARGUMENT,
+    )
+  end
+
+  ok()
+end
+
+def remember(disk: Disk, after: Optional[Int], entries: List[Types.Entry]) -> Void
+  if not entries.empty?
+    disk.flags.put(LAST, entries.last.index)
+  elsif after.some?
+    disk.flags.put(LAST, after.unwrap!)
+  end
+end
+
+# Refuses later calls, waits for what was accepted and for the writer to free its files and its lock.
+def close(disk: Disk) -> Void
+  disk.jobs.close
+  _ = Task.await(disk.task)
+  nil
+end
+
+# The writer task: it owns the lock, the files of the log and every `done`.
+def serve(writer: Writer) -> Result[Void]
+  case lock(writer.dir)
+    ok(_) ->
+      _ = writer.started.send(true, SEND_MS)
+      work(writer)
+
+    error(e) ->
+      writer.started.close(e)
+      error(e)
+  end
+end
+
+# The lock file is held while the task lives: a second storage on the directory is refused.
+def lock(dir: String) -> Result[File.Handle]
+  try Dir.mkdir(dir, IO_MS)
+  file = try File.open("#{dir}/lock", "append", IO_MS)
+  if not try File.try_lock(file, IO_MS)
+    _ = File.close(file, IO_MS)
+    return error("raft: the directory #{dir} is held by another storage", kind: Types.ARGUMENT)
+  end
+
+  ok(file)
+end
+
+def work(writer: Writer) -> Result[Void]
+  state: Optional[Segments.Segments] = none
+  while true
+    first = writer.jobs.recv(IDLE_MS)
+    if not first.ok?
+      break if writer.jobs.closed? and writer.jobs.empty?
+
+      next
+    end
+
+    state = run(writer, state, drain(writer.jobs, [first.unwrap!]))
+  end
+
+  case state
+    some(segments) -> _ = Segments.close(segments)
+    none -> nil
+  end
+
+  ok()
+end
+
+# Everything that is queued now, after the first job.
+def drain(jobs: Channel[Job], taken: List[Job]) -> List[Job]
+  found = taken
+  while true
+    more = jobs.recv(0)
+    break if not more.ok?
+
+    found = found.push(more.unwrap!)
+  end
+
+  found
+end
+
+# The jobs in order, with one fsync for the writes that are not reported yet: a `Load` first reports them, so it
+# sees them.
+def run(writer: Writer, state: Optional[Segments.Segments], jobs: List[Job]) -> Optional[Segments.Segments]
+  current = state
+  waiting: List[Fn[Void]] = []
+  for job in jobs
+    if writer.flags.get(FAILED).ok?
+      refuse(job)
+      next
+    end
+
+    case job
+      Job.Write(after, records, done) ->
+        case apply(writer, current, after, records)
+          ok(segments) ->
+            current = some(segments)
+            waiting = waiting.push(done)
+
+          error(e) -> fail(writer, e)
+        end
+
+      Job.Load(reply) ->
+        report(writer, current, waiting)
+        waiting = []
+        current = recover(writer, current, reply)
+    end
+  end
+
+  report(writer, current, waiting)
+  current
+end
+
+# A load that was queued before the store failed is answered, and a write is dropped.
+def refuse(job: Job) -> Void
+  case job
+    Job.Load(reply) -> _ = reply.send(error("raft: the disk store failed", kind: Types.CLOSED), SEND_MS)
+    Job.Write(_, _, _) -> nil
+  end
+end
+
+def apply(
+  writer: Writer,
+  current: Optional[Segments.Segments],
+  after: Optional[Int],
+  records: List[Segments.Encoded],
+) -> Result[Segments.Segments]
+  segments = case current
+    some(held) -> held
+    none -> (try Segments.recover(writer.dir, writer.limit)).segments
+  end
+
+  trimmed = case after
+    some(index) -> try Segments.cut(segments, index)
+    none -> segments
+  end
+
+  Segments.append(trimmed, records)
+end
+
+# One fsync for the writes of the batch, then their reports in the order of the writes.
+def report(writer: Writer, current: Optional[Segments.Segments], waiting: List[Fn[Void]]) -> Void
+  case current
+    some(held) if not waiting.empty? and not writer.flags.get(FAILED).ok? ->
+      case Segments.sync(held)
+        ok(_) -> waiting.each(->(done) { done.call() })
+        error(e) -> fail(writer, e)
+      end
+
+    _ -> nil
+  end
+end
+
+# The store ends: nothing that is not reported yet will be, and a call to it is `raft.closed`.
+def fail(writer: Writer, e: Error) -> Void
+  Logger.err(
+    "raft: the disk store failed and takes no more writes",
+    {"dir": writer.dir, "kind": e.kind, "error": e.message},
+  )
+
+  writer.flags.put(FAILED, 1)
+end
+
+def recover(
+  writer: Writer,
+  current: Optional[Segments.Segments],
+  reply: Channel[Result[Ports.Saved]],
+) -> Optional[Segments.Segments]
+  case current
+    some(held) -> _ = Segments.close(held)
+    none -> nil
+  end
+
+  case Segments.recover(writer.dir, writer.limit)
+    ok(found) ->
+      _ = reply.send(saved(writer.dir, found.entries), SEND_MS)
+      some(found.segments)
+
+    error(e) ->
+      _ = reply.send(error(e), SEND_MS)
+      none
+  end
+end
+
+def saved(dir: String, entries: List[Types.Entry]) -> Result[Ports.Saved]
+  vote = try Vote.load(dir)
+  ok(Ports.Saved(term: vote.term, voted_for: vote.voted_for, log: Log.append(Log.empty(), entries)))
+end

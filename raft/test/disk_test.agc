@@ -1,0 +1,364 @@
+import Group from "group"
+import Disk from "../src/adapters/disk"
+import Log from "../src/core/log"
+import Memnet from "../src/adapters/memnet"
+import Places from "places"
+import Raft from "../src/raft"
+import Record from "../src/adapters/record"
+import Types from "../src/types"
+import Logger from "std/logger"
+
+# The disk store across a restart of the program: what a reopened directory holds, and what it does with the files
+# that a crash or a bad disk leaves. Each test has a directory of its own, which `within` removes.
+private
+
+TERM = Types.EntryKind.Command
+
+def entry(index: Int, term: Int = 1) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: TERM, data: "entry #{index}".bytes)
+end
+
+def entries(first: Int, last: Int, term: Int = 1) -> List[Types.Entry] = (first..last).map(->(i) { entry(i, term) })
+
+def kind_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> "ok"
+    error(e) -> e.kind
+  end
+end
+
+def segments_of(dir: String) -> List[String] = Dir.list(dir).unwrap!.select(->(name) { name.end_with?(".log") })
+
+def path_of(dir: String, at: Int) -> String = "#{dir}/#{segments_of(dir)[at]}"
+
+# Runs `body` on a new directory, which is removed whatever the body gave.
+def within(body: Fn[String, Result[Void]]) -> Result[Void]
+  dir = Places.fresh_dir()
+  result = body.call(dir)
+  _ = Path.remove(dir)
+  result
+end
+
+# Writes `batches` (a list of entries each) to `dir`, and closes the storage.
+def written(dir: String, batches: List[List[Types.Entry]], segment_bytes: Int = 16_777_216) -> Result[Void]
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: segment_bytes))
+  for batch in batches
+    try disk.write.call(none, batch, -> { nil })
+  end
+
+  disk.close.call()
+  ok()
+end
+
+def appended(path: String, bytes: Bytes) -> Result[Void]
+  File.open(path, "append", 1_000) do |file| File.write_bytes(file, bytes, 1_000) end
+end
+
+def loaded(dir: String) -> Result[List[Types.Entry]]
+  disk = try Disk.storage(dir)
+  saved = disk.load.call()
+  disk.close.call()
+  ok(Log.to_list((try saved).log))
+end
+
+# What the warning of the store says while `body` runs: the bytes that it dropped and whether there was a hole.
+def warned(body: Fn[Result[Void]]) -> Result[String]
+  seen: ATS[String, String] = ATS.new()
+  try Logger.attach("raft-disk-test", Logger.Level.Warning) do |event|
+    seen.put("cut", "#{event.fields["dropped_bytes"]} #{event.fields["hole"]}")
+  end
+
+  result = body.call()
+  _ = Logger.detach("raft-disk-test")
+  try result
+  ok(seen.get("cut").unwrap_or("no warning"))
+end
+
+def cut_and_warned(dir: String) -> Result[Void]
+  try written(dir, [entries(1, 3)])
+  path = path_of(dir, 0)
+  size = (try File.stat(path)).size_bytes
+  try appended(path, Bytes.from_list([0, 0, 0, 40, 1, 2, 3]).unwrap!)
+  try Test.eq(try warned(-> { Test.eq(try loaded(dir), entries(1, 3)) }), "7 false")
+  try Test.eq((try File.stat(path)).size_bytes, size)
+  # Once cut it is a log like any other: it takes the next entry.
+  disk = try Disk.storage(dir)
+  try disk.write.call(none, [entry(4)], -> { nil })
+  disk.close.call()
+  Test.eq(try loaded(dir), entries(1, 4))
+end
+
+def test_the_bad_end_of_the_last_segment_is_cut_and_warned_and_the_entries_before_it_are_kept() -> Result[Void]
+  within(&cut_and_warned)
+end
+
+def test_a_hole_in_the_last_segment_is_cut_with_the_records_after_it() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2)])
+      after = try Record.encode(entry(3))
+      try appended(path_of(dir, 0), Bytes.concat([Bytes.from_list(List.repeat(0, 24)).unwrap!, after]))
+      Test.eq(try warned(-> { Test.eq(try loaded(dir), entries(1, 2)) }), "#{24 + after.size} true")
+    },
+  )
+end
+
+def test_a_bad_byte_in_a_sealed_segment_is_corrupt_and_nothing_is_loaded() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
+      try Test.eq(segments_of(dir).size > 2, true)
+      first = path_of(dir, 0)
+      bytes = try File.binread(first)
+      flipped = Bytes.from_list([(bytes[20] + 1) % 256]).unwrap!
+      try File.replace(first, Bytes.concat([bytes.take(20), flipped, bytes.drop(21)]))
+      Test.eq(kind_of(loaded(dir)), Types.CORRUPT)
+    },
+  )
+end
+
+def saved_vote(dir: String) -> Result[Void]
+  disk = try Disk.storage(dir)
+  try disk.save_vote.call(5, some("b"))
+  disk.close.call()
+  ok()
+end
+
+def test_a_vote_that_is_damaged_or_cannot_be_read_is_corrupt_and_never_no_vote() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try saved_vote(dir)
+      try File.write_text("#{dir}/vote", "not a vote")
+      Test.eq(kind_of(loaded(dir)), Types.CORRUPT)
+    },
+  )
+end
+
+def test_a_vote_file_that_is_not_there_is_no_vote_and_one_that_cannot_be_read_is_not() -> Result[Void]
+  within(
+    ->(dir: String) {
+      disk = try Disk.storage(dir)
+      try Test.eq((try disk.load.call()).term, 0)
+      disk.close.call()
+      # A directory where the file should be: a read error that is not "not found", as an I/O error would be.
+      try Dir.mkdir("#{dir}/vote")
+      Test.eq(kind_of(loaded(dir)), Types.CORRUPT)
+    },
+  )
+end
+
+def test_a_gap_or_an_overlap_between_segments_is_corrupt() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
+      names = segments_of(dir)
+      try Test.eq(kind_of(loaded(dir)), "ok")
+      # A segment that is gone leaves a gap.
+      try Path.remove("#{dir}/#{names[1]}")
+      Test.eq(kind_of(loaded(dir)), Types.CORRUPT)
+    },
+  )
+end
+
+def cut_across_segments(dir: String) -> Result[Void]
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 100))
+  try disk.write.call(none, entries(1, 8), -> { nil })
+  # A load comes after the write that was queued before it.
+  try disk.load.call()
+  stale = segments_of(dir).last
+  copy = try File.binread("#{dir}/#{stale}")
+  try disk.write.call(some(3), entries(4, 5, 2), -> { nil })
+  disk.close.call()
+  try Test.eq(try loaded(dir), entries(1, 3) + entries(4, 5, 2))
+  try Test.eq(try loaded(dir), entries(1, 3) + entries(4, 5, 2))
+  try Test.eq(segments_of(dir).include?(stale), false)
+  # What a lost delete would leave: the old segment, after the new log.
+  try File.write_text("#{dir}/#{stale}", "")
+  try File.replace("#{dir}/#{stale}", copy)
+  Test.eq(kind_of(loaded(dir)), Types.CORRUPT)
+end
+
+def test_the_records_that_a_cut_removed_do_not_come_back_and_a_stale_segment_is_corrupt() -> Result[Void]
+  within(&cut_across_segments)
+end
+
+def test_two_storages_cannot_share_a_directory_and_a_bad_option_is_refused() -> Result[Void]
+  within(
+    ->(dir: String) {
+      first = try Disk.storage(dir)
+      try Test.eq(kind_of(Disk.storage(dir)), Types.ARGUMENT)
+      first.close.call()
+      second = try Disk.storage(dir)
+      second.close.call()
+      Test.eq(kind_of(Disk.storage(dir, Disk.Options(segment_bytes: 0))), Types.ARGUMENT)
+    },
+  )
+end
+
+def failing_disk(dir: String) -> Result[Void]
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 30))
+  reports: Channel[Int] = Channel.new()
+  try disk.write.call(none, [entry(1)], -> { _ = reports.send(1, 0) })
+  try Test.eq(Log.to_list((try disk.load.call()).log), [entry(1)])
+  try Test.eq(disk.failed.call(), false)
+  try Path.remove(dir)
+  # The next entry needs a new segment, in a directory that is gone.
+  try disk.write.call(none, [entry(2)], -> { _ = reports.send(2, 0) })
+  try Test.eq(kind_of(disk.load.call()), Types.CLOSED)
+  try Test.eq(disk.failed.call(), true)
+  try Test.eq(kind_of(disk.write.call(none, [entry(3)], -> { nil })), Types.CLOSED)
+  try Test.eq(kind_of(disk.save_vote.call(1, none)), Types.CLOSED)
+  disk.close.call()
+  try Test.eq(reports.recv(0), ok(1))
+  Test.eq(reports.recv(0).ok?, false)
+end
+
+def test_a_disk_that_fails_ends_the_store_without_reporting_the_write() -> Result[Void] = within(&failing_disk)
+
+# The first write of a batch is on the disk and the second fails: neither is reported, as a report of the first would
+# be for a batch that did not finish. The first `done` holds the writer while both are queued, so they are one batch.
+def batch_with_a_failure(dir: String) -> Result[Void]
+  record = (try Record.encode(entry(1))).size
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: (record * 3) / 2))
+  reports: Channel[Int] = Channel.new()
+  gate: Channel[Bool] = Channel.new(1)
+  try disk.write.call(
+    none,
+    [entry(1)],
+    -> {
+      _ = reports.send(0, 0)
+      _ = gate.recv(5_000)
+    },
+  )
+
+  try Test.eq(reports.recv(5_000), ok(0))
+  # The writer waits in the `done` above. The segment holds one more record and not two, so the second write rolls.
+  try Path.remove(dir)
+  try disk.write.call(none, [entry(2)], -> { _ = reports.send(1, 0) })
+  try disk.write.call(none, [entry(3)], -> { _ = reports.send(2, 0) })
+  try gate.send(true, 1_000)
+  try Test.eq(kind_of(disk.load.call()), Types.CLOSED)
+  disk.close.call()
+  Test.eq(reports.recv(0).ok?, false)
+end
+
+def test_a_batch_in_which_a_write_fails_reports_none_of_its_writes() -> Result[Void] = within(&batch_with_a_failure)
+
+def start(
+  names: List[String],
+  dirs: Map[String, String],
+  net: Memnet.Net,
+  clock: Raft.Manual,
+) -> Result[Map[String, Raft.Ref[List[Int]]]]
+  members: Map[String, Raft.Ref[List[Int]]] = {}
+  for name in names
+    storage = try Disk.storage(dirs[name], Disk.Options(segment_bytes: 300))
+    members = members.put(
+      name,
+      try Raft.start(Raft.Config(members: names), Group.machine(), Memnet.transport(net, name), storage, clock.ticks),
+    )
+  end
+
+  ok(members)
+end
+
+def elect(names: List[String], members: Map[String, Raft.Ref[List[Int]]], clock: Raft.Manual) -> Result[String]
+  for _ in 1..100
+    try clock.advance.call(1)
+    known = try Raft.leader(members[names[0]])
+    if known.some? and try Raft.leader(members[names[1]]) == known and try Raft.leader(members[names[2]]) == known
+      return ok(known.unwrap!)
+    end
+  end
+
+  error("no leader", kind: Types.TIMEOUT)
+end
+
+def stop_all(members: Map[String, Raft.Ref[List[Int]]]) -> Result[Void]
+  for name in members.keys
+    try Raft.stop(members[name])
+  end
+
+  ok()
+end
+
+def test_a_group_on_disk_stops_restarts_on_the_same_directories_and_still_has_what_it_committed() -> Result[Void]
+  before = Task.pending_count()
+  names = ["a", "b", "c"]
+  dirs: Map[String, String] = {}
+  for name in names
+    dirs = dirs.put(name, Places.fresh_dir())
+  end
+
+  result = group_on_disk(before, names, dirs)
+  for name in names
+    _ = Path.remove(dirs[name])
+  end
+
+  result
+end
+
+def group_on_disk(before: Int, names: List[String], dirs: Map[String, String]) -> Result[Void]
+  net = Memnet.new()
+  clock = Raft.manual()
+  members = try start(names, dirs, net, clock)
+  leader = try elect(names, members, clock)
+  try Test.eq(Group.sum_of(try Raft.command(members[leader], Group.command(5))), 5)
+  try Test.eq(Group.sum_of(try Raft.command(members[leader], Group.command(7))), 12)
+  try clock.advance.call(2)
+  try stop_all(members)
+  try Test.eq(Task.pending_count(), before)
+
+  again = try start(names, dirs, net, clock)
+  next = try elect(names, again, clock)
+  try Test.eq(Group.sum_of(try Raft.command(again[next], Group.command(1))), 13)
+  try clock.advance.call(2)
+  for name in names
+    try Test.eq(try Raft.local_query(again[name], ->(state: List[Int]) { state }), [5, 7, 1])
+  end
+
+  try stop_all(again)
+  Test.eq(Task.pending_count(), before)
+end
+
+def leader_alone(member: Raft.Ref[List[Int]], clock: Raft.Manual) -> Result[Void]
+  for _ in 1..100
+    try clock.advance.call(1)
+    return ok() if try Raft.leader(member) == some("a")
+  end
+
+  error("no leader", kind: Types.TIMEOUT)
+end
+
+def idle_leader_on_a_failing_disk(dir: String) -> Result[Void]
+  before = Task.pending_count()
+  clock = Raft.manual()
+  # One record to a segment, so each entry after the first needs a new file.
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
+  config = Raft.Config(members: ["a"])
+  member = try Raft.start(config, Group.machine(), Memnet.transport(Memnet.new(), "a"), disk, clock.ticks)
+  try leader_alone(member, clock)
+  try Test.eq(Group.sum_of(try Raft.command(member, Group.command(5))), 5)
+  try Path.remove(dir)
+  # The write is accepted and fails in the writer; the leader then has nothing to send and no call to answer.
+  asked = Task.spawn(-> { Raft.command(member, Group.command(7), 10_000) })
+  answer = "no answer"
+  for _ in 1..200
+    try clock.advance.call(1)
+    case Task.await(asked, 50)
+      Await.Done(given) ->
+        answer = kind_of(given)
+        break
+
+      Await.TimedOut -> nil
+    end
+  end
+
+  _ = Raft.stop(member)
+  try Test.eq(answer, Raft.CLOSED)
+  Test.eq(Task.pending_count(), before)
+end
+
+def test_a_leader_whose_disk_fails_while_it_is_idle_ends_and_its_callers_get_closed() -> Result[Void]
+  within(&idle_leader_on_a_failing_disk)
+end

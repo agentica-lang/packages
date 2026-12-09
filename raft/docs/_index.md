@@ -5,7 +5,7 @@ category: Infrastructure
 keywords: [raft, consensus, replication, state machine]
 ---
 
-`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362); this is the first release, `raft-0.1.0`, and the API may still change. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and they keep their log in memory: **a group is not durable**, since a member that stops loses its log, and the group does not survive the stop of a majority of its members.
+`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362); this is the first release, `raft-0.1.0`, and the API may still change. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and a member keeps its log in memory (`Memstore`: **not durable**, a member that stops loses its log) or in a directory of files (`Disk`, see Disk storage), which a restart of the program finds again.
 
 
 This version needs Agentica 0.42.0 or later. Add it in a project with an `agentica.toml`:
@@ -153,8 +153,63 @@ A port is a record of functions, so that a test or another adapter takes its pla
 
 - `Machine`: `init` and `apply(state, command) -> Applied(state, reply)`. The package cannot encode a type of yours, so commands and replies are bytes and you choose the codec; the codec of the state comes with the snapshots of a later phase.
 - `Transport` (`Memnet.transport(net, address)` for members in one program, `Net.transport(net, group)` on a `cluster`): `send(to, bytes)` at most once, `listen(function)`, `watch(function)` (the function is called with the name of a member when the way to it comes up, so that a leader heartbeats at once), `close()` (it may be called again) and the largest message, `max_bytes`. A message that is lost, as when an inbox is full, is sent again by Raft itself. Members are known by their address, so two groups on one `Memnet` need different member names. `max_bytes` must hold a frame of the group (its name and the names of the members count), else `Raft.start` is `raft.argument`; a command that no frame could carry is `raft.too_large`.
-- `Storage` (`Memstore.storage(store)`: in memory, and what a restart in the same program finds): `load()`, `save_vote(term, vote)` that is durable when it returns, and `write(after, entries, done)` that cuts the log after an index when there is one, appends, and calls `done` when it is durable, from `write` itself or from another task. A `done` that cannot reach the member because its inbox stayed full ends the member, as a follower would otherwise wait for it for ever. `close()` frees what the disk holds: the storage is yours until `Raft.start` returns ok (on an error you close it), and after that the member calls `close` once, when it is gone, and a `done` that comes after is ignored.
+- `Storage` (`Memstore.storage(store)`: in memory, and what a restart in the same program finds; `Disk.storage(dir)`: on files, see Disk storage): `load()`, `save_vote(term, vote)` that is durable when it returns, and `write(after, entries, done)` that cuts the log after an index when there is one, appends, and calls `done` when it is durable, from `write` itself or from another task (a write with no entries calls it too, in its turn; entries that do not follow the log, or a cut past its end, are `raft.argument`). A `done` that cannot reach the member because its inbox stayed full ends the member, as a follower would otherwise wait for it for ever. `failed()` is true once the disk broke after a `write` had returned: a member ends when it is. `close()` frees what the disk holds: the storage is yours until `Raft.start` returns ok (on an error you close it), and after that the member calls `close` once, when it is gone, and a `done` that comes after is ignored. `close` waits for the writes that the storage accepted, and calls their `done`, so they are durable when it returns; it may be called again, and a `write` or `save_vote` after it is `raft.closed`. A storage of your own passes `Conformance.run_all` (`pkg/raft/conformance`), the cases that the memory store and the disk store pass: give it a function that makes a fresh `Place` (a function that opens a storage over it, as a restart does, and one that removes it), and fail the test with `Conformance.failures(outcomes)`.
 - Ticks: `Raft.Ticks.Every(ms)` is one tick each `ms` of real time. `Raft.manual()` gives a source that a test moves: `advance(n)` gives `n` ticks to every member, and returns when no message is left on its way, so a test never sleeps; `settle()` only waits for that. A write that a slow disk still holds is not a message: `advance` does not wait for it, and the group cannot go on until the disk reports. `seed` of `Raft.Config`, for tests, makes the election timeouts repeat; without it each start draws fresh entropy. Every time of the group is in ticks: a follower that hears nothing for `election_min` to `election_max` ticks starts an election and a leader sends a heartbeat every `heartbeat` ticks (`Raft.Config`).
+
+## Disk storage
+
+`Disk.storage(dir, options)` is the `Storage` of a member on a directory of files, which the next start of the program finds as it was left. It makes the directory if it is not there, and a directory belongs to one storage at a time (a second one is `raft.argument` until the first is closed). Give each member its own directory.
+
+```agentica
+import Disk from "pkg/raft/disk"
+import Raft from "pkg/raft/raft"
+
+def entry(index: Int) -> Raft.Entry
+  Raft.Entry(index: index, term: 1, kind: Raft.EntryKind.Command, data: "command #{index}".bytes)
+end
+
+def main() -> Void
+  dir = "/tmp/raft-doc-#{OpenSSL.Random.uuid()}"
+  disk = Disk.storage(dir).unwrap!
+  disk.save_vote.call(3, some("b")).unwrap!
+  disk.write.call(none, [entry(1), entry(2), entry(3)], -> { puts("durable") }).unwrap!
+  # A write that cuts the log after index 2 and appends: the third entry is gone for good.
+  disk.write.call(some(2), [entry(3)], -> { puts("durable") }).unwrap!
+  # `close` waits for the writes, so both are reported before it returns.
+  disk.close.call()
+
+  # A new storage on the same directory, as after a restart of the program.
+  again = Disk.storage(dir).unwrap!
+  saved = again.load.call().unwrap!
+  puts("term #{saved.term}, vote #{saved.voted_for}")
+  again.close.call()
+  _ = Path.remove(dir)
+end
+```
+
+```output
+durable
+durable
+term 3, vote some("b")
+```
+
+**The files.** In the directory: `vote` (the term and the vote, with a crc32), `NNNNNNNNNNNNNNNNNNNN.log` (the segments of the log, each named by the index of its first entry in 20 digits, so that the order of the names is the order of the log), `lock` (held while a storage is open) and, now and then, `.sync` (a mark that makes the directory durable) and files that end in `.tmp`, which are the leftovers of an interrupted rewrite (`load` removes the ones of the log; `vote.tmp` is written over by the next vote). A segment is a run of records (`length`, `crc32`, then the `Term` bytes of an entry). The active segment, the last one, takes the appends; when it reaches `segment_bytes` (16 MiB, an option) the next entry starts a new segment, so a segment may be over the size by a batch. Do not edit these files.
+
+**What is fsynced, and when.**
+
+- `save_vote` returns when the vote is durable: the new file is fsynced, renamed over the old one and the directory fsynced (`Path.replace`), so a power loss leaves the old vote or the new one, never none.
+- A `write` hands its entries to one writer task, which takes everything that is queued, writes it (at most 1 MiB for each call of `File.write_bytes`), fsyncs the active segment **once** and then calls the `done` of each write in the order of the writes. So a burst of writes costs one fsync, and a write is never reported before it is on the disk.
+- When a segment is sealed (the next one starts) it is fsynced first, and the new file is made durable in its directory before a byte goes to it. A sealed segment is therefore whole on the disk, and the only file that a power loss can tear is the active one.
+- A write that cuts the log (`after` below the last index) makes the cut durable before it appends: the segments after it are deleted, the segment that holds the cut is rewritten and renamed over (fsynced, and the directory with it) and the directory is fsynced once more. Stale records that came back after a power loss would be a log that never was.
+- `close` waits for the writes it accepted, then ends the writer and frees the files and the lock.
+
+**After a power loss.** The log is as the last fsync left it, plus maybe some later bytes of the active segment (a file system may keep later blocks of a batch that was not fsynced and lose earlier ones). Nothing of that tail was ever reported (unless the damage is in the last acknowledged record, see below), so `load` cuts the active segment at the end of its last whole record, fsyncs the cut and logs a warning (`raft: the disk store cut the bad end of its last segment`, with the fields `segment`, `dropped_bytes` and `hole`, which says that a whole record was found after the bad bytes). The member then goes on from what it had acknowledged. A bit that flips in the last record of the active segment, one that was acknowledged, is not told from a torn tail: its crc fails and the record is cut with what follows, as in etcd. The group does not lose it as long as a majority holds it, and the member gets it again from the leader; a flip anywhere before the last record of a segment, or in a sealed segment, is `raft.corrupt`.
+
+**When `load` gives `raft.corrupt`.** A sealed segment that is not whole, a segment that does not start where the one before ended (a file was deleted or came back), a segment that is not what its name says, an empty segment that is not the last one, a term that falls, a record that is a whole record and not an entry, or a `vote` file that is not one. On a file system that keeps its promise to fsync (a journaling one: ext4, xfs, APFS), these do not come from a power loss, as everything that is sealed was fsynced and so was each directory change: they are a damaged disk, a file that somebody changed, or a bug. The member does not start and nothing repairs the files. Keep the directory for inspection and bring the member back from the others: stop it, move the directory away and start it on an empty one, which is a new member that catches up from the leader.
+
+**Warning: a member that starts on an empty directory has no memory. It may vote again in a term in which it already voted, and it may have been part of a majority that acknowledged entries it no longer has, so the group can lose a commit or elect two leaders in one term.** Do this for one member at a time while a majority of the others is alive and has not lost its own disk, and never for two members of a group of three at once. If the damage is a vote file, the term and the vote are lost the same way.
+
+**What std cannot do.** There is no `fsync` of a directory in std. The store gets it from `Path.replace`, which fsyncs the directory of its target after the rename on POSIX (Linux and macOS), and uses it for the vote and after it creates or deletes a segment. Two limits remain: std ignores a failure of that directory fsync, and Windows has none. And the directory of the store itself is made by `Dir.mkdir`, whose entry in its parent is not fsynced: create the directory in your deployment before you rely on the store. **The order of the fsyncs is tested** (`test/fsync_test.agc`): a program that runs the store is run with an `LD_PRELOAD` shim that logs every fsync of a file or a directory next to the marks of what the storage claims, and the test checks four orders (the vote, a reported write, a roll, a cut) against the log; it needs `cc` and Linux, and a mutant that reports before the fsync, or leaves out a directory fsync, fails it. What is not tested is that the kernel and the disk keep their promise. A write or an fsync that fails ends the store (it is logged with `std/logger`, `raft.closed` from then on, and the writes not yet reported are never reported; `Storage.failed` says so, and a member asks it on every message and ends at once, so its waiting callers get `raft.closed` and an idle leader does not go on heartbeating a log it cannot write): a failed fsync leaves the data in an unknown state, so it is not retried. `load` reads the whole log into memory.
 
 ## A group on cluster
 
@@ -309,8 +364,8 @@ The log and the messages follow the [Raft paper](https://raft.github.io/raft.pdf
 
 ## Layout
 
-`src/core/` is the pure part (the log, the messages and `Core.step`: values in, values out, no task and no I/O), `src/shell/` is the member, the actor that carries out the effects of the core, and `src/adapters/` fills the ports (`Memnet`, `Memstore`, `Net`, the ticks). `src/types.agc` and `src/ports.agc` are shared and `src/raft.agc` is the API. The shell and the adapters import the core and the ports, never each other, and `test/layout_test.agc` checks the direction of the imports.
+`src/core/` is the pure part (the log, the messages and `Core.step`: values in, values out, no task and no I/O), `src/shell/` is the member, the actor that carries out the effects of the core, and `src/adapters/` fills the ports (`Memnet`, `Memstore`, `Disk`, `Net`, the ticks). `src/conformance.agc` is the suite that every storage passes. `src/types.agc` and `src/ports.agc` are shared and `src/raft.agc` is the API. The shell and the adapters import the core and the ports, never each other, and `test/layout_test.agc` checks the direction of the imports.
 
 ## Not yet
 
-A disk that survives the program, snapshots, changes of the members and many groups on a node. The log is in memory: a group is not durable, and a member that stops and starts again on a new log is a new member that has lost what it promised, so restart one only on the storage it had (as long as the program lives). `cluster` has no TLS yet, so use a network that you trust.
+Snapshots (the disk log only grows), changes of the members and many groups on a node. A member that starts again on an empty log is a new member that has lost what it promised, so restart one only on the storage it had. The KV example still keeps its log in memory. `cluster` has no TLS yet, so use a network that you trust.
