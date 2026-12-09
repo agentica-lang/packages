@@ -296,7 +296,7 @@ ok(12)
 - The largest message is the frame of the node (`max_frame_bytes`) less `Cluster.frame_overhead("raft")`, so a message of exactly `max_bytes` fits. **Every node must use the same `max_frame_bytes`**: `cluster` writes no frame over the smaller limit of the two nodes of a link, so with a smaller peer a message over its limit fails with `cluster.too_large` (counted in `Net.stats(net).failed`), the link stays, and the leader sends that entry again for ever: the entries over the limit of that peer never reach it, and it stays behind. Keep the cookie secret and the network trusted: `cluster` has no TLS yet, so use it on one machine or a network that you trust.
 - The memory of the transport is bounded by a count of messages, not by bytes: 1024 deliveries wait for the task that routes them and `capacity` messages for each peer, and each can be as large as `max_bytes` (about a megabyte by default). Lower `capacity` or `max_frame_bytes` on a node with little memory.
 - The tasks of a `Net` are not supervised. A writer or the router that ends while the `Net` is not being stopped is logged (`raft: a task of the transport ended`, with the node, the task and the peer), and `Net.alive?(net)` says whether all of them run.
-- `Net.stop` leaves the node as it is, with its mailbox registered: `cluster` has no way to unregister a mailbox or to stop a watch.
+- `Net.stop` unwatches and unregisters the `raft` mailbox; the node is yours to stop. A node has one live `Net` at a time, since the mailbox is unregistered by name.
 
 ## Example: a replicated KV
 

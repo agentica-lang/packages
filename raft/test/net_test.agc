@@ -227,7 +227,12 @@ def test_stop_frees_the_mailbox_and_the_watch_so_a_second_start_hears_each_event
   try Test.eq(ups.recv(Sites.WAIT_MS), ok("b"))
   # The watch of the first Net is gone: no event was sent to its closed channel, and the second hears none twice.
   try Test.eq(Cluster.dropped(node), 0)
-  try Test.eq(ups.recv(100).ok?, false)
+  # A watcher that comes after the replay hears "b" at once, from the peers that are up: once that is so, the first one
+  # has heard "b" from the pump or from its own replay, and a second call would be in `ups` by now.
+  marks: Channel[String] = Channel.new(8)
+  Net.transport(second, "other").watch.call(->(name: String) { _ = marks.send(name, 0) })
+  try Test.eq(marks.recv(Sites.WAIT_MS), ok("b"))
+  try Test.eq(ups.recv(0).ok?, false)
   # Stopping the first again leaves the mailbox of the second alone.
   Net.stop(first)
   try Cluster.send(peer, "a", Net.MAILBOX, "not a message".bytes)
