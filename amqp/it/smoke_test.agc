@@ -1,6 +1,5 @@
 import Amqp from "../src/amqp"
 import Env from "env"
-import Client from "../src/session/client"
 
 # The five things that a broken broker, a broken image or a broken `connect` shows first. They run before the others,
 # so a run fails in seconds when the broker is the problem.
@@ -54,8 +53,29 @@ def test_a_message_published_with_a_confirm_is_read_back_the_same() -> Result[Vo
   message = Amqp.Message(body: "hello".bytes, content_type: some("text/plain"), message_id: some("m1"))
   number = (try Amqp.publish(chan, "", name, message)).unwrap!
   try Test.eq(try Amqp.await_confirm(chan, number, 5_000), Amqp.Outcome.Acked)
-  got = (try Client.get(chan, name)).unwrap!
+  got = (try Amqp.get(chan, name)).unwrap!
   try Test.eq(got.message, message)
+  try Amqp.delete_queue(chan, name)
+  Amqp.close(connection)
+end
+
+def test_declare_publish_consume_ack_cancel_and_close() -> Result[Void]
+  connection = try Amqp.connect(Env.show(try Env.broker()))
+  chan = try Amqp.open(connection)
+  try Amqp.confirm_select(chan)
+  name = Env.unique("amqp-smoke")
+  try Amqp.declare_queue(chan, name)
+  number = (try Amqp.publish(chan, "", name, Amqp.Message(body: "hello".bytes))).unwrap!
+  try Test.eq(try Amqp.await_confirm(chan, number, 5_000), Amqp.Outcome.Acked)
+  consumer = try Amqp.consume(chan, name)
+  case try consumer.events.recv(5_000)
+    Amqp.Event.Delivered(delivery) ->
+      try Test.eq(delivery.message.body, "hello".bytes)
+      try Amqp.ack(chan, delivery)
+    _ -> return error("the first event is not a message")
+  end
+
+  try Amqp.cancel(chan, consumer)
   try Amqp.delete_queue(chan, name)
   Amqp.close(connection)
 end

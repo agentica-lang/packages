@@ -6,8 +6,8 @@
 # the files hold or than MIN_*. A phase that adds tests raises the numbers, so a deleted test is noticed.
 AGENTICA ?= $(shell cd .. && tools/agentica-for.sh amqp)
 MIN_FAST := 304
-MIN_SMOKE := 5
-MIN_IT := 34
+MIN_SMOKE := 6
+MIN_IT := 53
 
 .PHONY: test smoke it it-clean
 

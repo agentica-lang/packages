@@ -13,9 +13,12 @@ def broker() -> Result[Amqp.Url]
 end
 
 ## The text of a URL, for `Amqp.connect`: the parts are percent-encoded and the options are not kept.
-def show(url: Amqp.Url) -> String
+def show(url: Amqp.Url) -> String = show_on(url, url.host, url.port)
+
+## The same, for the broker as reached on `host` and `port` (through a proxy).
+def show_on(url: Amqp.Url, host: String, port: Int) -> String
   login = "#{URI.encode_uri_component(url.user)}:#{URI.encode_uri_component(url.password)}"
-  "amqp://#{login}@#{url.host}:#{url.port}/#{URI.encode_uri_component(url.vhost)}"
+  "amqp://#{login}@#{host}:#{port}/#{URI.encode_uri_component(url.vhost)}"
 end
 
 ## A name that no other run or test uses.
