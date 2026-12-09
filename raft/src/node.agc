@@ -1,0 +1,148 @@
+## The state of a node and the words of the core: the options, the roles, what a leader knows of a peer, the input
+## and the effects, and the few functions that every part of the core shares. No task, no I/O.
+
+import Log from "log"
+import Rng from "rng"
+import Rpc from "rpc"
+import Types from "types"
+
+## The options of a node. The times are in ticks: a follower that hears nothing for a time between `election_min` and
+## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the
+## paper's rule that the heartbeat is much shorter than the timeout, `heartbeat` must be below `election_min`.
+##
+## `me` is one of `members`, which lists every member of the group once. `seed` starts the random numbers of the
+## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
+##
+## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
+## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames`), and a leader refuses a command whose
+## entry is over it, so that no entry is too large to send.
+struct Config
+  me: String
+  members: List[String]
+  election_min: Int
+  election_max: Int
+  heartbeat: Int
+  seed: Int
+  max_entries: Int = 64
+  max_bytes: Int = 262_144
+end
+
+## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
+## included.
+enum Role
+  Follower(Optional[String])
+  Candidate(List[String])
+  Leader
+end
+
+## What a leader knows of a peer: the next index to send it, the last index known to be the same in its log and in the
+## leader's, and whether a message of it is out without a reply: a new entry is sent only to a peer that has none, and
+## the heartbeat sends again whatever the reply.
+struct Progress
+  next_index: Int
+  match_index: Int
+  inflight: Bool = false
+  acked_round: Int = 0
+end
+
+## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
+## round of the message it answers.
+struct Ack
+  leader: String
+  match_index: Int
+  round: Int
+end
+
+## A read that waits for a majority to confirm the leader: it may go ahead at `index` once the round of heartbeats of
+## that number, or a later one, is acked by a majority.
+struct Read
+  id: Int
+  index: Int
+  round: Int
+end
+
+## `peers` are the members but `me`. `deadline` is the tick at which a follower or a candidate starts an election and
+## `heartbeat_at` the tick of the next heartbeat of a leader. `commit_index` is the last entry known to be committed
+## and `persisted` the last index such that the disk has the log up to it. A leader has a `progress` for each peer, and
+## a follower may have an `ack` to send; both go when the term changes. `round` is the last round of heartbeats that a
+## leader started for its reads, `queued` are the reads that wait for an entry of its term to be committed and `reads`
+## those that wait for a majority; they are failed, and the round starts over, when it steps down.
+struct Node
+  config: Config
+  peers: List[String]
+  term: Int
+  voted_for: Optional[String]
+  role: Role
+  log: Log.Log
+  commit_index: Int
+  persisted: Int
+  progress: Map[String, Progress]
+  ack: Optional[Ack]
+  round: Int
+  queued: List[Int]
+  reads: List[Read]
+  now: Int
+  deadline: Int
+  heartbeat_at: Int
+  rng: Int
+end
+
+## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
+## follow it, so a message never leaves before the term and vote it depends on are safe. `Persist` is the entries to
+## write to the disk after cutting the log after an index, when there is one: the shell does not wait for it to carry
+## out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to send to a
+## member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine applies in
+## order, none empty and the indexes consecutive: the shell does it after the sends, so a slow state machine never
+## delays a reply. `Accepted(index, term)` is where a command went in the log of the leader
+## that took it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and
+## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
+## `max_bytes`. `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has
+## applied up to `index` (a majority has confirmed that the leader still led after the read came), and
+## `ReadFailed(id, leader)` that it cannot be: the node does not lead (`leader` is who it follows, if it knows), or it
+## stopped leading before the read was ready. A read has no effect to undo, so the caller may ask again. The order of
+## the effects of a step is `SaveVote`, `Persist`, `Send`, `Apply`, and then the reads.
+##
+## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
+## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
+enum Effect
+  SaveVote(Int, Optional[String])
+  Persist(Optional[Int], List[Types.Entry])
+  Send(String, Rpc.Message)
+  Apply(List[Types.Entry])
+  Accepted(Int, Int)
+  NotLeader(Optional[String])
+  Rejected(String)
+  ReadReady(Int, Int)
+  ReadFailed(Int, Optional[String])
+end
+
+## The node after an input, and what the shell must do, in order.
+struct Stepped
+  node: Node
+  effects: List[Effect]
+end
+
+## The node after an input that changes nothing.
+def idle(node: Node) -> Stepped = Stepped(node: node, effects: [])
+
+## The clock reaches `now`; it never goes back.
+def advance(node: Node, now: Int) -> Node
+  if now > node.now
+    node.with(now: now)
+  else
+    node
+  end
+end
+
+## A new election timeout from now, drawn from the seed of the node.
+def arm(node: Node) -> Node
+  draw = Rng.between(node.rng, node.config.election_min, node.config.election_max)
+  node.with(deadline: node.now + draw.value, rng: draw.state)
+end
+
+## How many members, the node included, make a majority: the one rule for elections, commits and reads.
+def quorum(node: Node) -> Int = (node.peers.size + 1) / 2 + 1
+
+def progress_of(node: Node, peer: String) -> Progress
+  node.progress.get(peer, Progress(next_index: 1, match_index: 0))
+end

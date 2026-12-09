@@ -119,6 +119,10 @@ def known_kind(envelope: Envelope) -> Envelope
   end
 end
 
+## The bytes that an entry takes in a frame: the one measure of size of the package, for the batches of the core and the
+## frames below. It fails only for an entry that cannot be encoded.
+def entry_size(entry: Types.Entry) -> Result[Int] = ok((try Term.encode(entry)).size)
+
 ## The frames of one AppendEntries, each at most `max_bytes` long, as the leader sends them: the entries are cut in
 ## order, and each frame after the first starts where the one before it ended (its `prev_index` and `prev_term` are the
 ## last entry of that one), so the follower accepts them one after another. No entries gives one frame, a heartbeat.
@@ -146,7 +150,7 @@ def append_frames(group: String, from: String, append: AppendEntries, max_bytes:
   used = 0
   head = append
   for entry in append.entries
-    size = (try Term.encode(entry)).size
+    size = try entry_size(entry)
     if size > budget
       return error("raft: an entry is over the frame limit of #{max_bytes} bytes", kind: Types.TOO_LARGE)
     end
