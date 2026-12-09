@@ -4,6 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- A `send` or `group_send` whose task is cancelled in the middle of a frame leaves no half frame on the link: the runtime finishes the write. A test checks it now, and `protocol.md` says so.
 - Add `Cluster.frame_overhead(mailbox)`: the most bytes that a mail frame adds to a body against `max_frame_bytes` (25 for `raft`), so a caller can size its messages.
 - Two nodes tell each other their `max_frame_bytes` in the handshake (a new `max_frame_bytes` field of `hello` and `welcome`, which an older node skips), and each writes no frame over the smaller one: `send` and `group_send` fail with `cluster.too_large` for that peer and the link stays, and a `groups` or `members` frame over it is not written (counted in `dropped`). Before, the receiver closed the whole link, and the reconnects did it again. A node before 0.6.0 says no limit and is written up to the node's own, as before. `send` now looks up the peer before it checks the size, so a body over the limit for a peer that is not connected is `cluster.not_connected`, not `cluster.too_large`.
 - **Breaking:** needs Agentica 0.42.0. No behaviour change.
