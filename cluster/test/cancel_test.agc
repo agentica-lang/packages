@@ -71,11 +71,13 @@ def stuck(counts: ATS[String, Int]) -> Void
   end
 end
 
-# The frames that the peer reads in order, until the mail `after`, or why it could not.
+# How many mails the peer reads before the mail `after`, or why it could not.
 def read_until_after(socket: TCP.Socket) -> Result[Int]
-  for count in 1..MAX_FRAMES
+  mails = 0
+  for _ in 1..MAX_FRAMES
     case try RawPeer.read_frame(socket)
-      Types.Message.Mail(_, body) if body == "after".bytes -> return ok(count)
+      Types.Message.Mail(_, body) if body == "after".bytes -> return ok(mails)
+      Types.Message.Mail(_, _) -> mails += 1
       _ -> nil
     end
   end
@@ -85,7 +87,8 @@ end
 
 # A send whose task is cancelled while it writes a frame must leave the link whole: either the frame is written to its
 # end (what the runtime does: it finishes a write whose task is cancelled), or the link closes. A mail of another task
-# after it is read as the frame that it is, or not at all.
+# after it is read as the frame that it is, or not at all. The cancelled frame arrives whole, one more than the flood
+# counted, which also shows that the cancel came in the middle of its write and not between two sends.
 def cancelled_mid_frame(alpha: Cluster.Node) -> Result[Void]
   peer = try RawPeer.connect(Cluster.port(alpha), "raw")
   counts: ATS[String, Int] = ATS.new()
@@ -97,10 +100,12 @@ def cancelled_mid_frame(alpha: Cluster.Node) -> Result[Void]
   sent_after = Task.await(after)
   TCP.close(peer)
   case read
-    ok(_) -> Test.assert(sent_after.ok?, "the peer read the mail after, and its send failed")
+    ok(mails) ->
+      try Test.assert(sent_after.ok?, "the peer read the mail after, and its send failed")
+      Test.eq(mails, counts.get(SENT).unwrap_or(0) + 1)
     error(e) ->
       linked = Cluster.nodes(alpha)
-      Test.assert(not sent_after.ok? and linked.empty?, "the link held a broken frame: #{e.message}, peers #{linked}")
+      Test.assert(not sent_after.ok? and linked.empty?, "the peer could not read (#{e.kind}), peers #{linked}")
   end
 end
 
