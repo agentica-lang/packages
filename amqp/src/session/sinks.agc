@@ -83,7 +83,14 @@ end
 def deliver(sinks: Sinks, delivered: Replies.Delivered) -> Bool
   case events_of(sinks, delivered.id, delivered.deliver.consumer_tag)
     some(events) ->
-      delivery = Messages.delivery_of(delivered.deliver, delivered.content, delivered.id, delivered.serial)
+      delivery = Messages.delivery_of(
+        delivered.deliver,
+        delivered.content,
+        Task.current().id,
+        delivered.id,
+        delivered.serial,
+      )
+
       events.send(Messages.Event.Delivered(delivery), 0).ok?
     none -> false
   end

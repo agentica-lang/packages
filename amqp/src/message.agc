@@ -26,8 +26,9 @@ end
 
 ## A message that the broker delivered to a consumer: what the broker says of it (the consumer, the tag to ack, whether
 ## it was delivered before, where it came from) and the message. `delivery_tag` is for the channel that the consumer
-## runs on, and is settled once (`ack`, `nack` or `reject`), on that channel: the delivery knows it, and another channel,
-## or one that was closed and opened again with the same id, is `amqp.argument` with nothing written.
+## runs on, and is settled once (`ack`, `nack` or `reject`), on that channel: the delivery knows its channel and its
+## connection, and a channel of another connection, another channel, or one that was closed and opened again with the
+## same id, is `amqp.argument` with nothing written.
 struct Delivery
   consumer_tag: String
   delivery_tag: Int
@@ -38,6 +39,7 @@ struct Delivery
 
   private
 
+  connection: Int
   id: Int
   serial: Int
 end
@@ -112,12 +114,14 @@ def message_of(content: Content.Content) -> Message
   )
 end
 
-## Whether the delivery came from the channel with this id and serial.
-def from?(delivery: Delivery, id: Int, serial: Int) -> Bool = delivery.id == id and delivery.serial == serial
+## Whether the delivery came from the channel with this id and serial of the connection (the id of its session task).
+def from?(delivery: Delivery, connection: Int, id: Int, serial: Int) -> Bool
+  delivery.connection == connection and delivery.id == id and delivery.serial == serial
+end
 
 ## The delivery of a `basic.deliver` and its content, with the message as `message_of` gives it, for the channel `id`
-## with its `serial`.
-def delivery_of(deliver: Frames.Deliver, content: Content.Content, id: Int, serial: Int) -> Delivery
+## with its `serial` of the `connection` (the id of its session task, which no other connection of the run has).
+def delivery_of(deliver: Frames.Deliver, content: Content.Content, connection: Int, id: Int, serial: Int) -> Delivery
   Delivery(
     consumer_tag: deliver.consumer_tag,
     delivery_tag: deliver.tag,
@@ -125,6 +129,7 @@ def delivery_of(deliver: Frames.Deliver, content: Content.Content, id: Int, seri
     exchange: deliver.exchange,
     routing_key: deliver.routing_key,
     message: message_of(content),
+    connection: connection,
     id: id,
     serial: serial,
   )

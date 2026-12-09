@@ -50,12 +50,11 @@ def outcome[T](result: Result[T]) -> String
   end
 end
 
-def delivery_of(consumer: Client.Consumer) -> Messages.Delivery
+def delivery_of(consumer: Client.Consumer) -> Result[Messages.Delivery]
   case consumer.events.recv(READ_MS)
-    ok(Messages.Event.Delivered(delivery)) -> delivery
-    _ ->
-      deliver = Frames.Deliver(consumer_tag: "", tag: 0, redelivered: false, exchange: "", routing_key: "")
-      Messages.delivery_of(deliver, Content.Content(body: "".bytes, properties: Content.Properties()), 0, 0)
+    ok(Messages.Event.Delivered(delivery)) -> ok(delivery)
+    ok(_) -> error("the events gave an end, not a message")
+    error(e) -> error("no event: #{e.kind}")
   end
 end
 
@@ -67,8 +66,8 @@ def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefet
   chan = try Amqp.open(connection)
   consumer = try Client.consume(chan, "q")
   try Test.eq(consumer.tag, TAG)
-  first = delivery_of(consumer)
-  second = delivery_of(consumer)
+  first = try delivery_of(consumer)
+  second = try delivery_of(consumer)
   try Test.eq([first.delivery_tag, second.delivery_tag], [7, 8])
   try Test.eq(first.message.body, "one".bytes)
   try Client.ack(chan, first)
@@ -117,9 +116,9 @@ def test_a_message_in_flight_when_the_consumer_is_cancelled_is_still_read_and_ac
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
   consumer = try Client.consume(chan, "q")
-  try Client.ack(chan, delivery_of(consumer))
+  try Client.ack(chan, try delivery_of(consumer))
   try Client.cancel(chan, consumer)
-  second = delivery_of(consumer)
+  second = try delivery_of(consumer)
   try Test.eq(second.delivery_tag, 2)
   try Client.ack(chan, second)
   try Test.eq(read_all(consumer).size, 1)
@@ -181,7 +180,7 @@ def test_a_channel_that_closes_ends_its_consumers_and_leaves_their_tags() -> Res
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
   consumer = try Client.consume(chan, "q")
-  first = delivery_of(consumer)
+  first = try delivery_of(consumer)
   try Test.eq(read_all(consumer).take(1), ["ended amqp.closed.channel"])
   try Test.eq(outcome(Client.ack(chan, first)), "amqp.closed.channel some(404)")
   try Amqp.close(connection)
@@ -195,7 +194,7 @@ def test_a_connection_that_is_lost_ends_its_consumers() -> Result[Void]
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
   consumer = try Client.consume(chan, "q")
-  first = delivery_of(consumer)
+  first = try delivery_of(consumer)
   try Test.eq(read_all(consumer).take(1), ["ended amqp.closed.connection"])
   try Test.eq(outcome(Client.ack(chan, first)).start_with?("amqp.closed"), true)
   try Amqp.close(connection)
@@ -346,7 +345,7 @@ def test_acks_with_no_room_in_the_writer_are_a_limit_and_the_connection_stays() 
   connection = try Connect.with_room(setup, 2, channel_max: 1, rpc_timeout_ms: 400)
   chan = try Amqp.open(connection)
   consumer = try Client.consume(chan, "q")
-  deliveries = [delivery_of(consumer), delivery_of(consumer), delivery_of(consumer)]
+  deliveries = [try delivery_of(consumer), try delivery_of(consumer), try delivery_of(consumer)]
   big = Content.Content(body: ("0123456789abcdef" * 65_536).bytes, properties: Content.Properties())
   publication = Frames.Publication(exchange: "x", routing_key: "k", mandatory: false)
   for _ in 1..24
@@ -443,10 +442,10 @@ def test_a_delivery_is_settled_only_on_its_own_channel() -> Result[Void]
 
   connection = try Amqp.connect(setup.url)
   chan_a = try Amqp.open(connection)
-  from_a = delivery_of(try Client.consume(chan_a, "q"))
+  from_a = try delivery_of(try Client.consume(chan_a, "q"))
   chan_b = try Amqp.open(connection)
   consumer_b = try Client.consume(chan_b, "q")
-  from_b = delivery_of(consumer_b)
+  from_b = try delivery_of(consumer_b)
   try Test.eq(outcome(Client.ack(chan_b, from_a)), "amqp.argument none")
 
   # The tag of channel b is still outstanding: its own delivery acks.
@@ -460,4 +459,32 @@ def test_a_delivery_is_settled_only_on_its_own_channel() -> Result[Void]
   written = Broker.methods(played).drop(4)
   try Test.eq(written.select { |method| method == one }.size, 1)
   Test.eq(written.size, 9)
+end
+
+# The first channel of every connection is channel 1 with serial 1, so a delivery also knows its connection:
+# the delivery
+# of one connection acked on the first channel of another, which has the same tag outstanding, is `amqp.argument` and
+# neither broker reads an ack for it (the reconnect case, where the other message would be lost).
+def test_a_delivery_is_settled_only_on_its_own_connection() -> Result[Void]
+  script = Broker.opening() + [Broker.Step.Answer(3), deliver(1, "m")]
+  setup_a = Broker.begin(script + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  connection_a = try Amqp.connect(setup_a.url)
+  chan_a = try Amqp.open(connection_a)
+  from_a = try delivery_of(try Client.consume(chan_a, "q"))
+  setup_b = Broker.begin(script + [Broker.Step.Read(READ_MS), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  connection_b = try Amqp.connect(setup_b.url)
+  chan_b = try Amqp.open(connection_b)
+  from_b = try delivery_of(try Client.consume(chan_b, "q"))
+  try Test.eq(outcome(Client.ack(chan_b, from_a)), "amqp.argument none")
+  try Test.eq(outcome(Client.ack(chan_a, from_b)), "amqp.argument none")
+
+  # Each tag is still outstanding on its own channel.
+  try Client.ack(chan_b, from_b)
+  try Amqp.close(connection_b)
+  one = Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false))
+  acks_b = Broker.methods(try Broker.finish(setup_b)).select { |method| method == one }
+  try Amqp.close(connection_a)
+  acks_a = Broker.methods(try Broker.finish(setup_a)).select { |method| method == one }
+  try Test.eq(acks_a.size, 0)
+  Test.eq(acks_b.size, 1)
 end

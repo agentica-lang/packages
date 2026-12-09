@@ -349,7 +349,7 @@ end
 ## Acks a delivery of the channel (`basic.ack`), or all the deliveries up to it with `multiple`. A tag that does not
 ## wait for an ack on the channel (it was settled, its consumer has `no_ack`, or it never was delivered) is
 ## `amqp.argument` and nothing is written, since the broker would close the channel for it; so is a delivery of another
-## channel, or of one that was closed and opened again. A delivery that was read before the events closed with
+## channel or connection, or of a channel that was closed and opened again. A delivery that was read before the events closed with
 ## `amqp.limit` (or ended) still has to be settled: its tag waits until the channel closes. A writer that holds as many
 ## items as the room of the connection allows (the broker is not reading: a blocked connection) makes the call
 ## `amqp.limit` with nothing written and the tag still waiting, so it can be asked again. A caller that gave up has
@@ -445,7 +445,9 @@ def taken(handoff: Channel[Channel[Messages.Event]], tag: String) -> Result[Cons
 end
 
 def settle(chan: Chan, delivery: Messages.Delivery, method: Frames.Method) -> Result[Void]
-  return Errors.argument("the delivery is from another channel") if not Messages.from?(delivery, chan.id, chan.serial)
+  if not Messages.from?(delivery, chan.connection.task.id, chan.id, chan.serial)
+    return Errors.argument("the delivery is from another channel or connection")
+  end
 
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   make = ->(reply: Session.Who) { Session.Msg.Settle(chan.id, chan.serial, reply, method) }
