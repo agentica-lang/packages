@@ -90,7 +90,7 @@ end
 def messages() -> Prop.Gen[Rpc.Message]
   fields = Prop.pair(Prop.pair(numbers(), numbers()), Prop.pair(numbers(), Prop.pair(names(), Prop.bool())))
   rest = Prop.pair(appends(), Prop.pair(Prop.bytes(0, 30), Prop.int(0, 2)))
-  Prop.map_shown(Prop.pair(Prop.int(0, 5), Prop.pair(fields, rest)), ->(m) { "#{m}" }) do |p|
+  Prop.map_shown(Prop.pair(Prop.int(0, 7), Prop.pair(fields, rest)), ->(m) { "#{m}" }) do |p|
     n = p.second.first
     term = n.first.first
     case p.first
@@ -116,6 +116,30 @@ def messages() -> Prop.Gen[Rpc.Message]
       3 -> Rpc.Message.Append(p.second.second.first)
       4 ->
         Rpc.Message.Forward(Rpc.Forward(id: term, ask: ask_of(n.second.second.second, p.second.second.second.first)))
+      5 ->
+        Rpc.Message.Install(
+          Rpc.InstallSnapshot(
+            term: term,
+            leader: n.second.second.first,
+            last_index: n.first.second,
+            last_term: n.second.first,
+            members: [n.second.second.first, "b"],
+            offset: n.first.second,
+            data: p.second.second.second.first,
+            done: n.second.second.second,
+            round: n.second.first,
+            machine_version: p.second.second.second.second,
+          ),
+        )
+      6 ->
+        Rpc.Message.Installed(
+          Rpc.SnapshotReply(
+            term: term,
+            last_index: n.first.second,
+            received: n.second.first,
+            round: p.second.second.second.second,
+          ),
+        )
       _ ->
         answer = answer_of(p.second.second.second.second, n.first.second, p.second.second.second.first)
 

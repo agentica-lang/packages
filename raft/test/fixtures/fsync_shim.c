@@ -44,6 +44,8 @@ static void note_path(const char *call, const char *path) {
   if (!log) return;
   char line[4200];
   int len = snprintf(line, sizeof line, "%s %s\n", call, path);
+  if (len < 0) return;
+  if ((size_t)len > sizeof line - 1) len = (int)(sizeof line - 1);
   int out = open(log, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
   if (out < 0) return;
   (void)!write(out, line, (size_t)len);

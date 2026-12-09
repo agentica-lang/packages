@@ -22,6 +22,8 @@ export Clock.Manual
 export Clock.Ticks
 export Clock.manual
 export Types.Entry
+export Types.Snapshot
+export Types.Tail
 export Types.EntryKind
 export Types.Role
 export Types.Status

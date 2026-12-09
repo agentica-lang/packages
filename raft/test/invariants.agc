@@ -88,6 +88,7 @@ def log_matching(nodes: List[Core.Node], i: Int) -> Result[Void]
   mine = nodes[i].log
   for j in 0...nodes.size
     theirs = nodes[j].log
+    # Below the higher base one log has only a snapshot, so there is nothing to compare there.
     low = max(Log.base_index(mine), Log.base_index(theirs)) + 1
     same = (low..min(Log.last_index(mine), Log.last_index(theirs))).select(
       ->(k) { Log.term_at(mine, k) == Log.term_at(theirs, k) },
@@ -327,7 +328,8 @@ def restored(snapshot: Types.Snapshot) -> Result[List[Types.Entry]]
   ok(state.entries)
 end
 
-## Whether `disk` has the entry in its log, or has a snapshot that replaced it.
+## Whether `disk` has the entry in its log, or has a snapshot that replaced it: the snapshot covers only committed
+## entries, so counting the base as holding them is what durability means once the log is cut.
 def holds?(disk: Core.Saved, entry: Types.Entry) -> Bool
   Log.entry_at(disk.log, entry.index) == some(entry) or Log.base_index(disk.log) >= entry.index
 end
