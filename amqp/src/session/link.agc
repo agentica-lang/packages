@@ -32,8 +32,8 @@ PUBLISH_ITEMS = 256
 OPENING_FRAME_MAX = 131_072
 
 ## What the link tells the session, in order: the opening ended (`Opened` with the limits, the channel that the
-## writer reads and whether the broker has `basic.nack`) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
-## (`ChannelMethod`), each method of a channel that comes with a message once the message is whole (`ChannelCommand`:
+## writer reads and whether the broker has `basic.nack`) or failed (`Failed`), then each method of the connection
+## (channel 0), each method of a channel (`ChannelMethod`), each method of a channel that comes with a message once the message is whole (`ChannelCommand`:
 ## `Assembly` puts it together, one frame at a time, and a heartbeat in the middle is not part of it) and each other
 ## frame that the broker sent (a header or a body with no method before it), then, once, the end of the link (`Ended`)
 ## with the error that says why. A frame or a method that breaks the protocol ends the link with an `amqp.protocol`

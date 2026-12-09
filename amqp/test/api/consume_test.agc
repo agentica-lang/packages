@@ -493,7 +493,7 @@ end
 # `amqp.argument` with nothing written, and the tag still waits, so `reject` and `ack` of it go out.
 def test_a_nack_is_refused_when_the_broker_did_not_say_that_it_has_it() -> Result[Void]
   script = Broker.opening(nack: false) + [Broker.Step.Answer(3), deliver(1, "a"), deliver(2, "b")]
-  setup = Broker.begin(script + reads(2) + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  setup = Broker.begin(script + reads(2) + [Broker.Step.Answer(1), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
   consumer = try Client.consume(chan, "q")
@@ -503,6 +503,10 @@ def test_a_nack_is_refused_when_the_broker_did_not_say_that_it_has_it() -> Resul
   try Test.eq(outcome(Client.nack(chan, second, multiple: true, requeue: false)), "amqp.argument none")
   try Client.reject(chan, first)
   try Client.ack(chan, second)
+
+  # The channel is checked first: on a closed one the error is the closed channel, not the missing capability.
+  try Client.close_channel(chan)
+  try Test.eq(outcome(Client.nack(chan, first)), "amqp.closed.channel none")
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   Test.eq(
@@ -510,6 +514,7 @@ def test_a_nack_is_refused_when_the_broker_did_not_say_that_it_has_it() -> Resul
     [
       Frames.Method.BasicReject(Frames.Reject(tag: 1, requeue: true)),
       Frames.Method.BasicAck(Frames.Ack(tag: 2, multiple: false)),
+      Frames.Method.ChannelClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
       Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
     ],
   )

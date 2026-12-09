@@ -299,22 +299,24 @@ def test_the_config_takes_the_url_over_the_options() -> Result[Void]
 end
 
 # The broker says that it has `basic.nack` in the capabilities of its `connection.start`, as a true flag: a start with
-# no capabilities, with the capability off, or with the capability not as a flag has none, and the state keeps what it
-# said through the opening.
+# no `capabilities` key, with `capabilities` that is not a table, with the capability missing, off, or not a flag has
+# none, and the state keeps what it said through the opening.
 def test_basic_nack_is_there_only_when_the_broker_says_so() -> Result[Void]
-  absent: Optional[Frames.Value] = none
-  for flag in [absent, some(Frames.Value.Flag(false)), some(Frames.Value.Text("true"))]
-    capabilities = {"publisher_confirms": Frames.Value.Flag(true)}
-    case flag
-      some(value) -> capabilities = capabilities.put("basic.nack", value)
-      none -> nil
-    end
+  confirms = {"publisher_confirms": Frames.Value.Flag(true)}
+  properties = [
+    {"product": Frames.Value.Text("RabbitMQ")},
+    {"capabilities": Frames.Value.Text("basic.nack")},
+    {"capabilities": Frames.Value.Table(confirms)},
+    {"capabilities": Frames.Value.Table(confirms.put("basic.nack", Frames.Value.Flag(false)))},
+    {"capabilities": Frames.Value.Table(confirms.put("basic.nack", Frames.Value.Text("true")))},
+  ]
 
+  for found in properties
     method = Frames.Method.ConnectionStart(
       Frames.Start(
         version_major: 0,
         version_minor: 9,
-        properties: {"capabilities": Frames.Value.Table(capabilities)},
+        properties: found,
         mechanisms: "PLAIN".bytes,
         locales: "en_US".bytes,
       ),
@@ -323,6 +325,18 @@ def test_basic_nack_is_there_only_when_the_broker_says_so() -> Result[Void]
     try Test.eq(Handshake.nack?(step_ok(state_of(config()), method).state), false)
   end
 
+  yes = {"capabilities": Frames.Value.Table(confirms.put("basic.nack", Frames.Value.Flag(true)))}
+  method = Frames.Method.ConnectionStart(
+    Frames.Start(
+      version_major: 0,
+      version_minor: 9,
+      properties: yes,
+      mechanisms: "PLAIN".bytes,
+      locales: "en_US".bytes,
+    ),
+  )
+
+  try Test.eq(Handshake.nack?(step_ok(state_of(config()), method).state), true)
   try Test.eq(Handshake.nack?(state_of(config())), false)
   ok()
 end

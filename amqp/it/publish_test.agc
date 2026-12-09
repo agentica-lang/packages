@@ -258,7 +258,7 @@ def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_ch
   number = (try Amqp.publish(on.chan, "", on.queue, Amqp.Message(body: "keep".bytes))).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   taken = try Amqp.open(on.connection)
-  got = (try Client.get(taken, on.queue, false)).unwrap!
+  got = (try Client.get(taken, on.queue)).unwrap!
   try Test.eq(got.message.body, "keep".bytes)
   try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, 0)
   try Amqp.close_channel(taken)

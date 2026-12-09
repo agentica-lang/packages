@@ -298,22 +298,30 @@ def on_consume(
   end
 end
 
-# `ack`, `nack` or `reject`: the frame is written, unless a `nack` is asked of a broker that did not say that it has
-# `basic.nack` (`amqp.argument`), the tag does not wait for an ack (`amqp.argument`) or the
-# writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was, so the call can be made again),
-# and the caller is told which. A caller that left has nothing written and its tag stays as it was.
+# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack or the channel is not open
+# (the errors of `Channels.acknowledge`), a `nack` is asked of a broker that did not say that it has `basic.nack`
+# (`amqp.argument`), or the writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was,
+# so the
+# call can be made again). The caller is told which. A caller that left has nothing written and its tag stays as
+# it was.
 def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) if not wires.nack and nack?(method) ->
-      without: Result[Channels.Reply] = Errors.argument("the broker did not say that it has basic.nack: use reject")
-      _ = Actor.reply(who, without)
-      Actor.continue(state)
     Phase.Open(wires) ->
       case Channels.acknowledge(wires.channels, id, serial, method)
         error(e) ->
           _ = Actor.reply(who, error(e))
           Actor.continue(state)
-        ok(step) -> settle_written(state, wires, who, method, step, now)
+        ok(step) ->
+          if not wires.nack and nack?(method)
+            without: Result[Channels.Reply] = Errors.argument(
+              "the broker did not say that it has basic.nack: use reject",
+            )
+
+            _ = Actor.reply(who, without)
+            return Actor.continue(state)
+          end
+
+          settle_written(state, wires, who, method, step, now)
       end
 
     _ ->
