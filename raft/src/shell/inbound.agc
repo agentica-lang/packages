@@ -44,6 +44,8 @@ def relay[S](held: Held[S], from: String, message: Rpc.Message) -> Result[Held[S
     Rpc.Message.Voted(_) -> Effects.run(held, Core.Input.Received(from, message), none)
     Rpc.Message.Append(_) -> Effects.run(held, Core.Input.Received(from, message), none)
     Rpc.Message.Appended(_) -> Effects.run(held, Core.Input.Received(from, message), none)
+    Rpc.Message.Install(_) -> Effects.run(held, Core.Input.Received(from, message), none)
+    Rpc.Message.Installed(_) -> Effects.run(held, Core.Input.Received(from, message), none)
   end
 end
 

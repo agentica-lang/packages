@@ -13,11 +13,12 @@ import Types from "../src/types"
 private
 
 # Three or five nodes, no faults and no script: the faults never stop, and the test moves the run.
-def quiet(size: Int, seed: Int) -> Sim.Plan
+def quiet(size: Int, seed: Int, every: Int = 1_000_000) -> Sim.Plan
   Sim.Plan(
     size: size,
     sim_seed: seed,
     batch: 64,
+    snapshot_every: every,
     rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
     moves: [],
     tail: 100_000,
@@ -205,6 +206,7 @@ def lagging(seed: Int) -> Sim.Plan
     size: 3,
     sim_seed: seed,
     batch: 1,
+    snapshot_every: 1_000_000,
     rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 6),
     moves: [],
     tail: 100_000,
@@ -269,6 +271,7 @@ def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void
     size: 5,
     sim_seed: 17,
     batch: 2,
+    snapshot_every: 4,
     rates: Sim.Rates(drop: 20, duplicate: 15, jitter: 6, disk: 4),
     moves: moves,
     tail: 10,
@@ -308,6 +311,7 @@ def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
     size: 3,
     sim_seed: 9,
     batch: 2,
+    snapshot_every: 4,
     rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1),
     moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))],
     tail: 5,
@@ -315,7 +319,35 @@ def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
 
   Test.eq(
     Sim.show(plan),
-    "Sim.Plan(size: 3, sim_seed: 9, batch: 2, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
+    "Sim.Plan(size: 3, sim_seed: 9, batch: 2, snapshot_every: 4, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
     "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5)",
   )
+end
+
+# A follower that is cut off while the group commits many entries comes back to a leader whose log starts after
+# a snapshot,
+# so it can only catch up with the snapshot, which is sent in chunks (see `Sim.CHUNK`), and then with the entries.
+def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chunks() -> Result[Void]
+  s = try Sim.until(Sim.start(quiet(3, 21, 3)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
+  f = (leader_of(s) + 1) % 3
+  current = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 70))
+  for _ in 0...12
+    current = try Sim.act(current, Sim.Act.Propose(0))
+    at = current.clock + 3
+    current = try Sim.until(current, at + 10, ->(x) { x.clock >= at }, "the clock did not move")
+  end
+
+  leader = current.cluster.nodes[leader_of(current)]
+  try Test.assert(
+    Log.base_index(leader.log) > current.cluster.nodes[f].commit_index,
+    "the leader still has the entries that the follower lacks",
+  )
+
+  try Test.assert(leader.snapshot.unwrap!.bytes.size > Sim.CHUNK * 2, "the snapshot fits in two chunks")
+  try Test.eq(current.cluster.installs, 0)
+  healed = try Sim.until(current, current.clock + 1_000, ->(x) { whole?(x) }, "the group did not heal")
+  node = healed.cluster.nodes[f]
+  try Test.assert(healed.cluster.installs > 0, "the follower did not install a snapshot")
+  try Test.eq(node.commit_index, Log.last_index(healed.cluster.nodes[leader_of(healed)].log))
+  Test.assert(Log.base_index(node.log) > 0, "the follower has no snapshot")
 end

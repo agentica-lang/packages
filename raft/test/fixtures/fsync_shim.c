@@ -1,7 +1,8 @@
 /* A counting fdatasync and fsync, loaded with LD_PRELOAD on Linux (test/fsync_test.agc). Each call on a regular file or a
    directory appends "<call> <path> <size>\n" to the file FSYNC_SHIM_LOG, so a test sees the order of the syncs against
-   the marks that the program under test appends to the same file; then the real call runs. A copy of
-   tests/fixtures/fsync_shim.c of the agentica repository, which logs regular files only. */
+   the marks that the program under test appends to the same file; then the real call runs. A file that is deleted with
+   unlink or unlinkat is logged too, as "unlink <path>", before the real call. Based on tests/fixtures/fsync_shim.c of the
+   agentica repository, which logs regular files only. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -36,4 +37,27 @@ int fdatasync(int fd) {
 int fsync(int fd) {
   note("fsync", fd);
   return ((int (*)(int))dlsym(RTLD_NEXT, "fsync"))(fd);
+}
+
+static void note_path(const char *call, const char *path) {
+  const char *log = getenv("FSYNC_SHIM_LOG");
+  if (!log) return;
+  char line[4200];
+  int len = snprintf(line, sizeof line, "%s %s\n", call, path);
+  if (len < 0) return;
+  if ((size_t)len > sizeof line - 1) len = (int)(sizeof line - 1);
+  int out = open(log, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+  if (out < 0) return;
+  (void)!write(out, line, (size_t)len);
+  close(out);
+}
+
+int unlink(const char *path) {
+  note_path("unlink", path);
+  return ((int (*)(const char *))dlsym(RTLD_NEXT, "unlink"))(path);
+}
+
+int unlinkat(int dirfd, const char *path, int flags) {
+  note_path("unlinkat", path);
+  return ((int (*)(int, const char *, int))dlsym(RTLD_NEXT, "unlinkat"))(dirfd, path, flags);
 }

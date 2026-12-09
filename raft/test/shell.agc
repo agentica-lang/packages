@@ -168,6 +168,7 @@ def stepped(
   for effect in effects
     case effect
       Core.Effect.Apply(entries) -> current = try applying(current, i, h, node, entries)
+      Core.Effect.Restore(snapshot) -> current = current.with(shell: current.shell.with(applied: snapshot.index))
       Core.Effect.ReadReady(id, index) ->
         current = read_at(current, i, id, index)
         current = try enact(current, i, h, Calls.hear(current.shell.calls, view(current, node), effect, client))
@@ -179,10 +180,11 @@ def stepped(
   enact(current, i, h, Calls.settle(current.shell.calls, view(current, node)))
 end
 
-## A node that starts again has lost its calls, as an actor that ends does: its callers get `raft.closed`.
-def closing(c: Carried, i: Int, h: Invariants.History, start: Int) -> Result[Carried]
+## A node that starts again has lost its calls, as an actor that ends does: its callers get `raft.closed`. It has
+## applied what its snapshot holds, up to `applied`.
+def closing(c: Carried, i: Int, h: Invariants.History, start: Int, applied: Int) -> Result[Carried]
   ended = try enact(c, i, h, Calls.Step(calls: c.shell.calls, actions: Calls.closed(c.shell.calls)))
-  ok(ended.with(shell: new(start)))
+  ok(ended.with(shell: new(start).with(applied: applied)))
 end
 
 def carried(shell: Shell, ledger: Ledger) -> Carried = Carried(shell: shell, ledger: ledger, sent: [], inputs: [])
@@ -200,6 +202,7 @@ def applied_to(applied: Int, effects: List[Core.Effect]) -> Int
     ->(index, effect) {
       case effect
         Core.Effect.Apply(entries) -> entries[entries.size - 1].index
+        Core.Effect.Restore(snapshot) -> snapshot.index
         _ -> index
       end
     },

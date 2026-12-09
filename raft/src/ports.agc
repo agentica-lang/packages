@@ -5,12 +5,14 @@
 import Log from "core/log"
 import Types from "types"
 
-## What a node keeps across a crash: the term and the vote that `SaveVote` wrote, and the log that `Persist` wrote
-## (what the shell has made durable, not what it was asked to write).
+## What a node keeps across a crash: the term and the vote that `SaveVote` wrote, the log that `Persist` wrote (what
+## the shell has made durable, not what it was asked to write), and the snapshot that it starts after, if any: then the
+## log is based at the snapshot (`Log.based`), so it holds the entries after `snapshot.index`.
 struct Saved
   term: Int
   voted_for: Optional[String]
   log: Log.Log
+  snapshot: Optional[Types.Snapshot] = none
 end
 
 ## What `apply` gives: the next state and the reply of the command, the bytes that its caller gets.
@@ -22,8 +24,15 @@ end
 ## The state machine of the user, the same on every member. `apply` must be deterministic (no clock, no random, no
 ## order of a map that the platform does not fix) and must not crash: members that disagree on a command diverge,
 ## and one that crashes stops (see `Member`). Commands and replies are bytes, as the log and the wire hold them, so
-## the user chooses the codec (`Term.encode` for a type of the user, for instance). The snapshots of a later phase
-## will add the codec of the state.
+## the user chooses the codec (`Term.encode` for a type of the user, for instance).
+##
+## `snapshot` gives the bytes of a state and `restore(bytes, machine_version)` the state of those bytes (and of the
+## version of the machine that made them, which is 0 until machines have versions), so the log can be cut: `restore`
+## of `snapshot` of a state is a state that `apply` takes as it takes that one, on every member, whatever the order of a
+## map or the version of the program that wrote it (a member of a newer version restores the snapshot of an older
+## one). `snapshot` is called after `apply` of an entry, with the state at that entry, every `Config.snapshot_every`
+## commands; `restore` when a leader sends a snapshot to a member that is behind, and at the start of a member whose
+## storage has one. A `restore` that gives an error ends the member, as a crash of `apply` does.
 ##
 ## A command that a caller retries after `raft.timeout` or `raft.unknown` may be applied twice: the group has no
 ## client sessions, so a command that must not repeat carries an id of its own, and `apply` keeps the ids that it
@@ -31,6 +40,8 @@ end
 struct Machine[S]
   init: Fn[S]
   apply: Fn[S, Bytes, Applied[S]]
+  snapshot: Fn[S, Bytes]
+  restore: Fn[Bytes, Int, Result[S]]
 end
 
 ## The way to the other members, as the address `me` of this one. `send` gives one message to a member, at most
@@ -67,10 +78,20 @@ end
 ## error the member never ran and the caller closes the storage itself; after an ok the member calls `close` once,
 ## when it is gone, however it ended, and a `done` that comes after is ignored. `Conformance` runs the cases that a
 ## storage must pass.
+##
+## `save_snapshot` makes a snapshot durable and then drops the entries up to its index, as one more write in the order
+## of the writes: the `done` of a write made before it is called first, and a `write` after it carries the indexes
+## that follow. Its `tail` says what to keep of the entries after the snapshot (`Tail.Keep`: the log has the entry at
+## `snapshot.index`, so those after it stay; `Tail.Drop`: the snapshot replaces the log, whatever it held). A `Keep` of a
+## log that ends below `snapshot.index` is `raft.argument` and nothing is done; the term of the entry is not checked (the
+## caller has, and the log is based at the term of the snapshot). After a snapshot the log starts at its index
+## plus one, and `load` gives the snapshot, with the entries after it in a log based at it. The storage may keep the
+## entries below the snapshot a while, but never after it is durable and `done` was called, and no `load` gives them.
 struct Storage
   load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]
   write: Fn[Optional[Int], List[Types.Entry], Fn[Void], Result[Void]]
+  save_snapshot: Fn[Types.Snapshot, Types.Tail, Fn[Void], Result[Void]]
   failed: Fn[Bool]
   close: Fn[Void]
 end
@@ -90,7 +111,10 @@ end
 
 ## The members of a group and its times, which are in ticks: a follower that hears nothing for `election_min` to
 ## `election_max` ticks (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`
-## ticks, which must be under `election_min`. `members` has every member of the group, this one included. The group
+## ticks, which must be under `election_min`. When a member has applied `snapshot_every` commands since its last
+## snapshot, it asks the machine for one and the storage drops the entries that it replaces, so the log stays near that
+## size; a smaller number is more snapshots, and a member that is behind by more gets a snapshot instead of entries
+## (see `Machine`). `members` has every member of the group, this one included. The group
 ## names the messages and bounds their size; it does not separate members on one network, which are known by their
 ## names, so members of two groups on one `Memnet` need different names. `seed` is for tests: with none the member
 ## draws fresh entropy on each start, as the contract of the core asks, and with a number its election timeouts
@@ -104,4 +128,5 @@ struct Config
   heartbeat: Int = 2
   seed: Optional[Int] = none
   max_pending: Int = 1_024
+  snapshot_every: Int = 4_096
 end

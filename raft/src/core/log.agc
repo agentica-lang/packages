@@ -10,6 +10,8 @@ import Types from "../types"
 struct Log
   private
 
+  base_index: Int
+  base_term: Int
   entries: List[Types.Entry]
 end
 
@@ -21,36 +23,47 @@ struct Merge
   added: List[Types.Entry]
 end
 
-def empty() -> Log = Log(entries: [])
+def empty() -> Log = Log(base_index: 0, base_term: 0, entries: [])
 
-## The entries that the log holds, in order of index.
+## A log with no entries that starts after a snapshot: `index` and `term` are those of its last entry.
+def based(index: Int, term: Int) -> Log = Log(base_index: index, base_term: term, entries: [])
+
+## The last index that a snapshot holds in place of entries (0 with no snapshot): the log has no entry at or below it.
+def base_index(log: Log) -> Int = log.base_index
+
+def base_term(log: Log) -> Int = log.base_term
+
+## The entries that the log holds, in order of index: those after the base.
 def to_list(log: Log) -> List[Types.Entry] = log.entries
 
-def last_index(log: Log) -> Int = log.entries.size
+def last_index(log: Log) -> Int = log.base_index + log.entries.size
 
 def last_term(log: Log) -> Int = term_at(log, last_index(log)).unwrap_or(0)
 
-## The term of the entry at `index`, 0 for the index 0, and none past the end of the log.
+## The term of the entry at `index`, the term of the base at the base (0 and 0 with no snapshot), and none for an index
+## that a snapshot replaced or that is past the end of the log.
 def term_at(log: Log, index: Int) -> Optional[Int]
-  if index == 0
-    some(0)
-  elsif index < 0 or index > last_index(log)
+  if index == log.base_index
+    some(log.base_term)
+  elsif index < log.base_index or index > last_index(log)
     none
   else
-    some(log.entries[index - 1].term)
+    some(log.entries[index - log.base_index - 1].term)
   end
 end
 
 def entry_at(log: Log, index: Int) -> Optional[Types.Entry]
-  if index < 1 or index > last_index(log)
+  if index <= log.base_index or index > last_index(log)
     none
   else
-    some(log.entries[index - 1])
+    some(log.entries[index - log.base_index - 1])
   end
 end
 
 ## The entries from `index` on, for the leader to send to a follower.
-def from(log: Log, index: Int) -> List[Types.Entry] = log.entries.drop(index.clamp(1, last_index(log) + 1) - 1)
+def from(log: Log, index: Int) -> List[Types.Entry]
+  log.entries.drop(index.clamp(log.base_index + 1, last_index(log) + 1) - log.base_index - 1)
+end
 
 ## The leader's own append: a new entry after the last one.
 def add(log: Log, term: Int, kind: Types.EntryKind, data: Bytes) -> Log
@@ -59,10 +72,22 @@ def add(log: Log, term: Int, kind: Types.EntryKind, data: Bytes) -> Log
 end
 
 ## The log with `entries` after its last one. They must carry the indexes that follow.
-def append(log: Log, entries: List[Types.Entry]) -> Log = Log(entries: log.entries + entries)
+def append(log: Log, entries: List[Types.Entry]) -> Log = log.with(entries: log.entries + entries)
 
-## The log without the entries after `index`.
-def truncate_after(log: Log, index: Int) -> Log = Log(entries: log.entries.take(index))
+## The log without the entries after `index`, and never without the base.
+def truncate_after(log: Log, index: Int) -> Log
+  log.with(entries: log.entries.take((index - log.base_index).clamp(0, log.entries.size)))
+end
+
+## The log after a snapshot at `index` and `term`, whose entry is in the log with that term: the entries up to it are
+## dropped and the ones after it are kept. An `index` at or below the base changes nothing.
+def compact(log: Log, index: Int, term: Int) -> Log
+  if index <= log.base_index
+    log
+  else
+    Log(base_index: index, base_term: term, entries: log.entries.drop(index - log.base_index))
+  end
+end
 
 ## The consistency check of AppendEntries: the log has an entry at `prev_index` whose term is `prev_term`.
 def matches?(log: Log, prev_index: Int, prev_term: Int) -> Bool = term_at(log, prev_index) == some(prev_term)
@@ -76,7 +101,24 @@ def matches?(log: Log, prev_index: Int, prev_term: Int) -> Bool = term_at(log, p
 ## This is the rule of the log alone. The member that calls it (P1.2, P1.3) first checks the term of the message, and
 ## never deletes at or below its commit index.
 def accept(log: Log, prev_index: Int, prev_term: Int, entries: List[Types.Entry]) -> Optional[Merge]
-  if not matches?(log, prev_index, prev_term) or not consecutive?(prev_index, entries)
+  if not consecutive?(prev_index, entries)
+    none
+  elsif prev_index < log.base_index
+    # What a snapshot replaced was committed, so the entries of the message that it covers are in the log already.
+    follow(log, log.base_index, log.base_term, entries.drop_while(->(entry) { entry.index <= log.base_index }))
+  else
+    follow(log, prev_index, prev_term, entries)
+  end
+end
+
+def consecutive?(prev_index: Int, entries: List[Types.Entry]) -> Bool
+  (1..entries.size).all?(->(k) { entries[k - 1].index == prev_index + k })
+end
+
+private
+
+def follow(log: Log, prev_index: Int, prev_term: Int, entries: List[Types.Entry]) -> Optional[Merge]
+  if not matches?(log, prev_index, prev_term)
     none
   else
     fresh = entries.drop_while(->(entry) { term_at(log, entry.index) == some(entry.term) })
@@ -87,8 +129,4 @@ def accept(log: Log, prev_index: Int, prev_term: Int, entries: List[Types.Entry]
       some(Merge(log: append(log, fresh), truncated_after: none, added: fresh))
     end
   end
-end
-
-def consecutive?(prev_index: Int, entries: List[Types.Entry]) -> Bool
-  (1..entries.size).all?(->(k) { entries[k - 1].index == prev_index + k })
 end

@@ -21,6 +21,7 @@
 import Calls from "../src/core/calls"
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Invariants from "invariants"
 import Log from "../src/core/log"
 import Rng from "../src/core/rng"
 import Rpc from "../src/core/rpc"
@@ -32,6 +33,9 @@ import Shell from "shell"
 ## Over 1500 runs of heavy faults the wait was never above 8 rounds, and a round that fails is a draw of timeouts that
 ## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
 ELECT_ROUNDS = 30
+
+## The most bytes of a message, which cuts a snapshot of a few entries into chunks and a long log into messages.
+CHUNK = 128
 
 ## The fresh commands that the leader is given when the group is stable.
 FRESH = 2
@@ -73,13 +77,15 @@ struct Move
   act: Act
 end
 
-## A run: `size` nodes that send at most `batch` entries in a message, the faults, the script, and `tail` ticks of
-## faults after the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
+## A run: `size` nodes that send at most `batch` entries in a message and ask for a snapshot every `snapshot_every`
+## entries (and send at most `CHUNK` bytes of one in a message), the faults, the script, and `tail` ticks of faults after
+## the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
 ## the plan).
 struct Plan
   size: Int
   sim_seed: Int
   batch: Int
+  snapshot_every: Int
   rates: Rates
   moves: List[Move]
   tail: Int
@@ -126,7 +132,14 @@ struct Outcome
 end
 
 def start(plan: Plan) -> Sim
-  cluster = Cluster.batched(plan.size, plan.sim_seed, List.repeat([], plan.size), plan.batch)
+  cluster = Cluster.shaped(
+    plan.sim_seed,
+    plan.batch,
+    List.repeat(Cluster.fresh(), plan.size),
+    plan.snapshot_every,
+    CHUNK,
+  )
+
   base = Sim(
     cluster: cluster,
     clock: 0,
@@ -161,8 +174,8 @@ def show(plan: Plan) -> String
 
   moves = plan.moves.map(->(m) { "Sim.Move(gap: #{m.gap}, act: #{show_act(m.act)})" }).join(", ")
   (
-    "Sim.Plan(size: #{plan.size}, sim_seed: #{plan.sim_seed}, batch: #{plan.batch}, rates: #{faults}, " +
-    "moves: [#{moves}], tail: #{plan.tail})"
+    "Sim.Plan(size: #{plan.size}, sim_seed: #{plan.sim_seed}, batch: #{plan.batch}, " +
+    "snapshot_every: #{plan.snapshot_every}, rates: #{faults}, moves: [#{moves}], tail: #{plan.tail})"
   )
 end
 
@@ -273,7 +286,8 @@ def stable?(s: Sim) -> Bool
   end
 end
 
-## The log of every node is the leader's of that term, all of it committed and handed to the state machine.
+## The log of every node is the leader's of that term (what a snapshot did not replace of it), all of it committed and
+## handed to the state machine.
 def converged?(s: Sim, term: Int) -> Bool
   case leader_of(s)
     none -> false
@@ -334,7 +348,8 @@ end
 def caught_up?(s: Sim, leader: Core.Node, i: Int) -> Bool
   node = s.cluster.nodes[i]
   (
-    node.log == leader.log and
+    Log.last_index(node.log) == Log.last_index(leader.log) and
+    Invariants.same_entries(node.log, leader.log, Log.last_index(leader.log)) and
     node.commit_index == Log.last_index(leader.log) and
     s.cluster.history.applied[i].size == node.commit_index
   )
@@ -434,7 +449,7 @@ end
 
 # What the cluster did: the messages that it sent are launched, and each write that it has to do gets a time.
 def after(s: Sim, i: Int, moved: Cluster.Cluster) -> Sim
-  waiting = moved.writes[i].size - s.cluster.writes[i].size
+  waiting = moved.enqueued[i] - s.cluster.enqueued[i]
   current = s.with(cluster: moved.with(wire: []))
   if moved.nodes[i].term != s.cluster.nodes[i].term
     current = current.with(since: s.clock)
@@ -469,6 +484,8 @@ def forward?(message: Rpc.Message) -> Bool
     Rpc.Message.Voted(_) -> false
     Rpc.Message.Append(_) -> false
     Rpc.Message.Appended(_) -> false
+    Rpc.Message.Install(_) -> false
+    Rpc.Message.Installed(_) -> false
     Rpc.Message.Forwarded(_) -> false
   end
 end

@@ -56,6 +56,9 @@ def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Calls.Who]) ->
       ok(held)
 
     Core.Effect.Apply(entries) -> apply_all(held, entries)
+    Core.Effect.Snapshot(index, term) -> snapshot_at(held, index, term)
+    Core.Effect.SaveSnapshot(snapshot, tail) -> keep(held, snapshot, tail)
+    Core.Effect.Restore(snapshot) -> restore(held, snapshot)
     Core.Effect.Accepted(_, _) -> heard(held, effect, client)
     Core.Effect.NotLeader(_) -> heard(held, effect, client)
     Core.Effect.Rejected(_) -> heard(held, effect, client)
@@ -168,6 +171,46 @@ def post[S](held: Held[S], to: String, message: Rpc.Message) -> Result[Void]
   end
 end
 
+# The state at `index`, which the machine has applied up to, goes back to the core, which cuts its log and tells the
+# storage (`SaveSnapshot`).
+def snapshot_at[S](held: Held[S], index: Int, term: Int) -> Result[Held[S]]
+  if held.applied != index
+    # `Apply` comes before `Snapshot` in a step, so this is a bug; a snapshot of another state would be worse.
+    Logger.err(
+      "raft: no snapshot, the machine is not at the index",
+      {"index": index.to_s, "applied": held.applied.to_s},
+    )
+
+    return ok(held)
+  end
+
+  snapshot = Types.Snapshot(
+    index: index,
+    term: term,
+    members: Core.members(held.node),
+    bytes: held.machine.snapshot.call(held.state),
+    machine_version: Types.MACHINE_VERSION,
+  )
+
+  run(held, Core.Input.Snapshotted(snapshot), none)
+end
+
+# The snapshot is handed to the storage, which calls `done` when it is durable and the entries below it are gone.
+def keep[S](held: Held[S], snapshot: Types.Snapshot, tail: Types.Tail) -> Result[Held[S]]
+  inbox: Channel[Msg[S]] = Actor.inbox
+  box = Mailbox(address: inbox.address, clock: held.clock, name: Core.me(held.node))
+  lost = held.lost
+  done = -> { report(box, lost, snapshot.index, snapshot.term) }
+  try held.storage.save_snapshot.call(snapshot, tail, done)
+  ok(held)
+end
+
+# A snapshot of the leader replaces the state machine and what it applied.
+def restore[S](held: Held[S], snapshot: Types.Snapshot) -> Result[Held[S]]
+  state = try held.machine.restore.call(snapshot.bytes, snapshot.machine_version)
+  ok(held.with(state: state, applied: snapshot.index))
+end
+
 # The write is handed to the storage, which calls `done` when it is durable.
 def persist[S](held: Held[S], after: Optional[Int], entries: List[Types.Entry]) -> Result[Held[S]]
   return ok(held) if entries.empty?
@@ -176,22 +219,22 @@ def persist[S](held: Held[S], after: Optional[Int], entries: List[Types.Entry]) 
   inbox: Channel[Msg[S]] = Actor.inbox
   box = Mailbox(address: inbox.address, clock: held.clock, name: Core.me(held.node))
   lost = held.lost
-  done = -> { report(box, lost, last) }
+  done = -> { report(box, lost, last.index, last.term) }
   try held.storage.write.call(after, entries, done)
   ok(held)
 end
 
 # A report that cannot come in (the inbox stayed full) leaves a follower stalled on it, so the member ends at its
 # next message; one that comes after the member ended is only noted.
-def report[S](box: Mailbox[S], lost: ATS[String, Int], last: Types.Entry) -> Void
-  case tell(box, Msg.Persisted(last.index, last.term), REPORT_MS)
+def report[S](box: Mailbox[S], lost: ATS[String, Int], index: Int, term: Int) -> Void
+  case tell(box, Msg.Persisted(index, term), REPORT_MS)
     ok(_) -> nil
     error(e) ->
       if GONE.include?(e.kind)
         Logger.info("raft: a report of the storage came after the member ended", {"member": box.name})
       else
         lost.put(LOST, 1)
-        Logger.err("raft: a report of the storage was lost", {"member": box.name, "index": last.index.to_s})
+        Logger.err("raft: a report of the storage was lost", {"member": box.name, "index": index.to_s})
       end
   end
 end
@@ -205,11 +248,22 @@ def transmit[S](held: Held[S], to: String, message: Rpc.Message) -> Void
         error(e) -> Logger.warning("raft: an append does not fit a frame", {"member": me, "kind": e.kind})
       end
 
+    Rpc.Message.Install(install) -> send_install(held, to, install)
     Rpc.Message.Request(_) -> _ = post(held, to, message)
     Rpc.Message.Voted(_) -> _ = post(held, to, message)
     Rpc.Message.Appended(_) -> _ = post(held, to, message)
+    Rpc.Message.Installed(_) -> _ = post(held, to, message)
     Rpc.Message.Forward(_) -> _ = post(held, to, message)
     Rpc.Message.Forwarded(_) -> _ = post(held, to, message)
+  end
+end
+
+# A chunk is sized to fit a frame; one that does not (the members are more than the frame was sized for) is not sent.
+def send_install[S](held: Held[S], to: String, install: Rpc.InstallSnapshot) -> Void
+  me = Core.me(held.node)
+  case Rpc.encode(Rpc.Envelope(group: held.group, from: me, message: Rpc.Message.Install(install)))
+    ok(frame) if frame.size <= held.transport.max_bytes -> _ = held.transport.send.call(to, frame)
+    _ -> Logger.warning("raft: a chunk of a snapshot does not fit a frame", {"member": me})
   end
 end
 

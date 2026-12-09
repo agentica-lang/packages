@@ -48,6 +48,34 @@ struct AppendReply
   round: Int = 0
 end
 
+## InstallSnapshot RPC, arguments (Figure 13): one chunk of the snapshot of the leader that holds the entries up to
+## `last_index`, whose term is `last_term`, and the `members` of the group then. `offset` is where `data` starts in the
+## bytes of the snapshot and `done` says that it is the last chunk. `round` is that of `AppendEntries`, and
+## `machine_version` that of the snapshot.
+struct InstallSnapshot
+  term: Int
+  leader: String
+  last_index: Int
+  last_term: Int
+  members: List[String]
+  offset: Int
+  data: Bytes
+  done: Bool
+  round: Int = 0
+  machine_version: Int = Types.MACHINE_VERSION
+end
+
+## InstallSnapshot RPC, results, for a chunk that did not finish the install: `received` is how many bytes of the
+## snapshot that ends at `last_index` the follower holds from the start, so the leader sends the next chunk from there
+## (and again from the start when the follower lost them). When the snapshot is installed and durable the answer is an
+## `AppendReply` with `match_index` at `last_index`.
+struct SnapshotReply
+  term: Int
+  last_index: Int
+  received: Int
+  round: Int = 0
+end
+
 ## What a follower asks of the leader for a caller of its own: to take a command, or to say how far the log must be
 ## applied for a read to be linearizable (the read index, thesis 6.4.1).
 enum Ask
@@ -80,6 +108,8 @@ enum Message
   Voted(VoteReply)
   Append(AppendEntries)
   Appended(AppendReply)
+  Install(InstallSnapshot)
+  Installed(SnapshotReply)
   Forward(Forward)
   Forwarded(Forwarded)
 end
@@ -115,6 +145,8 @@ def known_kind(envelope: Envelope) -> Envelope
     Message.Voted(_) -> envelope
     Message.Append(_) -> envelope
     Message.Appended(_) -> envelope
+    Message.Install(_) -> envelope
+    Message.Installed(_) -> envelope
     Message.Forward(_) -> envelope
   end
 end
@@ -188,6 +220,26 @@ def append_overhead(group: String, leader: String) -> Result[Int]
   )
 
   ok(try frame_size(group, leader, widest, []) + LIST_HEADER_BYTES)
+end
+
+## What a frame of an InstallSnapshot from `leader` holds besides the bytes of its chunk, whatever the numbers in it: a
+## chunk of `max_bytes` less this fits a frame of `max_bytes`.
+def install_overhead(group: String, leader: String, members: List[String]) -> Result[Int]
+  widest = InstallSnapshot(
+    term: WIDEST_INT,
+    leader: leader,
+    last_index: WIDEST_INT,
+    last_term: WIDEST_INT,
+    members: members,
+    offset: WIDEST_INT,
+    data: Bytes.from_list([]).unwrap!,
+    done: true,
+    round: WIDEST_INT,
+    machine_version: WIDEST_INT,
+  )
+
+  envelope = Envelope(group: group, from: leader, message: Message.Install(widest))
+  ok((try encode(envelope)).size + LIST_HEADER_BYTES)
 end
 
 def frame(group: String, from: String, append: AppendEntries, entries: List[Types.Entry]) -> Result[Bytes]

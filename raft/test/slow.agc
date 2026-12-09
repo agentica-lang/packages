@@ -5,6 +5,7 @@
 import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
 import Registry from "../src/adapters/registry"
+import Types from "../src/types"
 
 struct Slow
   store: Memstore.Store
@@ -23,6 +24,9 @@ def storage(slow: Slow) -> Raft.Storage
     failed: inner.failed,
     write: ->(after: Optional[Int], entries: List[Raft.Entry], done: Fn[Void]) {
       hold(slow, inner, after, entries, done)
+    },
+    save_snapshot: ->(snapshot: Types.Snapshot, tail: Types.Tail, done: Fn[Void]) {
+      hold_snapshot(slow, inner, snapshot, tail, done)
     },
   )
 end
@@ -58,7 +62,24 @@ def hold(
 ) -> Result[Void]
   return inner.write.call(after, entries, done) if slow.count.get("paused").unwrap_or(0) == 0
 
+  later(slow, -> { _ = inner.write.call(after, entries, done) })
+end
+
+# A snapshot is one more write: it waits behind the writes that were held before it.
+def hold_snapshot(
+  slow: Slow,
+  inner: Raft.Storage,
+  snapshot: Types.Snapshot,
+  tail: Types.Tail,
+  done: Fn[Void],
+) -> Result[Void]
+  return inner.save_snapshot.call(snapshot, tail, done) if slow.count.get("paused").unwrap_or(0) == 0
+
+  later(slow, -> { _ = inner.save_snapshot.call(snapshot, tail, done) })
+end
+
+def later(slow: Slow, write: Fn[Void]) -> Result[Void]
   number = slow.count.add("writes", 1)
-  _ = Registry.put_new(slow.queue, "#{1_000_000 + number}", -> { _ = inner.write.call(after, entries, done) })
+  _ = Registry.put_new(slow.queue, "#{1_000_000 + number}", write)
   ok()
 end

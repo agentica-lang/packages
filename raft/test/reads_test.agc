@@ -52,6 +52,9 @@ def shape(effects: List[Core.Effect]) -> List[String]
         Core.Effect.Send(_, Rpc.Message.Append(append)) -> "send #{append.round}"
         Core.Effect.Send(_, _) -> "send"
         Core.Effect.Apply(entries) -> "apply #{entries.size}"
+        Core.Effect.Snapshot(index, _) -> "snapshot #{index}"
+        Core.Effect.SaveSnapshot(_, _) -> "save_snapshot"
+        Core.Effect.Restore(_) -> "restore"
         Core.Effect.Accepted(_, _) -> "accepted"
         Core.Effect.NotLeader(_) -> "not_leader"
         Core.Effect.Rejected(_) -> "rejected"
@@ -201,6 +204,7 @@ def test_a_leader_cut_off_answers_no_read_and_fails_it_when_it_hears_of_the_new_
     size: 3,
     sim_seed: 11,
     batch: 64,
+    snapshot_every: 1_000_000,
     rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
     moves: [],
     tail: 100_000,

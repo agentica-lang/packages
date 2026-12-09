@@ -9,7 +9,9 @@
 ## deleted file durable in its directory.
 
 import Logger from "std/logger"
+import ChunkedIo from "chunked_io"
 import Record from "../record"
+import Snapshot from "snapshot"
 import Types from "../../types"
 
 ## The segments of a log: the first index of each, the number of the last entry and the open active segment.
@@ -49,22 +51,25 @@ end
 ## Reads the segments of `dir` (made if it is not there) by the policy of `Record`: a sealed segment must be whole, the
 ## active one is cut at the first bad record, with a warning. A log that is not one is `raft.corrupt`: a segment that
 ## does not start where the one before ended, one that is not what its name says, one that is empty and not the last.
-## The first segment starts at 1. An empty directory gets its first segment.
-def recover(dir: String, limit: Int) -> Result[Recovered]
+## The first segment starts at 1, or at or below the index after the `snapshot` (the segments below it may not have
+## been deleted yet, and the entries in them are not given). A log that the snapshot has replaced, because it ends
+## below it or the snapshot dropped it (a `Tail.Drop` that was cut short), is deleted with a warning. An empty
+## directory gets its first segment.
+def recover(dir: String, limit: Int, snapshot: Optional[Snapshot.Stored]) -> Result[Recovered]
   try Dir.mkdir(dir, IO_MS)
   names = try Dir.list(dir, IO_MS)
   for name in names.select(&leftover?)
     try Path.remove("#{dir}/#{name}", IO_MS)
   end
 
+  base = snapshot.map(->(held) { held.snapshot.index }).unwrap_or(0)
   firsts = try firsts_of(names)
-  if firsts.empty?
-    active = try create(dir, 1)
-    return ok(
-      Recovered(
-        segments: Segments(dir: dir, limit: limit, firsts: [1], last: 0, size: 0, active: active),
-        entries: [],
-      ),
+  return fresh(dir, limit, base) if firsts.empty?
+
+  if firsts[0] > base + 1
+    return error(
+      "raft: the first segment #{name_of(firsts[0])} starts after the entry #{base} that precedes the log",
+      kind: Types.CORRUPT,
     )
   end
 
@@ -72,14 +77,29 @@ def recover(dir: String, limit: Int) -> Result[Recovered]
   size = 0
   for at in 0...firsts.size
     sealed = at < firsts.size - 1
-    found = try read_segment(dir, firsts[at], sealed, entries)
+    found = try read_segment(dir, firsts, at, sealed, entries)
     entries = entries + found.entries
     size = found.offset
   end
 
+  last = firsts[0] - 1 + entries.size
+  if replaced?(snapshot, firsts[0], last)
+    Logger.warning(
+      "raft: the disk store deleted the log that its snapshot replaced",
+      {"snapshot_index": base.to_s, "last": last.to_s},
+    )
+
+    for first in firsts.reverse
+      try Path.remove(path_of(dir, first), IO_MS)
+    end
+
+    try sync_dir(dir)
+    return fresh(dir, limit, base)
+  end
+
   active = try File.open(path_of(dir, firsts.last), "append", IO_MS)
-  segments = Segments(dir: dir, limit: limit, firsts: firsts, last: entries.size, size: size, active: active)
-  ok(Recovered(segments: segments, entries: entries))
+  segments = Segments(dir: dir, limit: limit, firsts: firsts, last: last, size: size, active: active)
+  ok(Recovered(segments: segments, entries: entries.select(->(entry) { entry.index > base })))
 end
 
 ## Appends the records, which carry the indexes after the last one, rolling to a new segment when the active one is
@@ -104,7 +124,7 @@ def append(segments: Segments, records: List[Encoded]) -> Result[Segments]
     waiting = waiting.push(record.bytes)
     waiting_size = waiting_size + record.bytes.size
     held = held.with(last: record.index)
-    if waiting_size >= CHUNK
+    if waiting_size >= ChunkedIo.CHUNK
       held = try flush(held, waiting)
       waiting = []
       waiting_size = 0
@@ -127,12 +147,12 @@ def cut(segments: Segments, after: Int) -> Result[Segments]
   end
 
   if kept.empty?
-    active = try create(dir, 1)
-    return ok(segments.with(firsts: [1], last: 0, size: 0, active: active))
+    active = try create(dir, after + 1)
+    return ok(segments.with(firsts: [after + 1], last: after, size: 0, active: active))
   end
 
   path = path_of(dir, kept.last)
-  bytes = try read_all(path)
+  bytes = try ChunkedIo.read_all(path)
   found = try Record.decode_all(bytes)
   if found.tail != Record.Tail.Clean
     return error("raft: the segment #{path} is damaged: it cannot be cut", kind: Types.CORRUPT)
@@ -152,6 +172,27 @@ def cut(segments: Segments, after: Int) -> Result[Segments]
   ok(segments.with(firsts: kept, last: after, size: offset, active: active))
 end
 
+## Drops what a snapshot that is durable replaces: with `Tail.Keep` the segments that hold only entries at or below its
+## index, oldest first, so that what is left is always a log that starts at or below the index after it; with
+## `Tail.Drop` all the segments, newest first, and the log starts again after the snapshot. The deletes are durable when
+## this returns (`sync_dir`).
+def trim(segments: Segments, snapshot: Types.Snapshot, tail: Types.Tail) -> Result[Segments]
+  if tail == Types.Tail.Keep and segments.last < snapshot.index
+    message = "raft: the disk store has #{segments.last} entries and cannot keep those after #{snapshot.index}"
+    return error(message, kind: Types.ARGUMENT)
+  end
+
+  return restart_after(segments, snapshot.index) if tail == Types.Tail.Drop or segments.last == snapshot.index
+
+  below = segments.firsts.drop(1).take_while(->(next_first) { next_first <= snapshot.index + 1 }).size
+  for first in segments.firsts.take(below)
+    try Path.remove(path_of(segments.dir, first), IO_MS)
+  end
+
+  try sync_dir(segments.dir)
+  ok(segments.with(firsts: segments.firsts.drop(below)))
+end
+
 ## Makes what was appended durable.
 def sync(segments: Segments) -> Result[Void] = File.sync(segments.active, IO_MS)
 
@@ -162,8 +203,6 @@ private
 SEGMENT = ".log"
 IO_MS = 30_000
 TEMP = ".tmp"
-# `File.write_bytes` and `File.read_bytes` take up to 1 MiB.
-CHUNK = 1_048_576
 DIGITS = 20
 ZEROS = "0" * DIGITS
 DIR_MARK = ".sync"
@@ -175,7 +214,9 @@ end
 
 # What a rewrite or `sync_dir` that was cut short leaves. The `vote.tmp` of `Vote` is not here: a vote is saved by the
 # member while the writer recovers, and the next save overwrites it.
-def leftover?(name: String) -> Bool = name.end_with?("#{SEGMENT}#{TEMP}") or name == "#{DIR_MARK}#{TEMP}"
+def leftover?(name: String) -> Bool
+  name.end_with?("#{SEGMENT}#{TEMP}") or name == "#{DIR_MARK}#{TEMP}" or name == "#{Snapshot.FILE}#{TEMP}"
+end
 
 def name_of(first: Int) -> String
   digits = first.to_s
@@ -200,11 +241,12 @@ def firsts_of(names: List[String]) -> Result[List[Int]]
   ok(firsts.sort)
 end
 
-def read_segment(dir: String, first: Int, sealed: Bool, before: List[Types.Entry]) -> Result[Found]
+def read_segment(dir: String, firsts: List[Int], at: Int, sealed: Bool, before: List[Types.Entry]) -> Result[Found]
+  first = firsts[at]
   path = path_of(dir, first)
-  bytes = try read_all(path)
+  bytes = try ChunkedIo.read_all(path)
   found = try Record.decode_all(bytes)
-  try check(path, first, sealed, before, found)
+  try check(path, first, firsts[0] + before.size, sealed, before, found)
   if found.tail != Record.Tail.Clean and not sealed
     dropped = bytes.size - found.offset
     hole = found.tail == Record.Tail.Hole
@@ -219,9 +261,16 @@ def read_segment(dir: String, first: Int, sealed: Bool, before: List[Types.Entry
   ok(Found(entries: found.entries, offset: found.offset))
 end
 
-def check(path: String, first: Int, sealed: Bool, before: List[Types.Entry], found: Record.Decoded) -> Result[Void]
-  if first != before.size + 1
-    return error("raft: the segment #{path} starts at #{first}, after #{before.size} entries", kind: Types.CORRUPT)
+def check(
+  path: String,
+  first: Int,
+  expected: Int,
+  sealed: Bool,
+  before: List[Types.Entry],
+  found: Record.Decoded,
+) -> Result[Void]
+  if first != expected
+    return error("raft: the segment #{path} starts at #{first}, after #{expected - 1} entries", kind: Types.CORRUPT)
   end
 
   if sealed and found.tail != Record.Tail.Clean
@@ -245,11 +294,39 @@ def check(path: String, first: Int, sealed: Bool, before: List[Types.Entry], fou
   ok()
 end
 
+# The directory has no segments or has only the first one of a log that starts after `base`.
+def fresh(dir: String, limit: Int, base: Int) -> Result[Recovered]
+  active = try create(dir, base + 1)
+  segments = Segments(dir: dir, limit: limit, firsts: [base + 1], last: base, size: 0, active: active)
+  ok(Recovered(segments: segments, entries: []))
+end
+
+# The log does not reach the snapshot, or the snapshot dropped it: a `Tail.Drop` deletes every segment before it makes
+# the first one after the snapshot, and the oldest segment of a log starts at or below the snapshot before it.
+def replaced?(snapshot: Optional[Snapshot.Stored], first: Int, last: Int) -> Bool
+  case snapshot
+    none -> false
+    some(held) -> last < held.snapshot.index or (held.tail == Types.Tail.Drop and first <= held.snapshot.index)
+  end
+end
+
+# Every segment is deleted, newest first, and the log starts again at `base`.
+def restart_after(segments: Segments, base: Int) -> Result[Segments]
+  try File.close(segments.active, IO_MS)
+  for first in segments.firsts.reverse
+    try Path.remove(path_of(segments.dir, first), IO_MS)
+  end
+
+  try sync_dir(segments.dir)
+  active = try create(segments.dir, base + 1)
+  ok(segments.with(firsts: [base + 1], last: base, size: 0, active: active))
+end
+
 def flush(segments: Segments, waiting: List[Bytes]) -> Result[Segments]
   return ok(segments) if waiting.empty?
 
   bytes = Bytes.concat(waiting)
-  try write_chunks(segments.active, bytes)
+  try ChunkedIo.write_chunks(segments.active, bytes)
   ok(segments.with(size: segments.size + bytes.size))
 end
 
@@ -268,34 +345,10 @@ def create(dir: String, first: Int) -> Result[File.Handle]
   ok(file)
 end
 
-def read_all(path: String) -> Result[Bytes]
-  File.open(path, "read", IO_MS) do |file|
-    parts: List[Bytes] = []
-    while true
-      part = try File.read_bytes(file, CHUNK, IO_MS)
-      break if part.empty?
-
-      parts = parts.push(part)
-    end
-
-    ok(Bytes.concat(parts))
-  end
-end
-
-def write_chunks(file: File.Handle, bytes: Bytes) -> Result[Void]
-  at = 0
-  while at < bytes.size
-    try File.write_bytes(file, bytes.slice(at, (bytes.size - at).clamp(0, CHUNK)), IO_MS)
-    at = at + CHUNK
-  end
-
-  ok()
-end
-
 # The file with `bytes` in its place, whole or not at all, and fsynced with its directory.
 def rewrite(path: String, bytes: Bytes) -> Result[Void]
   part = "#{path}#{TEMP}"
-  try File.open(part, "write", IO_MS) do |file| write_chunks(file, bytes) end
+  try File.open(part, "write", IO_MS) do |file| ChunkedIo.write_chunks(file, bytes) end
 
   Path.replace(part, path, IO_MS)
 end

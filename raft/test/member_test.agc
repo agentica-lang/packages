@@ -239,6 +239,7 @@ def closing(store: Memstore.Store, closes: ATS[String, Int]) -> Raft.Storage
     load: inner.load,
     save_vote: inner.save_vote,
     write: inner.write,
+    save_snapshot: inner.save_snapshot,
     failed: inner.failed,
     close: -> { _ = closes.add("closed", 1) },
   )
@@ -261,7 +262,7 @@ def test_a_member_closes_its_storage_once_when_it_stops_and_when_it_crashes() ->
   try Raft.stop(stopped)
   try Raft.stop(stopped)
   try Test.eq(closes.get("closed").unwrap_or(0), 1)
-  machine = Raft.Machine(init: -> { 0 }, apply: ->(state: Int, command: Bytes) { crash(state, command) })
+  machine = Group.numbered(->(state: Int, command: Bytes) { crash(state, command) })
   crashing = try Raft.start(config, machine, Memnet.transport(net, "a"), closing(Memstore.new(), closes), clock.ticks)
 
   try clock.advance.call(25)
@@ -274,7 +275,7 @@ def test_a_state_machine_that_crashes_ends_its_member_and_stop_reports_it_and_fr
   before = Task.pending_count()
   clock = Raft.manual(50)
   net = Memnet.new()
-  machine = Raft.Machine(init: -> { 0 }, apply: ->(state: Int, command: Bytes) { crash(state, command) })
+  machine = Group.numbered(->(state: Int, command: Bytes) { crash(state, command) })
   config = Raft.Config(members: ["a"])
   member = try Raft.start(config, machine, Memnet.transport(net, "a"), Memstore.storage(Memstore.new()), clock.ticks)
   try clock.advance.call(25)
@@ -344,7 +345,10 @@ def test_a_command_at_the_limit_of_a_frame_is_sent_and_one_over_is_refused_for_a
   max = 4_096
   group = try Group.start(3, max, name)
   leader = try Group.elect(group)
-  room = max - try Rpc.append_overhead(name, leader)
+  # One limit serves the entries and the chunks of a snapshot, so the wider of the two messages sets it.
+  overhead = try Rpc.install_overhead(name, leader, group.names)
+  try Test.assert(overhead > try Rpc.append_overhead(name, leader), "a chunk carries more than an append")
+  room = max - overhead
   # The largest command that the group takes: it is near what a frame holds, and the followers get it.
   size = room
   taken = false

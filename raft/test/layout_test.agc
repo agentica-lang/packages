@@ -10,9 +10,24 @@ private
 SRC = "src"
 # A new file of src/ is added to the list of its folder (or to ROOT_FILES, with the rule that its imports must follow).
 ROOT_FILES = ["types", "ports", "raft", "conformance", "disk", "memnet", "memstore", "net"]
-CORE_FILES = ["calls", "core", "election", "log", "node", "reads", "replication", "rng", "rpc"]
+CORE_FILES = [
+  "calls", "compaction", "core", "election", "log", "node", "reads", "replication", "rng", "rpc", "snapshots",
+]
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
-ADAPTER_FILES = ["disk", "memnet", "memstore", "net", "outbox", "record", "registry", "segments", "ticks", "vote"]
+ADAPTER_FILES = [
+  "chunked_io",
+  "disk",
+  "memnet",
+  "memstore",
+  "net",
+  "outbox",
+  "record",
+  "registry",
+  "segments",
+  "snapshot",
+  "ticks",
+  "vote",
+]
 # What a pure module never touches: tasks, channels, tables, clocks, files, entropy and actors. They are builtins, so
 # no import shows them.
 IMPURE = ["Task.", "Channel", "ATS", "Time.", "File.", "Random.", "Actor"]

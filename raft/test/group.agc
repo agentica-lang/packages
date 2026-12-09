@@ -18,6 +18,7 @@ struct Group
   name: String
   seed: Optional[Int]
   pending: Int
+  every: Int
   faults: ATS[String, Int]
   net: Memnet.Net
   names: List[String]
@@ -36,8 +37,38 @@ struct Total
   sum: Int
 end
 
+# The snapshot of the state.
+struct Numbers
+  items: List[Int]
+end
+
 def machine() -> Raft.Machine[List[Int]]
-  Raft.Machine(init: -> { [] }, apply: ->(state: List[Int], command: Bytes) { applied(state, command) })
+  Raft.Machine(
+    init: -> { [] },
+    apply: ->(state: List[Int], command: Bytes) { applied(state, command) },
+    snapshot: ->(state: List[Int]) { Term.encode(Numbers(items: state)).unwrap! },
+    restore: &restore_numbers,
+  )
+end
+
+## A machine whose state is a number, for the tests that care about the member and not the state: `apply` is theirs.
+def numbered(apply: Fn[Int, Bytes, Raft.Applied[Int]]) -> Raft.Machine[Int]
+  Raft.Machine(
+    init: -> { 0 },
+    apply: apply,
+    snapshot: ->(state: Int) { Term.encode(Total(sum: state)).unwrap! },
+    restore: &restore_total,
+  )
+end
+
+def restore_numbers(bytes: Bytes, _version: Int) -> Result[List[Int]]
+  held = try Term.decode(bytes, Numbers)
+  ok(held.items)
+end
+
+def restore_total(bytes: Bytes, _version: Int) -> Result[Int]
+  held = try Term.decode(bytes, Total)
+  ok(held.sum)
 end
 
 def applied(state: List[Int], command: Bytes) -> Raft.Applied[List[Int]]
@@ -56,6 +87,7 @@ def start(
   group_name: String = "raft",
   seed: Optional[Int] = none,
   pending: Int = 1_024,
+  every: Int = 4_096,
 ) -> Result[Group]
   names = (0...size).map(->(i) { "n#{i}" })
   stores: Map[String, Memstore.Store] = {}
@@ -70,6 +102,7 @@ def start(
     name: group_name,
     seed: seed,
     pending: pending,
+    every: every,
     faults: ATS.new(),
     net: Memnet.new(max_bytes),
     names: names,
@@ -106,7 +139,13 @@ def boot(group: Group, name: String) -> Result[Group]
   end
 
   member = try Raft.start(
-    Raft.Config(members: group.names, group: group.name, seed: seed, max_pending: group.pending),
+    Raft.Config(
+      members: group.names,
+      group: group.name,
+      seed: seed,
+      max_pending: group.pending,
+      snapshot_every: group.every,
+    ),
     machine(),
     audited(group, name),
     storage_of(group, name),
@@ -178,6 +217,15 @@ def audit(group: Group, name: String, to: String, bytes: Bytes) -> Void
     Rpc.Message.Appended(reply) ->
       broke(group, reply.term > held.term or (reply.success and reply.match_index > Log.last_index(held.log)))
 
+    Rpc.Message.Install(install) ->
+      broke(group, install.term > held.term)
+      _ = group.faults.add("chunk:#{name}", 1)
+      if install.offset > 0
+        _ = group.faults.add("later_chunk:#{name}", 1)
+      end
+
+    Rpc.Message.Installed(reply) -> broke(group, reply.term > held.term)
+
     Rpc.Message.Append(append) ->
       broke(group, append.term > held.term)
       if append.round > 0
@@ -202,7 +250,8 @@ def broke(group: Group, broken: Bool) -> Void
 end
 
 ## What a member has sent, by the key "WHAT:NAME": "forward" (a call handed to a leader), "round" (an AppendEntries
-## of a round that confirms a read) and "failed:NAME:KIND" (an answer to a forwarded call that failed).
+## of a round that confirms a read), "chunk" (a chunk of a snapshot) and "later_chunk" (one that is not the first), and
+## "failed:NAME:KIND" (an answer to a forwarded call that failed).
 def sent_count(group: Group, key: String) -> Int = group.faults.get(key).unwrap_or(0)
 
 ## Calls the member `name` until `want` messages of the kind `key` were sent (see `sent_count`): a call that another

@@ -6,7 +6,8 @@ import Places from "places"
 # fsync and
 # fdatasync of a file or a directory, and the driver adds a mark to the same log where the storage claims something:
 # a vote
-# that returned, a write that was reported. A claim must come after the syncs that make it true. Linux only.
+# that returned, a write that was reported. A claim must come after the syncs that make it true. The shim logs the
+# files that are deleted too, so a deletion is ordered against the syncs. Linux only.
 private
 
 def failure(what: String, process: Process) -> Result[Void]
@@ -99,4 +100,22 @@ end
 
 def test_a_cut_at_the_end_of_a_segment_fsyncs_the_directory_before_the_write_is_reported() -> Result[Void]
   ordered("cut", ->(dir: String) { ["mark begin", "fsync #{dir} ", "fdatasync #{segment(dir, 2)}", "mark done_cut"] })
+end
+
+def test_a_snapshot_is_durable_with_its_directory_before_the_segments_below_it_are_deleted_and_then_reported() -> Result[Void]
+  ordered(
+    "snapshot",
+    ->(dir: String) {
+      [
+        "mark begin",
+        "fsync #{dir}/snapshot.tmp ",
+        "fsync #{dir} ",
+        "unlink #{dir}/00000000000000000001.log",
+        "unlink #{dir}/00000000000000000002.log",
+        "fsync #{dir}/.sync.tmp ",
+        "fsync #{dir} ",
+        "mark done_snapshot",
+      ]
+    },
+  )
 end

@@ -34,6 +34,7 @@
 import Log from "../core/log"
 import Ports from "../ports"
 import Segments from "disk/segments"
+import Snapshot from "disk/snapshot"
 import Types from "../types"
 import Vote from "disk/vote"
 import Logger from "std/logger"
@@ -73,6 +74,9 @@ def storage(dir: String, options: Options = Options()) -> Result[Ports.Storage]
       write: ->(after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) {
         write(disk, after, entries, done)
       },
+      save_snapshot: ->(snapshot: Types.Snapshot, tail: Types.Tail, done: Fn[Void]) {
+        save_snapshot(disk, snapshot, tail, done)
+      },
       failed: -> { broken?(disk) },
       close: -> { close(disk) },
     ),
@@ -88,8 +92,10 @@ LOAD_MS = 600_000
 SEND_MS = 1_000
 IDLE_MS = 60_000
 FAILED = "failed"
-# The last index that the caller has handed over, so that a write that does not follow the log is refused at once.
+# The last index that the caller has handed over, so that a write that does not follow the log is refused at once, and
+# the index of the last snapshot that it has.
 LAST = "last"
+SNAPSHOT = "snapshot"
 
 struct Disk
   dir: String
@@ -98,8 +104,14 @@ struct Disk
   task: Task[Result[Void]]
 end
 
+struct Found
+  snapshot: Optional[Snapshot.Stored]
+  recovered: Segments.Recovered
+end
+
 enum Job
   Write(Optional[Int], List[Segments.Encoded], Fn[Void])
+  Snapshot(Types.Snapshot, Types.Tail, Fn[Void])
   Load(Channel[Result[Ports.Saved]])
 end
 
@@ -137,6 +149,7 @@ def load(disk: Disk) -> Result[Ports.Saved]
     ok(result) ->
       saved = try result
       disk.flags.put(LAST, Log.last_index(saved.log))
+      disk.flags.put(SNAPSHOT, Log.base_index(saved.log))
       ok(saved)
 
     error(_) -> error("raft: the disk store did not answer a load", kind: Types.CLOSED)
@@ -156,13 +169,48 @@ def write(disk: Disk, after: Optional[Int], entries: List[Types.Entry], done: Fn
   ok()
 end
 
+def save_snapshot(disk: Disk, snapshot: Types.Snapshot, tail: Types.Tail, done: Fn[Void]) -> Result[Void]
+  try usable(disk)
+  try replaces(disk, snapshot, tail)
+  try submit(disk, Job.Snapshot(snapshot, tail, done))
+  disk.flags.put(SNAPSHOT, snapshot.index)
+  case tail
+    Types.Tail.Keep -> nil
+    Types.Tail.Drop -> disk.flags.put(LAST, snapshot.index)
+  end
+
+  ok()
+end
+
+# A snapshot goes past the one before it, and a tail that is kept is there. Before a load the store knows neither.
+def replaces(disk: Disk, snapshot: Types.Snapshot, tail: Types.Tail) -> Result[Void]
+  last = disk.flags.get(LAST)
+  past = disk.flags.get(SNAPSHOT)
+  if past.ok? and snapshot.index <= past.unwrap!
+    return error("raft: a snapshot at #{snapshot.index} is not past the one at #{past.unwrap!}", kind: Types.ARGUMENT)
+  end
+
+  if tail == Types.Tail.Keep and last.ok? and last.unwrap! < snapshot.index
+    return error(
+      "raft: the log ends at #{last.unwrap!}, so the entries after a snapshot at #{snapshot.index} cannot be kept",
+      kind: Types.ARGUMENT,
+    )
+  end
+
+  ok()
+end
+
 # Before a load the store does not know the log, so only a cut that is given can be checked.
 def follows(disk: Disk, after: Optional[Int], entries: List[Types.Entry]) -> Result[Void]
   known = disk.flags.get(LAST)
   return ok() if not known.ok? and after.none?
 
   base = after.unwrap_or(known.unwrap_or(0))
-  if base < 0 or (known.ok? and base > known.unwrap!) or not Log.consecutive?(base, entries)
+  if (
+    base < disk.flags.get(SNAPSHOT).unwrap_or(0) or
+    (known.ok? and base > known.unwrap!) or
+    not Log.consecutive?(base, entries)
+  )
     return error(
       "raft: a write of #{entries.size} entries after #{base} does not follow the log",
       kind: Types.ARGUMENT,
@@ -267,6 +315,11 @@ def run(writer: Writer, state: Optional[Segments.Segments], jobs: List[Job]) -> 
           error(e) -> fail(writer, e)
         end
 
+      Job.Snapshot(snapshot, tail, done) ->
+        report(writer, current, waiting)
+        waiting = []
+        current = snapshot_done(writer, current, snapshot, tail, done)
+
       Job.Load(reply) ->
         report(writer, current, waiting)
         waiting = []
@@ -283,6 +336,7 @@ def refuse(job: Job) -> Void
   case job
     Job.Load(reply) -> _ = reply.send(error("raft: the disk store failed", kind: Types.CLOSED), SEND_MS)
     Job.Write(_, _, _) -> nil
+    Job.Snapshot(_, _, _) -> nil
   end
 end
 
@@ -292,10 +346,7 @@ def apply(
   after: Optional[Int],
   records: List[Segments.Encoded],
 ) -> Result[Segments.Segments]
-  segments = case current
-    some(held) -> held
-    none -> (try Segments.recover(writer.dir, writer.limit)).segments
-  end
+  segments = try opened(writer, current)
 
   trimmed = case after
     some(index) -> try Segments.cut(segments, index)
@@ -303,6 +354,46 @@ def apply(
   end
 
   Segments.append(trimmed, records)
+end
+
+# The snapshot is durable (a file and its directory) before the segments below it are deleted, and only then reported.
+def snapshot_done(
+  writer: Writer,
+  current: Optional[Segments.Segments],
+  snapshot: Types.Snapshot,
+  tail: Types.Tail,
+  done: Fn[Void],
+) -> Optional[Segments.Segments]
+  case stored(writer, current, snapshot, tail)
+    ok(segments) ->
+      done.call()
+      some(segments)
+
+    error(e) ->
+      fail(writer, e)
+      current
+  end
+end
+
+def stored(
+  writer: Writer,
+  current: Optional[Segments.Segments],
+  snapshot: Types.Snapshot,
+  tail: Types.Tail,
+) -> Result[Segments.Segments]
+  segments = try opened(writer, current)
+  try Snapshot.save(writer.dir, snapshot, tail)
+  Segments.trim(segments, snapshot, tail)
+end
+
+# The segments in use, or the ones that the directory holds when a write comes before a load.
+def opened(writer: Writer, current: Optional[Segments.Segments]) -> Result[Segments.Segments]
+  case current
+    some(held) -> ok(held)
+    none ->
+      snapshot = try Snapshot.load(writer.dir)
+      ok((try Segments.recover(writer.dir, writer.limit, snapshot)).segments)
+  end
 end
 
 # One fsync for the writes of the batch, then their reports in the order of the writes.
@@ -338,10 +429,11 @@ def recover(
     none -> nil
   end
 
-  case Segments.recover(writer.dir, writer.limit)
+  case found(writer)
     ok(found) ->
-      _ = reply.send(saved(writer.dir, found.entries), SEND_MS)
-      some(found.segments)
+      snapshot = found.snapshot.map(->(stored) { stored.snapshot })
+      _ = reply.send(saved(writer.dir, snapshot, found.recovered.entries), SEND_MS)
+      some(found.recovered.segments)
 
     error(e) ->
       _ = reply.send(error(e), SEND_MS)
@@ -349,7 +441,17 @@ def recover(
   end
 end
 
-def saved(dir: String, entries: List[Types.Entry]) -> Result[Ports.Saved]
+def found(writer: Writer) -> Result[Found]
+  snapshot = try Snapshot.load(writer.dir)
+  ok(Found(snapshot: snapshot, recovered: try Segments.recover(writer.dir, writer.limit, snapshot)))
+end
+
+def saved(dir: String, snapshot: Optional[Types.Snapshot], entries: List[Types.Entry]) -> Result[Ports.Saved]
   vote = try Vote.load(dir)
-  ok(Ports.Saved(term: vote.term, voted_for: vote.voted_for, log: Log.append(Log.empty(), entries)))
+  base = case snapshot
+    some(held) -> Log.based(held.index, held.term)
+    none -> Log.empty()
+  end
+
+  ok(Ports.Saved(term: vote.term, voted_for: vote.voted_for, log: Log.append(base, entries), snapshot: snapshot))
 end

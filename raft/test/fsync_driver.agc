@@ -58,12 +58,29 @@ def cut(dir: String, log: String) -> Result[Void]
   ok()
 end
 
+# A snapshot at the third of four entries, one to a segment: the file is made durable, then the first segments are
+# deleted and the directory is fsynced again, and only then is the snapshot reported.
+def snapshot(dir: String, log: String) -> Result[Void]
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
+  for index in 1..4
+    try disk.write.call(none, [entry(index)], -> { nil })
+  end
+
+  try disk.load.call()
+  mark(log, "begin")
+  made = Types.Snapshot(index: 3, term: 1, members: ["a"], bytes: "state".bytes)
+  try disk.save_snapshot.call(made, Types.Tail.Keep, reported(log, "done_snapshot"))
+  disk.close.call()
+  ok()
+end
+
 def run(scenario: String, dir: String, log: String) -> Result[Void]
   case scenario
     "vote" -> vote(dir, log)
     "append" -> append(dir, log)
     "roll" -> roll(dir, log)
     "cut" -> cut(dir, log)
+    "snapshot" -> snapshot(dir, log)
     _ -> error("fsync_driver: no scenario #{scenario}")
   end
 end

@@ -10,9 +10,16 @@
 ## What the cases hold a storage to: a new place loads nothing; the vote of `save_vote` is what `load` gives; a `write`
 ## that returned is in what `load` gives, in order, after a cut of the log; the `done` of each write is called once, in
 ## the order of the writes (a write with no entries and no cut too), before `close` returns; a write whose entries do
-## not follow the log is `raft.argument` and does nothing; `failed` is false; `close` may be called again; a `write` or
-## a `save_vote` after it is `raft.closed` and calls no `done`; a batch over 1 MiB is whole; and what was written is
-## there after a close and a new storage over the same place.
+## not follow the log is `raft.argument` and does nothing; `failed` is false; `close` may be called again; a `write`,
+## a `save_vote` or a `save_snapshot` after it is `raft.closed` and calls no `done`; a batch over 1 MiB is whole; and
+## what was written is there after a close and a new storage over the same place.
+##
+## A snapshot is what `load` gives with the log after it (`Log.based` at its index), its `machine_version` included,
+## the entries below it are gone for good, a `write` after it carries the indexes that follow it and cannot cut below
+## it, a `Tail.Drop` replaces the log whatever it held (a snapshot past the end of the log too), a `Tail.Keep` of a log
+## that ends below its index is `raft.argument` (the index alone says what is kept: the term is the caller's business,
+## and the base of the log takes the one of the snapshot), it is reported in the order of the writes, and one over
+## 1 MiB is whole.
 
 import Log from "core/log"
 import Ports from "ports"
@@ -88,6 +95,16 @@ def cases() -> List[Case]
     Case(name: "close can be called again", body: &closes_twice),
     Case(name: "a call after close is raft.closed", body: &refuses_after_close),
     Case(name: "a batch over 1 MiB is whole", body: &holds_a_big_batch),
+    Case(
+      name: "a snapshot is loaded with the entries after it, and the ones below it are gone",
+      body: &loads_a_snapshot,
+    ),
+    Case(name: "a snapshot is reported in the order of the writes", body: &reports_a_snapshot_in_order),
+    Case(name: "a write after a snapshot carries the indexes that follow it", body: &writes_after_a_snapshot),
+    Case(name: "a snapshot that replaces the log leaves no entry", body: &replaces_the_log),
+    Case(name: "a kept tail is told by the index, and the snapshot gives the term", body: &keeps_by_index),
+    Case(name: "a snapshot over 1 MiB is whole", body: &holds_a_big_snapshot),
+    Case(name: "a snapshot keeps the version of the machine that made it", body: &keeps_the_machine_version),
   ]
 end
 
@@ -348,6 +365,12 @@ def refuses_after_close(place: Place) -> Result[Void]
   )
 
   try expect(kind_of(disk.save_vote.call(1, none)) == Types.CLOSED, "a vote after close")
+  try expect(
+    kind_of(disk.save_snapshot.call(snapshot(1, 1, 3), Types.Tail.Drop, -> { _ = reports.send(2, 0) })) ==
+    Types.CLOSED,
+    "a snapshot after close",
+  )
+
   expect(reports.empty?, "no report for a write that was refused")
 end
 
@@ -369,4 +392,179 @@ def holds_a_big_batch(place: Place) -> Result[Void]
   )
 
   using(place, ->(disk: Ports.Storage) { expect(try log_of(disk) == big, "the same batch after a reopen") })
+end
+
+# `size` bytes, or the whole blocks of 1000 bytes that make at most `size` when it is more (`List.repeat` is 1 MiB at
+# most).
+def snapshot(index: Int, term: Int, size: Int) -> Types.Snapshot
+  block = Bytes.from_list(List.repeat(index % 256, min(size, 1_000))).unwrap!
+  bytes = Bytes.concat(List.repeat(block, size / 1_000 + 1))
+  Types.Snapshot(index: index, term: term, members: ["a", "b", "c"], bytes: bytes)
+end
+
+def min(a: Int, b: Int) -> Int
+  if a < b
+    a
+  else
+    b
+  end
+end
+
+def snapshot_of(disk: Ports.Storage) -> Result[Optional[Types.Snapshot]] = ok((try disk.load.call()).snapshot)
+
+def based_at(disk: Ports.Storage, index: Int, term: Int) -> Result[Bool]
+  log = (try disk.load.call()).log
+  ok(Log.base_index(log) == index and Log.base_term(log) == term)
+end
+
+def loads_a_snapshot(place: Place) -> Result[Void]
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      for index in 1..9
+        try disk.write.call(none, [entry(index, 1)], nothing())
+      end
+
+      try disk.save_snapshot.call(snapshot(6, 1, 40), Types.Tail.Keep, nothing())
+      try expect(try snapshot_of(disk) == some(snapshot(6, 1, 40)), "the snapshot")
+      try expect(try based_at(disk, 6, 1), "a log based at the snapshot")
+      expect(try log_of(disk) == entries(7, 9, 1), "the entries after the snapshot and none below it")
+    },
+  )
+
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      saved = try disk.load.call()
+      try expect(saved.snapshot == some(snapshot(6, 1, 40)), "the snapshot after a reopen")
+      try expect(Log.last_index(saved.log) == 9, "the last index after a reopen")
+      expect(Log.to_list(saved.log) == entries(7, 9, 1), "the entries after the snapshot after a reopen")
+    },
+  )
+end
+
+def reports_a_snapshot_in_order(place: Place) -> Result[Void]
+  reports: Channel[Int] = Channel.new()
+  disk = try place.open.call()
+  try disk.write.call(none, entries(1, 4, 1), -> { _ = reports.send(1, 0) })
+  try disk.save_snapshot.call(snapshot(3, 1, 8), Types.Tail.Keep, -> { _ = reports.send(2, 0) })
+  try disk.write.call(none, [entry(5, 1)], -> { _ = reports.send(3, 0) })
+  disk.close.call()
+  reported: List[Int] = []
+  while true
+    got = reports.recv(0)
+    break if not got.ok?
+
+    reported = reported.push(got.unwrap!)
+  end
+
+  expect(reported == [1, 2, 3], "the writes and the snapshot reported in order, by the time close returns")
+end
+
+def writes_after_a_snapshot(place: Place) -> Result[Void]
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 6, 1), nothing())
+      try disk.save_snapshot.call(snapshot(4, 1, 8), Types.Tail.Keep, nothing())
+      try disk.write.call(none, [entry(7, 1)], nothing())
+      try expect(try log_of(disk) == entries(5, 7, 1), "an entry appended after the snapshot")
+      try disk.write.call(some(5), [entry(6, 2)], nothing())
+      try expect(try log_of(disk) == [entry(5, 1), entry(6, 2)], "a cut above the snapshot")
+      try disk.write.call(some(4), [entry(5, 3)], nothing())
+      try expect(try log_of(disk) == [entry(5, 3)], "a cut at the snapshot")
+      try expect(kind_of(disk.write.call(some(3), [entry(4, 3)], nothing())) == Types.ARGUMENT, "a cut below it")
+      try expect(
+        kind_of(disk.save_snapshot.call(snapshot(4, 1, 8), Types.Tail.Keep, nothing())) == Types.ARGUMENT,
+        "a snapshot that is not past the last",
+      )
+
+      expect(try log_of(disk) == [entry(5, 3)] and try based_at(disk, 4, 1), "the log as it was")
+    },
+  )
+end
+
+# The caller (the core) has checked the term of the entry that it keeps after, so a storage looks at the index only and
+# the base of the log takes the term of the snapshot.
+def keeps_by_index(place: Place) -> Result[Void]
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      try disk.save_snapshot.call(snapshot(2, 5, 8), Types.Tail.Keep, nothing())
+      expect(try based_at(disk, 2, 5) and try log_of(disk) == [entry(3, 1)], "a kept tail of another term")
+    },
+  )
+end
+
+def keeps_the_machine_version(place: Place) -> Result[Void]
+  versioned = snapshot(2, 1, 40).with(machine_version: 7)
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      try disk.save_snapshot.call(versioned, Types.Tail.Keep, nothing())
+      expect(try snapshot_of(disk) == some(versioned), "the snapshot with its machine version")
+    },
+  )
+
+  using(
+    place,
+    ->(disk: Ports.Storage) { expect(try snapshot_of(disk) == some(versioned), "the machine version after a reopen") },
+  )
+end
+
+def replaces_the_log(place: Place) -> Result[Void]
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      try expect(
+        kind_of(disk.save_snapshot.call(snapshot(8, 2, 8), Types.Tail.Keep, nothing())) == Types.ARGUMENT,
+        "a snapshot that keeps the entries after an entry that the log has not got",
+      )
+
+      try expect(try snapshot_of(disk) == none and try log_of(disk) == entries(1, 3, 1), "nothing was done")
+      try disk.save_snapshot.call(snapshot(8, 2, 8), Types.Tail.Drop, nothing())
+      try expect(
+        try snapshot_of(disk) == some(snapshot(8, 2, 8)) and try log_of(disk) == [],
+        "a snapshot past the log",
+      )
+
+      try disk.write.call(none, entries(9, 12, 2), nothing())
+      try disk.save_snapshot.call(snapshot(10, 3, 8), Types.Tail.Drop, nothing())
+      try expect(try based_at(disk, 10, 3) and try log_of(disk) == [], "a snapshot with another term at its index")
+      try disk.write.call(none, [entry(11, 3)], nothing())
+      expect(try log_of(disk) == [entry(11, 3)], "an entry after it")
+    },
+  )
+
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      saved = try disk.load.call()
+      try expect(saved.snapshot == some(snapshot(10, 3, 8)), "the last snapshot after a reopen")
+      expect(Log.to_list(saved.log) == [entry(11, 3)], "only the entry after it after a reopen")
+    },
+  )
+end
+
+def holds_a_big_snapshot(place: Place) -> Result[Void]
+  big = snapshot(5, 1, BIG)
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 6, 1), nothing())
+      try disk.save_snapshot.call(big, Types.Tail.Keep, nothing())
+      expect(try snapshot_of(disk) == some(big), "a snapshot of 1.5 MiB")
+    },
+  )
+
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      try expect(try snapshot_of(disk) == some(big), "the same snapshot after a reopen")
+      expect(try log_of(disk) == [entry(6, 1)], "the entry after it")
+    },
+  )
 end

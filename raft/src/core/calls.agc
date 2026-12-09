@@ -178,6 +178,9 @@ def hear(calls: Calls, view: View, effect: Core.Effect, client: Optional[Who]) -
     Core.Effect.Persist(_, _) -> idle(calls)
     Core.Effect.Send(_, _) -> idle(calls)
     Core.Effect.Apply(_) -> idle(calls)
+    Core.Effect.Snapshot(_, _) -> idle(calls)
+    Core.Effect.SaveSnapshot(_, _) -> idle(calls)
+    Core.Effect.Restore(_) -> idle(calls)
   end
 end
 

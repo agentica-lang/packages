@@ -1,3 +1,4 @@
+import Group from "group"
 import Log from "../src/core/log"
 import Memnet from "../src/adapters/memnet"
 import Memstore from "../src/adapters/memstore"
@@ -73,10 +74,7 @@ end
 
 def test_a_member_that_is_stopped_twice_gives_an_answer_the_second_time() -> Result[Void]
   clock = Raft.manual()
-  machine = Raft.Machine(
-    init: -> { 0 },
-    apply: ->(state: Int, command: Bytes) { Raft.Applied(state: state, reply: command) },
-  )
+  machine = Group.numbered(->(state: Int, command: Bytes) { Raft.Applied(state: state, reply: command) })
 
   member = try Raft.start(
     Raft.Config(members: ["a"]),

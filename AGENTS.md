@@ -233,7 +233,14 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      types, core/log, and core/rpc in net only; never shell/ or the rest of core/), with types.agc and
                      ports.agc shared (`ports` imports core/log, as `Saved` holds a `Log`, and core imports `ports`:
                      intended, and no cycle, as log imports only `types`) and raft.agc, the one importer of shell/ and
-                     the one that gives the ticks their clock port, as the API;
+                     the one that gives the ticks their clock port, as the API; snapshots: the log (core/log) has a base,
+                     the snapshot index and term, and holds the entries after it; core/snapshots.agc is the chunks of a
+                     snapshot and their reassembly by offset (pure), core/compaction.agc when a node asks for a
+                     snapshot (`snapshot_every`, the `Snapshot` effect, last of a step) and the log after the shell
+                     answers (`Snapshotted`), the leader sends a peer whose next index is at or below the base the
+                     chunks of its snapshot (replication.agc), and the follower replaces its log (`SaveSnapshot`,
+                     `Restore`); `Machine.snapshot` and `restore` are the user's codec of the state, and `Storage`
+                     has `save_snapshot(snapshot, tail, done)`, ordered with the writes;
                      adapters/record.agc the record format of the disk log
                      (pure, with `std/binary` as its only import; its one user is the disk store, which reads the facts
                      of `decode_all` as its header says: `Decoded.tail` is `Clean`, `Torn` or `Hole`; a sealed segment
@@ -242,10 +249,14 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      record that is wrong is `raft.corrupt`); src/adapters/disk.agc the storage on files (`Disk.storage`;
                      one writer task per storage owns the lock, the files and every `done`: it drains the queue, writes,
                      fsyncs once, reports in order; `close` closes the job channel and awaits it, so it waits for what
-                     was accepted), with src/adapters/disk/segments.agc (the segment files: names by first index, roll,
-                     cut, recovery by the policy of `Record`; a directory fsync is a rename over a small file with
-                     `Path.replace`, the one std gives) and src/adapters/disk/vote.agc (term and vote in one file with a
-                     crc, replaced whole); src/conformance.agc is public (`pkg/raft/conformance`: the cases that every
+                     was accepted), with src/adapters/disk/segments.agc (the segment files: names by first index, the
+                     first one at or below the index after the snapshot, roll, cut, `trim` (the prefix that a snapshot
+                     replaces, deleted only after the snapshot is durable), recovery by the policy of `Record`; a
+                     directory fsync is a rename over a small file with `Path.replace`, the one std gives),
+                     src/adapters/disk/vote.agc (term and vote in one file with a crc, replaced whole),
+                     src/adapters/disk/snapshot.agc (the snapshot and its tail in one file with a crc over all its
+                     bytes, replaced whole the same way) and src/adapters/disk/chunked_io.agc (whole files in chunks of 1 MiB, which std
+                     takes at a time); src/conformance.agc is public (`pkg/raft/conformance`: the cases that every
                      `Storage` passes, on a `Place` that a `Maker` gives; it imports only ports, types and core/log, so
                      a user who writes a storage runs it); src/memnet.agc, memstore.agc, disk.agc and
                      net.agc only re-export the adapters of the same name, to keep the paths `pkg/raft/net` and the
@@ -316,7 +327,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
                      says `Deposed` once and answers none), calls_test.agc the rules of the pure `Calls` (forwarding,
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
-                     the simulator (the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
+                     the simulator (the state machine of the simulator is the list of entries that it was handed, and
+                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6) and a message is at
+                     most `Sim.CHUNK` bytes, so a snapshot goes in chunks, the invariants check a snapshot against
+                     what the run committed and `scenarios_test.agc` has a follower that is cut off and catches up
+                     with one; the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has
                      applied what the run had committed when it was made and the index that the leader gave it, and
@@ -335,11 +350,13 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
                      disk that holds its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
-                     ports_test.agc the memory network, disk and ticks alone; storage_test.agc the conformance suite on the
+                     ports_test.agc the memory network, disk and ticks alone; snapshots_test.agc the chunks of a snapshot
+                     (properties) and the rules of the core for a snapshot, snapshot_member_test.agc a log that stays
+                     short, a restart from a snapshot and a lagging follower on actors; storage_test.agc the conformance suite on the
                      memory store and on the disk store (two segment sizes), disk_test.agc the disk across a restart (a torn
                      tail and a hole cut with a warning, a sealed segment, a gap or a vote that is damaged is corrupt, a cut
                      never comes back, a directory held once, a failed disk, a group of three on disk restarted),
-                     fsync_test.agc the order of the fsyncs (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims; Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
+                     fsync_test.agc the order of the fsyncs (the snapshot before the deletes of the segments too) (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims; Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
                      vectors written by hand and properties of round trip, truncation and flipped bytes); the transport
                      on `cluster` is tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the
                      outbox against a list,
