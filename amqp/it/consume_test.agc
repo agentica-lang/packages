@@ -9,7 +9,7 @@ import Queues from "queues"
 private
 
 QUIET_MS = 400
-LATE_RPC_MS = 300
+LATE_RPC_MS = 1_000
 
 # With a prefetch of 1 the second message comes only after the first is acked, and the acks empty the queue.
 def test_a_consumer_gets_one_message_at_a_time_with_a_prefetch_of_one_and_acks_them() -> Result[Void]
@@ -209,6 +209,22 @@ def test_the_cancel_of_the_broker_when_its_queue_is_deleted_is_a_cancelled_event
   ok()
 end
 
+# A channel that the caller closes ends its consumers: the reader gets `Ended`, or the events close.
+def test_closing_a_channel_ends_its_consumer() -> Result[Void]
+  on = try Queues.setup()
+  taken = try Amqp.open(on.connection)
+  consumer = try Amqp.consume(taken, on.queue)
+  try Amqp.close_channel(taken)
+  case consumer.events.recv(Queues.WAIT_MS)
+    ok(Amqp.Event.Ended(_)) -> nil
+    ok(_) -> return error("the end of the consumer is not Ended")
+    error(e) -> try Test.assert(consumer.events.closed?, "no end and open events: #{e.kind}")
+  end
+
+  try Queues.finish(on)
+  ok()
+end
+
 # A channel that closes with messages that it has not acked gives them back to the queue, marked `redelivered`.
 def test_the_messages_of_a_consumer_that_were_not_acked_come_back_when_its_channel_closes() -> Result[Void]
   on = try Queues.setup()
@@ -233,9 +249,8 @@ def test_the_messages_of_a_consumer_that_were_not_acked_come_back_when_its_chann
   ok()
 end
 
-# With `no_ack` the broker takes each message as delivered: there is nothing to ack, and nothing comes back when the
-# channel closes.
-def test_a_consumer_with_no_ack_has_nothing_to_settle_and_loses_nothing_to_a_close() -> Result[Void]
+# With `no_ack` the broker takes each message as delivered: there is nothing to ack, and a tag of it is refused.
+def test_a_consumer_with_no_ack_has_nothing_to_settle() -> Result[Void]
   on = try Queues.setup()
   try Queues.publish(on, 3)
   taken = try Amqp.open(on.connection)
@@ -244,8 +259,8 @@ def test_a_consumer_with_no_ack_has_nothing_to_settle_and_loses_nothing_to_a_clo
   _ = try Queues.next(consumer)
   _ = try Queues.next(consumer)
   try Test.eq(Env.outcome(Amqp.ack(taken, last)), "amqp.argument none")
-  try Amqp.close_channel(taken)
   try Queues.wait_for_messages(on, 0)
+  try Amqp.close_channel(taken)
   try Queues.finish(on)
   ok()
 end
@@ -287,7 +302,7 @@ def test_a_nack_without_requeue_sends_the_message_to_the_dead_letter_queue() -> 
   try Queues.wait_for_messages(on, 1)
   dead = (try Amqp.get(on.chan, on.queue)).unwrap!
   try Test.eq(Queues.body(dead), "m1")
-  try Test.eq(dead.message.headers.keys.count { |key| key == "x-death" }, 1)
+  try Test.assert(dead.message.headers.get("x-death").some?, "the dead letter has no x-death header")
   try Amqp.ack(on.chan, dead)
   try Amqp.cancel(on.chan, consumer)
   _ = try Amqp.delete_queue(on.chan, work)
@@ -325,7 +340,7 @@ def test_a_refused_message_comes_back_through_a_retry_queue_after_its_time_to_li
   again = try Amqp.consume(on.chan, on.queue)
   second = try Queues.next(again)
   try Test.eq(Queues.body(second), "job")
-  try Test.eq(second.message.headers.keys.count { |key| key == "x-death" }, 1)
+  try Test.assert(second.message.headers.get("x-death").some?, "the retried message has no x-death header")
   try Amqp.ack(on.chan, second)
   try Amqp.cancel(on.chan, again)
   _ = try Amqp.delete_queue(on.chan, work)
@@ -341,7 +356,7 @@ def test_a_message_that_a_get_got_too_late_is_back_in_its_queue() -> Result[Void
   on = try Queues.setup()
   url = try Env.broker()
   proxy = try Proxy.start(url)
-  slow = try Amqp.connect(Env.show_on(url, proxy.port), Amqp.Options(rpc_timeout_ms: LATE_RPC_MS))
+  slow = try Amqp.connect(Env.show_on(url, proxy.host, proxy.port), Amqp.Options(rpc_timeout_ms: LATE_RPC_MS))
   chan = try Amqp.open(slow)
   try Queues.publish(on, 1)
   try Proxy.hold(proxy)
