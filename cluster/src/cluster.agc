@@ -516,7 +516,8 @@ def deliver_here(node: Types.Node, member: Types.Member, body: Bytes) -> Bool
   Actor.cast(node.actor.address, Types.Msg.Deliver(node.name, member.mailbox, body), 0).ok?
 end
 
-# A write that fails may have sent half a frame, so the link is closed: the reader of the link ends it.
+# A write that fails may have sent half a frame, so the link is closed: the reader of the link ends it. A cancel of the
+# caller does not cut the write, which the runtime finishes (test/cancel_test.agc), so it needs no close.
 def write(socket: TCP.Socket, frame: Bytes, timeout_ms: Int) -> Result[Void]
   case TCP.send_bytes(socket, frame, timeout_ms)
     ok(_) -> ok()

@@ -166,9 +166,9 @@ cluster/             Agentica nodes that connect with a shared cookie: src/clust
                      src/wire.agc the preamble and the frames (pure), src/handshake.agc the proofs of the cookie
                      handshake (pure), src/names.agc the rules for node and mailbox names, src/types.agc the kinds, the
                      limits and the messages; test/ has the unit tests of the frames, the proofs, the addresses, the
-                     members, the heartbeat, group_send, leave, join and the frame limits of a link with peers before
-                     0.6.0 (the bytes and the HMAC values written by hand), and test/raw_peer.agc the peer written by
-                     hand that they share;
+                     members, the heartbeat, group_send, leave, join, the frame limits of a link with peers before
+                     0.6.0 and a send cancelled in the middle of a frame (the bytes and the HMAC values written by
+                     hand), and test/raw_peer.agc the peer written by hand that they share;
                      specs/ has wire.feature and handshake.feature (pure), and nodes.feature, mailboxes.feature,
                      events.feature, reconnect.feature, discover.feature, groups.feature, leave.feature and
                      join.feature, whose program under test is specs/driver.agc (the nodes of a scenario in one program on 127.0.0.1, port 0, driven
