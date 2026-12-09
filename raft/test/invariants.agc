@@ -271,9 +271,9 @@ def restarted(h: History, i: Int) -> History = h.with(applied: h.applied.set(i, 
 
 ## The reads of node `i`. A read is asked of a node with `Read(id)`: it is in flight until a step of the node says
 ## `ReadReady`, `ReadFailed` or `Deposed`, or until the shell gives it up with `Abandon`. A read that is ready is of a
-## node that leads in the term that it was asked in, and shows at least what the run had committed when it was asked (linearizability: every command that was
-## answered before is in the state that the read is made on), and no more than the node has committed. A node that
-## stops leading says `Deposed` once, and holds no read after it, so a leader that was deposed answers nothing.
+## node that leads in the term that it was asked in, and shows at least what the run had committed when it was asked
+## (linearizability: every command that was answered before is in the state that the read is made on), and no more than
+## the node has committed. A node that stops leading says `Deposed` once, and holds no read after it, so a leader that was deposed answers nothing.
 def reading(
   h: History,
   names: List[String],

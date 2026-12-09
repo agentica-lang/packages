@@ -102,7 +102,8 @@ end
 ## `Deposed` says that the node stopped leading in this step: everything that it held for its callers, the reads that
 ## it had not answered and the commands whose entries were not applied, is lost to it. A read has no effect to undo, so
 ## the caller may ask again. `Deposed` comes right after `SaveVote`, before the entries of the node that replaces it
-## are applied, so that a command that it took is never answered with the reply of another. The order of the effects of a step is `SaveVote`, `Deposed`, `Persist`, `Send`, `Apply`, and then the reads.
+## are applied, so that a command that it took is never answered with the reply of another. The order of the effects
+## of a step is `SaveVote`, `Deposed`, `Persist`, `Send`, `Apply`, and then the reads.
 ##
 ## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
