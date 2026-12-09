@@ -4,9 +4,9 @@ version = 1
 name = "cluster"
 git = "https://github.com/agentica-lang/packages"
 subdir = "cluster"
-tag = "cluster-0.5.0"
-commit = "4bcdf5100bf4cd0f70464c3bf817531eb62d6244"
-hash = "sha256:3cd1e3bdd097d5bb11e636b42bd43de96a538d54c16678f0454aacf33e190c08"
+tag = "cluster-0.6.0"
+commit = "244652a8b920e1206f944f4782138fc3c9a2ed3f"
+hash = "sha256:c7bfed89c213f753e1c03b6fab8824d13dcacb3e4bc4b5dca3f5abaaab95d4d5"
 
 [[package]]
 name = "prop"

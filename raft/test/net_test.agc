@@ -89,14 +89,20 @@ def test_close_may_be_called_twice_and_after_the_member_is_gone_and_a_member_sta
 end
 
 def test_a_message_of_the_largest_size_fits_a_frame_and_a_larger_one_is_refused() -> Result[Void]
+  try fits_at(1_024)
+  fits_at(Cluster.MAX_FRAME_BYTES)
+end
+
+def fits_at(max_frame_bytes: Int) -> Result[Void]
   before = Task.pending_count()
-  sender = try Sites.node("a", 1_024)
-  taker = try Sites.node("b", 1_024)
+  sender = try Sites.node("a", max_frame_bytes)
+  taker = try Sites.node("b", max_frame_bytes)
   inbox: Channel[Cluster.Delivery] = Channel.new(8)
   try Cluster.register(taker, Net.MAILBOX, inbox.address, ->(delivery: Cluster.Delivery) { delivery })
   net = try Net.start(sender, ["b"])
   try Sites.link(sender, taker)
   transport = Net.transport(net, "raft")
+  try Test.eq(transport.max_bytes, max_frame_bytes - Cluster.frame_overhead(Net.MAILBOX))
 
   full = Bytes.from_list(List.repeat(7, transport.max_bytes)).unwrap!
   over = Bytes.from_list(List.repeat(7, transport.max_bytes + 1)).unwrap!
@@ -108,6 +114,7 @@ def test_a_message_of_the_largest_size_fits_a_frame_and_a_larger_one_is_refused(
   try Test.eq(String.from_bytes(inbox.recv(Sites.WAIT_MS).unwrap!.body).unwrap!, "last")
   try Test.eq(Sites.kind_of(transport.send.call("b", over)), Raft.TOO_LARGE)
   try Test.eq(Sites.kind_of(transport.send.call("nobody", "x".bytes)), Raft.CLOSED)
+  try Test.eq(Net.stats(net).failed, 0)
   Net.stop(net)
   try Cluster.stop(sender, 5_000)
   try Cluster.stop(taker, 5_000)
@@ -180,5 +187,55 @@ def test_the_close_of_a_member_that_is_gone_leaves_the_member_that_took_its_plac
   try Test.eq(Sites.kind_of(old.send.call("c", "x".bytes)), Raft.CLOSED)
   Net.stop(net)
   try Cluster.stop(node, 5_000)
+  Sites.quiet(before)
+end
+
+def test_a_net_that_starts_after_its_peers_linked_announces_them_to_a_watcher_that_comes_later() -> Result[Void]
+  before = Task.pending_count()
+  node = try Sites.node("a")
+  peer = try Sites.node("b")
+  try Sites.link(peer, node)
+  try Sites.eventually("a to see b", -> { ok(Cluster.nodes(node) == ["b"]) })
+  net = try Net.start(node, ["b"])
+  ups: Channel[String] = Channel.new(8)
+  Net.transport(net, "raft").watch.call(->(name: String) { _ = ups.send(name, 0) })
+  try Test.eq(ups.recv(Sites.WAIT_MS), ok("b"))
+  Net.stop(net)
+  try Cluster.stop(node, 5_000)
+  try Cluster.stop(peer, 5_000)
+  Sites.quiet(before)
+end
+
+def test_stop_frees_the_mailbox_and_the_watch_so_a_second_start_hears_each_event_once() -> Result[Void]
+  before = Task.pending_count()
+  node = try Sites.node("a")
+  peer = try Sites.node("b")
+  first = try Net.start(node, ["b"])
+  Net.stop(first)
+
+  # The mailbox is free: another owner takes it, and the message of a peer goes to that owner and not to the old Net.
+  probe: Channel[Cluster.Delivery] = Channel.new(8)
+  try Cluster.register(node, Net.MAILBOX, probe.address, ->(delivery: Cluster.Delivery) { delivery })
+  try Sites.link(peer, node)
+  try Cluster.send(peer, "a", Net.MAILBOX, "hello".bytes)
+  try Test.eq(String.from_bytes(probe.recv(Sites.WAIT_MS).unwrap!.body).unwrap!, "hello")
+  try Cluster.unregister(node, Net.MAILBOX)
+
+  second = try Net.start(node, ["b"])
+  ups: Channel[String] = Channel.new(8)
+  Net.transport(second, "raft").watch.call(->(name: String) { _ = ups.send(name, 0) })
+  try Test.eq(ups.recv(Sites.WAIT_MS), ok("b"))
+  # The watch of the first Net is gone: no event was sent to its closed channel, and the second hears none twice.
+  try Test.eq(Cluster.dropped(node), 0)
+  try Test.eq(ups.recv(100).ok?, false)
+  # Stopping the first again leaves the mailbox of the second alone.
+  Net.stop(first)
+  try Cluster.send(peer, "a", Net.MAILBOX, "not a message".bytes)
+  try Sites.eventually("the second Net to get the message", -> { ok(Net.stats(second).lost == 1) })
+  Net.stop(second)
+  try Cluster.send(peer, "a", Net.MAILBOX, "late".bytes)
+  try Sites.eventually("the late message to be dropped", -> { ok(Cluster.dropped(node) == 1) })
+  try Cluster.stop(node, 5_000)
+  try Cluster.stop(peer, 5_000)
   Sites.quiet(before)
 end
