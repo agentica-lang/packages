@@ -72,6 +72,9 @@ def decode(payload: Bytes) -> Result[Types.Message]
   end
 end
 
+## Whether a whole frame (its length and its payload) is within `max_bytes`, the limit of a reader.
+def fits?(frame: Bytes, max_bytes: Int) -> Bool = frame.size - HEADER_BYTES <= max_bytes
+
 ## Reads one whole frame, the length and its payload, as a message: the way to read the bytes of a buffer. The length
 ## must match the bytes and stay within `max_bytes`.
 def read(frame: Bytes, max_bytes: Int) -> Result[Types.Message]

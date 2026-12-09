@@ -264,7 +264,7 @@ def write_first(first: First) -> Result[Void]
 end
 
 def within(said: Types.Said, limit: Int) -> Types.Said
-  return said if said.frame.size - HEADER_BYTES <= limit
+  return said if Wire.fits?(said.frame, limit)
 
   Types.Said(version: 0, frame: Wire.encode(Types.Message.Pong).unwrap!)
 end
@@ -430,7 +430,7 @@ end
 
 # Whether the link is still up after the frame: one over the limit of the link is dropped and the link stays.
 def written(args: Writer, frame: Bytes) -> Bool
-  if frame.size - HEADER_BYTES > args.max_frame_bytes
+  if not Wire.fits?(frame, args.max_frame_bytes)
     _ = args.counts.add(Types.DROPPED, 1)
     return true
   end

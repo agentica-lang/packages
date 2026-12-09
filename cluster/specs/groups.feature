@@ -65,6 +65,18 @@ Feature: Groups of mailboxes
     And the members of the group "workers" on "beta" are "beta/jobs" within 100 ms
     And the members of the group "workers" on "alpha" are "alpha/jobs, beta/jobs" within 3000 ms
 
+  Scenario: Groups over the frame limit of a peer that links are not said, and the link comes up
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
+    And "alpha" has the mailbox "jobs"
+    And "alpha" joins a group of a name of 240 bytes with the mailbox "jobs"
+    And "alpha" joins the group "workers" with the mailbox "jobs"
+    When the node "beta" starts with the cookie "the-cookie-of-the-cluster", dials "alpha" and has a frame limit of 256 bytes
+    Then "alpha" has the peers "beta" within 5000 ms
+    And "beta" has the peers "alpha" within 5000 ms
+    And "alpha" has dropped 1 messages within 3000 ms
+    And the members of the group "workers" on "beta" are "" within 100 ms
+    And "beta" still has the peers "alpha" 500 ms later
+
   Scenario: The members of a node that goes down are gone
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
     And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"
