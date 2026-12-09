@@ -57,6 +57,15 @@ enum Event
   Ended(Error)
 end
 
+## What happens to the reader of a consumer when its session ends with no word (a crash, or a cancel of the task that
+## opened the connection, which the session cannot report itself). `Close`: its events get `Ended` after the messages
+## that were in, which stay to read. `Link`: the task that called `consume` is cancelled, and what was buffered is
+## dropped.
+enum OnEnd
+  Close
+  Link
+end
+
 ## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
 ## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
 ## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.

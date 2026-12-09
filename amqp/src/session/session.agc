@@ -45,6 +45,7 @@ import Request from "request"
 import Rooms from "../channels/room"
 import Shutdown from "shutdown"
 import Sinks from "sinks"
+import Watch from "watch"
 import Frames from "../protocol/frames"
 import Connect from "../connect"
 import Wire from "../protocol/wire"
@@ -105,9 +106,9 @@ enum Msg
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
   # A consumer for a caller: the channel (id and serial), who asked, the request, where to hand the events of the
-  # consumer (the session makes them when the broker answers, for the prefetch that it applies) and the time it waits
-  # until.
-  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Int)
+  # consumer (the session makes them when the broker answers, for the prefetch that it applies), the channel of the
+  # watcher of its reader (`Link`) and the time it waits until.
+  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Optional[Channel[Watch.Signal]], Int)
   # The cancel of a consumer: the channel, who asked, the tag and the time it waits until.
   Cancel(Int, Int, Who, String, Int)
   # An `ack`, `nack` or `reject`: the channel, who asked and the method.
@@ -250,8 +251,8 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
         now,
       )
-    Msg.Consume(id, serial, who, request, handoff, deadline) ->
-      on_consume(state, id, serial, who, request, handoff, deadline, now)
+    Msg.Consume(id, serial, who, request, handoff, signal, deadline) ->
+      on_consume(state, id, serial, who, request, Sinks.Handoff(events: handoff, signal: signal), deadline, now)
     Msg.Cancel(id, serial, who, tag, deadline) ->
       with_channels(
         state,
@@ -272,7 +273,7 @@ def on_consume(
   serial: Int,
   who: Who,
   request: Frames.Consume,
-  handoff: Channel[Channel[Messages.Event]],
+  handoff: Sinks.Handoff,
   deadline: Int,
   now: Int,
 ) -> Actor.Step[State]

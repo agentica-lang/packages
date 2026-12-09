@@ -8,23 +8,32 @@ import Errors from "../errors"
 import Failure from "../protocol/failure"
 import Messages from "../message"
 import Replies from "../channels/replies"
+import Watch from "watch"
 
 ## The messages that the events of a consumer hold when its channel has no limit (0), besides the 2 that every events
 ## has for its end.
 UNLIMITED_EVENTS = 1_000
 
+## How the caller of `consume` gets its events (the channel that the events are sent through) and, with `Link`, the
+## channel of the watcher of its reader.
+struct Handoff
+  events: Channel[Channel[Messages.Event]]
+  signal: Optional[Channel[Watch.Signal]]
+end
+
 ## A consumer whose `consume-ok` was not given to its caller yet: where its events go when it starts (`handoff`).
 struct Waiting
   id: Int
   tag: String
-  handoff: Channel[Channel[Messages.Event]]
+  handoff: Handoff
 end
 
-## The events of a consumer and the monitor that tells them the session ended, which is removed when the consumer is
-## over.
+## The events of a consumer and the monitor that tells its reader that the session ended (the events with `Close`, the
+## watcher with `Link`), which is removed when the consumer is over.
 struct Sink
   events: Channel[Messages.Event]
   monitor: Ref
+  signal: Optional[Channel[Watch.Signal]]
 end
 
 ## The events channels, by channel id and consumer tag, and the consumers that wait to start.
@@ -52,7 +61,8 @@ def starting?(sinks: Sinks) -> Bool = not sinks.starting.empty?
 ## limit), so a reader that acks what it reads never fills them, and go to its caller through the handoff of its
 ## `consume`. The events are told when the session ends, even by a cancel or a crash, which run no code of the session: a
 ## monitor of the session task sends `Ended` after the messages that were in (the events are not closed by it, so `Ended`
-## is the last event to read).
+## is the last event to read). With `Link` the monitor tells the watcher of the reader instead, and the events are not
+## told.
 def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
   case waiting_for(sinks, id, tag)
     some(waiting) ->
@@ -62,9 +72,9 @@ def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
       end
 
       events: Channel[Messages.Event] = Channel.new(capacity)
-      monitor = Task.monitor(Task.current(), events) do |_| session_ended() end
-      _ = waiting.handoff.send(events, 0)
-      sink = Sink(events: events, monitor: monitor)
+      monitor = watching(events, waiting.handoff.signal)
+      _ = waiting.handoff.events.send(events, 0)
+      sink = Sink(events: events, monitor: monitor, signal: waiting.handoff.signal)
       consumers = sinks.by_channel.get(id).unwrap_or({})
       left = sinks.starting.select { |other| other.id != id or other.tag != tag }
       Sinks(by_channel: sinks.by_channel.put(id, consumers.put(tag, sink)), starting: left)
@@ -197,9 +207,22 @@ def session_ended() -> Messages.Event
   end
 end
 
-# The consumer is over: the session no longer tells its events when it ends.
+# The monitor of the session task (a `TaskRef`, so a crash of the session is not counted as observed by it).
+def watching(events: Channel[Messages.Event], signal: Optional[Channel[Watch.Signal]]) -> Ref
+  case signal
+    some(watcher) -> Task.monitor(Task.current(), watcher) do |_| Watch.Signal.SessionEnded end
+    none -> Task.monitor(Task.current(), events) do |_| session_ended() end
+  end
+end
+
+# The consumer is over: the session no longer tells its events (or the watcher of its reader) when it ends, and the
+# watcher ends.
 def retire(sink: Sink) -> Void
   _ = Task.demonitor(sink.monitor)
+  case sink.signal
+    some(watcher) -> watcher.close
+    none -> nil
+  end
 end
 
 def forget(sinks: Sinks, id: Int, tag: String) -> Sinks
