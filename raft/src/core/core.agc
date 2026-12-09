@@ -97,9 +97,15 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
   ok(arm(node))
 end
 
-## What `recover` needs to bring the node back.
+## What `recover` needs to bring the node back: the log starts at the snapshot, as the storage gives it (the entries
+## that the node keeps before it are for the followers of a leader that is up).
 def saved(node: Node) -> Ports.Saved
-  Ports.Saved(term: node.term, voted_for: node.voted_for, log: node.log, snapshot: node.snapshot)
+  log = case node.snapshot
+    some(snapshot) -> Log.compact(node.log, snapshot.index, snapshot.term)
+    none -> node.log
+  end
+
+  Ports.Saved(term: node.term, voted_for: node.voted_for, log: log, snapshot: node.snapshot)
 end
 
 ## The members of the group.

@@ -61,12 +61,12 @@ def numbered(apply: Fn[Int, Bytes, Raft.Applied[Int]]) -> Raft.Machine[Int]
   )
 end
 
-def restore_numbers(bytes: Bytes) -> Result[List[Int]]
+def restore_numbers(bytes: Bytes, _version: Int) -> Result[List[Int]]
   held = try Term.decode(bytes, Numbers)
   ok(held.items)
 end
 
-def restore_total(bytes: Bytes) -> Result[Int]
+def restore_total(bytes: Bytes, _version: Int) -> Result[Int]
   held = try Term.decode(bytes, Total)
   ok(held.sum)
 end

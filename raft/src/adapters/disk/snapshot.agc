@@ -4,15 +4,18 @@
 ## so a power loss leaves the old snapshot or the new one. A directory with no file has no snapshot.
 
 import Binary from "std/binary"
-import Files from "files"
+import ChunkedIo from "chunked_io"
 import Types from "../../types"
+
+## The name of the file in the directory.
+FILE = "snapshot"
 
 ## The snapshot that the directory holds, or none. A file that cannot be read, is not whole (its crc) or is not a
 ## snapshot is `raft.corrupt`: a member that read it as none would start from an empty state with a log that begins
 ## after it.
 def load(dir: String) -> Result[Optional[Types.Snapshot]]
   path = file_of(dir)
-  read = Files.read_all(path)
+  read = ChunkedIo.read_all(path)
   if not read.ok?
     return ok(none) if kind_of(read) == "io.not_found"
 
@@ -34,7 +37,7 @@ def save(dir: String, snapshot: Types.Snapshot) -> Result[Void]
   body = try Term.encode(snapshot)
   crc = Binary.write_u32_be(try (try checksum(body)).to_uint32)
   part = "#{file_of(dir)}.tmp"
-  try File.open(part, "write", IO_MS) do |file| Files.write_chunks(file, Bytes.concat([crc, body])) end
+  try File.open(part, "write", IO_MS) do |file| ChunkedIo.write_chunks(file, Bytes.concat([crc, body])) end
 
   replaced = Path.replace(part, file_of(dir), IO_MS)
   if not replaced.ok?
@@ -49,15 +52,15 @@ private
 CRC = 4
 IO_MS = 30_000
 
-def file_of(dir: String) -> String = "#{dir}/snapshot"
+def file_of(dir: String) -> String = "#{dir}/#{FILE}"
 
 # The crc32 of bytes that may be over what `Zlib.crc32` takes at a time, which chains from the one before.
 def checksum(bytes: Bytes) -> Result[Int]
   crc = 0
   at = 0
   while at < bytes.size
-    crc = try Zlib.crc32(bytes.slice(at, (bytes.size - at).clamp(0, Files.CHUNK)), crc)
-    at = at + Files.CHUNK
+    crc = try Zlib.crc32(bytes.slice(at, (bytes.size - at).clamp(0, ChunkedIo.CHUNK)), crc)
+    at = at + ChunkedIo.CHUNK
   end
 
   ok(crc)

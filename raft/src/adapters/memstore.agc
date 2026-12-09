@@ -93,9 +93,9 @@ def save_snapshot(
 
   log = case tail
     Types.Tail.Keep ->
-      if Log.term_at(held.log, snapshot.index) != some(snapshot.term)
+      if Log.last_index(held.log) < snapshot.index
         return error(
-          "raft: the log has no entry at #{snapshot.index} of term #{snapshot.term} to keep after",
+          "raft: the log ends at #{Log.last_index(held.log)}, so the entries after a snapshot at #{snapshot.index} cannot be kept",
           kind: Types.ARGUMENT,
         )
       end

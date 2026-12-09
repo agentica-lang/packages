@@ -12,6 +12,9 @@ TIMEOUT = "raft.timeout"
 CLOSED = "raft.closed"
 UNKNOWN = "raft.unknown"
 BUSY = "raft.busy"
+# The version of the state machine that the snapshots are made by, until the machine has versions of its own (they
+# come with a later phase): 0, the version that a machine has when it does not say.
+MACHINE_VERSION = 0
 # Every kind above, for the code that gets one from outside and keeps only the ones that it knows.
 KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY])
 
@@ -31,11 +34,14 @@ end
 
 ## The state machine of the user at `index`, as its own bytes: what a snapshot replaces the log up to and including
 ## `index` with. `term` is the term of the entry at `index`, and `members` the members of the group then.
+## `machine_version` is the version of the machine that made the bytes, which `restore` gets, so that a machine of a
+## newer version reads the snapshot of an older one.
 struct Snapshot
   index: Int
   term: Int
   members: List[String]
   bytes: Bytes
+  machine_version: Int = MACHINE_VERSION
 end
 
 ## What a storage keeps of the log after it saves a snapshot: `Keep` the entries after the snapshot (the log has the

@@ -16,8 +16,8 @@
 ##
 ## A snapshot is what `load` gives with the log after it (`Log.based` at its index), the entries below it are gone for
 ## good, a `write` after it carries the indexes that follow it and cannot cut below it, a `Tail.Drop` replaces the log
-## whatever it held (a snapshot past the end of the log too), a `Tail.Keep` of a log that has not got the entry is
-## `raft.argument`, it is reported in the order of the writes, and one over 1 MiB is whole.
+## whatever it held (a snapshot past the end of the log too), a `Tail.Keep` of a log that has not got the entry (by its index: the term is the business of the caller, and the
+## base of the log takes the one of the snapshot) is `raft.argument`, it is reported in the order of the writes, and one over 1 MiB is whole.
 
 import Log from "core/log"
 import Ports from "ports"
@@ -100,6 +100,7 @@ def cases() -> List[Case]
     Case(name: "a snapshot is reported in the order of the writes", body: &reports_a_snapshot_in_order),
     Case(name: "a write after a snapshot carries the indexes that follow it", body: &writes_after_a_snapshot),
     Case(name: "a snapshot that replaces the log leaves no entry", body: &replaces_the_log),
+    Case(name: "a kept tail is told by the index, and the snapshot gives the term", body: &keeps_by_index),
     Case(name: "a snapshot over 1 MiB is whole", body: &holds_a_big_snapshot),
   ]
 end
@@ -476,6 +477,19 @@ def writes_after_a_snapshot(place: Place) -> Result[Void]
       )
 
       expect(try log_of(disk) == [entry(5, 3)] and try based_at(disk, 4, 1), "the log as it was")
+    },
+  )
+end
+
+# The caller (the core) has checked the term of the entry that it keeps after, so a storage looks at the index only and
+# the base of the log takes the term of the snapshot.
+def keeps_by_index(place: Place) -> Result[Void]
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      try disk.save_snapshot.call(snapshot(2, 5, 8), Types.Tail.Keep, nothing())
+      expect(try based_at(disk, 2, 5) and try log_of(disk) == [entry(3, 1)], "a kept tail of another term")
     },
   )
 end

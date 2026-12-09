@@ -200,7 +200,7 @@ end
 # committed.
 def started_state[S](machine: Ports.Machine[S], saved: Ports.Saved) -> Result[S]
   case saved.snapshot
-    some(snapshot) -> machine.restore.call(snapshot.bytes)
+    some(snapshot) -> machine.restore.call(snapshot.bytes, snapshot.machine_version)
     none -> ok(machine.init.call())
   end
 end

@@ -109,8 +109,7 @@ def log_matching(nodes: List[Core.Node], i: Int) -> Result[Void]
       under.none? or
       other.none? or
       under == other or
-      nodes[i].commit_index < low - 1 or
-      nodes[j].commit_index < low - 1,
+      (same.empty? and (nodes[i].commit_index < low - 1 or nodes[j].commit_index < low - 1)),
       "#{nodes[i].config.me} and #{nodes[j].config.me} have different terms at #{low - 1}",
     )
   end

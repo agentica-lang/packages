@@ -148,7 +148,7 @@ end
 # The snapshot of a map is its `Term` bytes, which every replica reads back as the same map.
 def snapshot(data: Data) -> Bytes = Term.encode(Dump(data: data)).unwrap!
 
-def restore(bytes: Bytes) -> Result[Data]
+def restore(bytes: Bytes, _version: Int) -> Result[Data]
   dump = try Term.decode(bytes, Dump)
   ok(dump.data)
 end

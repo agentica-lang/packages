@@ -15,8 +15,8 @@ CORE_FILES = [
 ]
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
 ADAPTER_FILES = [
+  "chunked_io",
   "disk",
-  "files",
   "memnet",
   "memstore",
   "net",

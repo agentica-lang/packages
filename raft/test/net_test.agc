@@ -64,7 +64,7 @@ def test_close_may_be_called_twice_and_after_the_member_is_gone_and_a_member_sta
         init: -> { 0 },
         apply: ->(n: Int, _c: Bytes) { Raft.Applied(state: n, reply: "ok".bytes) },
         snapshot: ->(_n: Int) { "".bytes },
-        restore: ->(_bytes: Bytes) { ok(0) },
+        restore: ->(_bytes: Bytes, _version: Int) { ok(0) },
       ),
       Net.transport(net, "raft"),
       Memstore.storage(store),

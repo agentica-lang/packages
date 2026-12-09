@@ -9,8 +9,9 @@
 ## deleted file durable in its directory.
 
 import Logger from "std/logger"
-import Files from "files"
+import ChunkedIo from "chunked_io"
 import Record from "../record"
+import Snapshot from "snapshot"
 import Types from "../../types"
 
 ## The segments of a log: the first index of each, the number of the last entry and the open active segment.
@@ -123,7 +124,7 @@ def append(segments: Segments, records: List[Encoded]) -> Result[Segments]
     waiting = waiting.push(record.bytes)
     waiting_size = waiting_size + record.bytes.size
     held = held.with(last: record.index)
-    if waiting_size >= Files.CHUNK
+    if waiting_size >= ChunkedIo.CHUNK
       held = try flush(held, waiting)
       waiting = []
       waiting_size = 0
@@ -151,7 +152,7 @@ def cut(segments: Segments, after: Int) -> Result[Segments]
   end
 
   path = path_of(dir, kept.last)
-  bytes = try Files.read_all(path)
+  bytes = try ChunkedIo.read_all(path)
   found = try Record.decode_all(bytes)
   if found.tail != Record.Tail.Clean
     return error("raft: the segment #{path} is damaged: it cannot be cut", kind: Types.CORRUPT)
@@ -213,7 +214,9 @@ end
 
 # What a rewrite or `sync_dir` that was cut short leaves. The `vote.tmp` of `Vote` is not here: a vote is saved by the
 # member while the writer recovers, and the next save overwrites it.
-def leftover?(name: String) -> Bool = name.end_with?("#{SEGMENT}#{TEMP}") or name == "#{DIR_MARK}#{TEMP}"
+def leftover?(name: String) -> Bool
+  name.end_with?("#{SEGMENT}#{TEMP}") or name == "#{DIR_MARK}#{TEMP}" or name == "#{Snapshot.FILE}#{TEMP}"
+end
 
 def name_of(first: Int) -> String
   digits = first.to_s
@@ -241,7 +244,7 @@ end
 def read_segment(dir: String, firsts: List[Int], at: Int, sealed: Bool, before: List[Types.Entry]) -> Result[Found]
   first = firsts[at]
   path = path_of(dir, first)
-  bytes = try Files.read_all(path)
+  bytes = try ChunkedIo.read_all(path)
   found = try Record.decode_all(bytes)
   try check(path, first, firsts[0] + before.size, sealed, before, found)
   if found.tail != Record.Tail.Clean and not sealed
@@ -329,7 +332,7 @@ def flush(segments: Segments, waiting: List[Bytes]) -> Result[Segments]
   return ok(segments) if waiting.empty?
 
   bytes = Bytes.concat(waiting)
-  try Files.write_chunks(segments.active, bytes)
+  try ChunkedIo.write_chunks(segments.active, bytes)
   ok(segments.with(size: segments.size + bytes.size))
 end
 
@@ -351,7 +354,7 @@ end
 # The file with `bytes` in its place, whole or not at all, and fsynced with its directory.
 def rewrite(path: String, bytes: Bytes) -> Result[Void]
   part = "#{path}#{TEMP}"
-  try File.open(part, "write", IO_MS) do |file| Files.write_chunks(file, bytes) end
+  try File.open(part, "write", IO_MS) do |file| ChunkedIo.write_chunks(file, bytes) end
 
   Path.replace(part, path, IO_MS)
 end

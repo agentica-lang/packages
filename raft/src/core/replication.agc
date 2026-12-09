@@ -130,12 +130,16 @@ def chunk_acked(node: Node, from: String, reply: Rpc.SnapshotReply) -> Stepped
     noted = node.with(progress: node.progress.put(from, known.with(acked_round: max(known.acked_round, reply.round))))
     case node.snapshot
       some(snapshot) if snapshot.index == reply.last_index and known.next_index <= Log.base_index(node.log) ->
-        held = known.with(
-          acked_round: max(known.acked_round, reply.round),
-          offset: min(reply.received, snapshot.bytes.size),
-        )
-
-        serve(send_chunk(noted.with(progress: noted.progress.put(from, held)), from, snapshot))
+        # A reply that does not move the offset is one more for a chunk that was answered (a duplicate, or the answer
+        # to a heartbeat's repeat): sending then would start a second chain of chunks, so the heartbeat stays
+        # the retry.
+        offset = min(reply.received, snapshot.bytes.size)
+        if offset == known.offset
+          serve(idle(noted))
+        else
+          held = noted.progress.put(from, known.with(acked_round: noted.progress[from].acked_round, offset: offset))
+          serve(send_chunk(noted.with(progress: held), from, snapshot))
+        end
 
       _ -> serve(idle(noted))
     end
@@ -200,7 +204,8 @@ end
 # are put together, and the whole snapshot replaces what it covers.
 def receive_chunk(node: Node, leader: String, install: Rpc.InstallSnapshot) -> Stepped
   if install.last_index <= node.commit_index
-    held = node.with(incoming: none, ack: waiting(node, leader, install.last_index, node.persisted, install.round))
+    # What is being put together is of a newer snapshot than this late chunk, and stays.
+    held = node.with(ack: waiting(node, leader, install.last_index, node.persisted, install.round))
     Stepped(node: held, effects: replies(held, leader, install.last_index, install.round))
   else
     taken = Snapshots.take(node.incoming, node.term, install)

@@ -254,7 +254,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      directory fsync is a rename over a small file with `Path.replace`, the one std gives),
                      src/adapters/disk/vote.agc (term and vote in one file with a crc, replaced whole),
                      src/adapters/disk/snapshot.agc (the snapshot in one file with a crc over all its bytes, replaced
-                     whole the same way) and src/adapters/disk/files.agc (whole files in chunks of 1 MiB, which std
+                     whole the same way) and src/adapters/disk/chunked_io.agc (whole files in chunks of 1 MiB, which std
                      takes at a time); src/conformance.agc is public (`pkg/raft/conformance`: the cases that every
                      `Storage` passes, on a `Place` that a `Maker` gives; it imports only ports, types and core/log, so
                      a user who writes a storage runs it); src/memnet.agc, memstore.agc, disk.agc and

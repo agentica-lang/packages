@@ -26,8 +26,9 @@ end
 ## and one that crashes stops (see `Member`). Commands and replies are bytes, as the log and the wire hold them, so
 ## the user chooses the codec (`Term.encode` for a type of the user, for instance).
 ##
-## `snapshot` gives the bytes of a state and `restore` the state of those bytes, so the log can be cut: `restore` of
-## `snapshot` of a state is a state that `apply` takes as it takes that one, on every member, whatever the order of a
+## `snapshot` gives the bytes of a state and `restore(bytes, machine_version)` the state of those bytes (and of the
+## version of the machine that made them, which is 0 until machines have versions), so the log can be cut: `restore`
+## of `snapshot` of a state is a state that `apply` takes as it takes that one, on every member, whatever the order of a
 ## map or the version of the program that wrote it (a member of a newer version restores the snapshot of an older
 ## one). `snapshot` is called after `apply` of an entry, with the state at that entry, every `Config.snapshot_every`
 ## commands; `restore` when a leader sends a snapshot to a member that is behind, and at the start of a member whose
@@ -40,7 +41,7 @@ struct Machine[S]
   init: Fn[S]
   apply: Fn[S, Bytes, Applied[S]]
   snapshot: Fn[S, Bytes]
-  restore: Fn[Bytes, Result[S]]
+  restore: Fn[Bytes, Int, Result[S]]
 end
 
 ## The way to the other members, as the address `me` of this one. `send` gives one message to a member, at most
@@ -82,7 +83,8 @@ end
 ## of the writes: the `done` of a write made before it is called first, and a `write` after it carries the indexes
 ## that follow. Its `tail` says what to keep of the entries after the snapshot (`Tail.Keep`: the log has the entry at
 ## `snapshot.index`, so those after it stay; `Tail.Drop`: the snapshot replaces the log, whatever it held). A `Keep` of a
-## log that has not got the entry is `raft.argument` and nothing is done. After a snapshot the log starts at its index
+## log that ends below `snapshot.index` is `raft.argument` and nothing is done; the term of the entry is not checked (the
+## caller has, and the log is based at the term of the snapshot). After a snapshot the log starts at its index
 ## plus one, and `load` gives the snapshot, with the entries after it in a log based at it. The storage may keep the
 ## entries below the snapshot a while, but never after it is durable and `done` was called, and no `load` gives them.
 struct Storage

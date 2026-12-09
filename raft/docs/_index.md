@@ -48,7 +48,7 @@ end
 # member that is behind, or that starts again, gets the state from it.
 def snapshot(total: Int) -> Bytes = Term.encode(Total(value: total)).unwrap!
 
-def restore(bytes: Bytes) -> Result[Int]
+def restore(bytes: Bytes, _version: Int) -> Result[Int]
   held = try Term.decode(bytes, Total)
   ok(held.value)
 end
@@ -171,7 +171,7 @@ A **follower that knows the leader forwards** a `command` or a `query` to it, ov
 
 A port is a record of functions, so that a test or another adapter takes its place.
 
-- `Machine`: `init`, `apply(state, command) -> Applied(state, reply)`, `snapshot(state) -> Bytes` and `restore(bytes) -> Result[state]`. The package cannot encode a type of yours, so commands, replies and snapshots are bytes and you choose the codec (see Snapshots).
+- `Machine`: `init`, `apply(state, command) -> Applied(state, reply)`, `snapshot(state) -> Bytes` and `restore(bytes, machine_version) -> Result[state]`. The package cannot encode a type of yours, so commands, replies and snapshots are bytes and you choose the codec (see Snapshots).
 - `Transport` (`Memnet.transport(net, address)` for members in one program, `Net.transport(net, group)` on a `cluster`): `send(to, bytes)` at most once, `listen(function)`, `watch(function)` (the function is called with the name of a member when the way to it comes up, so that a leader heartbeats at once), `close()` (it may be called again) and the largest message, `max_bytes`. A message that is lost, as when an inbox is full, is sent again by Raft itself. Members are known by their address, so two groups on one `Memnet` need different member names. `max_bytes` must hold a frame of the group (its name and the names of the members count), else `Raft.start` is `raft.argument`; a command that no frame could carry is `raft.too_large`.
 - `Storage` (`Memstore.storage(store)`: in memory, and what a restart in the same program finds; `Disk.storage(dir)`: on files, see Disk storage): `load()`, `save_vote(term, vote)` that is durable when it returns, and `write(after, entries, done)` that cuts the log after an index when there is one, appends, and calls `done` when it is durable, from `write` itself or from another task (a write with no entries calls it too, in its turn; entries that do not follow the log, or a cut past its end or below the snapshot, are `raft.argument`), and `save_snapshot(snapshot, tail, done)`, one more write in the same order: it makes the snapshot (`index`, `term`, `members`, `bytes`) durable, drops the entries up to its index and calls `done`. `tail` is `Tail.Keep` (the log has the entry at `snapshot.index`, so the entries after it stay) or `Tail.Drop` (the snapshot replaces the log, which may be shorter than it): a `Keep` of a log that has not got the entry is `raft.argument`. After it, `load()` gives the snapshot and a log that starts after it. A `done` that cannot reach the member because its inbox stayed full ends the member, as a follower would otherwise wait for it for ever. `failed()` is true once the disk broke after a `write` had returned: a member ends when it is. `close()` frees what the disk holds: the storage is yours until `Raft.start` returns ok (on an error you close it), and after that the member calls `close` once, when it is gone, and a `done` that comes after is ignored. `close` waits for the writes that the storage accepted, and calls their `done`, so they are durable when it returns; it may be called again, and a `write`, `save_vote` or `save_snapshot` after it is `raft.closed`. A storage of your own passes `Conformance.run_all` (`pkg/raft/conformance`), the cases that the memory store and the disk store pass: give it a function that makes a fresh `Place` (a function that opens a storage over it, as a restart does, and one that removes it), and fail the test with `Conformance.failures(outcomes)`.
 - Ticks: `Raft.Ticks.Every(ms)` is one tick each `ms` of real time. `Raft.manual()` gives a source that a test moves: `advance(n)` gives `n` ticks to every member, and returns when no message is left on its way, so a test never sleeps; `settle()` only waits for that. A write that a slow disk still holds is not a message: `advance` does not wait for it, and the group cannot go on until the disk reports. `seed` of `Raft.Config`, for tests, makes the election timeouts repeat; without it each start draws fresh entropy. Every time of the group is in ticks: a follower that hears nothing for `election_min` to `election_max` ticks starts an election and a leader sends a heartbeat every `heartbeat` ticks (`Raft.Config`).
@@ -261,7 +261,7 @@ end
 # A snapshot is the number in two bytes.
 def snapshot(total: Int) -> Bytes = Bytes.from_list([total / 256, total % 256]).unwrap!
 
-def restore(bytes: Bytes) -> Result[Int] = ok(bytes[0] * 256 + bytes[1])
+def restore(bytes: Bytes, _version: Int) -> Result[Int] = ok(bytes[0] * 256 + bytes[1])
 
 def start(name: String, names: List[String]) -> Site
   node = Cluster.start(Cluster.Options(name: name, cookie: COOKIE)).unwrap!

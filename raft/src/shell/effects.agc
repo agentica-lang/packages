@@ -189,6 +189,7 @@ def snapshot_at[S](held: Held[S], index: Int, term: Int) -> Result[Held[S]]
     term: term,
     members: Core.members(held.node),
     bytes: held.machine.snapshot.call(held.state),
+    machine_version: Types.MACHINE_VERSION,
   )
 
   run(held, Core.Input.Snapshotted(snapshot), none)
@@ -206,7 +207,7 @@ end
 
 # A snapshot of the leader replaces the state machine and what it applied.
 def restore[S](held: Held[S], snapshot: Types.Snapshot) -> Result[Held[S]]
-  state = try held.machine.restore.call(snapshot.bytes)
+  state = try held.machine.restore.call(snapshot.bytes, snapshot.machine_version)
   ok(held.with(state: state, applied: snapshot.index))
 end
 

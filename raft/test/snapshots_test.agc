@@ -240,8 +240,8 @@ def test_a_follower_does_not_install_a_snapshot_of_an_older_term_or_one_that_it_
   Test.eq(replies(covered.effects).map(&match_of), [3])
 end
 
-# A node asks for a snapshot after the step that moves its commit index `snapshot_every` past the snapshot, and its
-# log starts after it once the shell answers.
+# A node asks for a snapshot after the step that moves its commit index `snapshot_every` past the snapshot. Its log
+# keeps the last `snapshot_every` entries before it, and what the storage gives back starts after it.
 def test_a_node_asks_for_a_snapshot_every_so_many_entries_and_drops_the_entries_that_it_covers() -> Result[Void]
   node = follower(6, 4)
   entries = Log.to_list(node.log)
@@ -256,8 +256,10 @@ def test_a_node_asks_for_a_snapshot_every_so_many_entries_and_drops_the_entries_
 
   made = snapshot(5, 1, 20)
   taken = Core.step(early.node, Core.Input.Snapshotted(made))
-  try Test.eq(Log.base_index(taken.node.log), 5)
-  try Test.eq(Log.to_list(taken.node.log), entries.drop(5))
+  try Test.eq(Log.base_index(taken.node.log), 1)
+  try Test.eq(Log.to_list(taken.node.log), entries.drop(1))
+  try Test.eq(Log.base_index(Core.saved(taken.node).log), 5)
+  try Test.eq(Log.to_list(Core.saved(taken.node).log), entries.drop(5))
   try Test.eq(taken.effects, [Core.Effect.SaveSnapshot(made, Types.Tail.Keep)])
   # An answer for an index that is behind the base, or ahead of the commit, or of another term, changes nothing.
   try Test.eq(Core.step(taken.node, Core.Input.Snapshotted(snapshot(4, 1, 20))).effects, [])
@@ -311,9 +313,12 @@ def test_a_leader_sends_a_follower_that_needs_the_entries_it_dropped_the_snapsho
   reply = Rpc.Message.Installed(Rpc.SnapshotReply(term: 3, last_index: 6, received: 40))
   next = Core.step(beat.node, Core.Input.Received("b", reply))
   try Test.eq(chunk_sent_to(next, "b").map(->(chunk) { chunk.offset }), [40])
+  # The same reply again (a duplicate, or the answer to the repeat of a heartbeat) must not start a second chain.
+  again = Core.step(next.node, Core.Input.Received("b", reply))
+  try Test.eq(chunk_sent_to(again, "b"), [])
   # A reply that lost the start sends it again, and one for another snapshot is not a reason to send.
   restart = Rpc.Message.Installed(Rpc.SnapshotReply(term: 3, last_index: 6, received: 0))
-  lost = Core.step(next.node, Core.Input.Received("b", restart))
+  lost = Core.step(again.node, Core.Input.Received("b", restart))
   try Test.eq(chunk_sent_to(lost, "b").map(->(chunk) { chunk.offset }), [0])
   elsewhere = Rpc.Message.Installed(Rpc.SnapshotReply(term: 3, last_index: 5, received: 40))
   other = Core.step(lost.node, Core.Input.Received("b", elsewhere))
@@ -331,4 +336,60 @@ def test_a_leader_sends_a_follower_that_needs_the_entries_it_dropped_the_snapsho
   )
 
   Test.eq(appended.size, 1)
+end
+
+# A leader at term 3 with 10 entries, `snapshot_every` 4, and a snapshot of its state at 11 (b has acknowledged
+# the no-op
+# that it appended): its log keeps the 4 entries before the snapshot.
+def leader_with_a_window() -> Result[Core.Node]
+  saved = Core.Saved(term: 2, voted_for: some("a"), log: Cluster.log_of(List.repeat(2, 10)))
+  node = Core.recover(Cluster.config(MEMBERS, "a", 3, 64, 4, 40), 0, saved).unwrap!
+  stood = Core.step(node, Core.Input.Tick(node.deadline)).node
+  voted = Core.step(stood, Core.Input.Received("b", Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: true)))).node
+  held = Rpc.Message.Appended(Rpc.AppendReply(term: 3, success: true, match_index: 11))
+  written = Core.step(voted, Core.Input.Persisted(11, 3)).node
+  committed = Core.step(written, Core.Input.Received("b", held))
+  try Test.eq(committed.effects.filter(->(effect) { effect == Core.Effect.Snapshot(11, 3) }).size, 1)
+  ok(Core.step(committed.node, Core.Input.Snapshotted(snapshot(11, 3, 40))).node)
+end
+
+def sent_to(stepped: Core.Stepped, peer: String) -> List[Rpc.Message]
+  stepped.effects.flat_map(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(to, message) if to == peer -> [message]
+        _ -> []
+      end
+    },
+  )
+end
+
+def test_a_follower_that_is_a_little_behind_the_snapshot_gets_entries_and_one_far_behind_gets_the_snapshot() -> Result[Void]
+  leader = try leader_with_a_window()
+  try Test.eq(Log.base_index(leader.log), 7)
+  try Test.eq(leader.snapshot.unwrap!.index, 11)
+  near = Core.step(
+    leader,
+    Core.Input.Received("c", Rpc.Message.Appended(Rpc.AppendReply(term: 3, success: false, match_index: 8))),
+  )
+
+  try Test.eq(chunk_sent_to(near, "c"), [])
+  try Test.eq(
+    sent_to(near, "c").filter(
+      ->(message) {
+        case message
+          Rpc.Message.Append(append) -> append.prev_index == 8 and append.entries.size >= 1
+          _ -> false
+        end
+      },
+    ).size,
+    1,
+  )
+
+  far = Core.step(
+    leader,
+    Core.Input.Received("c", Rpc.Message.Appended(Rpc.AppendReply(term: 3, success: false, match_index: 2))),
+  )
+
+  Test.eq(chunk_sent_to(far, "c").map(->(chunk) { chunk.last_index }), [11])
 end
