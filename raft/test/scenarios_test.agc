@@ -1,6 +1,7 @@
 import Cluster from "cluster"
 import Core from "../src/core"
 import Log from "../src/log"
+import Shell from "shell"
 import Sim from "sim"
 import Types from "../src/types"
 
@@ -145,6 +146,56 @@ def test_a_leader_that_crashes_with_a_command_on_its_way_loses_the_write_and_the
   )
 
   Test.eq(done.cluster.history.committed.size, Log.last_index(done.cluster.nodes[0].log))
+end
+
+# The outcomes of the calls that clients made, sorted: "done", "serve" or the kind of the failure.
+def outcomes(s: Sim.Sim) -> List[String] = s.cluster.ledger.outcomes.values.sort
+
+def answered(s: Sim.Sim, limit: Int) -> Result[Sim.Sim]
+  Sim.until(s, s.clock + limit, ->(x) { Shell.pending(x.cluster.ledger).empty? }, "calls were not answered")
+end
+
+def test_a_command_and_a_read_given_to_any_node_are_answered_through_the_leader() -> Result[Void]
+  s = try stable(3, 7)
+  asked = s
+  for node in 0...3
+    asked = try Sim.act(asked, Sim.Act.Call(node, 0))
+    asked = try Sim.act(asked, Sim.Act.Call(node, 1))
+  end
+
+  try Test.eq(Shell.pending(asked.cluster.ledger).size, 6)
+  done = try answered(asked, 60)
+  try Test.eq(outcomes(done), ["done", "done", "done", "serve", "serve", "serve"])
+  # The three commands are in the log of every node, once each.
+  try Test.assert(done.cluster.nodes.all?(->(node) { Log.last_index(node.log) >= 4 }), "a command is not in the log")
+  Test.eq(done.cluster.history.committed.size, Log.last_index(done.cluster.nodes[leader_of(done)].log))
+end
+
+def test_calls_given_to_followers_of_a_leader_that_is_cut_off_are_each_answered_once_or_given_up() -> Result[Void]
+  s = try stable(3, 9)
+  cut = try Sim.act(s, Sim.Act.Isolate(0, 200))
+  asked = cut
+  for node in 0...3
+    asked = try Sim.act(asked, Sim.Act.Call(node, 0))
+    asked = try Sim.act(asked, Sim.Act.Call(node, 1))
+  end
+
+  done = try answered(asked, 300)
+  try Test.eq(outcomes(done).size, 6)
+  # The leader that is cut off holds its calls until it is deposed, or time runs out; no call is lost.
+  try Test.assert(
+    outcomes(done).all?(
+      ->(outcome) { ["done", "serve", Types.UNKNOWN, Types.NOT_LEADER, Types.TIMEOUT].include?(outcome) },
+    ),
+    "a call ended another way: #{outcomes(done)}",
+  )
+
+  try Test.assert(
+    done.cluster.ledger.outcomes.values.any?(->(outcome) { outcome != "done" and outcome != "serve" }),
+    "a cut did nothing",
+  )
+
+  ok()
 end
 
 def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void]

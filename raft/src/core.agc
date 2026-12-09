@@ -229,7 +229,7 @@ def received(node: Node, from: String, message: Rpc.Message) -> Stepped
 
   current = Election.catch_up(node, message_term(message))
   stepped = dispatch(current, from, message)
-  Stepped(node: stepped.node, effects: stepped.effects + failures(node, current))
+  Stepped(node: stepped.node, effects: stepped.effects + deposition(node, current))
 end
 
 def dispatch(node: Node, from: String, message: Rpc.Message) -> Stepped
@@ -256,10 +256,10 @@ def message_term(message: Rpc.Message) -> Int
   end
 end
 
-# A leader that stopped leading fails every read that it still held.
-def failures(before: Node, after: Node) -> List[Effect]
+# A leader that stopped leading says so once, for what the shell holds for its callers.
+def deposition(before: Node, after: Node) -> List[Effect]
   if before.role == Role.Leader and after.role != Role.Leader
-    (before.queued + before.reads.map(->(read) { read.id })).map(->(id) { Effect.ReadFailed(id, none) })
+    [Effect.Deposed]
   else
     []
   end

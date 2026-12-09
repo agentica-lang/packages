@@ -267,18 +267,13 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
 end
 
 ## A node that starts again hands its state machine the entries from the first, and has lost the reads it held.
-def restarted(h: History, i: Int) -> History
-  h.with(
-    applied: h.applied.set(i, []),
-    reads: h.reads.keys.select(->(at) { not mine?(at, i) }).reduce({}, ->(kept, at) { kept.put(at, h.reads[at]) }),
-  )
-end
+def restarted(h: History, i: Int) -> History = h.with(applied: h.applied.set(i, []), reads: dropped(h.reads, i))
 
 ## The reads of node `i`. A read is asked of a node with `Read(id)`: it is in flight until a step of the node says
-## `ReadReady` or `ReadFailed`. A read that is ready is of a node that leads in the term that it was asked in, and
-## shows at least what the run had committed when it was asked (linearizability: every command that was answered
-## before is in the state that the read is made on), and no more than the node has committed. A node that stops
-## leading has failed every read it held, so a leader that was deposed answers nothing.
+## `ReadReady`, `ReadFailed` or `Deposed`. A read that is ready is of a node that leads in the term that it was asked
+## in, and shows at least what the run had committed when it was asked (linearizability: every command that was
+## answered before is in the state that the read is made on), and no more than the node has committed. A node that
+## stops leading says `Deposed` once, and holds no read after it, so a leader that was deposed answers nothing.
 def reading(
   h: History,
   names: List[String],
@@ -319,17 +314,14 @@ def reading(
         try must(current.reads.has_key?(read_key(i, id)), "#{names[i]} failed read #{id}, which it does not hold")
         current = current.with(reads: current.reads.delete(read_key(i, id)))
 
+      Core.Effect.Deposed -> current = current.with(reads: dropped(current.reads, i))
       _ -> next
     end
   end
 
-  if before.role == Core.Role.Leader and node.role != Core.Role.Leader
-    try must(
-      current.reads.keys.all?(->(at) { not mine?(at, i) }),
-      "#{names[i]} stopped leading with reads that were not failed",
-    )
-  end
-
+  stopped = before.role == Core.Role.Leader and node.role != Core.Role.Leader
+  said = stepped.effects.select(->(effect) { effect == Core.Effect.Deposed }).size
+  try must(said == deposals(stopped), "#{names[i]} said Deposed #{said} times, and stopped leading: #{stopped}")
   ok(current)
 end
 
@@ -376,6 +368,18 @@ end
 private
 
 def read_key(i: Int, id: Int) -> String = "#{i}/#{id}"
+
+def deposals(stopped: Bool) -> Int
+  if stopped
+    1
+  else
+    0
+  end
+end
+
+def dropped(reads: Map[String, Mark], i: Int) -> Map[String, Mark]
+  reads.keys.select(->(at) { not mine?(at, i) }).reduce({}, ->(kept, at) { kept.put(at, reads[at]) })
+end
 
 def mine?(at: String, i: Int) -> Bool = at.start_with?("#{i}/")
 

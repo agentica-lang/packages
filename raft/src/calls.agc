@@ -173,6 +173,7 @@ def hear(calls: Calls, view: View, effect: Core.Effect, client: Optional[Who]) -
     Core.Effect.Rejected(kind) -> refused(calls, client, kind, "raft: the command is too large for a frame")
     Core.Effect.ReadReady(id, index) -> ready(calls, view, id, index)
     Core.Effect.ReadFailed(id, leader) -> unread(calls, id, not_leader(leader))
+    Core.Effect.Deposed -> deposed(calls)
     Core.Effect.SaveVote(_, _) -> idle(calls)
     Core.Effect.Persist(_, _) -> idle(calls)
     Core.Effect.Send(_, _) -> idle(calls)
@@ -210,19 +211,6 @@ def settle(calls: Calls, view: View) -> Step
     lapsed = expired(freed.calls, view)
     Step(calls: lapsed.calls, actions: freed.actions + lapsed.actions)
   end
-end
-
-## A member that is not the leader holds no caller's command: the entry that it took may be committed by its successor,
-## or lost, and nobody here will learn which.
-def deposed(calls: Calls) -> Step
-  Step(
-    calls: calls.with(waiting: {}),
-    actions: calls.waiting.values.map(
-      ->(who) {
-        refuse(Kind.Command, who, Types.UNKNOWN, "raft: the leader was deposed before the command was applied")
-      },
-    ),
-  )
 end
 
 ## The member ends: every caller of its own that still waits gets `raft.closed`.
@@ -368,6 +356,19 @@ def unread(calls: Calls, id: Int, text: String) -> Step
 
     none -> idle(calls)
   end
+end
+
+# A member that stopped leading holds no caller's call: a read has no effect and can be asked again, but the entry of
+# a command that it took may be committed by its successor, or lost, and nobody here will learn which.
+def deposed(calls: Calls) -> Step
+  commands = calls.waiting.values.map(
+    ->(who) {
+      refuse(Kind.Command, who, Types.UNKNOWN, "raft: the leader was deposed before the command was applied")
+    },
+  )
+
+  reads = calls.reads.values.map(->(asked) { refuse(Kind.Read, asked.who, Types.NOT_LEADER, not_leader(none)) })
+  Step(calls: calls.with(waiting: {}, reads: {}), actions: commands + reads)
 end
 
 def finish(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step

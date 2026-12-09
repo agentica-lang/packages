@@ -230,21 +230,27 @@ def test_a_read_that_is_not_confirmed_in_time_is_failed_and_the_core_is_told_to_
   Test.eq(late.calls.reads, {})
 end
 
-# A member that is not the leader fails the commands it took, each once: they may be done. A read that the core held
-# is failed by the core (`ReadFailed`), and can be asked again.
-def test_a_member_that_is_not_the_leader_fails_the_commands_it_took_once() -> Result[Void]
+# The one rule of a member that stopped leading: the commands it took may be done, the reads can be asked again.
+def test_a_member_that_stopped_leading_fails_what_it_held_once() -> Result[Void]
   lead = leading()
   calls = desk()
   for who in [local(1), remote(7)]
     calls = Calls.hear(calls, lead, Core.Effect.Accepted(calls.waiting.size + 2, 1), some(who)).calls
   end
 
-  calls = arrive(calls, lead, local(2), Rpc.Ask.Read).calls
-  step = Calls.deposed(calls)
-  try Test.eq(shape(step.actions), ["fail 1 raft.unknown", "tell p 7 raft.unknown"])
+  for who in [local(2), remote(8)]
+    calls = arrive(calls, lead, who, Rpc.Ask.Read).calls
+  end
+
+  step = Calls.hear(calls, lead, Core.Effect.Deposed, none)
+  try Test.eq(
+    shape(step.actions),
+    ["fail 1 raft.unknown", "tell p 7 raft.unknown", "fail 2 raft.not_leader", "tell p 8 raft.not_leader"],
+  )
+
   try Test.eq(step.calls.waiting, {})
-  try Test.eq(step.calls.reads.size, 1)
-  Test.eq(shape(Calls.deposed(step.calls).actions), [])
+  try Test.eq(step.calls.reads, {})
+  Test.eq(shape(Calls.hear(step.calls, lead, Core.Effect.Deposed, none).actions), [])
 end
 
 def test_a_member_at_its_bound_refuses_a_call_in_one_shape_in_each_lane() -> Result[Void]

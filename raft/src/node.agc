@@ -98,9 +98,11 @@ end
 ## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
 ## `max_bytes`. `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has
 ## applied up to `index` (a majority has confirmed that the leader still led after the read came), and
-## `ReadFailed(id, leader)` that it cannot be: the node does not lead (`leader` is who it follows, if it knows), or it
-## stopped leading before the read was ready. A read has no effect to undo, so the caller may ask again. The order of
-## the effects of a step is `SaveVote`, `Persist`, `Send`, `Apply`, and then the reads.
+## `ReadFailed(id, leader)` that it cannot be: the node does not lead (`leader` is who it follows, if it knows).
+## `Deposed` says that the node stopped leading in this step: everything that it held for its callers, the reads that
+## it had not answered and the commands whose entries were not applied, is lost to it. A read has no effect to undo, so
+## the caller may ask again. The order of the effects of a step is `SaveVote`, `Persist`, `Send`, `Apply`, and then the
+## reads and `Deposed`.
 ##
 ## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
@@ -114,6 +116,7 @@ enum Effect
   Rejected(String)
   ReadReady(Int, Int)
   ReadFailed(Int, Optional[String])
+  Deposed
 end
 
 ## The node after an input, and what the shell must do, in order.

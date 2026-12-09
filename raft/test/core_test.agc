@@ -236,7 +236,8 @@ def test_a_leader_that_hears_a_later_term_saves_its_vote_before_it_replies() -> 
   stepped = Core.step(leader, Core.Input.Received(other, up_to_date))
   try Test.eq(stepped.node.role, Core.Role.Follower(none))
   try Test.eq(stepped.effects[0], Core.Effect.SaveVote(leader.term + 9, some(other)))
-  Test.eq(stepped.effects.size, 2)
+  try Test.eq(stepped.effects.size, 3)
+  Test.eq(stepped.effects[2], Core.Effect.Deposed)
 end
 
 def test_a_vote_is_given_once_in_a_term_and_survives_a_restart() -> Result[Void]
