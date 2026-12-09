@@ -237,7 +237,42 @@ def test_a_leader_that_hears_a_later_term_saves_its_vote_before_it_replies() -> 
   try Test.eq(stepped.node.role, Core.Role.Follower(none))
   try Test.eq(stepped.effects[0], Core.Effect.SaveVote(leader.term + 9, some(other)))
   try Test.eq(stepped.effects.size, 3)
-  Test.eq(stepped.effects[2], Core.Effect.Deposed)
+  Test.eq(stepped.effects[1], Core.Effect.Deposed)
+end
+
+# The entries of the node that replaces a leader are applied after `Deposed`: the command that the leader took at an
+# index is not answered with the reply of the entry of its successor at that index.
+def test_a_leader_that_is_replaced_says_deposed_before_it_applies_what_its_successor_committed() -> Result[Void]
+  settled = try Cluster.fair(Cluster.cluster(3, 5, [[], [], []]), 12)
+  index = (0...3).find_index(->(k) { settled.nodes[k].role == Core.Role.Leader }).unwrap!
+  leader = settled.nodes[index]
+  other = settled.names[(index + 1) % 3]
+  took = Core.step(leader, Core.Input.Propose(Cluster.command(1))).node
+  at = Log.last_index(took.log)
+  successor = Types.Entry(index: at, term: leader.term + 1, kind: Types.EntryKind.Command, data: Cluster.command(9))
+  append = Rpc.AppendEntries(
+    term: leader.term + 1,
+    leader: other,
+    prev_index: at - 1,
+    prev_term: Log.term_at(took.log, at - 1).unwrap!,
+    entries: [successor],
+    leader_commit: at,
+  )
+
+  stepped = Core.step(took, Core.Input.Received(other, Rpc.Message.Append(append)))
+  try Test.eq(stepped.node.role, Core.Role.Follower(some(other)))
+  names = stepped.effects.map(
+    ->(effect) {
+      case effect
+        Core.Effect.Deposed -> "deposed"
+        Core.Effect.Apply(_) -> "apply"
+        _ -> "other"
+      end
+    },
+  )
+
+  try Test.assert(names.include?("apply"), "the successor's entry was not applied: #{names}")
+  Test.assert(names.index("deposed").unwrap! < names.index("apply").unwrap!, "#{names}")
 end
 
 def test_a_vote_is_given_once_in_a_term_and_survives_a_restart() -> Result[Void]

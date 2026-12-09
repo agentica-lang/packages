@@ -298,7 +298,10 @@ def hear(c: Cluster, j: Int, from: Int, message: Rpc.Message) -> Result[Cluster]
     Rpc.Message.Forwarded(reply) ->
       shelled(c, j, try Shell.answered(held_by(c, j), j, c.history, c.nodes[j], c.names[from], reply))
 
-    _ -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Request(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Voted(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Append(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
+    Rpc.Message.Appended(_) -> drive(c, j, Core.Input.Received(c.names[from], message))
   end
 end
 

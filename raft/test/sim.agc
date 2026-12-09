@@ -23,6 +23,7 @@ import Cluster from "cluster"
 import Core from "../src/core"
 import Log from "../src/log"
 import Rng from "../src/rng"
+import Rpc from "../src/rpc"
 import Shell from "shell"
 
 ## The rounds of elections that the group is given after the faults stop, each as long as the longest election
@@ -49,7 +50,9 @@ end
 ## that number when there is none), ask every leader for a read (or the node of the number when there is none), crash
 ## a node or the leader for some ticks, cut a set of nodes (the bits of a number) off from the rest for some ticks, or
 ## cut the leader alone. A `Call` is a client that asks the node of that number (any node, a follower too) for a read
-## or a command, by the parity of the second number: the shell of the node forwards it to the leader that it knows.
+## or a command, by the parity of the second number: the shell of the node forwards it to the leader that it knows. The
+## client waits for the node to lead or to know a leader (a call before that is refused at once, and says little), for
+## as many tries, 6 ticks apart, as the second number halved, modulo 8, says.
 ## `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
 ## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 enum Act
@@ -456,6 +459,20 @@ def rates_now(s: Sim) -> Rates
   end
 end
 
+# A forwarded call is never repeated: the leader keeps no id of the calls it took, so a command that came twice
+# would be
+# done twice. A transport that repeats messages (memnet and net do not) would need the leader to answer a call once.
+def forward?(message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Forward(_) -> true
+    Rpc.Message.Request(_) -> false
+    Rpc.Message.Voted(_) -> false
+    Rpc.Message.Append(_) -> false
+    Rpc.Message.Appended(_) -> false
+    Rpc.Message.Forwarded(_) -> false
+  end
+end
+
 # The message is lost, or arrives once or twice, each time after its own delay. A fault that is off draws nothing.
 def launch(s: Sim, flight: Cluster.Flight) -> Sim
   rates = rates_now(s)
@@ -464,7 +481,7 @@ def launch(s: Sim, flight: Cluster.Flight) -> Sim
 
   repeated = chance(lost.sim, rates.duplicate)
   current = later(repeated.sim, Event.Arrive(flight), rates.jitter)
-  if repeated.value
+  if repeated.value and not forward?(flight.message)
     current = later(current, Event.Arrive(flight), rates.jitter)
   end
 
@@ -546,13 +563,23 @@ def read(s: Sim, which: Int) -> Result[Sim]
   ok(current)
 end
 
-# A client asks a node that runs, which may follow another, for a command or a read.
+# A client asks a node that runs, which may follow another, for a command or a read. It tries again later while the
+# node has no leader to lead or to forward to, as many times as its patience says.
 def call(s: Sim, which: Int, kind: Int) -> Result[Sim]
   target = which % s.cluster.names.size
   return ok(s) if not s.up[target]
 
+  patience = (kind / 2) % 8
+  return ok(schedule(s, s.clock + 6, Event.Do(Act.Call(which, kind - 2)))) if patience > 0 and not served?(s, target)
+
   synced_to = synced(s, target)
   ok(after(synced_to, target, try Cluster.call(synced_to.cluster, target, kind % 2 == 1)))
+end
+
+# The node leads, or follows a leader that it can hand a call to.
+def served?(s: Sim, i: Int) -> Bool
+  node = s.cluster.nodes[i]
+  node.role == Core.Role.Leader or Core.forward_to(node).some?
 end
 
 # A command goes to the leader that the number picks, or to the node of that number when no node leads.

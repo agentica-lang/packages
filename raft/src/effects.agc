@@ -224,8 +224,9 @@ def apply_all[S](held: Held[S], entries: List[Types.Entry]) -> Result[Held[S]]
 end
 
 # A command goes to the state machine; the other entries only move the index. The caller that waits for an entry
-# gets its reply: a leader keeps its log and `Deposed` drops the callers of a member that stopped leading, so the
-# entry at an index that someone waits for is the command that it gave.
+# gets its reply: a leader keeps its log and `Deposed`, which comes before the entries of its successor are applied,
+# drops the callers of a member that stopped leading, so the entry at an index that someone waits for is the command
+# that it gave.
 def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
   case entry.kind
     Types.EntryKind.Command ->

@@ -198,6 +198,62 @@ def test_calls_given_to_followers_of_a_leader_that_is_cut_off_are_each_answered_
   ok()
 end
 
+# A read through a follower that was cut off while the group committed: the leader gives it the index of the read, and
+# the follower holds the read until it has applied up to it.
+def lagging(seed: Int) -> Sim.Plan
+  Sim.Plan(
+    size: 3,
+    sim_seed: seed,
+    batch: 1,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 6),
+    moves: [],
+    tail: 100_000,
+  )
+end
+
+def applied_most(s: Sim.Sim) -> Int = s.cluster.shells.map(->(shell) { shell.applied }).max.unwrap_or(0)
+
+# The index that the leader gave to the read, what the follower had applied when it came, and what it had applied when
+# the read was answered (with `serve`: the ledger checks that no read is served before its index).
+def lagged_read(seed: Int) -> Result[List[Int]]
+  s = try Sim.until(Sim.start(lagging(seed)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
+  old = leader_of(s)
+  f = (old + 1) % 3
+  cut = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 30))
+  commands = cut
+  for _ in 0...6
+    commands = try Sim.act(commands, Sim.Act.Propose(0))
+  end
+
+  healed = try Sim.until(commands, commands.clock + 100, ->(x) { x.blocked.empty? }, "the cut did not heal")
+  behind = try Sim.until(
+    healed,
+    healed.clock + 100,
+    ->(x) { Core.forward_to(x.cluster.nodes[f]).some? and x.cluster.shells[f].applied < applied_most(x) },
+    "the follower never knew a leader while it was behind",
+  )
+
+  made = try Sim.act(behind, Sim.Act.Call(f, 1))
+  token = made.cluster.ledger.asked.keys[0]
+  told = try Sim.until(
+    made,
+    made.clock + 100,
+    ->(x) { x.cluster.ledger.asked[token].index > 0 or not Shell.pending(x.cluster.ledger).include?(token) },
+    "the leader never gave an index",
+  )
+
+  done = try answered(told, 100)
+  try Test.eq(done.cluster.ledger.outcomes[token], "serve")
+  ok([told.cluster.ledger.asked[token].index, told.cluster.shells[f].applied, done.cluster.shells[f].applied])
+end
+
+def test_a_read_through_a_follower_that_lags_is_served_after_it_applied_the_index_of_the_leader() -> Result[Void]
+  seen = try lagged_read(1)
+  index = seen[0]
+  try Test.assert(seen[1] < index, "the follower had applied #{seen[1]} of #{index} when the index came")
+  Test.assert(seen[2] >= index, "the follower served the read at #{seen[2]}, before #{index}")
+end
+
 def test_a_plan_is_replayed_by_its_seed_and_its_faults_are_felt() -> Result[Void]
   moves = [
     Sim.Move(gap: 6, act: Sim.Act.Propose(0)),

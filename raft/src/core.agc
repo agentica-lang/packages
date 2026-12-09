@@ -6,9 +6,10 @@
 ##
 ## `Core` is the front of the parts: `node` has the state and its words (re-exported here), `election` the elections of
 ## sections 5.2 and 5.4.1 of the Raft paper, `replication` the log (5.3), the commit rule of 5.4.2 and the durability of
-## the replies, and `reads` the reads of the leader (thesis 6.4). The order of the effects (`SaveVote`, `Persist`,
-## `Send`, `Apply`, then the reads) is made in two places: `step` puts `SaveVote` first, and `Replication.serve`
-## puts the sends of a read round ahead of what the step did and `ReadReady` after it.
+## the replies, and `reads` the reads of the leader (thesis 6.4). The order of the effects (`SaveVote`, `Deposed`,
+## `Persist`, `Send`, `Apply`, then the reads) is made in three places: `step` puts `SaveVote` first, `received` puts
+## `Deposed` before what the message did (the `Apply` of its entries), and `Replication.serve` puts the sends of a read
+## round ahead of what the step did and `ReadReady` after it.
 
 import Election from "election"
 import Log from "log"
@@ -229,7 +230,7 @@ def received(node: Node, from: String, message: Rpc.Message) -> Stepped
 
   current = Election.catch_up(node, message_term(message))
   stepped = dispatch(current, from, message)
-  Stepped(node: stepped.node, effects: stepped.effects + deposition(node, current))
+  Stepped(node: stepped.node, effects: deposition(node, current) + stepped.effects)
 end
 
 def dispatch(node: Node, from: String, message: Rpc.Message) -> Stepped
