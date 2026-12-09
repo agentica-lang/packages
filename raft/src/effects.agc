@@ -81,17 +81,20 @@ end
 def act[S](held: Held[S], action: Calls.Action) -> Result[Held[S]]
   case action
     Calls.Action.Done(token, reply) -> ok(answer(held, token, reply))
-    Calls.Action.Fail(token, kind, text) -> ok(refuse(held, token, kind, text))
+    Calls.Action.Fail(call, token, kind, text) -> ok(refuse(held, call, token, kind, text))
     Calls.Action.Serve(token) -> ok(serve(held, token))
     Calls.Action.Tell(to, id, reply) ->
       answer_member(held, to, id, reply)
       ok(held)
 
     Calls.Action.Hand(leader, forward) -> hand(held, leader, forward)
-    Calls.Action.Propose(bytes, who) -> run(held, Core.Input.Propose(bytes), some(who))
-    Calls.Action.Ask(id) -> run(held, Core.Input.Read(id), none)
     Calls.Action.Abandon(ids) -> ok(held.with(node: Core.step(held.node, Core.Input.Abandon(ids)).node))
   end
+end
+
+# A token that no table holds was answered before: the rules of `Calls` answer each once, so it is a bug to be seen.
+def lost(token: Int, held_by: String) -> Void
+  Logger.err("raft: a call to answer is not held", {"token": token.to_s, "answer": held_by})
 end
 
 def answer[S](held: Held[S], token: Int, reply: Bytes) -> Held[S]
@@ -100,7 +103,9 @@ def answer[S](held: Held[S], token: Int, reply: Bytes) -> Held[S]
       _ = Actor.reply(caller, ok(reply))
       held.with(commands: held.commands.delete(token))
 
-    none -> held
+    none ->
+      lost(token, "done")
+      held
   end
 end
 
@@ -110,24 +115,34 @@ def serve[S](held: Held[S], token: Int) -> Held[S]
       _ = Actor.reply(caller, ok(held.state))
       held.with(queries: held.queries.delete(token))
 
-    none -> held
+    none ->
+      lost(token, "serve")
+      held
   end
 end
 
-# A token is of a command or of a read, and is in the table of its own kind.
-def refuse[S](held: Held[S], token: Int, kind: String, text: String) -> Held[S]
-  case held.commands.get(token)
-    some(caller) ->
-      _ = Actor.reply(caller, error(text, kind: kind))
-      held.with(commands: held.commands.delete(token))
+def refuse[S](held: Held[S], call: Calls.Kind, token: Int, kind: String, text: String) -> Held[S]
+  case call
+    Calls.Kind.Command ->
+      case held.commands.get(token)
+        some(caller) ->
+          _ = Actor.reply(caller, error(text, kind: kind))
+          held.with(commands: held.commands.delete(token))
 
-    none ->
+        none ->
+          lost(token, kind)
+          held
+      end
+
+    Calls.Kind.Read ->
       case held.queries.get(token)
         some(caller) ->
           _ = Actor.reply(caller, error(text, kind: kind))
           held.with(queries: held.queries.delete(token))
 
-        none -> held
+        none ->
+          lost(token, kind)
+          held
       end
   end
 end
@@ -135,10 +150,12 @@ end
 # The answer to a member that forwarded a call. A reply that no message can carry is `raft.unknown` for that member:
 # the command was applied, and the answer is lost.
 def answer_member[S](held: Held[S], to: String, id: Int, reply: Rpc.Answer) -> Void
-  if post(held, to, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: reply))).ok?
-    nil
-  else
-    _ = post(held, to, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: Rpc.Answer.Failed(Types.UNKNOWN))))
+  sent = post(held, to, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: reply)))
+  case reply
+    Rpc.Answer.Reply(_) if not sent.ok? ->
+      _ = post(held, to, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: Rpc.Answer.Failed(Types.UNKNOWN))))
+
+    _ -> nil
   end
 end
 

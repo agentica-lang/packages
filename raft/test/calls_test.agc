@@ -7,6 +7,14 @@ import Types from "../src/types"
 # the shell would do. A caller is a token, so a test reads the answers it gets by token and kind, never by text.
 private
 
+# What came of a call, for the shell: the calls, and the actions as `shape` shows them, with `propose` and `ask`
+# for the
+# calls that the core takes as its own.
+struct Arrived
+  calls: Calls.Calls
+  actions: List[String]
+end
+
 # A member that follows `a`, and one that leads: the call is given up 50 ticks after it comes.
 def view(now: Int = 0, term: Int = 1, applied: Int = 0) -> Calls.View = shown(some("a"), now, term, applied)
 
@@ -39,12 +47,10 @@ def shape(actions: List[Calls.Action]) -> List[String]
     ->(action) {
       case action
         Calls.Action.Done(token, _) -> "done #{token}"
-        Calls.Action.Fail(token, kind, _) -> "fail #{token} #{kind}"
+        Calls.Action.Fail(_, token, kind, _) -> "fail #{token} #{kind}"
         Calls.Action.Serve(token) -> "serve #{token}"
         Calls.Action.Tell(to, id, answer) -> "tell #{to} #{id} #{told(answer)}"
         Calls.Action.Hand(to, forward) -> "hand #{to} #{forward.id}"
-        Calls.Action.Propose(_, who) -> "propose #{who}"
-        Calls.Action.Ask(id) -> "ask #{id}"
         Calls.Action.Abandon(ids) -> "abandon #{ids}"
       end
     },
@@ -52,7 +58,21 @@ def shape(actions: List[Calls.Action]) -> List[String]
 end
 
 # The call comes to a member that follows `a`, which hands it to the leader as the forwarded call 100.
-def handed(ask: Rpc.Ask, token: Int = 1) -> Calls.Step = Calls.arrive(desk(), view(), local(token), ask)
+def arrive(calls: Calls.Calls, view: Calls.View, who: Calls.Who, ask: Rpc.Ask) -> Arrived
+  case Calls.arrive(calls, view, who, ask)
+    Calls.Arrival.Settled(step) -> Arrived(calls: step.calls, actions: shape(step.actions))
+    Calls.Arrival.Propose(_, caller) -> Arrived(calls: calls, actions: ["propose #{caller}"])
+    Calls.Arrival.Ask(next, id) -> Arrived(calls: next, actions: ["ask #{id}"])
+  end
+end
+
+# The call of a follower that knows the leader, which hands it over.
+def handed(ask: Rpc.Ask, token: Int = 1) -> Calls.Step
+  case Calls.arrive(desk(), view(), local(token), ask)
+    Calls.Arrival.Settled(step) -> step
+    _ -> Calls.Step(calls: desk(), actions: [])
+  end
+end
 
 def test_a_follower_hands_a_command_to_the_leader_and_gives_its_caller_the_reply() -> Result[Void]
   step = handed(command())
@@ -113,8 +133,8 @@ def test_a_read_that_is_handed_over_waits_for_the_state_to_reach_the_index() -> 
 end
 
 def test_a_call_whose_term_moved_on_is_unknown_for_a_command_and_not_leader_for_a_read() -> Result[Void]
-  both = Calls.arrive(handed(command(), 1).calls, view(), local(2), Rpc.Ask.Read)
-  try Test.eq(shape(both.actions), ["hand a 101"])
+  both = arrive(handed(command(), 1).calls, view(), local(2), Rpc.Ask.Read)
+  try Test.eq(both.actions, ["hand a 101"])
   later = Calls.settle(both.calls, view(term: 2))
   try Test.eq(shape(later.actions), ["fail 1 raft.unknown", "fail 2 raft.not_leader"])
   try Test.eq(later.calls.outbound, {})
@@ -128,7 +148,7 @@ def test_a_call_whose_term_moved_on_is_unknown_for_a_command_and_not_leader_for_
 end
 
 def test_a_call_is_a_timeout_from_the_tick_it_is_given_up_at() -> Result[Void]
-  both = Calls.arrive(handed(command(), 1).calls, view(), local(2), Rpc.Ask.Read)
+  both = arrive(handed(command(), 1).calls, view(), local(2), Rpc.Ask.Read)
   try Test.eq(shape(Calls.settle(both.calls, view(now: 49)).actions), [])
   late = Calls.settle(both.calls, view(now: 50))
   try Test.eq(shape(late.actions), ["fail 1 raft.timeout", "fail 2 raft.timeout"])
@@ -148,10 +168,10 @@ end
 # A leader takes the call as its own: the core is given it, and tells what became of it.
 def test_a_command_that_the_leader_took_is_answered_once_when_it_is_applied() -> Result[Void]
   lead = leading()
-  mine = Calls.arrive(desk(), lead, local(1), command())
-  try Test.eq(shape(mine.actions), ["propose #{local(1)}"])
-  theirs = Calls.arrive(mine.calls, lead, remote(7), command())
-  try Test.eq(shape(theirs.actions), ["propose #{remote(7)}"])
+  mine = arrive(desk(), lead, local(1), command())
+  try Test.eq(mine.actions, ["propose #{local(1)}"])
+  theirs = arrive(mine.calls, lead, remote(7), command())
+  try Test.eq(theirs.actions, ["propose #{remote(7)}"])
   first = Calls.hear(theirs.calls, lead, Core.Effect.Accepted(3, 1), some(local(1)))
   second = Calls.hear(first.calls, lead, Core.Effect.Accepted(4, 1), some(remote(7)))
   try Test.eq(second.calls.waiting.size, 2)
@@ -166,7 +186,7 @@ def test_a_command_that_the_leader_took_is_answered_once_when_it_is_applied() ->
 end
 
 def test_a_command_that_the_core_refuses_fails_its_caller_with_the_kind_of_the_core() -> Result[Void]
-  waiting = Calls.arrive(desk(), leading(), local(1), command()).calls
+  waiting = arrive(desk(), leading(), local(1), command()).calls
   follower = Calls.hear(waiting, view(), Core.Effect.NotLeader(some("a")), some(local(1)))
   try Test.eq(shape(follower.actions), ["fail 1 raft.not_leader"])
   big = Calls.hear(waiting, view(), Core.Effect.Rejected(Types.TOO_LARGE), some(remote(5)))
@@ -177,10 +197,10 @@ end
 
 def test_a_read_of_the_leader_is_served_once_the_state_reaches_the_index_it_was_confirmed_at() -> Result[Void]
   lead = leading()
-  mine = Calls.arrive(desk(), lead, local(1), Rpc.Ask.Read)
-  try Test.eq(shape(mine.actions), ["ask 100"])
-  theirs = Calls.arrive(mine.calls, lead, remote(8), Rpc.Ask.Read)
-  try Test.eq(shape(theirs.actions), ["ask 101"])
+  mine = arrive(desk(), lead, local(1), Rpc.Ask.Read)
+  try Test.eq(mine.actions, ["ask 100"])
+  theirs = arrive(mine.calls, lead, remote(8), Rpc.Ask.Read)
+  try Test.eq(theirs.actions, ["ask 101"])
   # The member that asked is given the index; the caller of this member waits for the state.
   index = Calls.hear(theirs.calls, lead, Core.Effect.ReadReady(101, 6), none)
   try Test.eq(shape(index.actions), ["tell p 8 index 6"])
@@ -195,7 +215,7 @@ def test_a_read_of_the_leader_is_served_once_the_state_reaches_the_index_it_was_
 end
 
 def test_a_read_that_the_core_refuses_at_once_is_not_leader() -> Result[Void]
-  asked = Calls.arrive(desk(), leading(), local(1), Rpc.Ask.Read)
+  asked = arrive(desk(), leading(), local(1), Rpc.Ask.Read)
   failed = Calls.hear(asked.calls, view(), Core.Effect.ReadFailed(100, some("a")), none)
   try Test.eq(shape(failed.actions), ["fail 1 raft.not_leader"])
   Test.eq(failed.calls.reads, {})
@@ -203,7 +223,7 @@ end
 
 def test_a_read_that_is_not_confirmed_in_time_is_failed_and_the_core_is_told_to_drop_it() -> Result[Void]
   lead = leading()
-  asked = Calls.arrive(Calls.arrive(desk(), lead, local(1), Rpc.Ask.Read).calls, lead, remote(8), Rpc.Ask.Read)
+  asked = arrive(arrive(desk(), lead, local(1), Rpc.Ask.Read).calls, lead, remote(8), Rpc.Ask.Read)
   try Test.eq(shape(Calls.settle(asked.calls, leading(now: 49)).actions), [])
   late = Calls.settle(asked.calls, leading(now: 50))
   try Test.eq(shape(late.actions), ["fail 1 raft.timeout", "tell p 8 raft.timeout", "abandon [100, 101]"])
@@ -219,7 +239,7 @@ def test_a_member_that_is_not_the_leader_fails_the_commands_it_took_once() -> Re
     calls = Calls.hear(calls, lead, Core.Effect.Accepted(calls.waiting.size + 2, 1), some(who)).calls
   end
 
-  calls = Calls.arrive(calls, lead, local(2), Rpc.Ask.Read).calls
+  calls = arrive(calls, lead, local(2), Rpc.Ask.Read).calls
   step = Calls.deposed(calls)
   try Test.eq(shape(step.actions), ["fail 1 raft.unknown", "tell p 7 raft.unknown"])
   try Test.eq(step.calls.waiting, {})
@@ -235,25 +255,25 @@ def test_a_member_at_its_bound_refuses_a_call_in_one_shape_in_each_lane() -> Res
     full = Calls.hear(full, lead, Core.Effect.Accepted(index, 1), some(local(index))).calls
   end
 
-  try Test.eq(shape(Calls.arrive(full, lead, local(9), command()).actions), ["fail 9 raft.busy"])
-  try Test.eq(shape(Calls.arrive(full, lead, remote(9), command()).actions), ["tell p 9 raft.busy"])
+  try Test.eq(arrive(full, lead, local(9), command()).actions, ["fail 9 raft.busy"])
+  try Test.eq(arrive(full, lead, remote(9), command()).actions, ["tell p 9 raft.busy"])
   # Reads: a read that was confirmed and waits to be applied counts as much as one that the core holds.
-  reads = Calls.arrive(desk(2), lead, local(1), Rpc.Ask.Read).calls
+  reads = arrive(desk(2), lead, local(1), Rpc.Ask.Read).calls
   reads = Calls.hear(reads, lead, Core.Effect.ReadReady(100, 5), none).calls
-  reads = Calls.arrive(reads, lead, local(2), Rpc.Ask.Read).calls
-  try Test.eq(shape(Calls.arrive(reads, lead, local(9), Rpc.Ask.Read).actions), ["fail 9 raft.busy"])
-  try Test.eq(shape(Calls.arrive(reads, lead, remote(9), Rpc.Ask.Read).actions), ["tell p 9 raft.busy"])
+  reads = arrive(reads, lead, local(2), Rpc.Ask.Read).calls
+  try Test.eq(arrive(reads, lead, local(9), Rpc.Ask.Read).actions, ["fail 9 raft.busy"])
+  try Test.eq(arrive(reads, lead, remote(9), Rpc.Ask.Read).actions, ["tell p 9 raft.busy"])
   # The commands have room still, and a read that is answered gives its room back.
-  try Test.eq(shape(Calls.arrive(reads, lead, local(9), command()).actions), ["propose #{local(9)}"])
+  try Test.eq(arrive(reads, lead, local(9), command()).actions, ["propose #{local(9)}"])
   served = Calls.settle(reads, leading(applied: 5)).calls
-  try Test.eq(shape(Calls.arrive(served, lead, local(9), Rpc.Ask.Read).actions), ["ask 102"])
+  try Test.eq(arrive(served, lead, local(9), Rpc.Ask.Read).actions, ["ask 102"])
   # Forwards: the calls handed to the leader, with the reads that wait for the state.
-  out = Calls.arrive(desk(2), view(), local(1), Rpc.Ask.Read).calls
+  out = arrive(desk(2), view(), local(1), Rpc.Ask.Read).calls
   out = Calls.answered(out, view(), "a", forwarded(100, Rpc.Answer.Index(5))).calls
-  out = Calls.arrive(out, view(), local(2), command()).calls
-  try Test.eq(shape(Calls.arrive(out, view(), local(9), command()).actions), ["fail 9 raft.busy"])
+  out = arrive(out, view(), local(2), command()).calls
+  try Test.eq(arrive(out, view(), local(9), command()).actions, ["fail 9 raft.busy"])
   freed = Calls.answered(out, view(), "a", forwarded(101, Rpc.Answer.Reply("r".bytes)))
-  Test.eq(shape(Calls.arrive(freed.calls, view(), local(9), command()).actions), ["hand a 102"])
+  Test.eq(arrive(freed.calls, view(), local(9), command()).actions, ["hand a 102"])
 end
 
 def test_a_call_that_does_not_go_to_the_leader_is_refused_and_leaves_nothing_to_wait_for() -> Result[Void]
@@ -270,10 +290,10 @@ def test_a_member_that_ends_closes_every_caller_of_its_own_and_none_of_the_other
   lead = leading()
   calls = Calls.hear(desk(), lead, Core.Effect.Accepted(2, 1), some(local(1))).calls
   calls = Calls.hear(calls, lead, Core.Effect.Accepted(3, 1), some(remote(7))).calls
-  calls = Calls.arrive(calls, lead, local(2), Rpc.Ask.Read).calls
-  calls = Calls.arrive(calls, lead, remote(8), Rpc.Ask.Read).calls
+  calls = arrive(calls, lead, local(2), Rpc.Ask.Read).calls
+  calls = arrive(calls, lead, remote(8), Rpc.Ask.Read).calls
   calls = Calls.hear(calls, lead, Core.Effect.ReadReady(100, 9), none).calls
-  calls = Calls.arrive(calls, view(), local(3), command()).calls
+  calls = arrive(calls, view(), local(3), command()).calls
   try Test.eq(shape(Calls.closed(calls)), ["fail 1 raft.closed", "fail 2 raft.closed", "fail 3 raft.closed"])
   Test.eq(shape(Calls.closed(desk())), [])
 end

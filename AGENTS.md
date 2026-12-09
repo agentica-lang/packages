@@ -225,21 +225,23 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      first", so there is no specs/ folder and no .feature file; its tests are `agentica test` files in test/,
                      `prop` properties first, then unit and integration tests. The shell: src/raft.agc the API (start,
                      command, query, local_query, leader, status, stop, manual; re-exports the types and the error kinds),
-                     src/member.agc the actor of one member (the API, the loop, status and `terminate`; a crash of the
-                     user's `apply` ends the member; a follower that knows the leader forwards a command or a query to
-                     it, one hop: the leader answers with the reply of `apply` or with the read index, which the
-                     follower waits for in its own state), with its parts, each importing only the ones named:
-                     src/held.agc (`Held`, the record the actor threads, with the reply handles of the callers by
-                     token), src/mailbox.agc (`Msg`, `Mailbox`, `tell`, `join`, `watch`), src/calls.agc (pure,
-                     imports no Actor, Channel or Task: the calls that wait, as the one record `Calls`, and the rules
-                     as functions `Calls -> Step(calls, actions)`: `arrive` (forward to the leader, or take the call as
-                     the member's own), `answered`, `settle` (parked reads, term moved, timeout), `hear` (what an
-                     effect of the core means for the calls), `applied`, `deposed`, `closed`; one `room?` admits a call
-                     in each lane of `max_pending`; a caller is a token and an `Action` is data: `Done`, `Fail`,
-                     `Serve`, `Tell`, `Hand`, `Propose`, `Ask`, `Abandon`), src/effects.agc (`run`: one input to the
-                     core, its effects carried out in order; `enact` does the actions of a rule: it finds the reply
-                     handle of a token and answers, or posts) and src/inbound.agc (decode, `call`: a call of a caller
-                     or of a member that forwarded it, given to `Calls`), src/ports.agc the records of the ports (Machine, Transport,
+                     src/member.agc the actor of one member (the API, the loop and status; its `terminate` is
+                     `Effects.close`; a crash of the user's `apply` ends the member; a follower that knows the leader
+                     forwards a command or a query to it, one hop: the leader answers with the reply of `apply` or
+                     with the read index, which the follower waits for in its own state), with its parts, each
+                     importing only the ones named: src/held.agc (`Held`, the record the actor threads, with the reply
+                     handles of the callers by token), src/mailbox.agc (`Msg`, `Mailbox`, `tell`, `join`, `watch`),
+                     src/calls.agc (pure, imports no Actor, Channel or Task: the calls that wait, as the one record
+                     `Calls`, and the rules as functions `Calls -> Step(calls, actions)`: `arrive` (hands the call to
+                     the leader, or gives the core a command or a read as its own: an `Arrival`), `answered`, `settle`
+                     (parked reads, term moved, timeout), `hear` (what an effect of the core means for the calls),
+                     `applied`, `deposed`, `unsent`, `closed`; one `room?` admits a call in each lane of
+                     `max_pending`; a caller is a token and an `Action` is data: `Done`, `Fail` (it says if its token
+                     is of a command or of a read), `Serve`, `Tell`, `Hand`, `Abandon`), src/effects.agc (`run`: one
+                     input to the core, its effects carried out in order; `enact` does the actions of a rule: it finds
+                     the reply handle of a token and answers, or posts, and never runs the core) and src/inbound.agc
+                     (decode, `call`: a call of a caller or of a member that forwarded it, given to `Calls`, and the
+                     `Arrival` run on the core), src/ports.agc the records of the ports (Machine, Transport,
                      Storage, `Saved` what the storage holds; `Core.Saved` re-exports it) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
                      when no message is left on its way), src/memnet.agc the network of members in one program,
                      src/net.agc the transport on `cluster` (one mailbox for all the groups of a node, a task that routes a

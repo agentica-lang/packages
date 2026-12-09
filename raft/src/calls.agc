@@ -82,19 +82,25 @@ struct View
   applied: Int
 end
 
-## What the shell does. `Done` and `Fail` answer the command or the read of a token, `Serve` the read of a token with
-## the state. `Tell` answers a call that a member forwarded, and `Hand` forwards a call to the leader: if it does not
-## go, `unsent` says so. `Propose` and `Ask` give the core a call to take as its own, and `Abandon` tells the core the
-## reads that nobody waits for any more.
+## What the shell does. `Done` answers the command of a token, `Serve` the read of a token with the state, and `Fail`
+## either with an error (the `Kind` says which table of reply handles holds the token). `Tell` answers a call that a
+## member forwarded, and `Hand` forwards a call to the leader: if it does not go, `unsent` says so. `Abandon` tells the
+## core the reads that nobody waits for any more.
 enum Action
   Done(Int, Bytes)
-  Fail(Int, String, String)
+  Fail(Kind, Int, String, String)
   Serve(Int)
   Tell(String, Int, Rpc.Answer)
   Hand(String, Rpc.Forward)
-  Propose(Bytes, Who)
-  Ask(Int)
   Abandon(List[Int])
+end
+
+## What `arrive` makes of a call: a step (the call was handed to the leader or refused), or a call for the core to take
+## as its own: a command, or a read under the number of the core's own, in the calls that wait for it.
+enum Arrival
+  Settled(Step)
+  Propose(Bytes, Who)
+  Ask(Calls, Int)
 end
 
 ## The next calls and what to do about them.
@@ -132,11 +138,11 @@ def room?(calls: Calls, lane: Lane) -> Bool = pending(calls, lane) < calls.max_p
 ## A call comes to this member, from a caller of its own or from a member that forwarded it. A follower that knows the
 ## leader forwards the call of its caller, once; every other call is taken as the member's own, so a node that does
 ## not lead refuses it with `NotLeader` and a call never goes further than one hop.
-def arrive(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Step
+def arrive(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Arrival
   case who
     Who.Local(token) ->
       case view.leader
-        some(leader) -> forward(calls, view, leader, token, ask)
+        some(leader) -> Arrival.Settled(forward(calls, view, leader, token, ask))
         none -> take(calls, view, who, ask)
       end
 
@@ -151,7 +157,7 @@ def unsent(calls: Calls, id: Int, kind: String) -> Step
     some(out) ->
       Step(
         calls: calls.with(outbound: calls.outbound.delete(id)),
-        actions: [Action.Fail(out.token, unsent_kind(kind), "raft: the call did not reach #{out.to}")],
+        actions: [Action.Fail(out.kind, out.token, unsent_kind(kind), "raft: the call did not reach #{out.to}")],
       )
 
     none -> idle(calls)
@@ -212,18 +218,19 @@ def deposed(calls: Calls) -> Step
   Step(
     calls: calls.with(waiting: {}),
     actions: calls.waiting.values.map(
-      ->(who) { refuse(who, Types.UNKNOWN, "raft: the leader was deposed before the command was applied") },
+      ->(who) {
+        refuse(Kind.Command, who, Types.UNKNOWN, "raft: the leader was deposed before the command was applied")
+      },
     ),
   )
 end
 
 ## The member ends: every caller of its own that still waits gets `raft.closed`.
 def closed(calls: Calls) -> List[Action]
-  whos = calls.waiting.values + calls.reads.values.map(->(asked) { asked.who })
-  tokens = whos.flat_map(->(who) { local(who) }) + calls.parked.map(->(read) { read.token })
-  (tokens + calls.outbound.values.map(->(out) { out.token })).map(
-    ->(token) { Action.Fail(token, Types.CLOSED, "raft: the member ended") },
-  )
+  commands = calls.waiting.values.flat_map(->(who) { local(who) }).map(->(token) { gone(Kind.Command, token) })
+  reads = calls.reads.values.flat_map(->(asked) { local(asked.who) }) + calls.parked.map(->(read) { read.token })
+  forwarded = calls.outbound.values.map(->(out) { gone(out.kind, out.token) })
+  commands + reads.map(->(token) { gone(Kind.Read, token) }) + forwarded
 end
 
 private
@@ -260,9 +267,11 @@ def unsent_kind(kind: String) -> String
   end
 end
 
-def refuse(who: Who, kind: String, text: String) -> Action
+def gone(call: Kind, token: Int) -> Action = Action.Fail(call, token, Types.CLOSED, "raft: the member ended")
+
+def refuse(call: Kind, who: Who, kind: String, text: String) -> Action
   case who
-    Who.Local(token) -> Action.Fail(token, kind, text)
+    Who.Local(token) -> Action.Fail(call, token, kind, text)
     Who.Remote(from, id) -> Action.Tell(from, id, Rpc.Answer.Failed(kind))
   end
 end
@@ -274,7 +283,9 @@ def done(who: Who, reply: Bytes) -> Action
   end
 end
 
-def busy(calls: Calls, who: Who) -> Step = Step(calls: calls, actions: [refuse(who, Types.BUSY, BUSY_TEXT)])
+def busy(calls: Calls, call: Kind, who: Who) -> Step
+  Step(calls: calls, actions: [refuse(call, who, Types.BUSY, BUSY_TEXT)])
+end
 
 def kind_of(ask: Rpc.Ask) -> Kind
   case ask
@@ -285,7 +296,7 @@ end
 
 # The call goes to the leader as a message, and its caller waits in `outbound`.
 def forward(calls: Calls, view: View, leader: String, token: Int, ask: Rpc.Ask) -> Step
-  return busy(calls, Who.Local(token)) if not room?(calls, Lane.Forwards)
+  return busy(calls, kind_of(ask), Who.Local(token)) if not room?(calls, Lane.Forwards)
 
   issued = issue(calls)
   out = Outbound(to: leader, term: view.term, until: view.until, kind: kind_of(ask), token: token)
@@ -296,25 +307,22 @@ def forward(calls: Calls, view: View, leader: String, token: Int, ask: Rpc.Ask) 
 end
 
 # The core takes the call as its own; a read goes under a number of the core's own, which maps to who waits for it.
-def take(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Step
+def take(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Arrival
   case ask
     Rpc.Ask.Command(bytes) ->
       if room?(calls, Lane.Commands)
-        Step(calls: calls, actions: [Action.Propose(bytes, who)])
+        Arrival.Propose(bytes, who)
       else
-        busy(calls, who)
+        Arrival.Settled(busy(calls, Kind.Command, who))
       end
 
     Rpc.Ask.Read ->
       if room?(calls, Lane.Reads)
         issued = issue(calls)
         asked = Asked(who: who, until: view.until)
-        Step(
-          calls: issued.calls.with(reads: issued.calls.reads.put(issued.id, asked)),
-          actions: [Action.Ask(issued.id)],
-        )
+        Arrival.Ask(issued.calls.with(reads: issued.calls.reads.put(issued.id, asked)), issued.id)
       else
-        busy(calls, who)
+        Arrival.Settled(busy(calls, Kind.Read, who))
       end
   end
 end
@@ -328,7 +336,7 @@ end
 
 def refused(calls: Calls, client: Optional[Who], kind: String, text: String) -> Step
   case client
-    some(who) -> Step(calls: calls, actions: [refuse(who, kind, text)])
+    some(who) -> Step(calls: calls, actions: [refuse(Kind.Command, who, kind, text)])
     none -> idle(calls)
   end
 end
@@ -353,7 +361,10 @@ end
 def unread(calls: Calls, id: Int, text: String) -> Step
   case calls.reads.get(id)
     some(asked) ->
-      Step(calls: calls.with(reads: calls.reads.delete(id)), actions: [refuse(asked.who, Types.NOT_LEADER, text)])
+      Step(
+        calls: calls.with(reads: calls.reads.delete(id)),
+        actions: [refuse(Kind.Read, asked.who, Types.NOT_LEADER, text)],
+      )
 
     none -> idle(calls)
   end
@@ -368,12 +379,12 @@ def finish(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step
           idle(calls.with(parked: calls.parked.push(Parked(index: index, token: out.token, until: view.until))))
 
         Rpc.Answer.Failed(kind) ->
-          Step(calls: calls, actions: [Action.Fail(out.token, kind, "raft: the leader refused the read")])
+          Step(calls: calls, actions: [Action.Fail(Kind.Read, out.token, kind, "raft: the leader refused the read")])
 
         Rpc.Answer.Reply(_) ->
           Step(
             calls: calls,
-            actions: [Action.Fail(out.token, Types.CORRUPT, "raft: the leader gave a reply to a read")],
+            actions: [Action.Fail(Kind.Read, out.token, Types.CORRUPT, "raft: the leader gave a reply to a read")],
           )
       end
   end
@@ -382,8 +393,9 @@ end
 def command_answer(token: Int, answer: Rpc.Answer) -> Action
   case answer
     Rpc.Answer.Reply(bytes) -> Action.Done(token, bytes)
-    Rpc.Answer.Failed(kind) -> Action.Fail(token, kind, "raft: the leader refused the command")
-    Rpc.Answer.Index(_) -> Action.Fail(token, Types.CORRUPT, "raft: the leader gave a read index to a command")
+    Rpc.Answer.Failed(kind) -> Action.Fail(Kind.Command, token, kind, "raft: the leader refused the command")
+    Rpc.Answer.Index(_) ->
+      Action.Fail(Kind.Command, token, Types.CORRUPT, "raft: the leader gave a read index to a command")
   end
 end
 
@@ -405,25 +417,30 @@ def expired(calls: Calls, view: View) -> Step
     out = calls.outbound[id]
     if view.term != out.term or view.leader != some(out.to)
       actions = actions.push(
-        Action.Fail(out.token, moved_kind(out.kind), "raft: the leader changed before it answered"),
+        Action.Fail(out.kind, out.token, moved_kind(out.kind), "raft: the leader changed before it answered"),
       )
 
       kept = kept.delete(id)
     elsif view.now >= out.until
-      actions = actions.push(Action.Fail(out.token, Types.TIMEOUT, "raft: the leader did not answer in time"))
+      actions = actions.push(
+        Action.Fail(out.kind, out.token, Types.TIMEOUT, "raft: the leader did not answer in time"),
+      )
+
       kept = kept.delete(id)
     end
   end
 
   for read in calls.parked.select(->(read) { view.now >= read.until })
     actions = actions.push(
-      Action.Fail(read.token, Types.TIMEOUT, "raft: the state did not reach the read index in time"),
+      Action.Fail(Kind.Read, read.token, Types.TIMEOUT, "raft: the state did not reach the read index in time"),
     )
   end
 
   abandoned = calls.reads.keys.select(->(id) { view.now >= calls.reads[id].until })
   for id in abandoned
-    actions = actions.push(refuse(calls.reads[id].who, Types.TIMEOUT, "raft: the read was not confirmed in time"))
+    actions = actions.push(
+      refuse(Kind.Read, calls.reads[id].who, Types.TIMEOUT, "raft: the read was not confirmed in time"),
+    )
   end
 
   # The core drops what it holds for them: a cut-off leader would otherwise keep every read that was asked of it.
