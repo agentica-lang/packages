@@ -9,23 +9,79 @@ import Failure from "../protocol/failure"
 import Messages from "../message"
 import Replies from "../channels/replies"
 
-## The events channels, by channel id and consumer tag.
+## The messages that the events of a consumer hold when its channel has no limit (0), besides the 2 that every events has
+## for its end.
+UNLIMITED_EVENTS = 1_000
+
+## A consumer whose `consume-ok` was not given to its caller yet.
+struct Waiting
+  id: Int
+  tag: String
+end
+
+## The events channels, by channel id and consumer tag, and the consumers that wait to start.
 struct Sinks
   private
 
   by_channel: Map[Int, Map[String, Channel[Messages.Event]]]
+  starting: List[Waiting]
+end
+
+## The events that `open` made, and the sinks with them.
+struct Opened
+  sinks: Sinks
+  events: Channel[Messages.Event]
 end
 
 ## No consumer.
-def new() -> Sinks = Sinks(by_channel: {})
+def new() -> Sinks = Sinks(by_channel: {}, starting: [])
 
 ## The channel ids that have a consumer, lowest first.
 def ids(sinks: Sinks) -> List[Int] = sinks.by_channel.keys.sort()
 
-## The events of the consumer `tag` of the channel `id`.
+## The events of the consumer `tag` of the channel `id`, made for the `prefetch` that the broker applies to it. The
+## consumer waits to start: `started` tells that its caller has it, and `stale` closes it when it never will.
+def open(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Opened
+  capacity = prefetch + 2
+  if prefetch < 1
+    capacity = UNLIMITED_EVENTS + 2
+  end
+
+  events: Channel[Messages.Event] = Channel.new(capacity)
+  held = add(sinks, id, tag, events)
+  Opened(sinks: held.with(starting: held.starting.push(Waiting(id: id, tag: tag))), events: events)
+end
+
+## The events of the consumer `tag` of the channel `id`, as they are (the caller has them already).
 def add(sinks: Sinks, id: Int, tag: String, events: Channel[Messages.Event]) -> Sinks
   consumers = sinks.by_channel.get(id).unwrap_or({})
-  Sinks(by_channel: sinks.by_channel.put(id, consumers.put(tag, events)))
+  sinks.with(by_channel: sinks.by_channel.put(id, consumers.put(tag, events)))
+end
+
+## The consumer `tag` of the channel `id` was given to its caller.
+def started(sinks: Sinks, id: Int, tag: String) -> Sinks
+  sinks.with(starting: sinks.starting.select { |waiting| waiting.id != id or waiting.tag != tag })
+end
+
+## Whether a consumer waits to start.
+def starting?(sinks: Sinks) -> Bool = not sinks.starting.empty?
+
+## The consumers that wait to start and are not `alive` any more (their `consume` was dropped for its time, or its
+## channel is gone) close with no event: nobody has their events.
+def stale(sinks: Sinks, alive: Fn[Int, String, Bool]) -> Sinks
+  left = sinks
+  for waiting in sinks.starting
+    next if alive.call(waiting.id, waiting.tag)
+
+    case events_of(left, waiting.id, waiting.tag)
+      some(events) -> events.close
+      none -> nil
+    end
+
+    left = started(forget(left, waiting.id, waiting.tag), waiting.id, waiting.tag)
+  end
+
+  left
 end
 
 ## Gives the message to its consumer: true when it was taken, false when the consumer has no events (it is over, or
@@ -81,7 +137,7 @@ def release(sinks: Sinks, id: Int, e: Error) -> Sinks
     end
   end
 
-  Sinks(by_channel: sinks.by_channel.delete(id))
+  sinks.with(by_channel: sinks.by_channel.delete(id))
 end
 
 ## Every consumer of every channel ends with `e`: the connection is over.
@@ -101,9 +157,9 @@ def forget(sinks: Sinks, id: Int, tag: String) -> Sinks
   case sinks.by_channel.get(id)
     some(consumers) ->
       left = consumers.delete(tag)
-      return Sinks(by_channel: sinks.by_channel.delete(id)) if left.empty?
+      return sinks.with(by_channel: sinks.by_channel.delete(id)) if left.empty?
 
-      Sinks(by_channel: sinks.by_channel.put(id, left))
+      sinks.with(by_channel: sinks.by_channel.put(id, left))
     none -> sinks
   end
 end
@@ -123,7 +179,7 @@ end
 
 # The error that a reader of full events gets when the broker cancelled its consumer.
 def broker_cancel(tag: String) -> Optional[Error]
-  cancelled: Result[Void] = Errors.closed_channel("the broker cancelled the consumer #{tag}", none)
+  cancelled: Result[Void] = Errors.closed_channel("the broker cancelled the consumer #{Failure.printable(tag)}", none)
   case cancelled
     error(e) -> some(e)
     ok(_) -> none

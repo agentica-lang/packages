@@ -48,10 +48,12 @@ struct Chan
 end
 
 ## A consumer of a channel: the tag that names it (the one the caller gave, or one made for it), and its events, which
-## the caller reads with `consumer.events.recv(ms)`: the messages, and then its end, once (`Messages.Event`). The events
-## hold the prefetch of the channel and 2 more (`DEFAULT_PREFETCH` when no `qos` was set), so a consumer that acks what
-## it reads never fills them; one that does fill them (it reads too slowly, or has `no_ack`) is cancelled, and its
-## events close with `amqp.limit`.
+## the caller reads with `consumer.events.recv(ms)`: the messages, and then its end, once (`Messages.Event`). The session
+## makes the events for the prefetch that the broker applies to the consumer (the answered `qos` of the channel, or 100)
+## and 2 more, so a consumer that acks what it reads never fills them; one that does fill them (it reads too slowly, or
+## has `no_ack`) is cancelled, and its events close with `amqp.limit`. A reader that is done must `cancel` the consumer
+## and not close its events: the messages that were in stay unacked until the channel closes, and the consumer timeout
+## of RabbitMQ then closes the channel.
 struct Consumer
   tag: String
   events: Channel[Messages.Event]
@@ -275,8 +277,10 @@ def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Conte
 end
 
 ## Sets the prefetch of the consumers that start on the channel from now on (`basic.qos`): at most `prefetch_count`
-## messages that are not acked for each of them, or for the whole channel with `global`. 0 is no limit, and then the
-## events of a consumer hold 1000 messages. A count over 65535 is `amqp.argument`.
+## messages that are not acked for each of them. Only a `qos` that is not `global` (the limit of the whole channel, which
+## RabbitMQ deprecates) sets it, and it counts once the broker has answered: wait for `qos` before `consume`. A channel
+## with no such answer gets 100 at its first `consume`. 0 is no limit, and then the events of a consumer hold 1000
+## messages. A count over 65535 is `amqp.argument`.
 def qos(chan: Chan, prefetch_count: Int, global: Bool = false) -> Result[Void]
   if prefetch_count < 0 or prefetch_count > MAX_PREFETCH
     return Errors.argument("the prefetch #{prefetch_count} is not from 0 to #{MAX_PREFETCH}")
@@ -313,13 +317,11 @@ def consume(
     arguments: {},
   )
 
-  ask = ->(reply: Actor.Reply[Int]) { Session.Msg.Prefetch(chan.id, chan.serial, reply) }
-  prefetch = try Request.ask(chan.connection.callee, deadline, ask)
-  events: Channel[Messages.Event] = Channel.new(events_capacity(prefetch))
-  make = ->(reply: Session.Who) { Session.Msg.Consume(chan.id, chan.serial, reply, request, events, deadline) }
+  handoff: Channel[Channel[Messages.Event]] = Channel.new(1)
+  make = ->(reply: Session.Who) { Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, deadline) }
   reply = try await(chan.connection, deadline, make)
   case reply
-    Channels.Reply.Started(_, _, started) -> ok(Consumer(tag: started, events: events))
+    Channels.Reply.Started(_, _, started) -> taken(handoff, started)
     _ -> mismatch(reply, "a basic.consume")
   end
 end
@@ -339,7 +341,10 @@ end
 
 ## Acks a delivery of the channel (`basic.ack`), or all the deliveries up to it with `multiple`. A tag that does not
 ## wait for an ack on the channel (it was settled, its consumer has `no_ack`, or it never was delivered) is
-## `amqp.argument` and nothing is written, since the broker would close the channel for it.
+## `amqp.argument` and nothing is written, since the broker would close the channel for it. A writer that holds as many
+## items as the room of the connection allows (the broker is not reading: a blocked connection) makes the call
+## `amqp.limit` with nothing written and the tag still waiting, so it can be asked again. A caller that gave up has
+## nothing written either.
 def ack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false) -> Result[Void]
   settle(chan, Frames.Method.BasicAck(Frames.Ack(tag: delivery.delivery_tag, multiple: multiple)))
 end
@@ -375,7 +380,6 @@ private
 
 # The most that `basic.qos` takes (an unsigned 16 bit number), and the room of the events of a consumer with no limit.
 MAX_PREFETCH = 65_535
-UNLIMITED_EVENTS = 1_000
 # The notices that wait for a reader.
 NOTICES = 16
 # The time between two looks for room in the writer: it doubles from the first to the last.
@@ -419,11 +423,12 @@ def queued(chan: Chan, job: Session.Job) -> Result[Session.Sent]
   outcome
 end
 
-# The events of a consumer hold the prefetch and 2 more: its end, which is an event, has room.
-def events_capacity(prefetch: Int) -> Int
-  return UNLIMITED_EVENTS if prefetch <= 0
-
-  prefetch + 2
+# The events that the session made for the consumer when it took the consume.
+def taken(handoff: Channel[Channel[Messages.Event]], tag: String) -> Result[Consumer]
+  case handoff.recv(0)
+    ok(events) -> ok(Consumer(tag: tag, events: events))
+    error(_) -> Errors.protocol("a consumer started with no events")
+  end
 end
 
 def settle(chan: Chan, method: Frames.Method) -> Result[Void]

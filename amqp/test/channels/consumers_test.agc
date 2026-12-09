@@ -17,10 +17,20 @@ def fresh() -> Channels.State[Int]
   made.unwrap!
 end
 
-# One channel, open: id 1, serial 1.
-def opened() -> Channels.State[Int]
+# One channel, open: id 1, serial 1, with no `qos` answered.
+def bare() -> Channels.State[Int]
   state = Channels.open(fresh(), 0).state
   Channels.on_method(state, 1, Frames.Method.ChannelOpenOk, NOW).unwrap!.state
+end
+
+# The same with a `qos` answered, so a consume writes nothing before its own frame.
+def opened() -> Channels.State[Int]
+  asked = Channels.call(bare(), 1, 1, call_on(qos_of(100, false), 9, LATER), NOW)
+  Channels.on_method(asked.state, 1, Frames.Method.BasicQosOk, NOW).unwrap!.state
+end
+
+def qos_of(count: Int, global: Bool) -> Frames.Method
+  Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: count, global: global))
 end
 
 def consume_of(tag: String, no_ack: Bool = false, nowait: Bool = false) -> Frames.Consume
@@ -42,7 +52,7 @@ end
 
 # The channel with a consumer `tag` started: its consume written and its `consume-ok` read.
 def started(state: Channels.State[Int], tag: String, no_ack: Bool = false) -> Channels.State[Int]
-  consuming = Channels.consume(state, 1, 1, consume_of(tag, no_ack), 0, LATER, NOW).unwrap!
+  consuming = Channels.consume(state, 1, 1, consume_of(tag, no_ack), 0, LATER, 100, NOW).unwrap!
   answered = Channels.on_method(consuming.step.state, 1, Frames.Method.BasicConsumeOk(consuming.tag), NOW)
   answered.unwrap!.state
 end
@@ -118,7 +128,7 @@ end
 
 def test_a_consume_is_a_call_whose_answer_starts_the_consumer_and_a_delivery_is_given_with_its_flag() -> Result[Void]
   state = opened()
-  consuming = try Channels.consume(state, 1, 1, consume_of("c1"), 7, LATER, NOW)
+  consuming = try Channels.consume(state, 1, 1, consume_of("c1"), 7, LATER, 100, NOW)
   try Test.eq(consuming.tag, "c1")
   try Test.eq(written(consuming.step), ["1 BasicConsume"])
 
@@ -140,32 +150,32 @@ end
 
 def test_a_consumer_tag_is_made_when_empty_and_one_in_use_or_waiting_is_an_argument_error() -> Result[Void]
   state = opened()
-  first = try Channels.consume(state, 1, 1, consume_of(""), 0, LATER, NOW)
-  second = try Channels.consume(first.step.state, 1, 1, consume_of(""), 1, LATER, NOW)
+  first = try Channels.consume(state, 1, 1, consume_of(""), 0, LATER, 100, NOW)
+  second = try Channels.consume(first.step.state, 1, 1, consume_of(""), 1, LATER, 100, NOW)
   try Test.eq(first.tag != second.tag, true)
   try Test.eq(written(second.step), [])
 
-  named = try Channels.consume(second.step.state, 1, 1, consume_of("mine"), 2, LATER, NOW)
+  named = try Channels.consume(second.step.state, 1, 1, consume_of("mine"), 2, LATER, 100, NOW)
   try Test.eq(
-    kind_of(Channels.consume(named.step.state, 1, 1, consume_of("mine"), 3, LATER, NOW)),
+    kind_of(Channels.consume(named.step.state, 1, 1, consume_of("mine"), 3, LATER, 100, NOW)),
     "amqp.argument none",
   )
 
   try Test.eq(
-    kind_of(Channels.consume(named.step.state, 1, 1, consume_of(first.tag), 3, LATER, NOW)),
+    kind_of(Channels.consume(named.step.state, 1, 1, consume_of(first.tag), 3, LATER, 100, NOW)),
     "amqp.argument none",
   )
 
   try Test.eq(
-    kind_of(Channels.consume(state, 1, 1, consume_of("c", nowait: true), 0, LATER, NOW)),
+    kind_of(Channels.consume(state, 1, 1, consume_of("c", nowait: true), 0, LATER, 100, NOW)),
     "amqp.argument none",
   )
 
-  try Test.eq(kind_of(Channels.consume(state, 1, 9, consume_of("c"), 0, LATER, NOW)), "amqp.closed.channel none")
+  try Test.eq(kind_of(Channels.consume(state, 1, 9, consume_of("c"), 0, LATER, 100, NOW)), "amqp.closed.channel none")
 
   # A consumer that started keeps its tag taken.
   running = started(state, "c1")
-  Test.eq(kind_of(Channels.consume(running, 1, 1, consume_of("c1"), 0, LATER, NOW)), "amqp.argument none")
+  Test.eq(kind_of(Channels.consume(running, 1, 1, consume_of("c1"), 0, LATER, 100, NOW)), "amqp.argument none")
 end
 
 def test_a_cancel_of_the_broker_ends_the_consumer_and_is_answered_unless_it_says_nowait() -> Result[Void]
@@ -271,7 +281,7 @@ end
 # again (it is lost with `no_ack`, which cannot be saved). The consumer ends with no `Ended`: no caller knew it.
 def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_sends_its_messages_back() -> Result[Void]
   state = opened()
-  acks = try Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, NOW)
+  acks = try Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, 100, NOW)
   late = try Channels.on_method(acks.step.state, 1, Frames.Method.BasicConsumeOk("acks"), NOW + 10)
   try Test.eq(answers(late), ["3: amqp.timeout"])
   try Test.eq(written(late), ["1 BasicCancel"])
@@ -296,7 +306,7 @@ def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_
   try Test.eq(kind_of(Channels.on_command(done.state, 1, deliver_of("acks", 6), NOW)), CLOSE_TO)
 
   # With `no_ack` the message is lost: nothing to write. A cancel behind another call waits for it.
-  quiet = try Channels.consume(state, 1, 1, consume_of("quiet", true), 3, NOW + 10, NOW)
+  quiet = try Channels.consume(state, 1, 1, consume_of("quiet", true), 3, NOW + 10, 100, NOW)
   behind = Channels.call(quiet.step.state, 1, 1, call_on(get_for(true), 8, LATER), NOW)
   gone = try Channels.on_method(behind.state, 1, Frames.Method.BasicConsumeOk("quiet"), NOW + 10)
   try Test.eq(written(gone), ["1 BasicGet"])
@@ -313,7 +323,7 @@ end
 # for a `get-ok`: the message goes back, unless the get had `no_ack`.
 def test_an_answer_that_its_caller_did_not_take_leaves_nothing_with_the_broker() -> Result[Void]
   state = opened()
-  consuming = try Channels.consume(state, 1, 1, consume_of("c1"), 3, LATER, NOW)
+  consuming = try Channels.consume(state, 1, 1, consume_of("c1"), 3, LATER, 100, NOW)
   answered = try Channels.on_method(consuming.step.state, 1, Frames.Method.BasicConsumeOk("c1"), NOW)
   try Test.eq(answers(answered), ["3: started 1 c1"])
   left = Channels.untaken(answered.state, answered.answers[0])
@@ -345,7 +355,7 @@ def with_orphan(held: Int, waiting: List[Int]) -> Channels.State[Int]
     state = Channels.on_command(state, 1, deliver_of("c2", number), NOW).unwrap!.state
   end
 
-  acks = Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, NOW).unwrap!
+  acks = Channels.consume(state, 1, 1, consume_of("acks"), 3, NOW + 10, 100, NOW).unwrap!
   late = Channels.on_method(acks.step.state, 1, Frames.Method.BasicConsumeOk("acks"), NOW + 10).unwrap!
   Channels.on_command(late.state, 1, deliver_of("acks", held), NOW + 11).unwrap!.state
 end
@@ -436,6 +446,57 @@ def test_a_message_that_the_consumer_cannot_take_goes_back_and_the_consumer_is_c
   Test.eq(written(Channels.unread(quiet.state, 1, quiet.deliveries[0], NOW)), ["1 BasicCancel"])
 end
 
+# A channel gets `basic.qos` 100 before its first consumer unless a `qos` of the channel (not `global`) was
+# answered: what
+# is queued or dropped for its time does not count, and a retry of the consume sends no second one while one is queued.
+def test_a_consume_sets_the_default_prefetch_until_a_qos_of_the_channel_is_answered() -> Result[Void]
+  first = try Channels.consume(bare(), 1, 1, consume_of("c1"), 1, LATER, 100, NOW)
+  try Test.eq(written(first.step), ["1 BasicQos"])
+  try Test.eq(first.prefetch, 100)
+  second = try Channels.consume(first.step.state, 1, 1, consume_of("c2"), 2, LATER, 100, NOW)
+  try Test.eq(written(second.step), [])
+  qos_ok = try Channels.on_method(second.step.state, 1, Frames.Method.BasicQosOk, NOW)
+  try Test.eq(written(qos_ok), ["1 BasicConsume"])
+  one_ok = try Channels.on_method(qos_ok.state, 1, Frames.Method.BasicConsumeOk("c1"), NOW)
+  try Test.eq(written(one_ok), ["1 BasicConsume"])
+  two_ok = try Channels.on_method(one_ok.state, 1, Frames.Method.BasicConsumeOk("c2"), NOW)
+  third = try Channels.consume(two_ok.state, 1, 1, consume_of("c3"), 3, LATER, 100, NOW)
+  try Test.eq(written(third.step), ["1 BasicConsume"])
+
+  # The two frames wait behind a call that is not answered in the time of the consume: they are dropped, and
+  # nothing was
+  # answered for the channel, so the next consume writes the `qos` again.
+  slow = Channels.call(bare(), 1, 1, call_on(get_for(true), 5, LATER), NOW)
+  late = try Channels.consume(slow.state, 1, 1, consume_of("c1"), 6, NOW + 10, 100, NOW)
+  try Test.eq(written(late.step), [])
+  dropped = try Channels.on_method(late.step.state, 1, Frames.Method.BasicGetEmpty, NOW + 20)
+  try Test.eq(written(dropped), [])
+  again = try Channels.consume(dropped.state, 1, 1, consume_of("c1"), 7, LATER, 100, NOW + 21)
+  try Test.eq(written(again.step), ["1 BasicQos"])
+  try Test.eq(Channels.consumer?(again.step.state, 1, "c1"), true)
+  Test.eq(Channels.consumer?(dropped.state, 1, "c1"), false)
+end
+
+def answered_qos(count: Int, global: Bool) -> Channels.State[Int]
+  asked = Channels.call(bare(), 1, 1, call_on(qos_of(count, global), 9, LATER), NOW)
+  Channels.on_method(asked.state, 1, Frames.Method.BasicQosOk, NOW).unwrap!.state
+end
+
+# The prefetch of a consumer is the one the broker answered; a `global` one does not count (it limits the channel), and
+# the default still goes out for the consumer.
+def test_the_prefetch_of_a_consumer_is_the_one_the_broker_answered_and_global_does_not_count() -> Result[Void]
+  seven = try Channels.consume(answered_qos(7, false), 1, 1, consume_of("c"), 1, LATER, 100, NOW)
+  try Test.eq(seven.prefetch, 7)
+  try Test.eq(written(seven.step), ["1 BasicConsume"])
+  unlimited = try Channels.consume(answered_qos(0, false), 1, 1, consume_of("c"), 1, LATER, 100, NOW)
+  try Test.eq(unlimited.prefetch, 0)
+  wide = try Channels.consume(answered_qos(500, true), 1, 1, consume_of("c"), 1, LATER, 100, NOW)
+  try Test.eq(wide.prefetch, 100)
+  try Test.eq(written(wide.step), ["1 BasicQos"])
+  stale = Channels.consume(answered_qos(7, false), 1, 2, consume_of("c"), 1, LATER, 100, NOW)
+  Test.eq(kind_of(stale), "amqp.closed.channel none")
+end
+
 def test_a_delivery_tag_is_settled_once_and_multiple_settles_all_up_to_it() -> Result[Void]
   state = started(started(opened(), "c1"), "noack", true)
   for number in [1, 2, 3, 4]
@@ -509,7 +570,7 @@ def test_the_end_of_a_channel_or_a_connection_ends_every_consumer_with_its_error
       lost = Channels.fail_all(state, e)
       try Test.eq(ended(lost), ["1 a failed amqp.closed.connection", "1 b failed amqp.closed.connection"])
       Test.eq(
-        kind_of(Channels.consume(lost.state, 1, 1, consume_of("c"), 0, LATER, NOW)),
+        kind_of(Channels.consume(lost.state, 1, 1, consume_of("c"), 0, LATER, 100, NOW)),
         "amqp.closed.channel some(320)",
       )
     ok(_) -> ok()

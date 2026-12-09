@@ -69,11 +69,12 @@ struct Step[W]
   dropped: List[Replies.Ended] = []
 end
 
-## A consumer that is starting: the step of its `basic.consume` (written now or queued behind the call in flight) and
-## the tag that names it.
+## A consumer that is starting: the step of its `basic.consume` (written now or queued behind the call in flight), the
+## tag that names it, and the prefetch that the broker will apply to it (the answered `qos` of the channel, or the default).
 struct Consuming[W]
   step: Step[W]
   tag: String
+  prefetch: Int
 end
 
 ## What a publish gets from its channel: the state with the number registered (a channel in confirm mode), the number,
@@ -144,7 +145,10 @@ end
 ## its deliveries. The tag is the one of `request`, or one that this makes when it is empty; one that a consumer (or a
 ## consume that is waiting) has already is `amqp.argument`, and so is `nowait`, which has no answer to start the
 ## consumer from. The frame is made here, so one over `frame_max` is `amqp.too_large` with nothing sent, and a channel
-## that is not open is `amqp.closed.channel`.
+## that is not open is `amqp.closed.channel`. A channel whose `qos` has not been answered (a `qos` with `global` is not
+## one) gets `basic.qos` with `default_prefetch` first, as a call that nobody waits for, unless one is queued already: it
+## has the time of the consume, so it never goes out after the consume is dropped. The prefetch is the one that the
+## broker answered for, or the default.
 def consume[W](
   state: State[W],
   id: Int,
@@ -152,6 +156,7 @@ def consume[W](
   request: Frames.Consume,
   reply: W,
   deadline: Int,
+  default_prefetch: Int,
   now: Int,
 ) -> Result[Consuming[W]]
   return Errors.argument("a consume with nowait has no answer to start the consumer from") if request.nowait
@@ -161,8 +166,16 @@ def consume[W](
   method = Frames.Method.BasicConsume(request.with(consumer_tag: chosen.tag))
   frame = try Methods.frame(id, method, state.frame_max)
   call = Call(request: method, frame: frame, reply: some(reply), deadline: deadline)
-  step = place(state, id, slot.with(consumers: chosen.state), call, now)
-  ok(Consuming(step: step, tag: chosen.tag))
+  held = slot.with(consumers: chosen.state)
+  first = defaulted(state, id, held, default_prefetch, deadline, now)
+  step = place(first.state, id, first.state.slots.get(id).unwrap!, call, now)
+  ok(
+    Consuming(
+      step: step.with(frames: first.frames + step.frames),
+      tag: chosen.tag,
+      prefetch: held.prefetch.unwrap_or(default_prefetch),
+    ),
+  )
 end
 
 ## Cancels a consumer: `basic.cancel` is a call of the channel, answered with `cancel-ok`. What the broker sent before
@@ -367,6 +380,14 @@ def open?[W](state: State[W], id: Int) -> Bool
   end
 end
 
+## Whether `tag` is a consumer of the channel `id`, started or starting (its `consume` is in flight or waits).
+def consumer?[W](state: State[W], id: Int, tag: String) -> Bool
+  case state.slots.get(id)
+    some(slot) -> Consumers.known?(slot.consumers, tag) or starting_tags(slot).include?(tag)
+    none -> false
+  end
+end
+
 ## A message that its consumer cannot take (the reader of its events left, or does not read): it goes back to its queue
 ## (`basic.reject` with `requeue`, unless the consumer has `no_ack`, and then it is lost), and the consumer is
 ## cancelled as one that nobody takes, so the messages that come before `cancel-ok` go back too.
@@ -428,6 +449,7 @@ struct Slot[W]
   life: Life[W]
   confirms: Optional[Confirms.State[W]] = none
   consumers: Consumers.State
+  prefetch: Optional[Int] = none
 end
 
 # The slot after an answer, and the consumers that the answer ended.
@@ -555,6 +577,40 @@ def starting_tags[W](slot: Slot[W]) -> List[String]
   end
 
   tags
+end
+
+# The `basic.qos` that a channel gets before its first consumer when no `qos` was answered for it: a call that nobody
+# waits for, and not one more while it is queued (a consume that is tried again does not send another).
+def defaulted[W](state: State[W], id: Int, slot: Slot[W], count: Int, deadline: Int, now: Int) -> Step[W]
+  return Step(state: put(state, id, slot), frames: [], answers: []) if slot.prefetch.some? or default_queued?(slot)
+
+  method = Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: count, global: false))
+  nobody: Optional[W] = none
+  call = Call(request: method, frame: method_frame(state, id, method), reply: nobody, deadline: deadline)
+  place(state, id, slot, call, now)
+end
+
+def default_queued?[W](slot: Slot[W]) -> Bool
+  case slot.life
+    Life.Open(flight) ->
+      calls_of(flight).any? do |call|
+        case call.request
+          Frames.Method.BasicQos(qos) -> not qos.global and call.reply.none?
+          _ -> false
+        end
+      end
+
+    _ -> false
+  end
+end
+
+# The `qos` that the broker answered sets the prefetch of the consumers that start after it, when it is not `global`
+# (the limit of the channel, which does not bound one consumer).
+def prefetched[W](slot: Slot[W], request: Frames.Method) -> Slot[W]
+  case request
+    Frames.Method.BasicQos(qos) if not qos.global -> slot.with(prefetch: some(qos.prefetch_count))
+    _ -> slot
+  end
 end
 
 # The tags of the `basic.cancel` calls that are in flight or wait.
@@ -887,6 +943,7 @@ def applying[W](
     Frames.Method.ConfirmSelectOk -> ok(Applied(slot: selected(state, id, slot, request), ended: []))
     Frames.Method.BasicConsumeOk(tag) -> starting_consumer(slot, request, tag, late)
     Frames.Method.BasicCancelOk(tag) -> ending_consumer(slot, request, tag)
+    Frames.Method.BasicQosOk -> ok(Applied(slot: prefetched(slot, request), ended: []))
     _ -> ok(Applied(slot: slot, ended: []))
   end
 end

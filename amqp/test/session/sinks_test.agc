@@ -95,6 +95,33 @@ def test_the_end_of_a_consumer_with_full_events_is_the_reason_of_the_close() -> 
   end
 end
 
+# A consumer that never started (its `consume` was dropped for its time) closes with no event once nothing makes it
+# alive; one that started is left to its own end.
+def test_a_consumer_that_never_started_is_closed_and_one_that_started_is_kept() -> Result[Void]
+  opened = Sinks.open(Sinks.new(), 1, "late", 1)
+  mine = Sinks.open(opened.sinks, 1, "mine", 1)
+  taken = Sinks.started(mine.sinks, 1, "mine")
+  try Test.eq(Sinks.starting?(taken), true)
+  left = Sinks.stale(taken, ->(_: Int, _: String) { false })
+  try Test.eq(Sinks.starting?(left), false)
+  try Test.eq(read(opened.events), ["channel.closed"])
+  try Test.eq(Sinks.deliver(left, delivered("mine", 1)), true)
+  try Test.eq(Sinks.deliver(left, delivered("late", 2)), false)
+
+  # Capacity: the prefetch and 2 more; 1000 and 2 more with no limit.
+  limited = Sinks.open(Sinks.new(), 1, "c", 3)
+  sent = (1..6).map { |number| Sinks.deliver(limited.sinks, delivered("c", number)) }
+  try Test.eq(sent, [true, true, true, true, true, false])
+  unlimited = Sinks.open(Sinks.new(), 1, "c", 0)
+  Test.eq(
+    (1..1_003)
+      .map { |number| Sinks.deliver(unlimited.sinks, delivered("c", number)) }
+      .select { |accepted| not accepted }
+      .size,
+    1,
+  )
+end
+
 def test_the_consumers_of_a_channel_that_is_gone_end_together() -> Result[Void]
   failing do |e|
     first = events(2)

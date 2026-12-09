@@ -1,5 +1,6 @@
 import Amqp from "../../src/amqp"
 import Broker from "../support/broker"
+import Connect from "../support/connect"
 import Client from "../../src/session/client"
 import Content from "../../src/protocol/content"
 import Frames from "../../src/protocol/frames"
@@ -248,4 +249,130 @@ def test_a_consumer_that_does_not_read_is_cancelled_when_its_events_are_full() -
     Broker.methods(played).drop(6).take(1),
     [Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false))],
   )
+end
+
+# A consumer that acks by hand and does not keep up: what its events hold when they fill is still there to read,
+# and the
+# acks of it are written after `amqp.limit`; the message that did not fit went back to the queue.
+def test_a_manual_ack_consumer_that_overflows_keeps_its_buffered_messages_to_read_and_ack() -> Result[Void]
+  sent = (1..4).map { |number| deliver(number, "m") }
+  script = Broker.opening() + [Broker.Step.Answer(3)] + sent + reads(2)
+  acks = [on_channel(Frames.Method.BasicCancelOk(TAG))] + reads(3)
+  setup = Broker.begin(script + acks + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+
+  connection = try Amqp.connect(setup.url)
+  chan = try Amqp.open(connection)
+  try Client.qos(chan, 1)
+  consumer = try Client.consume(chan, "q")
+  Task.sleep(400)
+  first = delivery_of(consumer)
+  second = delivery_of(consumer)
+  third = delivery_of(consumer)
+  try Test.eq([first.delivery_tag, second.delivery_tag, third.delivery_tag], [1, 2, 3])
+  try Test.eq(read_all(consumer), ["amqp.limit"])
+  try Client.ack(chan, first)
+  try Client.ack(chan, second)
+  try Client.ack(chan, third)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(
+    Broker.methods(played).drop(6),
+    [
+      Frames.Method.BasicReject(Frames.Reject(tag: 4, requeue: true)),
+      Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false)),
+      Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false)),
+      Frames.Method.BasicAck(Frames.Ack(tag: 2, multiple: false)),
+      Frames.Method.BasicAck(Frames.Ack(tag: 3, multiple: false)),
+      Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
+    ],
+  )
+end
+
+# The `basic.qos` that a consume queues for the default prefetch is dropped with the consume when it waits behind
+# a call
+# that outlasts its time (a `qos` with `global` here, which does not set the prefetch of a consumer either): the next
+# consume still writes it, so the consumer has the prefetch that its events were made for.
+def test_a_default_qos_that_was_dropped_with_its_consume_is_written_by_the_next_consume() -> Result[Void]
+  slow = [Broker.Step.Read(READ_MS), Broker.Step.Sleep(1_200), on_channel(Frames.Method.BasicQosOk)]
+  setup = Broker.begin(
+    Broker.opening() +
+    [Broker.Step.Answer(1)] +
+    slow +
+    [Broker.Step.Answer(2), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)],
+  )
+
+  connection = try Amqp.connect(setup.url, Amqp.Options(rpc_timeout_ms: 400))
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Client.qos(chan, 7, global: true)), "amqp.timeout none")
+  try Test.eq(outcome(Client.consume(chan, "q")), "amqp.timeout none")
+  Task.sleep(700)
+  consumer = try Client.consume(chan, "q")
+  try Test.eq(consumer.tag, "agentica.2")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(
+    Broker.methods(played).drop(4).take(3),
+    [
+      Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: 7, global: true)),
+      Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: 100, global: false)),
+      Frames.Method.BasicConsume(
+        Frames.Consume(
+          queue: "q",
+          consumer_tag: "agentica.2",
+          no_local: false,
+          no_ack: false,
+          exclusive: false,
+          nowait: false,
+          arguments: {},
+        ),
+      ),
+    ],
+  )
+end
+
+# The ack again until the room is there: a call that was a limit wrote nothing, so asking again cannot ack twice.
+def ack_patiently(chan: Amqp.Chan, delivery: Messages.Delivery) -> Result[Void]
+  tries = 0
+  while true
+    case Client.ack(chan, delivery)
+      ok(_) -> return ok()
+      error(e) if e.kind == "amqp.limit" ->
+        tries += 1
+        return error("the ack did not go in #{tries} tries") if tries > 60
+        Task.sleep(100)
+      error(e) -> return error("the ack: #{e.kind}")
+    end
+  end
+
+  ok()
+end
+
+# The ack of a caller waits for room like a publish does. The broker reads nothing for a while, so the writer is
+# stuck on
+# big publishes and the room is full: the acks are `amqp.limit` with nothing written and their tags still waiting, the
+# connection stays, and the same acks go out when the broker reads again.
+def test_acks_with_no_room_in_the_writer_are_a_limit_and_the_connection_stays() -> Result[Void]
+  sent = (1..3).map { |number| deliver(number, "m") }
+  stuck = [Broker.Step.Sleep(2_500), Broker.Step.AnswerClose(15_000)]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Answer(2)] + sent + stuck)
+
+  connection = try Connect.with_room(setup, 2, channel_max: 1, rpc_timeout_ms: 400)
+  chan = try Amqp.open(connection)
+  consumer = try Client.consume(chan, "q")
+  deliveries = [delivery_of(consumer), delivery_of(consumer), delivery_of(consumer)]
+  big = Content.Content(body: ("0123456789abcdef" * 65_536).bytes, properties: Content.Properties())
+  publication = Frames.Publication(exchange: "x", routing_key: "k", mandatory: false)
+  for _ in 1..24
+    _ = Client.publish(chan, publication, big, some(20))
+  end
+
+  try Test.eq(outcome(Client.ack(chan, deliveries[0])), "amqp.limit none")
+  try Test.eq(outcome(Client.nack(chan, deliveries[2], multiple: true)), "amqp.limit none")
+  try ack_patiently(chan, deliveries[0])
+  try Test.eq(outcome(Client.ack(chan, deliveries[0])), "amqp.argument none")
+  try ack_patiently(chan, deliveries[1])
+  try ack_patiently(chan, deliveries[2])
+  try Amqp.close(connection)
+  _ = try Broker.finish(setup)
+  ok()
 end

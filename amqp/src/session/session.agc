@@ -104,11 +104,9 @@ enum Msg
   # A caller that waits for the confirm of a number: the id and the serial of the channel, the number and the time
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
-  # The prefetch that the consumers of a channel start with, for the caller to size the events of a consumer.
-  Prefetch(Int, Int, Actor.Reply[Int])
-  # A consumer for a caller: the channel (id and serial), who asked, the request, its events and the time it
-  # waits until.
-  Consume(Int, Int, Who, Frames.Consume, Channel[Messages.Event], Int)
+  # A consumer for a caller: the channel (id and serial), who asked, the request, where to hand the events of the
+  # consumer (the session makes them, for the prefetch that the broker applies) and the time it waits until.
+  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Int)
   # The cancel of a consumer: the channel, who asked, the tag and the time it waits until.
   Cancel(Int, Int, Who, String, Int)
   # An `ack`, `nack` or `reject`: the channel, who asked and the method.
@@ -159,7 +157,6 @@ struct Wires
   channels: Channels.State[Who]
   room: Rooms.Room
   sinks: Sinks.Sinks
-  prefetch: Map[Int, Int]
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -224,7 +221,7 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
     Msg.Call(id, serial, who, request, frame, deadline) ->
       call = Channels.Call(request: request, frame: frame, reply: some(who), deadline: deadline)
       with_channels(
-        noting(state, id, request),
+        state,
         who,
         ->(channels: Channels.State[Who]) { Channels.call(channels, id, serial, call, now) },
         now,
@@ -251,9 +248,8 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
         now,
       )
-    Msg.Prefetch(id, _, reply) -> on_prefetch(state, id, reply)
-    Msg.Consume(id, serial, who, request, events, deadline) ->
-      on_consume(state, id, serial, who, request, events, deadline, now)
+    Msg.Consume(id, serial, who, request, handoff, deadline) ->
+      on_consume(state, id, serial, who, request, handoff, deadline, now)
     Msg.Cancel(id, serial, who, tag, deadline) ->
       with_channels(
         state,
@@ -265,45 +261,37 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
   end
 end
 
-# A `basic.qos` of a caller sets the prefetch that the consumers of its channel start with.
-def noting(state: State, id: Int, request: Frames.Method) -> State
-  case state.phase
-    Phase.Open(wires) ->
-      case request
-        Frames.Method.BasicQos(qos) ->
-          state.with(phase: Phase.Open(wires.with(prefetch: wires.prefetch.put(id, qos.prefetch_count))))
-        _ -> state
-      end
-
-    _ -> state
-  end
-end
-
-def on_prefetch(state: State, id: Int, reply: Actor.Reply[Int]) -> Actor.Step[State]
-  case state.phase
-    Phase.Open(wires) -> _ = Actor.reply(reply, wires.prefetch.get(id).unwrap_or(DEFAULT_PREFETCH))
-    _ -> _ = Actor.reply(reply, DEFAULT_PREFETCH)
-  end
-
-  Actor.continue(state)
-end
-
-# A consumer starts: the channel sets the default prefetch first when no `qos` was set (a call before the
-# `consume`, for
-# nobody), the events of the consumer are kept from the `consume`, and they go when its start does not (`untaken`, a
-# late `consume-ok`, the end of the channel).
+# A consumer starts: its events are made here, for the prefetch that the channel gives it (`Channels.consume` sets the
+# default one first when no `qos` was answered), and handed to the caller, who takes them when `consume` returns. They
+# go when its start does not (`untaken`, a late `consume-ok`, a `consume` dropped for its time, the end of
+# the channel).
 def on_consume(
   state: State,
   id: Int,
   serial: Int,
   who: Who,
   request: Frames.Consume,
-  events: Channel[Messages.Event],
+  handoff: Channel[Channel[Messages.Event]],
   deadline: Int,
   now: Int,
 ) -> Actor.Step[State]
   case state.phase
-    Phase.Open(wires) -> consume_open(state, wires, id, serial, who, request, events, deadline, now)
+    Phase.Open(wires) ->
+      case Channels.consume(wires.channels, id, serial, request, who, deadline, DEFAULT_PREFETCH, now)
+        error(e) ->
+          _ = Actor.reply(who, error(e))
+          Actor.continue(state)
+        ok(consuming) ->
+          sinks = wires.sinks
+          if consuming.step.answers.empty?
+            opened = Sinks.open(sinks, id, consuming.tag, consuming.prefetch)
+            sinks = opened.sinks
+            _ = handoff.send(opened.events, 0)
+          end
+
+          apply(state, wires.with(sinks: sinks), consuming.step, now)
+      end
+
     _ ->
       refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(who, refused)
@@ -311,56 +299,9 @@ def on_consume(
   end
 end
 
-def consume_open(
-  state: State,
-  wires: Wires,
-  id: Int,
-  serial: Int,
-  who: Who,
-  request: Frames.Consume,
-  events: Channel[Messages.Event],
-  deadline: Int,
-  now: Int,
-) -> Actor.Step[State]
-  first = default_prefetch(wires, id, serial, deadline, now)
-  case Channels.consume(first.state, id, serial, request, who, deadline, now)
-    error(e) ->
-      _ = Actor.reply(who, error(e))
-      apply(state, wires, first, now)
-    ok(consuming) ->
-      step = consuming.step
-      joined = step.with(frames: first.frames + step.frames, answers: first.answers + step.answers)
-      sinks = wires.sinks
-      if step.answers.empty?
-        sinks = Sinks.add(sinks, id, consuming.tag, events)
-      end
-
-      prefetch = wires.prefetch
-      if not prefetch.has_key?(id)
-        prefetch = prefetch.put(id, DEFAULT_PREFETCH)
-      end
-
-      apply(state, wires.with(sinks: sinks, prefetch: prefetch), joined, now)
-  end
-end
-
-# The `basic.qos` that a channel gets before its first consumer when no `qos` was set: a call that nobody waits for.
-def default_prefetch(wires: Wires, id: Int, serial: Int, deadline: Int, now: Int) -> Channels.Step[Who]
-  nothing = Channels.Step(state: wires.channels, frames: [], answers: [])
-  return nothing if wires.prefetch.has_key?(id)
-
-  method = Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: DEFAULT_PREFETCH, global: false))
-  case Methods.frame(id, method, wires.tune.frame_max)
-    ok(bytes) ->
-      nobody: Optional[Who] = none
-      call = Channels.Call(request: method, frame: bytes, reply: nobody, deadline: deadline)
-      Channels.call(wires.channels, id, serial, call, now)
-    error(_) -> nothing
-  end
-end
-
-# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack (`amqp.argument`, nothing is
-# written), and the caller is told which.
+# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack (`amqp.argument`) or the
+# writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was, so the call can be made again),
+# and the caller is told which. A caller that left has nothing written and its tag stays as it was.
 def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
   case state.phase
     Phase.Open(wires) ->
@@ -368,9 +309,7 @@ def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Metho
         error(e) ->
           _ = Actor.reply(who, error(e))
           Actor.continue(state)
-        ok(step) ->
-          _ = Actor.reply(who, ok(Channels.Reply.Answered(method)))
-          apply(state, wires, step, now)
+        ok(step) -> settle_written(state, wires, who, method, step, now)
       end
 
     _ ->
@@ -378,6 +317,27 @@ def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Metho
       _ = Actor.reply(who, refused)
       Actor.continue(state)
   end
+end
+
+def settle_written(
+  state: State,
+  wires: Wires,
+  who: Who,
+  method: Frames.Method,
+  step: Channels.Step[Who],
+  now: Int,
+) -> Actor.Step[State]
+  fresh = wires.with(room: written_room(state, wires))
+  stored = state.with(phase: Phase.Open(fresh))
+  if not Rooms.fits?(fresh.room, step.frames.map { |frame| frame.size }.sum)
+    full: Result[Channels.Reply] = Errors.limit("the writer holds too many frames to take the #{method.name}")
+    _ = Actor.reply(who, full)
+    return Actor.continue(stored)
+  end
+
+  return Actor.continue(stored) if not Actor.reply(who, ok(Channels.Reply.Answered(method)))
+
+  apply(stored, fresh, step, now)
 end
 
 # The link returns after it told its end (once) and the writer is done, so for a connection that is draining it is the
@@ -427,7 +387,6 @@ def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State
             channels: channels,
             room: Rooms.new(state.room_bytes, state.room_items),
             sinks: Sinks.new(),
-            prefetch: {},
           )
 
           Actor.continue(state.with(phase: Phase.Open(wires)))
@@ -667,8 +626,11 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
   channels = step.state
   frames = step.frames
   dropped = step.dropped
+  sinks = wires.sinks
   for answer in step.answers
-    if not Actor.reply(answer.to, answer.outcome)
+    if Actor.reply(answer.to, answer.outcome)
+      sinks = started(sinks, answer)
+    else
       left = Channels.untaken(channels, answer)
       channels = left.state
       frames = frames + left.frames
@@ -676,7 +638,6 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
     end
   end
 
-  sinks = wires.sinks
   for delivered in step.deliveries
     if not Sinks.deliver(sinks, delivered)
       unread = Channels.unread(channels, delivered.id, delivered, now)
@@ -690,11 +651,11 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
     sinks = Sinks.finish(sinks, ended)
   end
 
-  moved = wires.with(
-    channels: channels,
-    sinks: closed_sinks(channels, sinks),
-    prefetch: open_prefetch(channels, wires.prefetch),
-  )
+  if Sinks.starting?(sinks)
+    sinks = Sinks.stale(sinks, ->(id: Int, tag: String) { Channels.consumer?(channels, id, tag) })
+  end
+
+  moved = wires.with(channels: channels, sinks: sinks)
 
   case flush(state, moved, frames, now)
     ok(next) -> Actor.continue(next)
@@ -702,33 +663,12 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
   end
 end
 
-# The consumers of a channel that is not open any more (the ones that were started have their end told already) end
-# with `amqp.closed.channel`: one that did not start has no end of its own.
-def closed_sinks(channels: Channels.State[Who], sinks: Sinks.Sinks) -> Sinks.Sinks
-  left = sinks
-  for id in Sinks.ids(sinks)
-    if not Channels.open?(channels, id)
-      gone: Result[Void] = Errors.closed_channel("the channel is closed", none)
-      case gone
-        error(e) -> left = Sinks.release(left, id, e)
-        ok(_) -> nil
-      end
-    end
+# A consumer that was given to its caller: its events are its own from now on.
+def started(sinks: Sinks.Sinks, answer: Channels.Answer[Who]) -> Sinks.Sinks
+  case answer.outcome
+    ok(Channels.Reply.Started(id, _, tag)) -> Sinks.started(sinks, id, tag)
+    _ -> sinks
   end
-
-  left
-end
-
-# The prefetch of the channels that are open: the id of a channel that closed may be given to another.
-def open_prefetch(channels: Channels.State[Who], prefetch: Map[Int, Int]) -> Map[Int, Int]
-  kept = prefetch
-  for id in prefetch.keys
-    if not Channels.open?(channels, id)
-      kept = kept.delete(id)
-    end
-  end
-
-  kept
 end
 
 # The frames are written. A queue that is closed is a writer that ended: the state is kept, as for a heartbeat, and the
@@ -757,13 +697,12 @@ def fail_channels(wires: Wires, e: Error) -> Void
   Sinks.release_all(sinks, e)
 end
 
+# The frames of one step are one item of the outbox, as the frames of a publish are: a step cannot fill the outbox, and
+# nothing comes between its frames.
 def write_frames(wires: Wires, frames: List[Bytes], now: Int) -> Result[Wires]
-  written = wires
-  for frame in frames
-    written = try write(written, frame, now)
-  end
+  return ok(wires) if frames.empty?
 
-  ok(written)
+  write(wires, Bytes.concat(frames), now)
 end
 
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.

@@ -1,5 +1,6 @@
 import Amqp from "../../src/amqp"
 import Broker from "../support/broker"
+import Connect from "../support/connect"
 import Content from "../../src/protocol/content"
 import Handshake from "../../src/connection/handshake"
 import Methods from "../../src/protocol/methods"
@@ -273,29 +274,6 @@ def test_a_publish_waits_for_room_in_the_writer_and_gives_up_in_its_time() -> Re
   ok()
 end
 
-# A connection with the room of the writer set by the test: the options of the package do not have it.
-def open_with(
-  setup: Broker.Setup,
-  room_items: Int,
-  channel_max: Int = 2047,
-  rpc_timeout_ms: Int = 30_000,
-) -> Result[Amqp.Connection]
-  url = try Amqp.parse_url(setup.url)
-  config = Handshake.Config(user: url.user, password: url.password, vhost: url.vhost, channel_max: channel_max)
-  Client.open(
-    Client.Start(
-      host: url.host,
-      port: url.port,
-      config: config,
-      connect_timeout_ms: 5_000,
-      write_timeout_ms: 10_000,
-      rpc_timeout_ms: rpc_timeout_ms,
-      room_bytes: 1_073_741_824,
-      room_items: room_items,
-    ),
-  )
-end
-
 # The call again until the room is there: a publish that timed out queued nothing, so asking again cannot send twice.
 def publish_patiently(chan: Amqp.Chan, count: Int) -> Result[Void]
   for n in 1..count
@@ -321,8 +299,8 @@ end
 
 # The outbox of the writer holds a number of items besides the bytes: a producer of small messages used to fill it
 # before the room in bytes, and a full outbox ends the connection. The broker reads nothing at first, so the writer is
-# stuck on 24 MiB of messages; 480 small ones then wait for room, and none ends the connection. The outbox has 466
-# places (66 for the session and one channel, and the 400 of `room_items`, more than the 256 that a connection has by
+# stuck on 24 MiB of messages; 480 small ones then wait for room, and none ends the connection. The outbox has 468
+# places (68 for the session and one channel, and the 400 of `room_items`, more than the 256 that a connection has by
 # default), so a publish that was let in past the room would find it full, and an outbox that did not follow
 # `room_items` would be full before the room. The broker reads every message once, in order.
 def test_a_burst_of_small_publishes_waits_for_the_writer_and_never_ends_the_connection() -> Result[Void]
@@ -330,7 +308,7 @@ def test_a_burst_of_small_publishes_waits_for_the_writer_and_never_ends_the_conn
     Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Sleep(2_500), Broker.Step.AnswerClose(15_000)],
   )
 
-  connection = try open_with(setup, 400, channel_max: 1, rpc_timeout_ms: 400)
+  connection = try Connect.with_room(setup, 400, channel_max: 1, rpc_timeout_ms: 400)
   chan = try Amqp.open(connection)
   # More than a socket takes (some megabytes), so the writer is stuck on them.
   for n in 0...BIG_MESSAGES
@@ -355,7 +333,7 @@ end
 # what the broker reads is exactly the messages that were told queued.
 def test_a_publish_that_times_out_is_never_written() -> Result[Void]
   setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(1), Broker.Step.AnswerClose(20_000)])
-  connection = try open_with(setup, 1_024)
+  connection = try Connect.with_room(setup, 1_024)
   chan = try Amqp.open(connection)
   tasks = (1..600).map { |n| Task.spawn do publish_once(chan, n) end }
   told: List[Int] = []
