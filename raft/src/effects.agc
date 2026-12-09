@@ -1,5 +1,6 @@
 ## One input to the core, and its effects carried out in order: the vote is durable first, then the entries are handed
-## to the storage, the messages to the transport and the committed entries to the state machine, then the reads.
+## to the storage, the messages to the transport and the committed entries to the state machine, then the reads. What
+## the effects mean for the calls that wait is decided by `Calls`; this module does what that says, by token.
 
 import Actor from "std/actor"
 import Logger from "std/logger"
@@ -7,20 +8,35 @@ import Calls from "calls"
 import Core from "core"
 import Rpc from "rpc"
 import Types from "types"
-import Wire from "wire"
-import {Caller, Held, LOST} from "held"
+import {Held, LOST} from "held"
 import {GONE, Mailbox, Msg, tell} from "mailbox"
 
-# One input to the core, and its effects carried out in order. `client` is the caller of the command that is the
-# input.
-def run[S](held: Held[S], input: Core.Input, client: Optional[Caller[Bytes]]) -> Result[Held[S]]
+## One input to the core, and its effects carried out in order. `client` is the caller of the command that is the
+## input.
+def run[S](held: Held[S], input: Core.Input, client: Optional[Calls.Who]) -> Result[Held[S]]
   stepped = Core.step(held.node, input)
   current = held.with(node: stepped.node)
   for effect in stepped.effects
     current = try carry(current, effect, client)
   end
 
-  ok(Calls.settled(Calls.deposed(current)))
+  unled = try deposed(current)
+  enact(unled, Calls.settle(unled.calls, Calls.view(unled.node, unled.applied)))
+end
+
+## The calls after a rule of `Calls`, and its actions done in order.
+def enact[S](held: Held[S], step: Calls.Step) -> Result[Held[S]]
+  current = held.with(calls: step.calls)
+  for action in step.actions
+    current = try act(current, action)
+  end
+
+  ok(current)
+end
+
+## The callers that still wait get `raft.closed`.
+def close[S](held: Held[S]) -> Void
+  _ = enact(held, Calls.Step(calls: held.calls, actions: Calls.closed(held.calls)))
 end
 
 private
@@ -29,7 +45,7 @@ private
 # the member ends.
 REPORT_MS = 5_000
 
-def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Caller[Bytes]]) -> Result[Held[S]]
+def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Calls.Who]) -> Result[Held[S]]
   case effect
     Core.Effect.SaveVote(term, vote) ->
       try held.storage.save_vote.call(term, vote)
@@ -40,32 +56,107 @@ def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Caller[Bytes]]
       transmit(held, to, message)
       ok(held)
 
-    Core.Effect.Apply(entries) -> ok(apply_all(held, entries))
-    Core.Effect.Accepted(index, _term) -> ok(Calls.accepted(held, index, client))
-    Core.Effect.NotLeader(leader) ->
-      refuse(held, client, not_leader(leader), Types.NOT_LEADER)
-      ok(held)
-
-    Core.Effect.Rejected(kind) ->
-      refuse(held, client, "raft: the command is too large for a frame", kind)
-      ok(held)
-
-    Core.Effect.ReadReady(id, index) -> ok(Calls.ready(held, id, index))
-    Core.Effect.ReadFailed(id, leader) -> ok(Calls.unread(held, id, not_leader(leader)))
+    Core.Effect.Apply(entries) -> apply_all(held, entries)
+    Core.Effect.Accepted(_, _) -> heard(held, effect, client)
+    Core.Effect.NotLeader(_) -> heard(held, effect, client)
+    Core.Effect.Rejected(_) -> heard(held, effect, client)
+    Core.Effect.ReadReady(_, _) -> heard(held, effect, client)
+    Core.Effect.ReadFailed(_, _) -> heard(held, effect, client)
   end
 end
 
-def refuse[S](held: Held[S], client: Optional[Caller[Bytes]], message: String, kind: String) -> Void
-  case client
-    some(caller) -> Wire.reply_command(held, caller, error(message, kind: kind))
-    none -> nil
+# A member that is not the leader after a step holds no command of a caller.
+def deposed[S](held: Held[S]) -> Result[Held[S]]
+  if Core.role(held.node) == Types.Role.Leader or held.calls.waiting.empty?
+    ok(held)
+  else
+    enact(held, Calls.deposed(held.calls))
   end
 end
 
-def not_leader(leader: Optional[String]) -> String
-  case leader
-    some(name) -> "raft: not the leader, which is #{name}"
-    none -> "raft: not the leader, and no leader is known"
+def heard[S](held: Held[S], effect: Core.Effect, client: Optional[Calls.Who]) -> Result[Held[S]]
+  enact(held, Calls.hear(held.calls, Calls.view(held.node, held.applied), effect, client))
+end
+
+def act[S](held: Held[S], action: Calls.Action) -> Result[Held[S]]
+  case action
+    Calls.Action.Done(token, reply) -> ok(answer(held, token, reply))
+    Calls.Action.Fail(token, kind, text) -> ok(refuse(held, token, kind, text))
+    Calls.Action.Serve(token) -> ok(serve(held, token))
+    Calls.Action.Tell(to, id, reply) ->
+      answer_member(held, to, id, reply)
+      ok(held)
+
+    Calls.Action.Hand(leader, forward) -> hand(held, leader, forward)
+    Calls.Action.Propose(bytes, who) -> run(held, Core.Input.Propose(bytes), some(who))
+    Calls.Action.Ask(id) -> run(held, Core.Input.Read(id), none)
+    Calls.Action.Abandon(ids) -> ok(held.with(node: Core.step(held.node, Core.Input.Abandon(ids)).node))
+  end
+end
+
+def answer[S](held: Held[S], token: Int, reply: Bytes) -> Held[S]
+  case held.commands.get(token)
+    some(caller) ->
+      _ = Actor.reply(caller, ok(reply))
+      held.with(commands: held.commands.delete(token))
+
+    none -> held
+  end
+end
+
+def serve[S](held: Held[S], token: Int) -> Held[S]
+  case held.queries.get(token)
+    some(caller) ->
+      _ = Actor.reply(caller, ok(held.state))
+      held.with(queries: held.queries.delete(token))
+
+    none -> held
+  end
+end
+
+# A token is of a command or of a read, and is in the table of its own kind.
+def refuse[S](held: Held[S], token: Int, kind: String, text: String) -> Held[S]
+  case held.commands.get(token)
+    some(caller) ->
+      _ = Actor.reply(caller, error(text, kind: kind))
+      held.with(commands: held.commands.delete(token))
+
+    none ->
+      case held.queries.get(token)
+        some(caller) ->
+          _ = Actor.reply(caller, error(text, kind: kind))
+          held.with(queries: held.queries.delete(token))
+
+        none -> held
+      end
+  end
+end
+
+# The answer to a member that forwarded a call. A reply that no message can carry is `raft.unknown` for that member:
+# the command was applied, and the answer is lost.
+def answer_member[S](held: Held[S], to: String, id: Int, reply: Rpc.Answer) -> Void
+  if post(held, to, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: reply))).ok?
+    nil
+  else
+    _ = post(held, to, Rpc.Message.Forwarded(Rpc.Forwarded(id: id, answer: Rpc.Answer.Failed(Types.UNKNOWN))))
+  end
+end
+
+def hand[S](held: Held[S], leader: String, forward: Rpc.Forward) -> Result[Held[S]]
+  case post(held, leader, Rpc.Message.Forward(forward))
+    ok(_) -> ok(held)
+    error(e) -> enact(held, Calls.unsent(held.calls, forward.id, e.kind))
+  end
+end
+
+# A message that is not an AppendEntries, in one frame.
+def post[S](held: Held[S], to: String, message: Rpc.Message) -> Result[Void]
+  me = Core.me(held.node)
+  case Rpc.encode(Rpc.Envelope(group: held.group, from: me, message: message))
+    ok(bytes) -> held.transport.send.call(to, bytes)
+    error(e) ->
+      Logger.warning("raft: a message does not encode", {"member": me, "kind": e.kind})
+      error(e.message, kind: e.kind)
   end
 end
 
@@ -106,32 +197,33 @@ def transmit[S](held: Held[S], to: String, message: Rpc.Message) -> Void
         error(e) -> Logger.warning("raft: an append does not fit a frame", {"member": me, "kind": e.kind})
       end
 
-    Rpc.Message.Request(_) -> _ = Wire.post(held, to, message)
-    Rpc.Message.Voted(_) -> _ = Wire.post(held, to, message)
-    Rpc.Message.Appended(_) -> _ = Wire.post(held, to, message)
-    Rpc.Message.Forward(_) -> _ = Wire.post(held, to, message)
-    Rpc.Message.Forwarded(_) -> _ = Wire.post(held, to, message)
+    Rpc.Message.Request(_) -> _ = post(held, to, message)
+    Rpc.Message.Voted(_) -> _ = post(held, to, message)
+    Rpc.Message.Appended(_) -> _ = post(held, to, message)
+    Rpc.Message.Forward(_) -> _ = post(held, to, message)
+    Rpc.Message.Forwarded(_) -> _ = post(held, to, message)
   end
 end
 
-def apply_all[S](held: Held[S], entries: List[Types.Entry]) -> Held[S]
+def apply_all[S](held: Held[S], entries: List[Types.Entry]) -> Result[Held[S]]
   current = held
   for entry in entries
-    current = apply_entry(current, entry).with(applied: entry.index)
+    current = try apply_entry(current, entry)
+    current = current.with(applied: entry.index)
   end
 
-  current
+  ok(current)
 end
 
 # A command goes to the state machine; the other entries only move the index. The caller that waits for an entry
 # gets its reply: a leader keeps its log and `deposed` drops the callers of a member that is not the leader, so the
 # entry at an index that someone waits for is the command that it gave.
-def apply_entry[S](held: Held[S], entry: Types.Entry) -> Held[S]
+def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
   case entry.kind
     Types.EntryKind.Command ->
       applied = held.machine.apply.call(held.state, entry.data)
-      Calls.answered(held.with(state: applied.state), entry.index, applied.reply)
+      enact(held.with(state: applied.state), Calls.applied(held.calls, entry.index, applied.reply))
 
-    _ -> held
+    _ -> ok(held)
   end
 end

@@ -1,230 +1,449 @@
-## The calls that wait in a member, and what becomes of them: the commands whose entry is not applied yet, the reads
+## The calls that wait in a member, and what becomes of each: the commands whose entry is not applied yet, the reads
 ## that the core holds or that wait for the state to reach their index, and the calls that a follower handed to the
-## leader. Each is answered once, or failed when the member is deposed, the term moves on or time runs out.
+## leader. Each is answered once, or failed when the member is deposed, the term moves on, time runs out or the member
+## ends. No task, no I/O: a rule takes the calls and what the member sees now and gives the next calls and the actions
+## that the shell must do, in order.
+##
+## A caller of this member is a number, a token: the reply handles of the actor cannot enter pure code, so the shell
+## keeps them by token and an action names the token it is for. A call that a member forwarded is the name of that
+## member and its id.
 
-import Actor from "std/actor"
 import Core from "core"
 import Rpc from "rpc"
 import Types from "types"
-import Wire from "wire"
-import {Asked, BUSY_TEXT, Call, Caller, FORWARD_TICKS, Held, Outbound, Parked} from "held"
 
-# A read that was confirmed (or answered with an index) and waits to be applied in `parked` still counts, so the
-# reads of a member are bounded by `max_pending` from the ask to the answer.
-def full?[S](held: Held[S], asked: Int) -> Bool = asked + held.parked.size >= held.max_pending
+# A forwarded call, or a read that waits for the state to reach its index, is given up after this many election
+# timeouts (in ticks) without an answer.
+FORWARD_TICKS = 5
+BUSY_TEXT = "raft: too many calls wait for an answer"
 
-def fail_read[S](held: Held[S], caller: Caller[S], kind: String, message: String) -> Void
-  case caller
-    Caller.Local(reply) -> _ = Actor.reply(reply, error(message, kind: kind))
-    Caller.Remote(from, remote) ->
-      failure = Rpc.Answer.Failed(kind)
-      _ = Wire.post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: remote, answer: failure)))
-  end
+## Who waits for an answer: a caller of this member, by its token, or a member that forwarded the call of its own
+## caller, by its id.
+enum Who
+  Local(Int)
+  Remote(String, Int)
 end
 
-# The call goes to the leader as a message, and its caller waits in `outbound`. A message that did not go leaves
-# nothing to wait for, and nothing was done: the caller can ask again.
-def forward[S](held: Held[S], leader: String, ask: Rpc.Ask, call: Call[S]) -> Held[S]
-  id = held.next_id
-  node = held.node
-  if full?(held, held.outbound.size)
-    refuse_call(call, Types.BUSY, BUSY_TEXT)
-    return held
-  end
-
-  case Wire.post(held, leader, Rpc.Message.Forward(Rpc.Forward(id: id, ask: ask)))
-    ok(_) ->
-      out = Outbound(to: leader, term: Core.term(node), until: Core.expiry(node, FORWARD_TICKS), call: call)
-      held.with(next_id: id + 1, outbound: held.outbound.put(id, out))
-
-    error(e) ->
-      refuse_call(call, unsent_kind(e), "raft: the call did not reach #{leader}")
-      held
-  end
+## What a call asks for.
+enum Kind
+  Command
+  Read
 end
 
-def refuse_call[S](call: Call[S], kind: String, message: String) -> Void
-  case call
-    Call.Command(reply) -> _ = Actor.reply(reply, error(message, kind: kind))
-    Call.Query(reply) -> _ = Actor.reply(reply, error(message, kind: kind))
-  end
+## The three bounds of `max_pending`. A read that was confirmed and waits to be applied (`parked`) counts in the reads
+## of a leader and in the calls that a follower forwarded, so a member never holds more than `max_pending` of each.
+enum Lane
+  Commands
+  Reads
+  Forwards
 end
 
-# A read that a majority has confirmed: the leader gives the index to the member that asked, or answers its own caller
-# once it has applied up to it (`released`).
-def ready[S](held: Held[S], id: Int, index: Int) -> Held[S]
-  case held.reads.get(id)
-    some(asked) ->
-      case asked.caller
-        Caller.Local(reply) ->
-          parked = Parked(index: index, reply: reply, until: Core.expiry(held.node, FORWARD_TICKS))
-          held.with(reads: held.reads.delete(id), parked: held.parked.push(parked))
+## A read that the core holds, whose caller is given up on at tick `until`.
+struct Asked
+  who: Who
+  until: Int
+end
 
-        Caller.Remote(from, remote) ->
-          _ = Wire.post(held, from, Rpc.Message.Forwarded(Rpc.Forwarded(id: remote, answer: Rpc.Answer.Index(index))))
-          held.with(reads: held.reads.delete(id))
+## A read that waits for `applied` to reach its index, for the caller of a token.
+struct Parked
+  index: Int
+  token: Int
+  until: Int
+end
+
+## A call that this follower forwarded to the leader `to` in term `term`, which it gives up on at tick `until`.
+struct Outbound
+  to: String
+  term: Int
+  until: Int
+  kind: Kind
+  token: Int
+end
+
+## `waiting` are the callers of the commands that this member took, by the index of the entry, and `reads` those of its
+## reads, by the id that the core was given. `outbound` are the calls that this follower handed to the leader, by the
+## id that the leader answers with. `next_id` numbers tokens, reads and forwarded calls.
+struct Calls
+  next_id: Int
+  max_pending: Int
+  waiting: Map[Int, Who]
+  reads: Map[Int, Asked]
+  parked: List[Parked]
+  outbound: Map[Int, Outbound]
+end
+
+## What the member shows now. `leader` is the one that a call would be forwarded to, `until` the tick at which a call
+## that starts now is given up, and `applied` the last index that the state machine has applied.
+struct View
+  now: Int
+  term: Int
+  leader: Optional[String]
+  until: Int
+  applied: Int
+end
+
+## What the shell does. `Done` and `Fail` answer the command or the read of a token, `Serve` the read of a token with
+## the state. `Tell` answers a call that a member forwarded, and `Hand` forwards a call to the leader: if it does not
+## go, `unsent` says so. `Propose` and `Ask` give the core a call to take as its own, and `Abandon` tells the core the
+## reads that nobody waits for any more.
+enum Action
+  Done(Int, Bytes)
+  Fail(Int, String, String)
+  Serve(Int)
+  Tell(String, Int, Rpc.Answer)
+  Hand(String, Rpc.Forward)
+  Propose(Bytes, Who)
+  Ask(Int)
+  Abandon(List[Int])
+end
+
+## The next calls and what to do about them.
+struct Step
+  calls: Calls
+  actions: List[Action]
+end
+
+## A number of the calls, and the calls that gave it.
+struct Issued
+  calls: Calls
+  id: Int
+end
+
+def start(first_id: Int, max_pending: Int) -> Calls
+  Calls(next_id: first_id, max_pending: max_pending, waiting: {}, reads: {}, parked: [], outbound: {})
+end
+
+def view(node: Core.Node, applied: Int) -> View
+  View(
+    now: Core.now(node),
+    term: Core.term(node),
+    leader: Core.forward_to(node),
+    until: Core.expiry(node, FORWARD_TICKS),
+    applied: applied,
+  )
+end
+
+## A token for a caller of this member.
+def issue(calls: Calls) -> Issued = Issued(calls: calls.with(next_id: calls.next_id + 1), id: calls.next_id)
+
+## Whether a call of this lane may come in: the one rule of `max_pending`.
+def room?(calls: Calls, lane: Lane) -> Bool = pending(calls, lane) < calls.max_pending
+
+## A call comes to this member, from a caller of its own or from a member that forwarded it. A follower that knows the
+## leader forwards the call of its caller, once; every other call is taken as the member's own, so a node that does
+## not lead refuses it with `NotLeader` and a call never goes further than one hop.
+def arrive(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Step
+  case who
+    Who.Local(token) ->
+      case view.leader
+        some(leader) -> forward(calls, view, leader, token, ask)
+        none -> take(calls, view, who, ask)
       end
 
-    none -> held
+    Who.Remote(_, _) -> take(calls, view, who, ask)
   end
 end
 
-def unread[S](held: Held[S], id: Int, message: String) -> Held[S]
-  case held.reads.get(id)
-    some(asked) -> fail_read(held, asked.caller, Types.NOT_LEADER, message)
-    none -> nil
-  end
-
-  held.with(reads: held.reads.delete(id))
-end
-
-# The reads whose index the state has reached are answered with the state, and the calls that cannot be answered any
-# more are failed.
-def settled[S](held: Held[S]) -> Held[S]
-  if held.parked.empty? and held.outbound.empty? and held.reads.empty?
-    held
-  else
-    expired(released(held))
-  end
-end
-
-def accepted[S](held: Held[S], index: Int, client: Optional[Caller[Bytes]]) -> Held[S]
-  case client
-    some(caller) -> held.with(waiting: held.waiting.put(index, caller))
-    none -> held
-  end
-end
-
-def answered[S](held: Held[S], index: Int, reply: Bytes) -> Held[S]
-  case held.waiting.get(index)
-    some(caller) ->
-      Wire.reply_command(held, caller, ok(reply))
-      held.with(waiting: held.waiting.delete(index))
-
-    none -> held
-  end
-end
-
-# What the leader answered a call of this follower: its caller gets the answer, or a read waits for the index.
-def answered_call[S](held: Held[S], from: String, reply: Rpc.Forwarded) -> Result[Held[S]]
-  case held.outbound.get(reply.id)
-    some(out) if out.to == from ->
-      waiting = held.with(outbound: held.outbound.delete(reply.id))
-      ok(released(finish(waiting, out, reply.answer)))
-
-    _ -> ok(held)
-  end
-end
-
-# A member that is not the leader holds no caller's command: the one that it took may be committed by its successor,
-# or lost, and nobody here will learn which.
-def deposed[S](held: Held[S]) -> Held[S]
-  if Core.role(held.node) == Types.Role.Leader or held.waiting.empty?
-    held
-  else
-    for index in held.waiting.keys
-      Wire.reply_command(
-        held,
-        held.waiting[index],
-        error("raft: the leader was deposed before the command was applied", kind: Types.UNKNOWN),
+## The call that `Hand` did not get to the leader, for the reason of `kind`: nothing was done, and the caller can ask
+## again.
+def unsent(calls: Calls, id: Int, kind: String) -> Step
+  case calls.outbound.get(id)
+    some(out) ->
+      Step(
+        calls: calls.with(outbound: calls.outbound.delete(id)),
+        actions: [Action.Fail(out.token, unsent_kind(kind), "raft: the call did not reach #{out.to}")],
       )
-    end
 
-    held.with(waiting: {})
+    none -> idle(calls)
   end
+end
+
+## What an effect of the core means for the calls. `client` is the caller of the command that was the input of the
+## step.
+def hear(calls: Calls, view: View, effect: Core.Effect, client: Optional[Who]) -> Step
+  case effect
+    Core.Effect.Accepted(index, _) -> accepted(calls, index, client)
+    Core.Effect.NotLeader(leader) -> refused(calls, client, Types.NOT_LEADER, not_leader(leader))
+    Core.Effect.Rejected(kind) -> refused(calls, client, kind, "raft: the command is too large for a frame")
+    Core.Effect.ReadReady(id, index) -> ready(calls, view, id, index)
+    Core.Effect.ReadFailed(id, leader) -> unread(calls, id, not_leader(leader))
+    Core.Effect.SaveVote(_, _) -> idle(calls)
+    Core.Effect.Persist(_, _) -> idle(calls)
+    Core.Effect.Send(_, _) -> idle(calls)
+    Core.Effect.Apply(_) -> idle(calls)
+  end
+end
+
+## The state machine applied the command at `index` and answered `reply`: its caller gets it.
+def applied(calls: Calls, index: Int, reply: Bytes) -> Step
+  case calls.waiting.get(index)
+    some(who) -> Step(calls: calls.with(waiting: calls.waiting.delete(index)), actions: [done(who, reply)])
+    none -> idle(calls)
+  end
+end
+
+## What the leader answered a call of this follower: its caller gets the answer, or a read waits for the index.
+def answered(calls: Calls, view: View, from: String, reply: Rpc.Forwarded) -> Step
+  case calls.outbound.get(reply.id)
+    some(out) if out.to == from ->
+      finished = finish(calls.with(outbound: calls.outbound.delete(reply.id)), view, out, reply.answer)
+      freed = released(finished.calls, view.applied)
+      Step(calls: freed.calls, actions: finished.actions + freed.actions)
+
+    _ -> idle(calls)
+  end
+end
+
+## The reads whose index the state has reached are answered with the state, and the calls that cannot be answered any
+## more are failed.
+def settle(calls: Calls, view: View) -> Step
+  if calls.parked.empty? and calls.outbound.empty? and calls.reads.empty?
+    idle(calls)
+  else
+    freed = released(calls, view.applied)
+    lapsed = expired(freed.calls, view)
+    Step(calls: lapsed.calls, actions: freed.actions + lapsed.actions)
+  end
+end
+
+## A member that is not the leader holds no caller's command: the entry that it took may be committed by its successor,
+## or lost, and nobody here will learn which.
+def deposed(calls: Calls) -> Step
+  Step(
+    calls: calls.with(waiting: {}),
+    actions: calls.waiting.values.map(
+      ->(who) { refuse(who, Types.UNKNOWN, "raft: the leader was deposed before the command was applied") },
+    ),
+  )
+end
+
+## The member ends: every caller of its own that still waits gets `raft.closed`.
+def closed(calls: Calls) -> List[Action]
+  whos = calls.waiting.values + calls.reads.values.map(->(asked) { asked.who })
+  tokens = whos.flat_map(->(who) { local(who) }) + calls.parked.map(->(read) { read.token })
+  (tokens + calls.outbound.values.map(->(out) { out.token })).map(
+    ->(token) { Action.Fail(token, Types.CLOSED, "raft: the member ended") },
+  )
 end
 
 private
 
-def unsent_kind(e: Error) -> String
-  if e.kind == Types.TOO_LARGE
+def idle(calls: Calls) -> Step = Step(calls: calls, actions: [])
+
+def pending(calls: Calls, lane: Lane) -> Int
+  case lane
+    Lane.Commands -> calls.waiting.size
+    Lane.Reads -> calls.reads.size + calls.parked.size
+    Lane.Forwards -> calls.outbound.size + calls.parked.size
+  end
+end
+
+def local(who: Who) -> List[Int]
+  case who
+    Who.Local(token) -> [token]
+    Who.Remote(_, _) -> []
+  end
+end
+
+def not_leader(leader: Optional[String]) -> String
+  case leader
+    some(name) -> "raft: not the leader, which is #{name}"
+    none -> "raft: not the leader, and no leader is known"
+  end
+end
+
+def unsent_kind(kind: String) -> String
+  if kind == Types.TOO_LARGE
     Types.TOO_LARGE
   else
     Types.NOT_LEADER
   end
 end
 
-def finish[S](held: Held[S], out: Outbound[S], answer: Rpc.Answer) -> Held[S]
-  case out.call
-    Call.Command(client) ->
-      _ = Actor.reply(client, command_answer(answer))
-      held
+def refuse(who: Who, kind: String, text: String) -> Action
+  case who
+    Who.Local(token) -> Action.Fail(token, kind, text)
+    Who.Remote(from, id) -> Action.Tell(from, id, Rpc.Answer.Failed(kind))
+  end
+end
 
-    Call.Query(client) ->
-      case answer
-        Rpc.Answer.Index(index) ->
-          held.with(
-            parked: held.parked.push(
-              Parked(index: index, reply: client, until: Core.expiry(held.node, FORWARD_TICKS)),
-            ),
-          )
+def done(who: Who, reply: Bytes) -> Action
+  case who
+    Who.Local(token) -> Action.Done(token, reply)
+    Who.Remote(from, id) -> Action.Tell(from, id, Rpc.Answer.Reply(reply))
+  end
+end
 
-        Rpc.Answer.Failed(kind) ->
-          _ = Actor.reply(client, error("raft: the leader refused the read", kind: kind))
-          held
+def busy(calls: Calls, who: Who) -> Step = Step(calls: calls, actions: [refuse(who, Types.BUSY, BUSY_TEXT)])
 
-        Rpc.Answer.Reply(_) ->
-          _ = Actor.reply(client, error("raft: the leader gave a reply to a read", kind: Types.CORRUPT))
-          held
+def kind_of(ask: Rpc.Ask) -> Kind
+  case ask
+    Rpc.Ask.Command(_) -> Kind.Command
+    Rpc.Ask.Read -> Kind.Read
+  end
+end
+
+# The call goes to the leader as a message, and its caller waits in `outbound`.
+def forward(calls: Calls, view: View, leader: String, token: Int, ask: Rpc.Ask) -> Step
+  return busy(calls, Who.Local(token)) if not room?(calls, Lane.Forwards)
+
+  issued = issue(calls)
+  out = Outbound(to: leader, term: view.term, until: view.until, kind: kind_of(ask), token: token)
+  Step(
+    calls: issued.calls.with(outbound: issued.calls.outbound.put(issued.id, out)),
+    actions: [Action.Hand(leader, Rpc.Forward(id: issued.id, ask: ask))],
+  )
+end
+
+# The core takes the call as its own; a read goes under a number of the core's own, which maps to who waits for it.
+def take(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Step
+  case ask
+    Rpc.Ask.Command(bytes) ->
+      if room?(calls, Lane.Commands)
+        Step(calls: calls, actions: [Action.Propose(bytes, who)])
+      else
+        busy(calls, who)
+      end
+
+    Rpc.Ask.Read ->
+      if room?(calls, Lane.Reads)
+        issued = issue(calls)
+        asked = Asked(who: who, until: view.until)
+        Step(
+          calls: issued.calls.with(reads: issued.calls.reads.put(issued.id, asked)),
+          actions: [Action.Ask(issued.id)],
+        )
+      else
+        busy(calls, who)
       end
   end
 end
 
-def command_answer(answer: Rpc.Answer) -> Result[Bytes]
-  case answer
-    Rpc.Answer.Reply(bytes) -> ok(bytes)
-    Rpc.Answer.Failed(kind) -> error("raft: the leader refused the command", kind: kind)
-    Rpc.Answer.Index(_) -> error("raft: the leader gave a read index to a command", kind: Types.CORRUPT)
+def accepted(calls: Calls, index: Int, client: Optional[Who]) -> Step
+  case client
+    some(who) -> idle(calls.with(waiting: calls.waiting.put(index, who)))
+    none -> idle(calls)
   end
 end
 
-def released[S](held: Held[S]) -> Held[S]
-  due = held.parked.select(->(read) { read.index <= held.applied })
-  for read in due
-    _ = Actor.reply(read.reply, ok(held.state))
+def refused(calls: Calls, client: Optional[Who], kind: String, text: String) -> Step
+  case client
+    some(who) -> Step(calls: calls, actions: [refuse(who, kind, text)])
+    none -> idle(calls)
   end
+end
 
-  held.with(parked: held.parked.select(->(read) { read.index > held.applied }))
+# A read that a majority has confirmed: the leader gives the index to the member that asked, or answers its own caller
+# once it has applied up to it (`released`).
+def ready(calls: Calls, view: View, id: Int, index: Int) -> Step
+  case calls.reads.get(id)
+    some(asked) ->
+      dropped = calls.with(reads: calls.reads.delete(id))
+      case asked.who
+        Who.Local(token) ->
+          idle(dropped.with(parked: dropped.parked.push(Parked(index: index, token: token, until: view.until))))
+
+        Who.Remote(from, remote) -> Step(calls: dropped, actions: [Action.Tell(from, remote, Rpc.Answer.Index(index))])
+      end
+
+    none -> idle(calls)
+  end
+end
+
+def unread(calls: Calls, id: Int, text: String) -> Step
+  case calls.reads.get(id)
+    some(asked) ->
+      Step(calls: calls.with(reads: calls.reads.delete(id)), actions: [refuse(asked.who, Types.NOT_LEADER, text)])
+
+    none -> idle(calls)
+  end
+end
+
+def finish(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step
+  case out.kind
+    Kind.Command -> Step(calls: calls, actions: [command_answer(out.token, answer)])
+    Kind.Read ->
+      case answer
+        Rpc.Answer.Index(index) ->
+          idle(calls.with(parked: calls.parked.push(Parked(index: index, token: out.token, until: view.until))))
+
+        Rpc.Answer.Failed(kind) ->
+          Step(calls: calls, actions: [Action.Fail(out.token, kind, "raft: the leader refused the read")])
+
+        Rpc.Answer.Reply(_) ->
+          Step(
+            calls: calls,
+            actions: [Action.Fail(out.token, Types.CORRUPT, "raft: the leader gave a reply to a read")],
+          )
+      end
+  end
+end
+
+def command_answer(token: Int, answer: Rpc.Answer) -> Action
+  case answer
+    Rpc.Answer.Reply(bytes) -> Action.Done(token, bytes)
+    Rpc.Answer.Failed(kind) -> Action.Fail(token, kind, "raft: the leader refused the command")
+    Rpc.Answer.Index(_) -> Action.Fail(token, Types.CORRUPT, "raft: the leader gave a read index to a command")
+  end
+end
+
+def released(calls: Calls, applied: Int) -> Step
+  due = calls.parked.select(->(read) { read.index <= applied })
+  Step(
+    calls: calls.with(parked: calls.parked.select(->(read) { read.index > applied })),
+    actions: due.map(->(read) { Action.Serve(read.token) }),
+  )
 end
 
 # A call whose leader is not the one it was given to (the term moved on) may have been done, if it is a command: its
 # caller is told so, as for a command that the leader was deposed with. A read is told to ask again. A call that is
 # too old is a timeout.
-def expired[S](held: Held[S]) -> Held[S]
-  now = Core.now(held.node)
-  kept = held.outbound
-  for id in held.outbound.keys
-    out = held.outbound[id]
-    if Core.term(held.node) != out.term or Core.forward_to(held.node) != some(out.to)
-      refuse_call(out.call, moved_kind(out.call), "raft: the leader changed before it answered")
+def expired(calls: Calls, view: View) -> Step
+  actions: List[Action] = []
+  kept = calls.outbound
+  for id in calls.outbound.keys
+    out = calls.outbound[id]
+    if view.term != out.term or view.leader != some(out.to)
+      actions = actions.push(
+        Action.Fail(out.token, moved_kind(out.kind), "raft: the leader changed before it answered"),
+      )
+
       kept = kept.delete(id)
-    elsif now >= out.until
-      refuse_call(out.call, Types.TIMEOUT, "raft: the leader did not answer in time")
+    elsif view.now >= out.until
+      actions = actions.push(Action.Fail(out.token, Types.TIMEOUT, "raft: the leader did not answer in time"))
       kept = kept.delete(id)
     end
   end
 
-  for read in held.parked.select(->(read) { now >= read.until })
-    _ = Actor.reply(read.reply, error("raft: the state did not reach the read index in time", kind: Types.TIMEOUT))
+  for read in calls.parked.select(->(read) { view.now >= read.until })
+    actions = actions.push(
+      Action.Fail(read.token, Types.TIMEOUT, "raft: the state did not reach the read index in time"),
+    )
   end
 
-  abandoned = held.reads.keys.select(->(id) { now >= held.reads[id].until })
+  abandoned = calls.reads.keys.select(->(id) { view.now >= calls.reads[id].until })
   for id in abandoned
-    fail_read(held, held.reads[id].caller, Types.TIMEOUT, "raft: the read was not confirmed in time")
+    actions = actions.push(refuse(calls.reads[id].who, Types.TIMEOUT, "raft: the read was not confirmed in time"))
   end
 
   # The core drops what it holds for them: a cut-off leader would otherwise keep every read that was asked of it.
-  held.with(
-    node: Core.step(held.node, Core.Input.Abandon(abandoned)).node,
-    reads: abandoned.reduce(held.reads, ->(table, id) { table.delete(id) }),
-    outbound: kept,
-    parked: held.parked.select(->(read) { now < read.until }),
+  if not abandoned.empty?
+    actions = actions.push(Action.Abandon(abandoned))
+  end
+
+  Step(
+    calls: calls.with(
+      reads: abandoned.reduce(calls.reads, ->(table, id) { table.delete(id) }),
+      outbound: kept,
+      parked: calls.parked.select(->(read) { view.now < read.until }),
+    ),
+    actions: actions,
   )
 end
 
-def moved_kind[S](call: Call[S]) -> String
-  case call
-    Call.Command(_) -> Types.UNKNOWN
-    Call.Query(_) -> Types.NOT_LEADER
+def moved_kind(kind: Kind) -> String
+  case kind
+    Kind.Command -> Types.UNKNOWN
+    Kind.Read -> Types.NOT_LEADER
   end
 end
