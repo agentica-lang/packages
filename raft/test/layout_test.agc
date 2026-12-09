@@ -1,0 +1,150 @@
+# The layers of src/: the core is pure and imports only itself, `types` and `ports`; the shell (the actor) imports the
+# core and the ports; the adapters fill the ports and import neither; `raft.agc` puts them together. Paths are relative
+# to raft/, where `agentica test` runs.
+private
+
+SRC = "src"
+ROOT_FILES = ["types", "ports", "raft", "memnet", "memstore", "net"]
+# The public paths of the adapters (`pkg/raft/net`, ...): a file at the root that does nothing but re-export.
+PUBLIC_PATHS = ["memnet", "memstore", "net"]
+# What an adapter may reach: its own folder, the ports it fills, the types, and the log that a store reads.
+ADAPTER_IMPORTS = ["adapters/", "ports", "types", "core/log"]
+
+def agc_files(dir: String) -> Result[List[String]]
+  found: List[String] = []
+  for name in try Dir.list(dir)
+    path = "#{dir}/#{name}"
+    if (try File.stat(path)).kind == "file"
+      if name.end_with?(".agc")
+        found = found.push(path)
+      end
+    else
+      found = found + try agc_files(path)
+    end
+  end
+
+  ok(found)
+end
+
+def import_specs(text: String) -> List[String]
+  text.split("\n").select { |line| line.start_with?("import ") }.map { |line| line.split("\"")[1] }
+end
+
+def external?(spec: String) -> Bool = spec.start_with?("std/") or spec.start_with?("pkg/")
+
+def resolve(dir: String, spec: String) -> String
+  parts: List[String] = dir.split("/")
+  for part in spec.split("/")
+    if part == ".."
+      parts = parts.take(parts.size - 1)
+    else
+      parts = parts.push(part)
+    end
+  end
+
+  parts.join("/")
+end
+
+# The module that an import of `file` reaches, as a path under src/ without the extension: `core/log`.
+def target(file: String, spec: String) -> String
+  parts = file.split("/")
+  path = resolve(parts.take(parts.size - 1).join("/"), spec)
+  return path if not path.start_with?("#{SRC}/")
+
+  path.split("/").drop(1).join("/")
+end
+
+# A name that ends with a slash is a folder, any other is a module.
+def allowed?(unit: String, names: List[String]) -> Bool
+  names.any? { |name| unit == name or (name.end_with?("/") and unit.start_with?(name)) }
+end
+
+def imports(file: String) -> Result[List[String]] = ok(import_specs(try File.read_text(file)))
+
+def reaches?(file: String, spec: String, names: List[String], externals: List[String], any_external: Bool) -> Bool
+  return not any_external and not externals.include?(spec) if external?(spec)
+
+  not allowed?(target(file, spec), names)
+end
+
+# The imports of `files` that reach a module outside `names`, or an external module that is not in `externals`
+# (unless `any_external`).
+def breaches(
+  files: List[String],
+  names: List[String],
+  externals: List[String],
+  any_external: Bool,
+) -> Result[List[String]]
+  found: List[String] = []
+  for file in files
+    for spec in try imports(file)
+      if reaches?(file, spec, names, externals, any_external)
+        found = found.push("#{file} imports #{spec}")
+      end
+    end
+  end
+
+  ok(found)
+end
+
+def folder(name: String) -> Result[List[String]] = agc_files("#{SRC}/#{name}")
+
+def root_file(name: String) -> String = "#{SRC}/#{name}.agc"
+
+# The files outside `home` and `except` that import a module of the folder `home`.
+def importers(home: String, except: List[String]) -> Result[List[String]]
+  found: List[String] = []
+  for file in try agc_files(SRC)
+    next if file.start_with?("#{SRC}/#{home}") or except.include?(file)
+
+    if (try imports(file)).any? { |spec| not external?(spec) and allowed?(target(file, spec), [home]) }
+      found = found.push(file)
+    end
+  end
+
+  ok(found)
+end
+
+def test_the_core_is_pure_and_imports_only_itself_the_types_and_the_ports() -> Result[Void]
+  Test.eq(try breaches(try folder("core"), ["core/", "types", "ports"], [], false), [])
+end
+
+def test_the_types_import_nothing_and_the_ports_only_the_types_and_the_log() -> Result[Void]
+  try Test.eq(try breaches([root_file("types")], [], [], false), [])
+  Test.eq(try breaches([root_file("ports")], ["types", "core/log"], [], false), [])
+end
+
+def test_an_adapter_imports_the_ports_and_the_types_never_the_shell_and_the_core_only_for_the_log_and_the_wire() -> Result[Void]
+  files = try folder("adapters")
+  net = "#{SRC}/adapters/net.agc"
+  try Test.eq(try breaches(files.select { |file| file != net }, ADAPTER_IMPORTS, [], true), [])
+  Test.eq(try breaches([net], ADAPTER_IMPORTS + ["core/rpc"], [], true), [])
+end
+
+def test_the_shell_imports_the_core_the_ports_and_the_types_and_from_the_adapters_only_the_ticks() -> Result[Void]
+  names = ["shell/", "core/", "ports", "types", "adapters/ticks"]
+  Test.eq(try breaches(try folder("shell"), names, [], true), [])
+end
+
+def test_only_the_api_imports_the_shell() -> Result[Void] = Test.eq(try importers("shell/", [root_file("raft")]), [])
+
+def test_the_api_imports_the_shell_the_ports_the_types_and_the_ticks() -> Result[Void]
+  names = ["shell/", "ports", "types", "adapters/ticks"]
+  Test.eq(try breaches([root_file("raft")], names, [], false), [])
+end
+
+def test_a_public_path_of_an_adapter_imports_only_that_adapter() -> Result[Void]
+  for name in PUBLIC_PATHS
+    try Test.eq(try breaches([root_file(name)], ["adapters/#{name}"], [], false), [])
+  end
+
+  ok()
+end
+
+def test_the_layers_are_there_to_be_checked() -> Result[Void]
+  at_root = (try agc_files(SRC)).select { |file| file.split("/").size == 2 }.sort
+  try Test.eq(at_root, ROOT_FILES.map { |name| root_file(name) }.sort)
+  try Test.assert((try folder("core")).size >= 9, "the core files")
+  try Test.assert((try folder("shell")).size >= 5, "the shell files")
+  Test.assert((try folder("adapters")).size >= 6, "the adapter files")
+end
