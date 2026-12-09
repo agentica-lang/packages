@@ -310,7 +310,8 @@ def consume(
 end
 
 ## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the
-## events and can be acked; nothing comes after, and the events close.
+## events and can be acked; nothing comes after, and the events close. A consumer that is not one of the channel (the
+## broker cancelled it, or it is being cancelled) is `amqp.argument`.
 def cancel(chan: Client.Chan, consumer: Client.Consumer) -> Result[Void] = Client.cancel(chan, consumer)
 
 ## Acks a delivery (`basic.ack`), or all the deliveries of its channel up to it with `multiple`.

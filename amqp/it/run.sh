@@ -13,10 +13,11 @@ set -euo pipefail
 # is a change of this line and a new recording of test/support/recorded.agc.
 IMAGE=rabbitmq:4.2.9-alpine@sha256:260a1a45e055e8481ca5665bc4468e94b094200f6a58f11e3be0839adf702011
 READY_SECONDS=90
-# The steps of a test: the default of `agentica test`, and for the files of it/ (other than the smoke ones) ten times
-# that, since a test that moves a thousand messages through a real broker takes 5 000 000.
+# The steps of a test: the default of `agentica test`, and for the file that moves a thousand messages through a real
+# broker (it takes 5 000 000) ten times that.
 MAX_STEPS=1000000
-IT_MAX_STEPS=10000000
+OVERFLOW_MAX_STEPS=10000000
+OVERFLOW_FILE=it/overflow_test.agc
 RUN_SECONDS=${AMQP_IT_TIMEOUT:-600}
 USAGE="usage: it/run.sh fast|smoke|all AGENTICA MIN"
 
@@ -163,12 +164,14 @@ case "$mode" in
     start_broker
     smoke_count=$(count_tests it/smoke_test.agc)
     run_tests smoke "$smoke_count" 2 it/smoke_test.agc
+    overflow_count=$(count_tests "$OVERFLOW_FILE")
     others=()
     for file in it/*_test.agc; do
-      if [ "$file" != it/smoke_test.agc ]; then others+=("$file"); fi
+      if [ "$file" != it/smoke_test.agc ] && [ "$file" != "$OVERFLOW_FILE" ]; then others+=("$file"); fi
     done
-    MAX_STEPS=$IT_MAX_STEPS
-    run_tests it "$((min - smoke_count))" 2 "${others[@]}"
+    run_tests it "$((min - smoke_count - overflow_count))" 2 "${others[@]}"
+    MAX_STEPS=$OVERFLOW_MAX_STEPS
+    run_tests overflow "$overflow_count" 1 "$OVERFLOW_FILE"
     ;;
   *)
     fail "the mode is fast, smoke or all, not $mode"

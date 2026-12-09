@@ -7,7 +7,7 @@
 AGENTICA ?= $(shell cd .. && tools/agentica-for.sh amqp)
 MIN_FAST := 304
 MIN_SMOKE := 6
-MIN_IT := 43
+MIN_IT := 52
 
 .PHONY: test smoke it it-clean
 

@@ -39,6 +39,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      So far: src/amqp.agc is the API (connect, close, Connection, Options, Notice, open, close_channel,
                      Chan, declare_exchange, declare_queue, bind, unbind, delete_queue, delete_exchange, purge,
                      QueueState, confirm_select, publish, await_confirm, await_confirms, Message, Outcome, Return,
+                     consume, cancel, ack, nack, reject, qos, get, Consumer, Delivery, Event,
                      Value, parse_url, Url),
                      src/protocol/wire.agc the frames, src/protocol/table.agc the field tables and strings with the type letters of
                      RabbitMQ, src/protocol/methods.agc the methods of connection, channel, exchange, queue, basic and

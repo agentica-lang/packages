@@ -3,7 +3,7 @@ import Env from "env"
 
 # The cost of consuming on a real broker: `TOTAL` messages are published to `channels` queues, and one task for each
 # channel reads its consumer and acks every message. Run it with a broker (`AMQP_TEST_URL`, see docs/testing.md):
-# `agentica run it/bench_consume.agc` for 1 channel and for 100.
+# `agentica it/bench_consume.agc` for 1 channel and for 100.
 private
 
 TOTAL = 9_000
