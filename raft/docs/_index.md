@@ -215,7 +215,7 @@ term 3, vote some("b")
 
 The members of a group can be on different nodes of a `cluster`, which carries the messages over TCP. `Net.start(node, peers)` makes the transport of a node: it registers the mailbox `raft` in the node, and starts a task that gives each delivery to the member of its group and one writer task for each peer. `Net.transport(net, group)` is the `Transport` of the member of that group on the node. The names of the members of the group are the names of the nodes, and `peers` are the names of the others (they are fixed for the life of the `Net`: changing the members comes with the membership changes of a later phase). Start the transport from the task that stops it, as the tasks end with it, and stop it with `Net.stop(net)` once the members are stopped (the node is yours to stop).
 
-To miss no `NodeUp`, use this order: make the node with `Cluster.new`, start the `Net` and the members, and only then call `Cluster.listen`. `cluster` does not tell a `NodeUp` for a link that is there when the watch starts, so a peer that links first would not make the leader heartbeat at once (the next heartbeat would still reach it).
+The `Net` may start at any time: the watch of `cluster` tells a `NodeUp` for each peer that is linked already, so a leader reaches a peer that linked first with an immediate heartbeat too.
 
 ```agentica
 import Cluster from "pkg/cluster/cluster"
@@ -238,8 +238,7 @@ def apply(total: Int, command: Bytes) -> Raft.Applied[Int]
 end
 
 def start(name: String, names: List[String]) -> Site
-  # The node listens last, once the transport watches it: a peer that links before would not be announced.
-  node = Cluster.new(Cluster.Options(name: name, cookie: COOKIE)).unwrap!
+  node = Cluster.start(Cluster.Options(name: name, cookie: COOKIE)).unwrap!
   net = Net.start(node, names).unwrap!
   member = Raft.start(
     Raft.Config(members: names),
@@ -249,7 +248,6 @@ def start(name: String, names: List[String]) -> Site
     Raft.Ticks.Every(20),
   ).unwrap!
 
-  Cluster.listen(node).unwrap!
   Site(node: node, net: net, member: member)
 end
 
@@ -295,10 +293,10 @@ ok(12)
 - A node that registers the transport of a group registers one mailbox for all its groups. A delivery that names a group with no member on the node, that does not decode, or that says it is from another node than the one that sent it is dropped and counted (`Net.stats(net).lost`).
 - A member never waits for a peer. Its messages go into a queue of each peer (32 messages, `Net.start(node, peers, capacity)`) that a task writes to the link. When a peer is slow or its link is down and the queue is full, the oldest message is dropped, which Raft sends again, and counted: `Net.stats(net).dropped` counts what the queues dropped and `failed` what `cluster` refused (no link, a link that broke). Delivery is at most once, as in `cluster`.
 - When a link to a peer comes up (`Cluster.watch` tells a `NodeUp`) a leader sends its heartbeat at once, so a node that returns catches up without waiting for the next one.
-- The largest message is the frame of the node (`max_frame_bytes`) less what `cluster` adds. **Every node must use the same `max_frame_bytes`**: a frame over the limit of the receiver ends the whole link there, and `cluster` does not check the value in the handshake. Keep the cookie secret and the network trusted: `cluster` has no TLS yet, so use it on one machine or a network that you trust.
+- The largest message is the frame of the node (`max_frame_bytes`) less `Cluster.frame_overhead("raft")`, so a message of exactly `max_bytes` fits. **Every node must use the same `max_frame_bytes`**: `cluster` writes no frame over the smaller limit of the two nodes of a link, so with a smaller peer a message over its limit fails with `cluster.too_large` (counted in `Net.stats(net).failed`), the link stays, and the leader sends that entry again for ever: the entries over the limit of that peer never reach it, and it stays behind. Keep the cookie secret and the network trusted: `cluster` has no TLS yet, so use it on one machine or a network that you trust.
 - The memory of the transport is bounded by a count of messages, not by bytes: 1024 deliveries wait for the task that routes them and `capacity` messages for each peer, and each can be as large as `max_bytes` (about a megabyte by default). Lower `capacity` or `max_frame_bytes` on a node with little memory.
 - The tasks of a `Net` are not supervised. A writer or the router that ends while the `Net` is not being stopped is logged (`raft: a task of the transport ended`, with the node, the task and the peer), and `Net.alive?(net)` says whether all of them run.
-- `Net.stop` leaves the node as it is, with its mailbox registered: `cluster` has no way to unregister a mailbox or to stop a watch.
+- `Net.stop` unwatches and unregisters the `raft` mailbox; the node is yours to stop. A node has one live `Net` at a time, since the mailbox is unregistered by name.
 
 ## Example: a replicated KV
 
@@ -337,7 +335,7 @@ curl http://$IP:8080/kv/greeting                                    # 404
 
 A client that gets 503 or 504 on a PUT or a DELETE asks again: repeating one does no harm to the key, but writes are last-writer-wins, so a retry that comes late can overwrite a newer write of another client. The group has no client sessions, so a command that must not repeat needs an id of its own (see above).
 
-The members of a group are fixed in this version, and the replicas of a service have names that nobody knows before they run, so the nodes find them: each one starts `cluster` with `DISCOVER=kv:7000` (Docker's DNS answers the service name with the address of each container), waits until it has linked with the other `MEMBERS - 1` nodes, and starts the group with the sorted names of all of them. Every node gets the same list, with no list in the configuration. This is the order of the section above turned around (the node listens before the group exists), so the leader reaches a peer that linked early with its next heartbeat and not at once. A node that finds more nodes than `MEMBERS`, or whose peers change during one `DISCOVER_MS` after it has found them, does not start. **Start exactly `MEMBERS` nodes: an extra node can break the others** (a node that is already running with a group of its own never learns of it), and a node that waits too long says what it sees (its name, the peers and the handshakes that were refused, as when two nodes have the same name).
+The members of a group are fixed in this version, and the replicas of a service have names that nobody knows before they run, so the nodes find them: each one starts `cluster` with `DISCOVER=kv:7000` (Docker's DNS answers the service name with the address of each container), waits until it has linked with the other `MEMBERS - 1` nodes, and starts the group with the sorted names of all of them. Every node gets the same list, with no list in the configuration. A node that finds more nodes than `MEMBERS`, or whose peers change during one `DISCOVER_MS` after it has found them, does not start. **Start exactly `MEMBERS` nodes: an extra node can break the others** (a node that is already running with a group of its own never learns of it), and a node that waits too long says what it sees (its name, the peers and the handshakes that were refused, as when two nodes have the same name).
 
 `examples/kv/smoke.sh` (`make -C raft smoke`; needs Docker, curl and jq) runs that stack and checks it from the host, each wait with a deadline: one leader; writes through each node and every key read from every node; the leader paused (`docker pause`), a new leader among the other two, the old keys and a new write; the old leader unpaused, a follower that catches up with the same applied index; a follower cut off with `docker network disconnect`, writes on the majority and the follower caught up after it is connected again; a delete that is a 404 on every node; the 400, 405 and 413 answers. The workflow `raft-smoke.yml` runs it on the pull requests that change `raft/` (the image takes `cluster` from the tag of `agentica.lock`), and `make test PACKAGES=raft` never needs Docker. **The smoke never stops a container and starts it again**, because the log is in memory: a member that comes back is empty, which a voter must never be (it forgot its vote and its entries, and the group can then lose a commit or elect two leaders in one term). Restarts come with the disk of a later phase, and scaling the service up or down with the membership changes of another; `MEMBERS` is fixed until then.
 

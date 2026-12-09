@@ -140,9 +140,8 @@ def apply(data: Data, command: Bytes) -> Raft.Applied[Data]
   end
 end
 
-# The names of the members are the names of the nodes, which discovery finds, so this node listens first and the group
-# starts once the links are there: the order of the page of the package turned around. A link that is there before
-# `Net` watches gets no `NodeUp`, so the leader reaches that peer with its next heartbeat (100 ms) instead of at once.
+# The names of the members are the names of the nodes, which discovery finds, so the group starts once the links are
+# there.
 def run() -> Result[Void]
   settings = try read_settings()
   if settings.cookie == DEFAULT_COOKIE
@@ -154,7 +153,7 @@ end
 
 def serve(settings: Settings) -> Result[Void]
   signals = try System.subscribe([System.Signal.Term, System.Signal.Int])
-  node = try Cluster.new(
+  node = try Cluster.start(
     Cluster.Options(
       name: settings.name,
       cookie: settings.cookie,
@@ -166,7 +165,6 @@ def serve(settings: Settings) -> Result[Void]
     ),
   )
 
-  try Cluster.listen(node)
   peers = try meet(node, settings)
   names = [settings.name].concat(peers).sort
   net = try Net.start(node, peers)
