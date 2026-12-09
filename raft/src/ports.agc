@@ -57,11 +57,26 @@ end
 ## is fast (the memory store does), or from another task later. The writes are reported in the order they were made
 ## (`done` of an earlier write first), and a write that fails is an error of `write` and no `done`. A `done` that
 ## cannot reach the member because its inbox stayed full ends the member, which a stalled follower would otherwise
-## wait on for ever.
+## wait on for ever. `close` frees what the disk holds (a file, say): the member calls it once, when it is gone,
+## however it ended, and a `done` that comes after is ignored.
 struct Storage
   load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]
   write: Fn[Optional[Int], List[Types.Entry], Fn[Void], Result[Void]]
+  close: Fn[Void]
+end
+
+## The clock of a member, which `Ticks` fills. `every_ms` is the period of a timer that gives the member its ticks,
+## or none when a source gives them: then `join` gives the tick function of the member `name` to the source, `leave`
+## takes it back and forgets what was on its way to the member, and `began` and `ended` count a message that is on its
+## way to the member (see `Mailbox.counted?`), so that the source knows when the group is quiet. A clock of a timer
+## counts nothing.
+struct Clock
+  every_ms: Optional[Int]
+  join: Fn[String, Fn[Result[Void]], Void]
+  leave: Fn[String, Void]
+  began: Fn[String, Void]
+  ended: Fn[String, Void]
 end
 
 ## The members of a group and its times, which are in ticks: a follower that hears nothing for `election_min` to

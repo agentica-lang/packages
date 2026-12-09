@@ -114,15 +114,15 @@ def test_the_types_import_nothing_and_the_ports_only_the_types_and_the_log() -> 
   Test.eq(try breaches([root_file("ports")], ["types", "core/log"], [], false), [])
 end
 
-def test_an_adapter_imports_the_ports_and_the_types_never_the_shell_and_the_core_only_for_the_log_and_the_wire() -> Result[Void]
+def test_an_adapter_imports_the_ports_the_types_and_the_log_and_only_net_the_wire_format() -> Result[Void]
   files = try folder("adapters")
   net = "#{SRC}/adapters/net.agc"
   try Test.eq(try breaches(files.select { |file| file != net }, ADAPTER_IMPORTS, [], true), [])
   Test.eq(try breaches([net], ADAPTER_IMPORTS + ["core/rpc"], [], true), [])
 end
 
-def test_the_shell_imports_the_core_the_ports_and_the_types_and_from_the_adapters_only_the_ticks() -> Result[Void]
-  names = ["shell/", "core/", "ports", "types", "adapters/ticks"]
+def test_the_shell_imports_the_core_the_ports_and_the_types_never_an_adapter() -> Result[Void]
+  names = ["shell/", "core/", "ports", "types"]
   Test.eq(try breaches(try folder("shell"), names, [], true), [])
 end
 

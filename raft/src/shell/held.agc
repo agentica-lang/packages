@@ -2,7 +2,6 @@
 ## `calls`, which knows nothing of the reply handles of the actor: those are here, by the token that `calls` gives.
 
 import Actor from "std/actor"
-import Ticks from "../adapters/ticks"
 import Calls from "../core/calls"
 import Core from "../core/core"
 import Ports from "../ports"
@@ -13,7 +12,7 @@ struct Held[S]
   machine: Ports.Machine[S]
   transport: Ports.Transport
   storage: Ports.Storage
-  ticks: Ticks.Ticks
+  clock: Ports.Clock
   group: String
   node: Core.Node
   state: S

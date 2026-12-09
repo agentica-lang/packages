@@ -213,6 +213,43 @@ def crash(state: Int, command: Bytes) -> Raft.Applied[Int]
   Raft.Applied(state: state + nothing.unwrap!, reply: command)
 end
 
+# A storage that counts its closes, by the member that holds it.
+def closing(store: Memstore.Store, closes: ATS[String, Int]) -> Raft.Storage
+  inner = Memstore.storage(store)
+  Raft.Storage(
+    load: inner.load,
+    save_vote: inner.save_vote,
+    write: inner.write,
+    close: -> { _ = closes.add("closed", 1) },
+  )
+end
+
+def test_a_member_closes_its_storage_once_when_it_stops_and_when_it_crashes() -> Result[Void]
+  closes: ATS[String, Int] = ATS.new()
+  clock = Raft.manual(50)
+  net = Memnet.new()
+  config = Raft.Config(members: ["a"])
+  stopped = try Raft.start(
+    config,
+    Group.machine(),
+    Memnet.transport(net, "a"),
+    closing(Memstore.new(), closes),
+    clock.ticks,
+  )
+
+  try Test.eq(closes.get("closed").unwrap_or(0), 0)
+  try Raft.stop(stopped)
+  try Raft.stop(stopped)
+  try Test.eq(closes.get("closed").unwrap_or(0), 1)
+  machine = Raft.Machine(init: -> { 0 }, apply: ->(state: Int, command: Bytes) { crash(state, command) })
+  crashing = try Raft.start(config, machine, Memnet.transport(net, "a"), closing(Memstore.new(), closes), clock.ticks)
+
+  try clock.advance.call(25)
+  try Test.eq(kind_of(Raft.command(crashing, Group.command(1), 100)), Raft.TIMEOUT)
+  try Test.eq(kind_of(Raft.stop(crashing)), "task.crashed")
+  Test.eq(closes.get("closed").unwrap_or(0), 2)
+end
+
 def test_a_state_machine_that_crashes_ends_its_member_and_stop_reports_it_and_frees_what_it_held() -> Result[Void]
   before = Task.pending_count()
   clock = Raft.manual(50)

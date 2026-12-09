@@ -34,6 +34,12 @@ export Types.TIMEOUT
 export Types.TOO_LARGE
 export Types.UNKNOWN
 export Member.Ref
+export Member.command
+export Member.leader
+export Member.local_query
+export Member.query
+export Member.status
+export Member.stop
 
 ## Starts this member of the group, as a follower, with what its storage holds. The members of the group are
 ## `config.members` and this one is the address of the transport. Start the members from the task that will stop
@@ -45,39 +51,5 @@ def start[S](
   storage: Ports.Storage,
   ticks: Clock.Ticks,
 ) -> Result[Member.Ref[S]]
-  Member.start(config, machine, transport, storage, ticks)
+  Member.start(config, machine, transport, storage, Clock.clock(ticks))
 end
-
-## Gives a command, bytes that `apply` reads, to the group and waits until it is applied; the answer is what `apply`
-## replied. On a follower that knows the leader the command goes to the leader (one hop) and the answer comes back;
-## with no leader known it is `raft.not_leader`. A command that timed out may still be applied later, and one that
-## the caller repeats may be applied twice.
-def command[S](member: Member.Ref[S], bytes: Bytes, timeout_ms: Int = 5_000) -> Result[Bytes]
-  Member.command(member, bytes, timeout_ms)
-end
-
-## A linearizable read: `read` applied to a state that has every command that was answered before the call. The
-## leader confirms with a round of heartbeats that it still leads, and a follower asks the leader for the point to wait
-## for in its own state. `raft.not_leader` when there is no leader or it changed on the way: ask again, a read has no
-## effect.
-def query[S, T](member: Member.Ref[S], read: Fn[S, T], timeout_ms: Int = 5_000) -> Result[T]
-  Member.query(member, read, timeout_ms)
-end
-
-## Reads the state of this member with `read`, whatever the member is: the state may be behind the group.
-def local_query[S, T](member: Member.Ref[S], read: Fn[S, T], timeout_ms: Int = 5_000) -> Result[T]
-  Member.local_query(member, read, timeout_ms)
-end
-
-## The leader that this member knows, itself included, or none while there is no one.
-def leader[S](member: Member.Ref[S], timeout_ms: Int = 5_000) -> Result[Optional[String]]
-  Member.leader(member, timeout_ms)
-end
-
-## The role, term, leader, commit index and applied index of this member now, whatever the member is.
-def status[S](member: Member.Ref[S], timeout_ms: Int = 5_000) -> Result[Types.Status]
-  Member.status(member, timeout_ms)
-end
-
-## Stops the member and frees its address, its ticks and its callers: they get `raft.closed`.
-def stop[S](member: Member.Ref[S], timeout_ms: Int = 5_000) -> Result[Void] = Member.stop(member, timeout_ms)

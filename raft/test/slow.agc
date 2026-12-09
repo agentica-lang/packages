@@ -19,6 +19,7 @@ def storage(slow: Slow) -> Raft.Storage
   Raft.Storage(
     load: inner.load,
     save_vote: inner.save_vote,
+    close: inner.close,
     write: ->(after: Optional[Int], entries: List[Raft.Entry], done: Fn[Void]) {
       hold(slow, inner, after, entries, done)
     },

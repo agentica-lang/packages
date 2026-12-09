@@ -174,7 +174,7 @@ def persist[S](held: Held[S], after: Optional[Int], entries: List[Types.Entry]) 
 
   last = entries[entries.size - 1]
   inbox: Channel[Msg[S]] = Actor.inbox
-  box = Mailbox(address: inbox.address, ticks: held.ticks, name: Core.me(held.node))
+  box = Mailbox(address: inbox.address, clock: held.clock, name: Core.me(held.node))
   lost = held.lost
   done = -> { report(box, lost, last) }
   try held.storage.write.call(after, entries, done)

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fix: the reads that were confirmed and wait for the state to reach their index now count in `max_pending` until they are answered, so a member no longer holds more than `max_pending` calls. On a follower they count against the calls that it forwards too.
 - Fix: the kind of a failed answer to a forwarded call is read as one of the kinds of the package (`Raft.TOO_LARGE`, ...), and any other string that a peer sends is `raft.unknown`, so a peer cannot choose the kind that a caller sees.
 - **Breaking:** `Net.transport(...).send` to an address that is not a peer is `raft.closed` (it was `raft.argument`), as on `Memnet` for an address that nobody listens at.
+- **Breaking:** the `Storage` record has a new field, `close`, which frees what the disk holds: the member calls it once, when it is gone, however it ended. A `Storage` that you wrote needs `close: -> { nil }` or the release of its file; `Memstore.storage` has it.
 
 ## [0.1.0] - 2026-12-09
 

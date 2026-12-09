@@ -223,45 +223,54 @@ pool/                a generic pool of resources: src/pool.agc is the API (start
                      the checkouts per second
 raft/                replicated state machines on Raft (packages#362), built in phases, with no BDD: owner-approved exception to "BDD
                      first", so there is no specs/ folder and no .feature file; its tests are `agentica test` files in test/,
-                     `prop` properties first, then unit and integration tests. The shell: src/raft.agc the API (start,
-                     command, query, local_query, leader, status, stop, manual; re-exports the types and the error kinds),
-                     src/member.agc the actor of one member (the API, the loop and status; its `terminate` is
+                     `prop` properties first, then unit and integration tests. Layers of src/, in the spirit of rill's: core/
+                     (pure: imports only core/, types and ports, and no std/ or pkg/ module) <- shell/ (the actor: imports core/,
+                     ports and types, never an adapter) and adapters/ (fill the ports: import ports, types, core/log, and
+                     core/rpc in net only; never shell/ or the rest of core/), with types.agc and ports.agc shared and raft.agc,
+                     the one importer of shell/ and the one that gives the ticks their clock port, as the API;
+                     src/memnet.agc, memstore.agc and net.agc only re-export the adapters of the same name, to keep the paths
+                     `pkg/raft/net` and the others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (start,
+                     `Member.command`, `query`, `local_query`, `leader`, `status` and `stop` re-exported, manual; re-exports the
+                     types and the error kinds),
+                     src/shell/member.agc the actor of one member (the API, the loop and status; its `terminate` is
                      `Effects.close`; a crash of the user's `apply` ends the member; a follower that knows the leader
                      forwards a command or a query to it, one hop: the leader answers with the reply of `apply` or
                      with the read index, which the follower waits for in its own state), with its parts, each
-                     importing only the ones named: src/held.agc (`Held`, the record the actor threads, with the reply
-                     handles of the callers by token), src/mailbox.agc (`Msg`, `Mailbox`, `tell`, `join`, `watch`),
-                     src/calls.agc (pure, imports no Actor, Channel or Task: the calls that wait, as the one record
+                     importing only the ones named: src/shell/held.agc (`Held`, the record the actor threads, with the reply
+                     handles of the callers by token), src/shell/mailbox.agc (`Msg`, `Mailbox`, `tell`, `join`, `watch`),
+                     src/core/calls.agc (pure, imports no Actor, Channel or Task: the calls that wait, as the one record
                      `Calls`, and the rules as functions `Calls -> Step(calls, actions)`: `arrive` (hands the call to
                      the leader, or gives the core a command or a read as its own: an `Arrival`), `answered`, `settle`
                      (parked reads, term moved, timeout), `hear` (what an effect of the core means for the calls,
                      `Deposed` included: one rule fails the commands and the reads of a member that stopped leading),
                      `applied`, `unsent`, `closed`; one `room?` admits a call in each lane of `max_pending`; a caller is a token and an `Action` is data: `Done`, `Fail` (it says if its token
-                     is of a command or of a read), `Serve`, `Tell`, `Hand`, `Abandon`), src/effects.agc (`run`: one
+                     is of a command or of a read), `Serve`, `Tell`, `Hand`, `Abandon`), src/shell/effects.agc (`run`: one
                      input to the core, its effects carried out in order; `enact` does the actions of a rule: it finds
-                     the reply handle of a token and answers, or posts, and never runs the core) and src/inbound.agc
+                     the reply handle of a token and answers, or posts, and never runs the core) and src/shell/inbound.agc
                      (decode, `call`: a call of a caller or of a member that forwarded it, given to `Calls`, and the
                      `Arrival` run on the core), src/ports.agc the records of the ports (Machine, Transport,
-                     Storage, `Saved` what the storage holds; `Core.Saved` re-exports it) and Config, src/ticks.agc the ticks (a timer, or a manual source whose `advance` returns
-                     when no message is left on its way), src/memnet.agc the network of members in one program,
-                     src/net.agc the transport on `cluster` (one mailbox for all the groups of a node, a task that routes a
-                     delivery to the member of its group, a writer task for each peer on src/outbox.agc, a bounded queue that
-                     drops its oldest message and counts it; a `NodeUp` makes a leader send that peer its heartbeat at once; the peers of `Net.start` are fixed until the membership changes of P3), src/memstore.agc the disk in memory, src/registry.agc a table of functions that tasks share. The
+                     Storage with `close`, `Clock` the clock of a member that `Ticks.clock` fills, `Saved` what the storage
+                     holds; `Core.Saved` re-exports it) and Config, src/adapters/ticks.agc the ticks (a timer, or a manual
+                     source whose `advance` returns when no message is left on its way; `Mailbox.counted?` says which
+                     `Msg` it counts), src/adapters/memnet.agc the network of members in one program,
+                     src/adapters/net.agc the transport on `cluster` (one mailbox for all the groups of a node, a task that routes a
+                     delivery to the member of its group, a writer task for each peer on src/adapters/outbox.agc, a bounded queue that
+                     drops its oldest message and counts it; a `NodeUp` makes a leader send that peer its heartbeat at once; the peers of `Net.start` are fixed until the membership changes of P3), src/adapters/memstore.agc the disk in memory, src/adapters/registry.agc a table of functions that tasks share. The
                      core, all pure: src/types.agc the
-                     entries and the error kinds, src/log.agc the log of a member (indexes from 1; `entries` is private: the
+                     entries and the error kinds, src/core/log.agc the log of a member (indexes from 1; `entries` is private: the
                      only writers are `append` and `truncate_after`; the consistency check, the deletion of
-                     conflicting entries), src/rpc.agc the messages of Figure 2 and the forwarded
+                     conflicting entries), src/core/rpc.agc the messages of Figure 2 and the forwarded
                      calls and their answers, their `Term` bytes and the frames of an AppendEntries cut under
                      `max_bytes` (`Rpc.entry_size`, the one measure of the bytes of an entry, for the core and the
                      frames), and the node, in parts that import each other in one direction: node <- reads <-
-                     replication <- election <- core. src/node.agc the state (Config, Role, Progress, Ack, Read, Node,
+                     replication <- election <- core. src/core/node.agc the state (Config, Role, Progress, Ack, Read, Node,
                      Effect, Stepped) and what every part shares (`idle`, `advance`, `arm`, `quorum`, `progress_of`;
-                     `Core` re-exports the types), src/reads.agc the read-index reads of the leader (a leaf: it never
-                     sends, it returns `start_round` for a round of heartbeats), src/replication.agc the sending of a
+                     `Core` re-exports the types), src/core/reads.agc the read-index reads of the leader (a leaf: it never
+                     sends, it returns `start_round` for a round of heartbeats), src/core/replication.agc the sending of a
                      leader, the commit, the follower's AppendEntries with the durability of its reply (its follower
                      half may become a leaf, follower.agc, later), and `serve`, which puts the sends of the round that
-                     the reads asked for, the effects of the step and `ReadReady` in that order, src/election.agc the
-                     votes and the terms, src/core.agc the front of them (`Read` in, `ReadReady` or `ReadFailed` out, and
+                     the reads asked for, the effects of the step and `ReadReady` in that order, src/core/election.agc the
+                     votes and the terms, src/core/core.agc the front of them (`Read` in, `ReadReady` or `ReadFailed` out, and
                      `Deposed` once when a leader stops leading, for what the shell holds for its callers; a round
                      number in AppendEntries and its reply;
                      `Core.step`: ticks, messages, commands and `Persisted`
@@ -271,7 +280,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      shell reads a node only through `Core.role`, `leader`, `status` and the other accessors, never
                      its fields; a follower replies after its disk, a
                      leader counts itself up to its disk; `recover` takes fresh
-                     entropy as the seed on each start), src/rng.agc its seeded random numbers; test/ has the
+                     entropy as the seed on each start), src/core/rng.agc its seeded random numbers; test/ has the
                      properties of the log against a model and of the messages, and the simulator (no `_test` in the
                      names of its modules, which only tests import, so they are not in src/): cluster.agc the nodes, a
                      network and a disk for each node that takes its time, stepped by hand (core_test.agc, elections, and

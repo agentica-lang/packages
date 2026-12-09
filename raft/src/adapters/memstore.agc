@@ -26,6 +26,7 @@ def storage(store: Store) -> Ports.Storage
     load: -> { ok(saved(store)) },
     save_vote: ->(term: Int, vote: Optional[String]) { save_vote(store, term, vote) },
     write: ->(cut: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) { write(store, cut, entries, done) },
+    close: -> { nil },
   )
 end
 
