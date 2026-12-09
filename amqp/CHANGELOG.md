@@ -2,7 +2,9 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-09
+
+- First release of `amqp` (packages#253), an AMQP 0-9-1 client for RabbitMQ: `connect` and `close` with the heartbeat, channels, exchanges, queues and bindings, publishing with confirms, consuming (`consume`, `get`, `ack`, `nack`, `reject`, `cancel`, `qos`), and `parse_url`. **No TLS in this release**: an `amqps://` URL parses but `connect` refuses it with `amqp.argument` before it opens a socket; TLS and client certificates are planned for a later release. The API may still change before 1.0. The lines below record the work in phases.
 
 - Add `amqp`, an AMQP 0-9-1 client for RabbitMQ, in phases (packages#253). This first part is the codec of the wire and has no socket: `encode_frame` and `decode_frame` for the frames of a connection, `encode_table` and `decode_table` for field tables with every value type of RabbitMQ, and the `Value`, `Frame` and `FrameKind` types. An `S` value that is not UTF-8 reads as `RawText`, so a header from another client is not an error. Bytes that break the format are an `amqp.protocol` error. Needs Agentica 0.42.0.
 - Add to `amqp` (packages#253), still with no socket: the methods of the `connection` and `channel` classes as bytes, and the error of a close from the broker by reply code: `amqp.auth` (403 while the connection opens) and, all under `amqp.closed`, `amqp.closed.connection`, `amqp.closed.channel`, `amqp.closed.access_refused` (403 on a channel), `amqp.closed.not_found`, `amqp.closed.resource_locked` and `amqp.closed.precondition_failed`. `Methods` and `Failure` can be imported but are not a stable API before 0.1.0.

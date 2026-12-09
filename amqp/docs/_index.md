@@ -5,11 +5,22 @@ category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); and takes messages: `consume` with the events of each consumer, `get`, `ack`, `nack`, `reject`, `cancel` and `qos`. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253); this is the first release, `amqp-0.1.0`, and the API may still change. **This release has no TLS**: an `amqps://` URL is refused by `connect` with `amqp.argument` before any socket is opened (the URL itself parses), so every connection is plain TCP; use it on a network you trust or behind a proxy that terminates TLS. TLS and client certificates are planned for a later release (packages#253). It connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); and takes messages: `consume` with the events of each consumer, `get`, `ack`, `nack`, `reject`, `cancel` and `qos`. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
-There is no release yet, so there is no tag to add. It needs Agentica 0.42.0 or later.
+This version needs Agentica 0.42.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
+
+```sh
+agentica add amqp https://github.com/agentica-lang/packages --tag amqp-0.1.0 --subdir amqp
+```
+
+That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
+
+```toml
+[dependencies]
+amqp = { git = "https://github.com/agentica-lang/packages", tag = "amqp-0.1.0", subdir = "amqp" }
+```
 
 ## Errors
 
@@ -413,7 +424,7 @@ With `OnEnd.Link` a second monitor of the session task (a `TaskRef`: a crash of 
 
 ### `parse_url(text) -> Result[Url]`
 
-The parts of an `amqp://` or `amqps://` URL, as the [RabbitMQ URI specification](https://www.rabbitmq.com/docs/uri-spec) says: `amqp://user:password@host:port/vhost?heartbeat=30`. `amqps` is TLS and has the default port 5671; `amqp` has 5672. A part that is left out has its default: host `localhost`, user and password `guest`, vhost `/`. A user with no password has an empty password. An empty path (`host/`) is the vhost `/` too: the specification gives it the empty vhost, but a connection cannot open that, so `parse_url` keeps the result usable. The vhost is one segment, so `/` is written `%2F`. The user, password, host and vhost are percent-decoded and must be UTF-8. An IPv6 host is written in brackets and kept without them; it is checked only for its characters (hexadecimal digits, `:` and `.`), not as an address. A password may hold a bare `@` before the host.
+The parts of an `amqp://` or `amqps://` URL, as the [RabbitMQ URI specification](https://www.rabbitmq.com/docs/uri-spec) says: `amqp://user:password@host:port/vhost?heartbeat=30`. `amqps` is TLS and has the default port 5671; `amqp` has 5672. `parse_url` reads an `amqps://` URL, but this release has no TLS, so `connect` refuses it (`amqp.argument`). A part that is left out has its default: host `localhost`, user and password `guest`, vhost `/`. A user with no password has an empty password. An empty path (`host/`) is the vhost `/` too: the specification gives it the empty vhost, but a connection cannot open that, so `parse_url` keeps the result usable. The vhost is one segment, so `/` is written `%2F`. The user, password, host and vhost are percent-decoded and must be UTF-8. An IPv6 host is written in brackets and kept without them; it is checked only for its characters (hexadecimal digits, `:` and `.`), not as an address. A password may hold a bare `@` before the host.
 
 The query may have `heartbeat` (seconds), `channel_max`, `frame_max` and `connection_timeout` (milliseconds), each at most once and a number. Their range is checked when the connection opens.
 
