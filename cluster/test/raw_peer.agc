@@ -21,9 +21,12 @@ def connect(port: Int, name: String) -> Result[TCP.Socket]
 end
 
 ## Connects to the node on `port` as `name`, shakes hands, and opens the link as a node of this version does: it writes
-## a `pong` (no groups) and reads the first frames of the node, its groups (or a `pong`) and a `ping`.
-def shake(port: Int, name: String) -> Result[TCP.Socket]
-  socket = try shake_only(port, name)
+## a `pong` (no groups) and reads the first frames of the node, its groups (or a `pong`) and a `ping`. The hello says
+## the frame limit `limit` (none: as a node before 0.6.0).
+def shake(port: Int, name: String, limit: Optional[Int] = none) -> Result[TCP.Socket]
+  socket = try TCP.connect("127.0.0.1", port, READ_MS)
+  nonce = try greet(socket, name, limit)
+  _ = try finish_handshake(socket, name, nonce, "".bytes)
   try write(socket, Types.Message.Pong)
   _ = try read_frame(socket)
   _ = try read_frame(socket)
@@ -37,9 +40,11 @@ def shake_only(port: Int, name: String) -> Result[TCP.Socket]
   finish_handshake(socket, name, nonce, "".bytes)
 end
 
-def greet(socket: TCP.Socket, name: String) -> Result[Bytes]
+## Writes the preamble and a hello as `name`, with the frame limit `limit`: with none, the hello of a node before
+## 0.6.0.
+def greet(socket: TCP.Socket, name: String, limit: Optional[Int] = none) -> Result[Bytes]
   nonce = Handshake.fresh_nonce()
-  try TCP.send_bytes(socket, Wire.preamble() + try Wire.encode(Types.Message.Hello(name, nonce)), READ_MS)
+  try TCP.send_bytes(socket, Wire.preamble() + try Wire.encode(Types.Message.Hello(name, nonce, limit)), READ_MS)
   ok(nonce)
 end
 
@@ -70,8 +75,7 @@ def write(socket: TCP.Socket, message: Types.Message) -> Result[Void]
   TCP.send_bytes(socket, try Wire.encode(message), READ_MS)
 end
 
-private
-
+## `count` bytes, from as many reads as it takes.
 def read_exact(socket: TCP.Socket, count: Int) -> Result[Bytes]
   parts: List[Bytes] = []
   have = 0

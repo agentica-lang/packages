@@ -24,6 +24,39 @@ struct Message
   expiration_ms: Optional[Int] = none
 end
 
+## A message that the broker delivered to a consumer: what the broker says of it (the consumer, the tag to ack, whether
+## it was delivered before, where it came from) and the message. `delivery_tag` is for the channel that the consumer
+## runs on, and is settled once (`ack`, `nack` or `reject`), on that channel: the delivery knows its channel and its
+## connection, and a channel of another connection, another channel, or one that was closed and opened again with the
+## same id, is `amqp.argument` with nothing written.
+struct Delivery
+  consumer_tag: String
+  delivery_tag: Int
+  redelivered: Bool
+  exchange: String
+  routing_key: String
+  message: Message
+
+  private
+
+  connection: Int
+  id: Int
+  serial: Int
+end
+
+## What a consumer reads, in order: the messages, and then its end, once. `Cancelled` is the broker cancelling the
+## consumer (its queue was deleted, a node was lost); `Ended` is its channel or its connection ending, with the error
+## of the end. A consumer that the caller cancelled just ends (its events close with no end). `Cancelled` and `Ended` are
+## final: the events are closed after them, except when the session itself ended with no word (a crash, or a cancel of
+## the task that opened the connection), where `Ended` is told by the runtime and the events may stay open: stop reading
+## at it. A reader that is too slow to be heard gets the error in place of the event: the events
+## close with it, after the messages that were in.
+enum Event
+  Delivered(Delivery)
+  Cancelled(String)
+  Ended(Error)
+end
+
 ## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
 ## as the broker takes it as transient), a `headers` table with no entries is none, and `expiration_ms` is the property
 ## `expiration` as digits. A negative `expiration_ms`, and one over `MAX_EXPIRATION_MS`, is `amqp.argument`.
@@ -78,6 +111,27 @@ def message_of(content: Content.Content) -> Message
     reply_to: properties.reply_to,
     message_id: properties.message_id,
     expiration_ms: milliseconds(properties.expiration),
+  )
+end
+
+## Whether the delivery came from the channel with this id and serial of the connection (the id of its session task).
+def from?(delivery: Delivery, connection: Int, id: Int, serial: Int) -> Bool
+  delivery.connection == connection and delivery.id == id and delivery.serial == serial
+end
+
+## The delivery of a `basic.deliver` and its content, with the message as `message_of` gives it, for the channel `id`
+## with its `serial` of the `connection` (the id of its session task, which no other connection of the run has).
+def delivery_of(deliver: Frames.Deliver, content: Content.Content, connection: Int, id: Int, serial: Int) -> Delivery
+  Delivery(
+    consumer_tag: deliver.consumer_tag,
+    delivery_tag: deliver.tag,
+    redelivered: deliver.redelivered,
+    exchange: deliver.exchange,
+    routing_key: deliver.routing_key,
+    message: message_of(content),
+    connection: connection,
+    id: id,
+    serial: serial,
   )
 end
 

@@ -74,6 +74,7 @@ def idle(link: Link) -> Void
     endpoint: link.endpoint,
     link: Task.current(),
     socket: socket,
+    max_frame_bytes: Types.MAX_FRAME_BYTES,
   )
 
   _ = link.back.send(peer, 1000)

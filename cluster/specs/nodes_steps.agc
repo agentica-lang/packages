@@ -53,6 +53,11 @@ def steps() -> List[BDD.Step]
     ),
     BDD.step("{string} has the mailbox {string}", &registers),
     BDD.step("{string} joins the group {string} with the mailbox {string}", &joins),
+    BDD.step("{string} joins a group of a name of {int} bytes with the mailbox {string}", &joins_long),
+    BDD.step(
+      "the node {string} starts with the cookie {string}, dials {string} and has a frame limit of {int} bytes",
+      &starts_limited,
+    ),
     BDD.step("{string} joins the group {string} with the mailbox {string} and it fails with {string}", &join_fails),
     BDD.step(
       "{string} sends the group {string} the job {int} named {string} and it reaches {int} members",
@@ -300,6 +305,15 @@ end
 
 def joins(ctx: BDD.Context, args: List[String]) -> BDD.Context
   send(ctx, Request.Join(Joining(node: args[0], group: args[1], mailbox: args[2])))
+end
+
+def joins_long(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  send(ctx, Request.Join(Joining(node: args[0], group: "g" * args[1].to_i!, mailbox: args[2])))
+end
+
+def starts_limited(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  spec = Spec(name: args[0], cookie: args[1], dials: list_of(args[2]), max_frame_bytes: args[3].to_i!)
+  send(ctx, Request.Start(spec))
 end
 
 def join_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context

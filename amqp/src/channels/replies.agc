@@ -33,6 +33,7 @@ end
 ## A message for the consumer of the channel `id`: its `basic.deliver` and its content.
 struct Delivered
   id: Int
+  serial: Int
   deliver: Frames.Deliver
   content: Content.Content
 end

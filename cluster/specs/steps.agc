@@ -52,7 +52,7 @@ def message_of(spelled: String) -> Types.Message
   case words[0]
     "ping" -> Types.Message.Ping
     "pong" -> Types.Message.Pong
-    "welcome" -> Types.Message.Welcome
+    "welcome" -> Types.Message.Welcome(none)
     "bye" -> Types.Message.Bye(words.drop(1).join(" "))
     "mail-hex" -> Types.Message.Mail(words[1], OpenSSL.Digest.hexdecode(words[2]).unwrap!)
     _ -> Types.Message.Mail(words[1], words.drop(2).join(" ").bytes)
@@ -63,8 +63,8 @@ def spelled(message: Types.Message) -> String
   case message
     Types.Message.Ping -> "ping"
     Types.Message.Pong -> "pong"
-    Types.Message.Welcome -> "welcome"
-    Types.Message.Hello(node, _) -> "hello #{node}"
+    Types.Message.Welcome(_) -> "welcome"
+    Types.Message.Hello(node, _, _) -> "hello #{node}"
     Types.Message.Challenge(node, _, _) -> "challenge #{node}"
     Types.Message.Proof(_) -> "proof"
     Types.Message.Bye(reason) -> "bye #{reason}".strip

@@ -13,7 +13,7 @@ POLL_MS = 10
 # A connection that says hello under the name of the node and the nonce, and reads until the node closes it.
 def hello_as(alpha: Cluster.Node, nonce: Bytes) -> Result[Void]
   socket = try TCP.connect("127.0.0.1", Cluster.port(alpha), READ_MS)
-  hello = try Wire.encode(Types.Message.Hello("alpha", nonce))
+  hello = try Wire.encode(Types.Message.Hello("alpha", nonce, none))
   try TCP.send_bytes(socket, Wire.preamble() + hello, READ_MS)
   read_until_closed(socket)
   TCP.close(socket)

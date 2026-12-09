@@ -56,7 +56,7 @@ amqp/                an AMQP 0-9-1 client for RabbitMQ, built in phases (package
                      rules, src/connection/uri.agc the URLs,
                      src/errors.agc the error kinds (all pure); src/session/link.agc the socket tasks (the link that opens
                      and reads, the writer), src/session/session.agc the actor that owns a connection and does no I/O
-                     (notices, the heartbeat, the channels' messages, the publish written as one block, with room counted in bytes and items), src/session/client.agc the caller side (connect, close, the calls on channels, `get`, publish and the confirms), src/session/shutdown.agc how its tasks stop, src/session/request.agc what a caller does to ask it; test/ mirrors src/ (protocol/, connection/, channels/, session/), api/ has the tests of the public API against the scripted broker and support/ the helpers; the unit tests have the byte vectors of the specification, the round trips and
+                     (notices, the heartbeat, the channels' messages, the publish written as one block, with room counted in bytes and items), src/session/client.agc the caller side (connect, close, the calls on channels, `get`, publish and the confirms), src/session/shutdown.agc how its tasks stop, src/session/sinks.agc the events channels of the consumers, src/session/request.agc what a caller does to ask it; test/ mirrors src/ (protocol/, connection/, channels/, session/), api/ has the tests of the public API against the scripted broker and support/ the helpers; the unit tests have the byte vectors of the specification, the round trips and
                      every malformed input, support/recorded.agc, the frames that a real RabbitMQ sent, and support/broker.agc, a scripted broker on
                      127.0.0.1 that the socket tests use; it/ has env.agc (the broker's URL) and the files that run on the real broker
 bond-channels/       Action Cable for Bond: src/channels.agc is the API (mount, hub, broadcast, stats);
@@ -155,19 +155,20 @@ native-gen/          the C header of an `extern module` block: cli.agc is the co
                      as the goldens, a step makes the others: kinds, shapes, lists, options, resources), the files
                      that fail (errors/) and cxx.sh, a CC that builds a module as C++; bench/wide the codecs of a
                      struct of 26 fields; the features need cc and c++
-cluster/             Agentica nodes that connect with a shared cookie (cluster-0.1.0): src/cluster.agc is the API (start, new, listen, connect,
-                     join, nodes, port, refused, register, unregister, send, group_join, group_leave, group_members,
-                     group_send, watch, unwatch, dropped, leave, stop, the error kinds), src/members.agc the actor of a
-                     node (its peers, mailboxes, watchers, groups, dials in flight and reconnects, which of two links
-                     stays, the peers that left), src/listener.agc
-                     the accept loop (with the cap of handshakes), src/discover.agc the lookup of a name for the nodes,
-                     src/link.agc one connection (the handshake as client or server, then the reading and its
-                     heartbeat), src/check.agc the checks of the options (plain TCP only on this machine),
-                     src/endpoint.agc `host:port` (pure), src/wire.agc the preamble and the frames (pure),
-                     src/handshake.agc the proofs of the cookie handshake (pure), src/names.agc the rules for node and
-                     mailbox names, src/types.agc the kinds, the limits and the messages; test/ has the unit tests of the
-                     frames, the proofs, the addresses, the members, the heartbeat, group_send, leave and join (the bytes
-                     and the HMAC values written by hand), and test/raw_peer.agc the peer written by hand that they share;
+cluster/             Agentica nodes that connect with a shared cookie: src/cluster.agc is the API (start, new, listen,
+                     connect, join, nodes, port, refused, register, unregister, send, frame_overhead, group_join,
+                     group_leave, group_members, group_send, watch, unwatch, dropped, leave, stop, the error kinds),
+                     src/members.agc the actor of a node (its peers, mailboxes, watchers, groups, dials in flight and
+                     reconnects, which of two links stays, the peers that left), src/listener.agc the accept loop (with
+                     the cap of handshakes), src/discover.agc the lookup of a name for the nodes, src/link.agc one
+                     connection (the handshake as client or server, then the reading and its heartbeat), src/check.agc
+                     the checks of the options (plain TCP only on this machine), src/endpoint.agc `host:port` (pure),
+                     src/wire.agc the preamble and the frames (pure), src/handshake.agc the proofs of the cookie
+                     handshake (pure), src/names.agc the rules for node and mailbox names, src/types.agc the kinds, the
+                     limits and the messages; test/ has the unit tests of the frames, the proofs, the addresses, the
+                     members, the heartbeat, group_send, leave, join, the frame limits of a link with peers before
+                     0.6.0 and a send cancelled in the middle of a frame (the bytes and the HMAC values written by
+                     hand), and test/raw_peer.agc the peer written by hand that they share;
                      specs/ has wire.feature and handshake.feature (pure), and nodes.feature, mailboxes.feature,
                      events.feature, reconnect.feature, discover.feature, groups.feature, leave.feature and
                      join.feature, whose program under test is specs/driver.agc (the nodes of a scenario in one program on 127.0.0.1, port 0, driven
