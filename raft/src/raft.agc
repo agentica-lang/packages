@@ -1,13 +1,12 @@
-## A replicated state machine on Raft: the same `Machine` runs on every member of a group, and a command that
-## `command` acknowledges is not lost while a majority of the members is alive. One group, one member of it in this
-## program:
-## `start` takes the machine, the way to the other members (`Memnet` in one program), a disk (`Memstore`) and the
-## ticks that make the clock (`manual` for a test, `Raft.Ticks.Every(ms)` for real time).
+## A replicated state machine on Raft: the same `Machine` runs on every member of a group, and a command that `command`
+## acknowledges is not lost while a majority of the members is alive. One group, one member of it in this program:
+## `start` takes the machine, the way to the other members (`Memnet` in one program), a disk (`Memstore` or `Disk`) and
+## the ticks that make the clock (`manual` for a test, `Raft.Ticks.Every(ms)` for real time).
 ##
 ## Errors have a kind, a constant of `Raft` (`Raft.NOT_LEADER`, `Raft.TIMEOUT`, ...): tests assert the kind, never
 ## the text. The page of the package has the table.
 ##
-## Not yet: the cluster network, and a disk that survives the program.
+## The log survives the program on a `Disk` storage (`pkg/raft/disk`); `Memstore` keeps it in memory.
 
 import Clock from "adapters/ticks"
 import Ports from "ports"
@@ -23,6 +22,7 @@ export Clock.Manual
 export Clock.Ticks
 export Clock.manual
 export Types.Entry
+export Types.EntryKind
 export Types.Role
 export Types.Status
 export Types.ARGUMENT
