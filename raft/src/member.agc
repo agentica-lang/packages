@@ -44,7 +44,7 @@ import Ports from "ports"
 import Rpc from "rpc"
 import Ticks from "ticks"
 import Types from "types"
-import {BUSY_TEXT, Call, Caller, Held, LOST} from "held"
+import {Held, LOST} from "held"
 import {Msg, Watch} from "mailbox"
 
 ## A member: its actor, and the task that frees what the actor held when it ends.
@@ -92,19 +92,16 @@ def start[S](
     node: node,
     state: machine.init.call(),
     applied: 0,
-    next_id: Random.int(0, ID_MAX),
-    max_pending: config.max_pending,
-    waiting: {},
-    reads: {},
-    parked: [],
-    outbound: {},
+    calls: Calls.start(Random.int(0, ID_MAX), config.max_pending),
+    commands: {},
+    queries: {},
     lost: ATS.new(),
   )
 
   behaviour: Actor.Behaviour[Held[S], Msg[S]] = Actor.Behaviour(
     init: -> { held },
     handle: &handle,
-    terminate: some(&terminate),
+    terminate: some(&Effects.close),
     timeout: timer(ticks),
   )
 
@@ -252,32 +249,24 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
 end
 
 def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]) -> Actor.Step[Held[S]]
-  case Core.forward_to(held.node)
-    some(leader) -> Actor.continue(Calls.forward(held, leader, Rpc.Ask.Command(bytes), Call.Command(reply)))
-    none if held.waiting.size >= held.max_pending ->
-      _ = Actor.reply(reply, error(BUSY_TEXT, kind: Types.BUSY))
-      Actor.continue(held)
-
-    none ->
-      case Effects.run(held, Core.Input.Propose(bytes), some(Caller.Local(reply)))
-        ok(next) -> Actor.continue(next)
-        error(e) ->
-          _ = Actor.reply(reply, error(e.message, kind: e.kind))
-          failed(held, e)
-      end
+  issued = Calls.issue(held.calls)
+  waiting = held.with(calls: issued.calls, commands: held.commands.put(issued.id, reply))
+  case Inbound.call(waiting, Calls.Who.Local(issued.id), Rpc.Ask.Command(bytes))
+    ok(next) -> Actor.continue(next)
+    error(e) ->
+      _ = Actor.reply(reply, error(e.message, kind: e.kind))
+      failed(held, e)
   end
 end
 
 def query_of[S](held: Held[S], reply: Actor.Reply[Result[S]]) -> Actor.Step[Held[S]]
-  case Core.forward_to(held.node)
-    some(leader) -> Actor.continue(Calls.forward(held, leader, Rpc.Ask.Read, Call.Query(reply)))
-    none ->
-      case Inbound.read(held, Caller.Local(reply))
-        ok(next) -> Actor.continue(next)
-        error(e) ->
-          _ = Actor.reply(reply, error(e.message, kind: e.kind))
-          failed(held, e)
-      end
+  issued = Calls.issue(held.calls)
+  waiting = held.with(calls: issued.calls, queries: held.queries.put(issued.id, reply))
+  case Inbound.call(waiting, Calls.Who.Local(issued.id), Rpc.Ask.Read)
+    ok(next) -> Actor.continue(next)
+    error(e) ->
+      _ = Actor.reply(reply, error(e.message, kind: e.kind))
+      failed(held, e)
   end
 end
 
@@ -297,32 +286,6 @@ end
 def failed[S](held: Held[S], e: Error) -> Actor.Step[Held[S]]
   Logger.err("raft: the member ends", {"member": Core.me(held.node), "kind": e.kind})
   Actor.done(held)
-end
-
-# The callers that wait get their answer; the address and the ticks are the watcher's.
-def terminate[S](held: Held[S]) -> Void
-  closed = "raft: the member ended"
-  for index in held.waiting.keys
-    case held.waiting[index]
-      Caller.Local(reply) -> _ = Actor.reply(reply, error(closed, kind: Types.CLOSED))
-      Caller.Remote(_, _) -> nil
-    end
-  end
-
-  for id in held.reads.keys
-    case held.reads[id].caller
-      Caller.Local(reply) -> _ = Actor.reply(reply, error(closed, kind: Types.CLOSED))
-      Caller.Remote(_, _) -> nil
-    end
-  end
-
-  for read in held.parked
-    _ = Actor.reply(read.reply, error(closed, kind: Types.CLOSED))
-  end
-
-  for id in held.outbound.keys
-    Calls.refuse_call(held.outbound[id].call, Types.CLOSED, closed)
-  end
 end
 
 def status_of[S](held: Held[S]) -> Types.Status = Core.status(held.node, held.applied)
