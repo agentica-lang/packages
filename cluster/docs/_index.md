@@ -34,7 +34,7 @@ This release has a static list of nodes, with no TLS yet: keep the nodes on a ne
 
 ## Example
 
-Two nodes in one program, which is how the specs run them (nodes of different programs on one host or on several work the same). A node is started from `main` or from a supervisor, since its actor and its tasks end with the task that started it.
+Two nodes, `alpha` and `beta`, with the same cookie. `alpha` registers a mailbox, `beta` connects to it and sends a message there:
 
 ```agentica
 import Cluster from "pkg/cluster/cluster"
@@ -43,17 +43,24 @@ def main() -> Void
   cookie = "a-random-secret-of-16-bytes-or-more"
   alpha = Cluster.start(Cluster.Options(name: "alpha", cookie: cookie)).unwrap!
   beta = Cluster.start(Cluster.Options(name: "beta", cookie: cookie)).unwrap!
-  puts(Cluster.connect(beta, "127.0.0.1:#{Cluster.port(alpha)}").unwrap!)
-  puts(Cluster.nodes(beta))
+
+  inbox: Channel[Cluster.Delivery] = Channel.new(64)
+  Cluster.register(alpha, "greetings", inbox.address, ->(delivery) { delivery }).unwrap!
+  _ = Cluster.connect(beta, "127.0.0.1:#{Cluster.port(alpha)}").unwrap!
+  Cluster.send(beta, "alpha", "greetings", "hello".bytes).unwrap!
+
+  delivery = inbox.recv(2000).unwrap!
+  puts("#{delivery.from} said #{String.from_bytes(delivery.body).unwrap!}")
   _ = Cluster.stop(beta, 1000)
   _ = Cluster.stop(alpha, 1000)
 end
 ```
 
 ```output
-alpha
-["alpha"]
+beta said hello
 ```
+
+The two nodes run in one program here so that the example runs as it is; nodes of different programs, on one host or on several, work the same: [try it by hand](#try-it-by-hand) with three terminals. A node is started from `main` or from a supervisor, since its actor and its tasks end with the task that started it.
 
 ## Messages
 
