@@ -1,9 +1,8 @@
 import Errors from "../../src/errors"
 import Lifecycle from "../../src/connection/lifecycle"
 
-# The phases of a connection, with numbers for the wires and text for the callers of `close`, so that a move shows
-# as one
-# line: the rules know nothing of an actor or a channel.
+# The phases of a connection, with numbers for the wires and text for the callers of `close`, so that a move shows as
+# one line: the rules know nothing of an actor or a channel.
 private
 
 DEADLINE = 5_000
@@ -144,9 +143,8 @@ def test_the_end_tells_the_call_to_connect_the_owner_or_the_callers_of_close() -
       try Test.eq(told(Lifecycle.conclude(opening(), e)), "refuse amqp.closed.connection")
       try Test.eq(told(Lifecycle.conclude(open(), e)), "end 7 amqp.closed.connection")
 
-      # The callers of `close` asked for the end: a lost socket is no error for them, and a broker that did not
-      # answer in
-      # time is.
+      # The callers of `close` asked for the end: a lost socket is no error for them, and a broker that did not answer
+      # in time is.
       try Test.eq(told(Lifecycle.conclude(closing(), e)), "answered first ok")
       Test.eq(told(Lifecycle.conclude(draining(), e)), "answered first ok")
     },

@@ -166,10 +166,9 @@ struct Wires
   sinks: Sinks.Sinks
 end
 
-# The phases are the rules of `connection/lifecycle.agc`, with the wires of an open connection and the callers
-# of `close`
-# that this session answers. `Draining` is the end of a connection whose last frame (`connection.close` or its answer)
-# is queued: the writer sends it and closes the socket, which ends the link (it tells its end once, so the link
+# The phases are the rules of `connection/lifecycle.agc`, with the wires of an open connection and the callers of
+# `close` that this session answers. `Draining` is the end of a connection whose last frame (`connection.close` or its
+# answer) is queued: the writer sends it and closes the socket, which ends the link (it tells its end once, so the link
 # returning is the end of the drain when the end was told before). A caller of `close` that comes while the connection
 # drains has nothing to wait for: it is answered at once.
 type Phase = Lifecycle.Phase[Wires, Closer]
@@ -301,10 +300,9 @@ end
 
 # `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack or the channel is not open
 # (the errors of `Channels.acknowledge`), a `nack` is asked of a broker that did not say that it has `basic.nack`
-# (`amqp.argument`), or the writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was,
-# so the
-# call can be made again). The caller is told which. A caller that left has nothing written and its tag stays as
-# it was.
+# (`amqp.argument`), or the writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was, so
+# the call can be made again). The caller is told which. A caller that left has nothing written and its tag stays as it
+# was.
 def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
   case state.phase
     Lifecycle.Phase.Open(wires) ->
@@ -441,7 +439,9 @@ def opened(state: State, event: Link.Event, now: Int) -> Actor.Step[State]
         error(e) -> lost(state, e)
       end
 
-    _ -> Actor.continue(state)
+    _ ->
+      broken: Result[Void] = Errors.protocol("the connection opened with no tune")
+      lost_by(state, broken)
   end
 end
 
@@ -452,7 +452,7 @@ def while_open(state: State, wires: Wires, event: Link.Event, now: Int) -> Actor
     Link.Event.ChannelMethod(id, method) -> on_channel_method(state, wires, id, method, now)
     Link.Event.ChannelCommand(id, command) -> on_channel_command(state, wires, id, command, now)
     Link.Event.Other(frame) -> unexpected(state, wires, frame, now)
-    Link.Event.Ended(_) -> Actor.continue(state)
+    Link.Event.Ended(e) -> told_if_protocol(state, wires, e, now)
     Link.Event.Opened(_, _, _) -> Actor.continue(state)
     Link.Event.Failed(_) -> Actor.continue(state)
   end
