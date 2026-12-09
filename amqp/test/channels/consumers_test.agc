@@ -463,8 +463,7 @@ def test_a_consume_sets_the_default_prefetch_until_a_qos_of_the_channel_is_answe
   try Test.eq(written(third.step), ["1 BasicConsume"])
 
   # The two frames wait behind a call that is not answered in the time of the consume: they are dropped, and
-  # nothing was
-  # answered for the channel, so the next consume writes the `qos` again.
+  # nothing was answered for the channel, so the next consume writes the `qos` again.
   slow = Channels.call(bare(), 1, 1, call_on(get_for(true), 5, LATER), NOW)
   late = try Channels.consume(slow.state, 1, 1, consume_of("c1"), 6, NOW + 10, 100, NOW)
   try Test.eq(written(late.step), [])
@@ -509,10 +508,9 @@ def test_the_prefetch_of_a_consumer_is_what_the_broker_answered_before_its_consu
   Test.eq(kind_of(stale), "amqp.closed.channel none")
 end
 
-# A consumer whose events are full while our cancel is in flight is not cancelled twice, and the tags that its events
-# held go back with the message: a `cancel` of it is `ok` at once, and a second one of a consumer being cancelled
-# by the
-# caller is still an argument error.
+# A consumer whose events are full while our cancel is in flight is not cancelled twice, and the tags that its
+# events held go back with the message: a `cancel` of it is `ok` at once, and a second one of a consumer being
+# cancelled by the caller is still an argument error.
 def test_an_overflow_rejects_the_buffered_tags_and_never_cancels_a_consumer_twice() -> Result[Void]
   state = started(opened(), "acks")
   with_two = (try Channels.on_command(state, 1, deliver_of("acks", 1), NOW)).state

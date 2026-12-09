@@ -15,8 +15,6 @@ import Methods from "../protocol/methods"
 import Request from "request"
 import Session from "session"
 import Shutdown from "shutdown"
-import Sinks from "sinks"
-import Watch from "watch"
 
 export Session.Start
 
@@ -302,19 +300,17 @@ end
 ## message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`,
 ## `nack` or `reject`. A channel with no answered `qos` gets the default prefetch of 100 first. The call is a call of
 ## the channel and has its `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never
-## delivers. `on_end` is what happens to the reader when the session ends in a way that tells nothing (a crash, or a
-## cancel of the task that opened the connection). `Close`, the default: the events get `Ended` after the messages that
-## were in, which stay readable (acking them fails, and the broker puts back what was not acked when a connection is
-## lost; a `no_ack` message is not lost). `Link`: the task that called `consume` is cancelled when the session ends, as
-## if it were linked to it, and what was buffered is dropped; a reader that must not outlive the connection uses it, and
-## it must not be the `main` task, which cannot be cancelled.
+## delivers. When the session ends with no word (a crash, or a cancel of the task that opened the connection) the events
+## get `Ended` (`amqp.closed.connection`) after the messages that were in, which stay readable; `Ended` is final and the
+## events may stay open, so stop reading at it. Acking those messages fails, and the broker puts back what was not acked
+## when a connection is lost. A reader that closes its events does not cancel the consumer, but the session cancels it at
+## its next delivery (use `cancel`).
 def consume(
   chan: Chan,
   queue: String,
   tag: String = "",
   exclusive: Bool = false,
   no_ack: Bool = false,
-  on_end: Messages.OnEnd = Messages.OnEnd.Close,
 ) -> Result[Consumer]
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   request = Frames.Consume(
@@ -328,28 +324,12 @@ def consume(
   )
 
   handoff: Channel[Channel[Messages.Event]] = Channel.new(1)
-  signal = watched(chan.connection, on_end)
-  make = ->(reply: Session.Who) {
-    Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, on_end, signal, deadline)
-  }
-
-  case await(chan.connection, deadline, make)
-    ok(Channels.Reply.Started(_, _, started)) -> taken(handoff, started)
-    ok(other) -> mismatch(other, "a basic.consume")
-    error(e) ->
-      Sinks.stop(signal)
-      error(e)
+  make = ->(reply: Session.Who) { Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, deadline) }
+  reply = try await(chan.connection, deadline, make)
+  case reply
+    Channels.Reply.Started(_, _, started) -> taken(handoff, started)
+    _ -> mismatch(reply, "a basic.consume")
   end
-end
-
-# With `Link` a watcher of the caller falls it with the session, and the session closes its signal when the consumer is
-# over.
-def watched(connection: Connection, on_end: Messages.OnEnd) -> Optional[Channel[Bool]]
-  return none if on_end == Messages.OnEnd.Close
-
-  signal: Channel[Bool] = Channel.new(1)
-  Watch.start(connection.task, signal)
-  some(signal)
 end
 
 ## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the
@@ -368,23 +348,29 @@ end
 
 ## Acks a delivery of the channel (`basic.ack`), or all the deliveries up to it with `multiple`. A tag that does not
 ## wait for an ack on the channel (it was settled, its consumer has `no_ack`, or it never was delivered) is
-## `amqp.argument` and nothing is written, since the broker would close the channel for it. A writer that holds as many
+## `amqp.argument` and nothing is written, since the broker would close the channel for it; so is a delivery of another
+## channel, or of one that was closed and opened again. A delivery that was read before the events closed with
+## `amqp.limit` (or ended) still has to be settled: its tag waits until the channel closes. A writer that holds as many
 ## items as the room of the connection allows (the broker is not reading: a blocked connection) makes the call
 ## `amqp.limit` with nothing written and the tag still waiting, so it can be asked again. A caller that gave up has
 ## nothing written either.
 def ack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false) -> Result[Void]
-  settle(chan, Frames.Method.BasicAck(Frames.Ack(tag: delivery.delivery_tag, multiple: multiple)))
+  settle(chan, delivery, Frames.Method.BasicAck(Frames.Ack(tag: delivery.delivery_tag, multiple: multiple)))
 end
 
 ## Refuses a delivery (`basic.nack`), or all the deliveries up to it with `multiple`, and puts it back in its queue
 ## unless `requeue` is false (then it is dead-lettered or dropped). The same rule for the tag as `ack`.
 def nack(chan: Chan, delivery: Messages.Delivery, multiple: Bool = false, requeue: Bool = true) -> Result[Void]
-  settle(chan, Frames.Method.BasicNack(Frames.Nack(tag: delivery.delivery_tag, multiple: multiple, requeue: requeue)))
+  settle(
+    chan,
+    delivery,
+    Frames.Method.BasicNack(Frames.Nack(tag: delivery.delivery_tag, multiple: multiple, requeue: requeue)),
+  )
 end
 
 ## Refuses one delivery (`basic.reject`). The same rule for the tag as `ack`.
 def reject(chan: Chan, delivery: Messages.Delivery, requeue: Bool = true) -> Result[Void]
-  settle(chan, Frames.Method.BasicReject(Frames.Reject(tag: delivery.delivery_tag, requeue: requeue)))
+  settle(chan, delivery, Frames.Method.BasicReject(Frames.Reject(tag: delivery.delivery_tag, requeue: requeue)))
 end
 
 ## Closes a channel: `channel.close` goes out and the call ends at `close-ok`, when the id is free again. A channel
@@ -405,7 +391,7 @@ end
 
 private
 
-# The most that `basic.qos` takes (an unsigned 16 bit number), and the room of the events of a consumer with no limit.
+# The most that `basic.qos` takes (an unsigned 16 bit number).
 MAX_PREFETCH = 65_535
 # The notices that wait for a reader.
 NOTICES = 16
@@ -458,7 +444,9 @@ def taken(handoff: Channel[Channel[Messages.Event]], tag: String) -> Result[Cons
   end
 end
 
-def settle(chan: Chan, method: Frames.Method) -> Result[Void]
+def settle(chan: Chan, delivery: Messages.Delivery, method: Frames.Method) -> Result[Void]
+  return Errors.argument("the delivery is from another channel") if not Messages.from?(delivery, chan.id, chan.serial)
+
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   make = ->(reply: Session.Who) { Session.Msg.Settle(chan.id, chan.serial, reply, method) }
   reply = try await(chan.connection, deadline, make)

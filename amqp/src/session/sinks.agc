@@ -13,22 +13,18 @@ import Replies from "../channels/replies"
 ## has for its end.
 UNLIMITED_EVENTS = 1_000
 
-## A consumer whose `consume-ok` was not given to its caller yet: where its events go when it starts (`handoff`), what
-## becomes of its reader when the session ends, and the signal that stops the watcher of a reader with `Link`.
+## A consumer whose `consume-ok` was not given to its caller yet: where its events go when it starts (`handoff`).
 struct Waiting
   id: Int
   tag: String
   handoff: Channel[Channel[Messages.Event]]
-  on_end: Messages.OnEnd
-  signal: Optional[Channel[Bool]]
 end
 
-## The events of a consumer, the monitor that tells them the session ended (`Close`), and the signal of the watcher of
-## its reader (`Link`): both are removed when the consumer is over.
+## The events of a consumer and the monitor that tells them the session ended, which is removed when the consumer is
+## over.
 struct Sink
   events: Channel[Messages.Event]
-  monitor: Optional[Ref]
-  signal: Optional[Channel[Bool]]
+  monitor: Ref
 end
 
 ## The events channels, by channel id and consumer tag, and the consumers that wait to start.
@@ -49,21 +45,14 @@ def ids(sinks: Sinks) -> List[Int] = sinks.by_channel.keys.sort()
 ## broker applies by then, and `stale` forgets it when it never does.
 def wait(sinks: Sinks, waiting: Waiting) -> Sinks = sinks.with(starting: sinks.starting.push(waiting))
 
-## The signal of the watcher of a reader (`Link`) closes, and the watcher ends: nothing watches the reader any more.
-def stop(signal: Optional[Channel[Bool]]) -> Void
-  case signal
-    some(watched) -> watched.close
-    none -> nil
-  end
-end
-
 ## Whether a consumer waits to start.
 def starting?(sinks: Sinks) -> Bool = not sinks.starting.empty?
 
 ## The consumer `tag` of the channel `id` starts: its events hold the `prefetch` and 2 more (1000 and 2 more with no
 ## limit), so a reader that acks what it reads never fills them, and go to its caller through the handoff of its
-## `consume`. With `Close` the events are told when the session ends, even by a cancel or a crash, which run no code of
-## the session.
+## `consume`. The events are told when the session ends, even by a cancel or a crash, which run no code of the session: a
+## monitor of the session task sends `Ended` after the messages that were in (the events are not closed by it, so `Ended`
+## is the last event to read).
 def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
   case waiting_for(sinks, id, tag)
     some(waiting) ->
@@ -73,13 +62,9 @@ def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
       end
 
       events: Channel[Messages.Event] = Channel.new(capacity)
-      monitor: Optional[Ref] = none
-      if waiting.on_end == Messages.OnEnd.Close
-        monitor = some(Task.monitor(Task.current(), events) do |_| session_ended() end)
-      end
-
+      monitor = Task.monitor(Task.current(), events) do |_| session_ended() end
       _ = waiting.handoff.send(events, 0)
-      sink = Sink(events: events, monitor: monitor, signal: waiting.signal)
+      sink = Sink(events: events, monitor: monitor)
       consumers = sinks.by_channel.get(id).unwrap_or({})
       left = sinks.starting.select { |other| other.id != id or other.tag != tag }
       Sinks(by_channel: sinks.by_channel.put(id, consumers.put(tag, sink)), starting: left)
@@ -90,14 +75,7 @@ end
 ## The consumers that wait to start and are not `alive` any more (their `consume` was dropped for its time, or its
 ## channel is gone) are forgotten: nobody has their events yet.
 def stale(sinks: Sinks, alive: Fn[Int, String, Bool]) -> Sinks
-  kept = sinks.starting.select { |waiting| alive.call(waiting.id, waiting.tag) }
-  for waiting in sinks.starting
-    if not alive.call(waiting.id, waiting.tag)
-      stop(waiting.signal)
-    end
-  end
-
-  sinks.with(starting: kept)
+  sinks.with(starting: sinks.starting.select { |waiting| alive.call(waiting.id, waiting.tag) })
 end
 
 ## Gives the message to its consumer: true when it was taken, false when the consumer has no events (it is over, or
@@ -105,7 +83,7 @@ end
 def deliver(sinks: Sinks, delivered: Replies.Delivered) -> Bool
   case events_of(sinks, delivered.id, delivered.deliver.consumer_tag)
     some(events) ->
-      delivery = Messages.delivery_of(delivered.deliver, delivered.content)
+      delivery = Messages.delivery_of(delivered.deliver, delivered.content, delivered.id, delivered.serial)
       events.send(Messages.Event.Delivered(delivery), 0).ok?
     none -> false
   end
@@ -203,8 +181,7 @@ def waiting_for(sinks: Sinks, id: Int, tag: String) -> Optional[Waiting]
 end
 
 # What the events tell a reader of a session that ended in a way that told nothing (a crash or a cancel): the end
-# of the
-# connection, after the messages that were in.
+# of the connection, after the messages that were in.
 def session_ended() -> Messages.Event
   gone: Result[Void] = Errors.closed("the connection ended")
   case gone
@@ -213,14 +190,9 @@ def session_ended() -> Messages.Event
   end
 end
 
-# The consumer is over: the session no longer tells its events when it ends, and its reader is not watched.
+# The consumer is over: the session no longer tells its events when it ends.
 def retire(sink: Sink) -> Void
-  case sink.monitor
-    some(monitor) -> _ = Task.demonitor(monitor)
-    none -> nil
-  end
-
-  stop(sink.signal)
+  _ = Task.demonitor(sink.monitor)
 end
 
 def forget(sinks: Sinks, id: Int, tag: String) -> Sinks

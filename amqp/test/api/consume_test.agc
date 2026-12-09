@@ -19,10 +19,10 @@ def reads(count: Int) -> List[Broker.Step] = (1..count).map { |_| Broker.Step.Re
 
 def on_channel(method: Frames.Method) -> Broker.Step = Broker.Step.SendMethodOn(1, method)
 
-def deliver(tag: Int, body: String, consumer: String = TAG) -> Broker.Step
+def deliver(tag: Int, body: String, consumer: String = TAG, channel: Int = 1) -> Broker.Step
   deliver = Frames.Deliver(consumer_tag: consumer, tag: tag, redelivered: false, exchange: "x", routing_key: "k")
   content = Content.Content(body: body.bytes, properties: Content.Properties())
-  Broker.command(1, Frames.Method.BasicDeliver(deliver), content)
+  Broker.command(channel, Frames.Method.BasicDeliver(deliver), content)
 end
 
 # What a consumer read, in order: a message as `m:body`, the end of the consumer as its event, or the error that the
@@ -54,14 +54,8 @@ def delivery_of(consumer: Client.Consumer) -> Messages.Delivery
   case consumer.events.recv(READ_MS)
     ok(Messages.Event.Delivered(delivery)) -> delivery
     _ ->
-      Messages.Delivery(
-        consumer_tag: "",
-        delivery_tag: 0,
-        redelivered: false,
-        exchange: "",
-        routing_key: "",
-        message: Messages.Message(body: "".bytes),
-      )
+      deliver = Frames.Deliver(consumer_tag: "", tag: 0, redelivered: false, exchange: "", routing_key: "")
+      Messages.delivery_of(deliver, Content.Content(body: "".bytes, properties: Content.Properties()), 0, 0)
   end
 end
 
@@ -284,9 +278,8 @@ def test_a_manual_ack_consumer_that_overflows_has_all_its_messages_put_back() ->
 end
 
 # The `basic.qos` that a consume queues for the default prefetch is dropped with the consume when it waits behind
-# a call
-# that outlasts its time (a `qos` with `global` here, which does not set the prefetch of a consumer either): the next
-# consume still writes it, so the consumer has the prefetch that its events were made for.
+# a call that outlasts its time (a `qos` with `global` here, which does not set the prefetch of a consumer
+# either): the next consume still writes it, so the consumer has the prefetch that its events were made for.
 def test_a_default_qos_that_was_dropped_with_its_consume_is_written_by_the_next_consume() -> Result[Void]
   slow = [Broker.Step.Read(READ_MS), Broker.Step.Sleep(1_200), on_channel(Frames.Method.BasicQosOk)]
   setup = Broker.begin(
@@ -412,64 +405,59 @@ def test_the_events_follow_a_qos_that_was_still_in_flight_when_the_consume_was_a
 end
 
 # The connection of a test, opened by the task that runs this and kept open until it is cancelled.
-def open_and_consume(url: String, on_end: Messages.OnEnd, out: Channel[Client.Consumer]) -> Void
+def open_and_consume(url: String, out: Channel[Client.Consumer]) -> Void
   connection = Amqp.connect(url).unwrap!
   chan = Amqp.open(connection).unwrap!
-  consumer = Client.consume(chan, "q", on_end: on_end).unwrap!
+  consumer = Client.consume(chan, "q").unwrap!
   _ = out.send(consumer, 1_000)
   Task.sleep(60_000)
 end
 
-# The task that opened the connection is cancelled, which stops the session without a word: a reader with `Close` (the
-# default) finds what was buffered and then `Ended`, and does not wait for ever.
-def test_a_cancelled_session_ends_the_events_of_a_reader_with_close() -> Result[Void]
+# The task that opened the connection is cancelled, which stops the session without a word: the reader finds what
+# was buffered and then `Ended`, which is final (the events stay open, so a third read only times out) and does
+# not wait for ever.
+def test_a_cancelled_session_ends_the_events_of_a_reader_with_ended() -> Result[Void]
   setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), deliver(1, "one"), Broker.Step.Eof(5_000)])
   out: Channel[Client.Consumer] = Channel.new(1)
-  opener = Task.spawn do open_and_consume(setup.url, Messages.OnEnd.Close, out) end
+  opener = Task.spawn do open_and_consume(setup.url, out) end
   consumer = try out.recv(5_000)
   Task.sleep(200)
   Task.cancel(opener)
   try Test.eq(read_all(consumer, 2), ["m1", "ended amqp.closed.connection"])
+  case consumer.events.recv(300)
+    error(e) -> try Test.eq(e.kind, "channel.timeout")
+    ok(_) -> return error("an event came after Ended")
+  end
+
   _ = try Broker.finish(setup)
   ok()
 end
 
-# The reader of a consumer with `Link` is a task of its own: it asks for the consumer and then reads its events for
-# ever, whatever they say, so only a cancel stops it.
-def read_linked(chans: Channel[Amqp.Chan], consumed: Channel[Bool]) -> Void
-  chan = chans.recv(5_000).unwrap!
-  consumer = Client.consume(chan, "q", on_end: Messages.OnEnd.Link).unwrap!
-  _ = consumed.send(true, 1_000)
-  while true
-    _ = consumer.events.recv(100)
-    Task.sleep(50)
-  end
-end
+# A delivery is settled on the channel that it came from: with another channel that has the same tag outstanding, or
+# with a channel that was closed and opened again with the same id, it is `amqp.argument` and nothing is written.
+def test_a_delivery_is_settled_only_on_its_own_channel() -> Result[Void]
+  first = [Broker.Step.Answer(1), Broker.Step.Answer(2), deliver(1, "a")]
+  second = [Broker.Step.Answer(1), Broker.Step.Answer(2), deliver(1, "b", channel: 2)]
+  reopened = [Broker.Step.Read(READ_MS), Broker.Step.Answer(2)]
+  setup = Broker.begin(Broker.opening() + first + second + reopened + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
 
-def open_and_give(url: String, chans: Channel[Amqp.Chan]) -> Void
-  connection = Amqp.connect(url).unwrap!
-  _ = chans.send(Amqp.open(connection).unwrap!, 1_000)
-  Task.sleep(60_000)
-end
+  connection = try Amqp.connect(setup.url)
+  chan_a = try Amqp.open(connection)
+  from_a = delivery_of(try Client.consume(chan_a, "q"))
+  chan_b = try Amqp.open(connection)
+  consumer_b = try Client.consume(chan_b, "q")
+  from_b = delivery_of(consumer_b)
+  try Test.eq(outcome(Client.ack(chan_b, from_a)), "amqp.argument none")
 
-# With `Link` the task that called `consume` falls with the session, also when the session is cancelled (a link
-# of tasks
-# carries only a crash).
-def test_a_cancelled_session_cancels_the_reader_with_link() -> Result[Void]
-  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.Eof(5_000)])
-  chans: Channel[Amqp.Chan] = Channel.new(1)
-  consumed: Channel[Bool] = Channel.new(1)
-  opener = Task.spawn do open_and_give(setup.url, chans) end
-  reader = Task.spawn do read_linked(chans, consumed) end
-  try consumed.recv(5_000)
-  try Test.eq(Task.alive?(reader), true)
-  Task.cancel(opener)
-  for _ in 1..50
-    break if not Task.alive?(reader)
-
-    Task.sleep(100)
-  end
-
-  _ = try Broker.finish(setup)
-  Test.eq(Task.alive?(reader), false)
+  # The tag of channel b is still outstanding: its own delivery acks.
+  try Client.ack(chan_b, from_b)
+  try Client.close_channel(chan_a)
+  again = try Amqp.open(connection)
+  try Test.eq(outcome(Client.ack(again, from_a)), "amqp.argument none")
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  one = Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false))
+  written = Broker.methods(played).drop(4)
+  try Test.eq(written.select { |method| method == one }.size, 1)
+  Test.eq(written.size, 9)
 end

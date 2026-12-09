@@ -1195,7 +1195,7 @@ def on_delivery[W](
 ) -> Result[Step[W]]
   case try Consumers.route(slot.consumers, deliver)
     Consumers.Route.Accept(consumers) ->
-      delivered = Replies.Delivered(id: id, deliver: deliver, content: stripped_content(content))
+      delivered = Replies.Delivered(id: id, serial: slot.serial, deliver: deliver, content: stripped_content(content))
       ok(
         Step(state: put(state, id, slot.with(consumers: consumers)), frames: [], answers: [], deliveries: [delivered]),
       )

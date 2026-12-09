@@ -26,7 +26,8 @@ end
 
 ## A message that the broker delivered to a consumer: what the broker says of it (the consumer, the tag to ack, whether
 ## it was delivered before, where it came from) and the message. `delivery_tag` is for the channel that the consumer
-## runs on, and is settled once (`ack`, `nack` or `reject`).
+## runs on, and is settled once (`ack`, `nack` or `reject`), on that channel: the delivery knows it, and another channel,
+## or one that was closed and opened again with the same id, is `amqp.argument` with nothing written.
 struct Delivery
   consumer_tag: String
   delivery_tag: Int
@@ -34,26 +35,24 @@ struct Delivery
   exchange: String
   routing_key: String
   message: Message
+
+  private
+
+  id: Int
+  serial: Int
 end
 
 ## What a consumer reads, in order: the messages, and then its end, once. `Cancelled` is the broker cancelling the
 ## consumer (its queue was deleted, a node was lost); `Ended` is its channel or its connection ending, with the error
-## of the end. A consumer that the caller cancelled just ends (its events close with no end). After `Cancelled` and
-## `Ended` the events are closed. A reader that is too slow to be heard gets the error in place of the event: the events
+## of the end. A consumer that the caller cancelled just ends (its events close with no end). `Cancelled` and `Ended` are
+## final: the events are closed after them, except when the session itself ended with no word (a crash, or a cancel of
+## the task that opened the connection), where `Ended` is told by the runtime and the events may stay open: stop reading
+## at it. A reader that is too slow to be heard gets the error in place of the event: the events
 ## close with it, after the messages that were in.
 enum Event
   Delivered(Delivery)
   Cancelled(String)
   Ended(Error)
-end
-
-## What happens to the reader of a consumer when its session ends in any way (a crash, or a cancel of the task that
-## opened the connection, which the session cannot report itself). `Close`: its events get `Ended` after the messages
-## that were in, which stay to read. `Link`: the task that called `consume` is cancelled with the session, and what was
-## buffered is dropped.
-enum OnEnd
-  Close
-  Link
 end
 
 ## The content of a message to publish: `persistent` is `delivery_mode` 2 (a message that is not persistent has none,
@@ -113,8 +112,12 @@ def message_of(content: Content.Content) -> Message
   )
 end
 
-## The delivery of a `basic.deliver` and its content, with the message as `message_of` gives it.
-def delivery_of(deliver: Frames.Deliver, content: Content.Content) -> Delivery
+## Whether the delivery came from the channel with this id and serial.
+def from?(delivery: Delivery, id: Int, serial: Int) -> Bool = delivery.id == id and delivery.serial == serial
+
+## The delivery of a `basic.deliver` and its content, with the message as `message_of` gives it, for the channel `id`
+## with its `serial`.
+def delivery_of(deliver: Frames.Deliver, content: Content.Content, id: Int, serial: Int) -> Delivery
   Delivery(
     consumer_tag: deliver.consumer_tag,
     delivery_tag: deliver.tag,
@@ -122,6 +125,8 @@ def delivery_of(deliver: Frames.Deliver, content: Content.Content) -> Delivery
     exchange: deliver.exchange,
     routing_key: deliver.routing_key,
     message: message_of(content),
+    id: id,
+    serial: serial,
   )
 end
 

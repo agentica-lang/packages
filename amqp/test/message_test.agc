@@ -80,15 +80,18 @@ def test_a_delivery_has_the_words_of_the_broker_and_the_message_of_its_content()
   deliver = Frames.Deliver(consumer_tag: "c", tag: 12, redelivered: true, exchange: "x", routing_key: "k")
   properties = Content.Properties(message_id: some("m1"), delivery_mode: some(2), expiration: some("5000"))
   content = Content.Content(body: "hi".bytes, properties: properties)
-  Test.eq(
-    Messages.delivery_of(deliver, content),
-    Messages.Delivery(
-      consumer_tag: "c",
-      delivery_tag: 12,
-      redelivered: true,
-      exchange: "x",
-      routing_key: "k",
-      message: Messages.Message(body: "hi".bytes, persistent: true, message_id: some("m1"), expiration_ms: some(5000)),
-    ),
+  delivery = Messages.delivery_of(deliver, content, 3, 8)
+  try Test.eq([delivery.consumer_tag, delivery.exchange, delivery.routing_key], ["c", "x", "k"])
+
+  try Test.eq(delivery.delivery_tag, 12)
+  try Test.eq(delivery.redelivered, true)
+  try Test.eq(
+    delivery.message,
+    Messages.Message(body: "hi".bytes, persistent: true, message_id: some("m1"), expiration_ms: some(5000)),
   )
+
+  # The channel that it came from: the id and the serial, both.
+  try Test.eq(Messages.from?(delivery, 3, 8), true)
+  try Test.eq(Messages.from?(delivery, 3, 9), false)
+  Test.eq(Messages.from?(delivery, 4, 8), false)
 end

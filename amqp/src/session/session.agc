@@ -105,9 +105,9 @@ enum Msg
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
   # A consumer for a caller: the channel (id and serial), who asked, the request, where to hand the events of the
-  # consumer (the session makes them when the broker answers, for the prefetch that it applies), what becomes of the
-  # reader when the session ends, the signal of its watcher (for `Link`) and the time it waits until.
-  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Messages.OnEnd, Optional[Channel[Bool]], Int)
+  # consumer (the session makes them when the broker answers, for the prefetch that it applies) and the time it waits
+  # until.
+  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Int)
   # The cancel of a consumer: the channel, who asked, the tag and the time it waits until.
   Cancel(Int, Int, Who, String, Int)
   # An `ack`, `nack` or `reject`: the channel, who asked and the method.
@@ -249,17 +249,8 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
         now,
       )
-    Msg.Consume(id, serial, who, request, handoff, on_end, signal, deadline) ->
-      on_consume(
-        state,
-        id,
-        serial,
-        who,
-        request,
-        Sinks.Waiting(id: id, tag: request.consumer_tag, handoff: handoff, on_end: on_end, signal: signal),
-        deadline,
-        now,
-      )
+    Msg.Consume(id, serial, who, request, handoff, deadline) ->
+      on_consume(state, id, serial, who, request, handoff, deadline, now)
     Msg.Cancel(id, serial, who, tag, deadline) ->
       with_channels(
         state,
@@ -280,7 +271,7 @@ def on_consume(
   serial: Int,
   who: Who,
   request: Frames.Consume,
-  waiting: Sinks.Waiting,
+  handoff: Channel[Channel[Messages.Event]],
   deadline: Int,
   now: Int,
 ) -> Actor.Step[State]
@@ -288,20 +279,18 @@ def on_consume(
     Phase.Open(wires) ->
       case Channels.consume(wires.channels, id, serial, request, who, deadline, DEFAULT_PREFETCH, now)
         error(e) ->
-          Sinks.stop(waiting.signal)
           _ = Actor.reply(who, error(e))
           Actor.continue(state)
         ok(consuming) ->
           sinks = wires.sinks
           if consuming.step.answers.empty?
-            sinks = Sinks.wait(sinks, waiting.with(tag: consuming.tag))
+            sinks = Sinks.wait(sinks, Sinks.Waiting(id: id, tag: consuming.tag, handoff: handoff))
           end
 
           apply(state, wires.with(sinks: sinks), consuming.step, now)
       end
 
     _ ->
-      Sinks.stop(waiting.signal)
       refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(who, refused)
       Actor.continue(state)
@@ -576,10 +565,9 @@ def publish_numbered(
   end
 end
 
-# The state with the new number is kept when the caller has been told: a caller that gave up has no number, so
-# the state
-# stays as it was. A write that fails after that (the writer ended) keeps the numbered state and ends the connection,
-# which fails the confirm of the number that the caller holds.
+# The state with the new number is kept when the caller has been told: a caller that gave up has no number, so the
+# state stays as it was. A write that fails after that (the writer ended) keeps the numbered state and ends the
+# connection, which fails the confirm of the number that the caller holds.
 def publish_write(
   state: State,
   wires: Wires,
@@ -924,12 +912,10 @@ def watch_open(state: State, wires: Wires, now: Int) -> Result[State]
   end
 end
 
-# A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because the
-# channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket to
-# its end,
-# so what the broker said just before it closed (a `connection.close`) is not lost to this error. The time of the
-# try is
-# kept, so that it is not tried again at once.
+# A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because
+# the channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket
+# to its end, so what the broker said just before it closed (a `connection.close`) is not lost to this error. The
+# time of the try is kept, so that it is not tried again at once.
 def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
   case write(wires, Wire.heartbeat(), now)
     ok(written) -> ok(state.with(phase: Phase.Open(written)))
