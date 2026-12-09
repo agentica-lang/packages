@@ -301,9 +301,10 @@ end
 ## Starts a consumer on a queue (`basic.consume`) and returns it with its events: read them with
 ## `consumer.events.recv(timeout_ms)`. See `Consumer`, `Delivery` and `Event`. `on_end` is what happens to the task that
 ## called `consume` when the session ends with no word (a crash, or a cancel of the task that opened the connection):
-## `Close` (the default) puts `Ended` in the events after the messages that were in; `OnEnd.Link` cancels the task, and
-## drops what was buffered. A close of the connection and a lost socket cancel nothing: the events get their error.
-## `Link` is `amqp.argument` in `main`, which cannot be cancelled.
+## `Close` (the default) puts `Ended` in the events after the messages that were in; `OnEnd.Link` also cancels the task
+## (an await or a monitor of it sees a cancel, not a crash), and what was buffered is not delivered to it. A close of the
+## connection and a lost socket cancel nothing: the events get their error. `Link` is `amqp.argument` in `main`, which
+## cannot be cancelled.
 def consume(
   chan: Client.Chan,
   queue: String,

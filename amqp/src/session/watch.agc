@@ -27,6 +27,9 @@ end
 
 private
 
+# The cancel of the reader also ends this task (it is a child of the reader), so the cleanup below does not run on that
+# path: the monitor of the reader goes with the reader, and the session removes its own monitor when the consumer
+# is over.
 def run(watching: Watching) -> Void
   while true
     case watching.signal.recv(Connect.MAX_TIMEOUT_MS)

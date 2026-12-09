@@ -28,11 +28,12 @@ struct Waiting
   handoff: Handoff
 end
 
-## The events of a consumer and the monitor that tells its reader that the session ended (the events with `Close`, the
-## watcher with `Link`), which is removed when the consumer is over.
+## The events of a consumer, the monitor that tells them that the session ended, and with `Link` a second monitor that
+## tells the watcher of the reader; both are removed when the consumer is over.
 struct Sink
   events: Channel[Messages.Event]
   monitor: Ref
+  watcher: Optional[Ref]
   signal: Optional[Channel[Watch.Signal]]
 end
 
@@ -61,8 +62,8 @@ def starting?(sinks: Sinks) -> Bool = not sinks.starting.empty?
 ## limit), so a reader that acks what it reads never fills them, and go to its caller through the handoff of its
 ## `consume`. The events are told when the session ends, even by a cancel or a crash, which run no code of the session: a
 ## monitor of the session task sends `Ended` after the messages that were in (the events are not closed by it, so `Ended`
-## is the last event to read). With `Link` the monitor tells the watcher of the reader instead, and the events are not
-## told.
+## is the last event to read). With `Link` a second monitor tells the watcher of the reader, which cancels it: the events
+## are told too, for another task that reads them.
 def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
   case waiting_for(sinks, id, tag)
     some(waiting) ->
@@ -72,9 +73,10 @@ def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
       end
 
       events: Channel[Messages.Event] = Channel.new(capacity)
-      monitor = watching(events, waiting.handoff.signal)
+      monitor = Task.monitor(Task.current(), events) do |_| session_ended() end
+      watcher = watching(waiting.handoff.signal)
       _ = waiting.handoff.events.send(events, 0)
-      sink = Sink(events: events, monitor: monitor, signal: waiting.handoff.signal)
+      sink = Sink(events: events, monitor: monitor, watcher: watcher, signal: waiting.handoff.signal)
       consumers = sinks.by_channel.get(id).unwrap_or({})
       left = sinks.starting.select { |other| other.id != id or other.tag != tag }
       Sinks(by_channel: sinks.by_channel.put(id, consumers.put(tag, sink)), starting: left)
@@ -208,10 +210,10 @@ def session_ended() -> Messages.Event
 end
 
 # The monitor of the session task (a `TaskRef`, so a crash of the session is not counted as observed by it).
-def watching(events: Channel[Messages.Event], signal: Optional[Channel[Watch.Signal]]) -> Ref
+def watching(signal: Optional[Channel[Watch.Signal]]) -> Optional[Ref]
   case signal
-    some(watcher) -> Task.monitor(Task.current(), watcher) do |_| Watch.Signal.SessionEnded end
-    none -> Task.monitor(Task.current(), events) do |_| session_ended() end
+    some(watcher) -> some(Task.monitor(Task.current(), watcher) do |_| Watch.Signal.SessionEnded end)
+    none -> none
   end
 end
 
@@ -219,6 +221,11 @@ end
 # watcher ends.
 def retire(sink: Sink) -> Void
   _ = Task.demonitor(sink.monitor)
+  case sink.watcher
+    some(watching) -> _ = Task.demonitor(watching)
+    none -> nil
+  end
+
   case sink.signal
     some(watcher) -> watcher.close
     none -> nil

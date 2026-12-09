@@ -308,10 +308,11 @@ end
 ## get `Ended` (`amqp.closed.connection`) after the messages that were in, which stay readable; `Ended` is final and the
 ## events may stay open, so stop reading at it. Acking those messages fails, and the broker puts back what was not acked
 ## when a connection is lost. A reader that closes its events does not cancel the consumer, but the session cancels it at
-## its next delivery (use `cancel`). `on_end` is `Link` to cancel the task that called `consume` when the session ends
-## with no word (a crash, or a cancel of the task that opened the connection), as if it were linked to it; what was
-## buffered is dropped, and the events do not get `Ended`. A close of the connection and a lost socket tell their
-## error and do not cancel the reader. The `Link` of `main` is `amqp.argument`, since `main` cannot be cancelled.
+## its next delivery (use `cancel`). `on_end` is `Link` to cancel the task that called `consume` too when the session
+## ends with no word (a crash, or a cancel of the task that opened the connection): an await or a monitor of it sees a
+## cancel, not a crash, and what was buffered is not delivered to it. The events still get `Ended`, for another task that
+## reads them. A close of the connection and a lost socket tell their error and do not cancel the reader. The `Link` of
+## `main` is `amqp.argument`, since `main` cannot be cancelled.
 def consume(
   chan: Chan,
   queue: String,
@@ -425,7 +426,9 @@ MAX_PREFETCH = 65_535
 
 # The notices that wait for a reader.
 NOTICES = 16
-# The id of the task `main`, which cannot be cancelled.
+# The id of the task `main`, which cannot be cancelled. It relies on the order of the ids of the VM: `main` is
+# the first
+# task, 1.
 MAIN_TASK_ID = 1
 # The time between two looks for room in the writer: it doubles from the first to the last.
 ROOM_WAIT_MS = 5

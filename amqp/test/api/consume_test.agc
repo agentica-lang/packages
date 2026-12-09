@@ -432,14 +432,14 @@ def test_a_cancelled_session_ends_the_events_of_a_reader_with_ended() -> Result[
   ok()
 end
 
-# The reader of a consumer with `Link` is a task of its own: it asks for the consumer and then reads its events for
-# ever, whatever they say, so only a cancel stops it.
-def read_linked(chans: Channel[Amqp.Chan], consumed: Channel[Bool]) -> Void
+# The reader of a consumer with `Link` is a task of its own: it asks for the consumer, hands it to the test
+# (which reads
+# its events) and waits for ever, so only a cancel stops it.
+def read_linked(chans: Channel[Amqp.Chan], given: Channel[Client.Consumer]) -> Void
   chan = chans.recv(5_000).unwrap!
-  consumer = Amqp.consume(chan, "q", on_end: Messages.OnEnd.Link).unwrap!
-  _ = consumed.send(true, 1_000)
+  consumer = Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link).unwrap!
+  _ = given.send(consumer, 1_000)
   while true
-    _ = consumer.events.recv(100)
     Task.sleep(50)
   end
 end
@@ -451,14 +451,15 @@ def open_and_give(url: String, chans: Channel[Amqp.Chan]) -> Void
 end
 
 # With `Link` the task that called `consume` falls with the session, also when the session is cancelled (a link of
-# tasks carries only a crash), and its watcher is gone after it.
+# tasks carries only a crash), and its watcher is gone after it. The events still get `Ended`, for a task that
+# reads them.
 def test_a_cancelled_session_cancels_the_reader_with_link() -> Result[Void]
   setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.Eof(5_000)])
   chans: Channel[Amqp.Chan] = Channel.new(1)
-  consumed: Channel[Bool] = Channel.new(1)
+  given: Channel[Client.Consumer] = Channel.new(1)
   opener = Task.spawn do open_and_give(setup.url, chans) end
-  reader = Task.spawn do read_linked(chans, consumed) end
-  try consumed.recv(5_000)
+  reader = Task.spawn do read_linked(chans, given) end
+  consumer = try given.recv(5_000)
   try Test.eq(Task.alive?(reader), true)
   Task.cancel(opener)
   for _ in 1..50
@@ -467,6 +468,7 @@ def test_a_cancelled_session_cancels_the_reader_with_link() -> Result[Void]
     Task.sleep(100)
   end
 
+  try Test.eq(read_all(consumer, 1), ["ended amqp.closed.connection"])
   _ = try Broker.finish(setup)
   Test.eq(Task.alive?(reader), false)
 end
@@ -477,13 +479,15 @@ def test_a_close_of_the_connection_does_not_cancel_a_reader_with_link() -> Resul
   setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
   connection = try Amqp.connect(setup.url)
   chans: Channel[Amqp.Chan] = Channel.new(1)
-  consumed: Channel[Bool] = Channel.new(1)
+  given: Channel[Client.Consumer] = Channel.new(1)
+  before = Task.pending_count()
   try chans.send(try Amqp.open(connection), 1_000)
-  reader = Task.spawn do read_linked(chans, consumed) end
-  try consumed.recv(5_000)
+  reader = Task.spawn do read_linked(chans, given) end
+  _ = try given.recv(5_000)
   try Amqp.close(connection)
   Task.sleep(300)
   alive = Task.alive?(reader)
+  try Test.assert(settled(before + 1), "the watcher is left after the close, with its reader still there")
   Task.cancel(reader)
   _ = try Broker.finish(setup)
   Test.eq(alive, true)
@@ -493,7 +497,7 @@ end
 # that it
 # was not cancelled by it.
 def consume_linked(chan: Amqp.Chan, told: Channel[String]) -> Void
-  _ = told.send(outcome(Amqp.consume(chan, "q", on_end: Messages.OnEnd.Link)), 1_000)
+  _ = told.send(outcome(Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link)), 1_000)
   _ = told.send("not cancelled", 1_000)
 end
 
@@ -518,14 +522,14 @@ end
 # The watcher of a reader is a task that ends with its purpose: when the consumer is cancelled (the reader stays), when
 # the reader returns without that, and when the connection closes.
 def watched_and_cancelled(chan: Amqp.Chan, done: Channel[Bool]) -> Void
-  consumer = Amqp.consume(chan, "q", on_end: Messages.OnEnd.Link).unwrap!
+  consumer = Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link).unwrap!
   Amqp.cancel(chan, consumer).unwrap!
   _ = done.send(true, 1_000)
   Task.sleep(60_000)
 end
 
 def watched_and_gone(chan: Amqp.Chan, done: Channel[Bool]) -> Void
-  _ = Amqp.consume(chan, "q", on_end: Messages.OnEnd.Link).unwrap!
+  _ = Amqp.consume(chan, "q", on_end: Amqp.OnEnd.Link).unwrap!
   _ = done.send(true, 1_000)
 end
 

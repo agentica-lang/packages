@@ -59,8 +59,8 @@ end
 
 ## What happens to the reader of a consumer when its session ends with no word (a crash, or a cancel of the task that
 ## opened the connection, which the session cannot report itself). `Close`: its events get `Ended` after the messages
-## that were in, which stay to read. `Link`: the task that called `consume` is cancelled, and what was buffered is
-## dropped.
+## that were in, which stay to read. `Link`: the task that called `consume` is cancelled too (it sees a cancel, not a
+## crash), and what was buffered is not delivered to it; the events still get `Ended`, for another task that reads them.
 enum OnEnd
   Close
   Link
