@@ -1,11 +1,11 @@
 ---
 title: amqp
-description: An AMQP 0-9-1 client for RabbitMQ that connects, opens channels, declares exchanges and queues, and publishes with confirms; consuming comes next.
+description: An AMQP 0-9-1 client for RabbitMQ that connects, opens channels, declares exchanges and queues, publishes with confirms and consumes with acks.
 category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); consuming comes in a later part. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253). This part connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); and takes messages: `consume` with the events of each consumer, `get`, `ack`, `nack`, `reject`, `cancel` and `qos`. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
@@ -247,6 +247,52 @@ returned 312 NO_ROUTE from email
 2 bytes, persistent true
 ```
 
+## Consuming
+
+A consumer is a stream of messages from a queue. `consume` starts one and gives its `events`, a channel that the session fills and the caller reads with `recv(timeout_ms)`; each message waits for `ack`, `nack` or `reject` unless the consumer has `no_ack`.
+
+```agentica
+import Amqp from "pkg/amqp/amqp"
+
+def handle(chan: Amqp.Chan, consumer: Amqp.Consumer) -> Result[Void]
+  while true
+    case try consumer.events.recv(30_000)
+      Amqp.Event.Delivered(delivery) -> try Amqp.ack(chan, delivery)
+      Amqp.Event.Cancelled(_) -> return ok()
+      Amqp.Event.Ended(e) -> return error(e.message)
+    end
+  end
+
+  ok()
+end
+```
+
+### `consume(chan, queue, tag = "", exclusive = false, no_ack = false) -> Result[Consumer]`
+
+Starts a consumer (`basic.consume`). `tag` names it (empty: the package makes `agentica.N`, which no other consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`, `nack` or `reject`. The call is a call of the channel and has the `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers.
+
+### `Consumer`, `Delivery` and `Event`
+
+A `Consumer` has the `tag` and the `events`: `Delivered(Delivery)` for each message and then, once, its end: `Cancelled(tag)` when the broker cancelled the consumer (its queue was deleted, a node was lost; the package answers `cancel-ok`), or `Ended(error)` when its channel or its connection ended. A consumer that the caller cancelled just ends: its events close, with no end event. A `Delivery` has the `consumer_tag`, the `delivery_tag`, `redelivered`, the `exchange` and `routing_key` that the message came through, and the `message` (a `Message`, with the headers of the message and without the one that `publish` adds). `Ended` after a crash, or after a cancel of the task that opened the connection, is final and the events may stay open: stop reading at it.
+
+The session never waits for a reader. The events hold the prefetch of the consumer and 2 more (see `qos`), so a reader that acks what it reads never fills them. A reader that does (it reads too slowly, or has `no_ack`, which the prefetch does not bound) is cancelled: what was in its events and the message that did not fit go back to their queue with `basic.reject` and `requeue` (a `no_ack` consumer loses them, since the broker took them as delivered), nothing stays unacked, and the events close with `amqp.limit`, which is all the reader gets. A reader that is done calls `cancel`: closing its events does not stop the consumer (the session cancels it at its next delivery), and the messages that were in them stay unacked until the channel closes, when the consumer timeout of RabbitMQ would close it. A delivery that was read before the events closed with `amqp.limit` still has to be settled.
+
+### `qos(chan, prefetch_count, global = false) -> Result[Void]`
+
+Sets the prefetch of the consumers that start on the channel from now on (`basic.qos`): at most `prefetch_count` messages that are not acked for each of them. Only a `qos` that is not `global` (the limit of the whole channel, which RabbitMQ deprecates) sets it, and it counts once the broker has answered: wait for `qos` before `consume`. A channel with no such answer gets 100 at its first `consume`. 0 is no limit, and then the events of a consumer hold 1000 messages. A count over 65535 is `amqp.argument`.
+
+### `cancel(chan, consumer) -> Result[Void]`
+
+Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the events and can be acked; nothing comes after, and the events close. A consumer that is not one of the channel (the broker cancelled it, or it is being cancelled) is `amqp.argument`; one that the session cancelled for a reader that did not read is `ok` while its cancel is on its way.
+
+### `ack(chan, delivery, multiple = false)`, `nack(chan, delivery, multiple = false, requeue = true)` and `reject(chan, delivery, requeue = true)`
+
+`ack` confirms a delivery (`basic.ack`), or all those of the channel up to it with `multiple`. `reject` refuses one (`basic.reject`) and `nack` refuses one or, with `multiple`, all up to it (`basic.nack`); the message goes back to its queue unless `requeue` is false (then it is dead-lettered or dropped). A delivery is settled once, on its own channel of its own connection: a tag that does not wait for an ack (it was settled, its consumer has `no_ack`, or it never was delivered), a delivery of another channel, of a channel that was closed and opened again, or of another connection, is `amqp.argument` with nothing written, since the broker would close the channel with 406 for it, and the channel and its other consumers stay open. `nack` is a RabbitMQ extension: when the broker did not say in the capabilities of its `connection.start` that it has `basic.nack`, it is `amqp.argument` with nothing written and the tag still waiting (use `reject`). The calls ask for room like a publish: when the writer holds the items or bytes of the room (the broker is not reading, as in a blocked connection) the call is `amqp.limit` with nothing written and the tag still waiting, so it is asked again later.
+
+### `get(chan, queue, no_ack = false) -> Result[Optional[Delivery]]`
+
+One message of a queue (`basic.get`) as a `Delivery` with an empty consumer tag, or none when the queue is empty. Without `no_ack` (the default) it waits for `ack`, `nack` or `reject` on this channel, and the broker puts it back when the channel closes; with `no_ack` the broker takes it as delivered. The count of messages left that the `get-ok` carries is not returned. For a stream of messages, use `consume`. A `get` whose caller gave up (`amqp.timeout`) stays in flight, and the message that comes after is put back in its queue (`basic.reject` with `requeue`), or lost with `no_ack`, since the broker took it as delivered.
+
 ## Field tables
 
 A field table holds the arguments of a method and the headers of a message: names with values. The headers of a `Message` and the `arguments` of a declare or a bind are such tables, and `Value` is the type of their values.
@@ -286,7 +332,7 @@ A delivery tag is 64 bits unsigned on the wire and an `Int` here: one over 2^63 
 
 ## The content of a message
 
-`src/protocol/content.agc` is what follows `basic.publish`, `basic.return` and `basic.get-ok`: a content header frame (the class 60, a weight of 0, the size of the body and the properties) and the body frames. It is internal (`publish` uses it; `get` and the consumers will), and has no I/O. It writes the header with the fourteen properties of the `basic` class in the order of the specification, each one optional (a table of `headers` that is empty is not the same as none, so what is read is written back as it came), and cuts a body into frames of at most `frame_max - 8` bytes (a body of 0 bytes has none). It assembles a method, a header and the bodies into one command a frame at a time, so a header that says a body of 512 MiB costs nothing until the bytes come. A header that says more than 512 MiB, a header that is cut, one with the continuation bit of the flags or a flag that no property has, and a body size that is not an `Int` are `amqp.protocol`. A text property that is not UTF-8 reads with replacement characters (RabbitMQ does not check it, so a message from another publisher is still delivered), while writing one is strict; a header or a body out of turn, and a body that goes past the size the header said, are `amqp.protocol` with the reply code 505, which the connection tells the broker.
+`src/protocol/content.agc` is what follows `basic.publish`, `basic.return` and `basic.get-ok`: a content header frame (the class 60, a weight of 0, the size of the body and the properties) and the body frames. It is internal (`publish`, `get` and the consumers use it), and has no I/O. It writes the header with the fourteen properties of the `basic` class in the order of the specification, each one optional (a table of `headers` that is empty is not the same as none, so what is read is written back as it came), and cuts a body into frames of at most `frame_max - 8` bytes (a body of 0 bytes has none). It assembles a method, a header and the bodies into one command a frame at a time, so a header that says a body of 512 MiB costs nothing until the bytes come. A header that says more than 512 MiB, a header that is cut, one with the continuation bit of the flags or a flag that no property has, and a body size that is not an `Int` are `amqp.protocol`. A text property that is not UTF-8 reads with replacement characters (RabbitMQ does not check it, so a message from another publisher is still delivered), while writing one is strict; a header or a body out of turn, and a body that goes past the size the header said, are `amqp.protocol` with the reply code 505, which the connection tells the broker.
 
 ## The publisher confirms
 
@@ -316,11 +362,11 @@ The writer holds at most 8 MiB of commands that it has not written, and at most 
 
 ## Getting a message
 
-`get` of the session (internal: it is not in `Amqp` yet) is `basic.get` on a queue: a `Delivery` (as a consumer's, with an empty consumer tag) with what the broker says of the message (its `get-ok`: delivery tag, redelivered, exchange, routing key) and its properties and body, or none when the queue is empty (`get-empty`). The count of messages left that the `get-ok` carries is not returned. It is a call of the channel, so it waits behind the call in flight and has the `rpc_timeout_ms` of the connection. The properties come without the header `x-amqp-publish-number` that `publish` puts in a `mandatory` message when the confirms are on: the name belongs to the package, so it is taken out whoever set it (a message that came through a Shovel or a dead-letter exchange with one included), and a table that has nothing else left is none. `no_ack` is false by default: the message waits for `ack`, `nack` or `reject` of its delivery, on this channel of this connection (the same rule as a consumer's), and the broker puts it back in its queue when the channel closes; with `no_ack` true the broker takes it as delivered.
+`get` of the session (`Amqp.get`) is `basic.get` on a queue: a `Delivery` (as a consumer's, with an empty consumer tag) with what the broker says of the message (its `get-ok`: delivery tag, redelivered, exchange, routing key) and its properties and body, or none when the queue is empty (`get-empty`). The count of messages left that the `get-ok` carries is not returned. It is a call of the channel, so it waits behind the call in flight and has the `rpc_timeout_ms` of the connection. The properties come without the header `x-amqp-publish-number` that `publish` puts in a `mandatory` message when the confirms are on: the name belongs to the package, so it is taken out whoever set it (a message that came through a Shovel or a dead-letter exchange with one included), and a table that has nothing else left is none. `no_ack` is false by default: the message waits for `ack`, `nack` or `reject` of its delivery, on this channel of this connection (the same rule as a consumer's), and the broker puts it back in its queue when the channel closes; with `no_ack` true the broker takes it as delivered.
 
 The link puts the message together (the pure rules are `src/protocol/assembly.agc`): `get-ok` (also `return` and `publish`, the methods that a message follows) waits for its content header and its bodies, one frame at a time, for each channel. A heartbeat on channel 0 may come anywhere in between and is not part of it. A header or a body with no method before it, a method or a second header in the middle, a body past the size that the header said, and more than 16 bodies with no bytes after one header (a peer could send them for ever) end the connection with the reply code 505; a header over `max_body` is 502. The size that a header says costs nothing until the bytes come, and `max_body` bounds the content that the link holds for the broker while it puts messages together, per connection: the memory of the partial messages of all channels together never passes it (past it the connection ends with 502, as for a header over it), and a message that is whole gives its memory back. A body frame that waits counts as its payload or 64 bytes, whichever is more, since a frame that waits holds a list item besides its bytes: so frames of one byte cannot hold more than the limit, and the number of frames is bounded too (the message is still whole at the size its header said). The frame that completes a message counts its payload only, because the parts are joined at once and given back: a message within `max_body` is never refused for the shape of its frames. It counts the messages that are being assembled, not the ones already given to the session, which ends the connection at the first one that no call asked for. While a message is made whole its body is in the parts and in the whole, so a message holds about twice its size for a moment. Two refusals come where a message begins, before any byte of it is held: a `basic.publish` from the broker (only a client sends one) is 503, and a message on a channel above the limit of the connection (it cannot be open) is 504. A `get-ok` or a `return` on a channel that is not open, or that no call asked for, is held (within `max_body`) until it is whole, and is then `amqp.protocol` with 503 or 504, as the other methods that have no place.
 
-A `get` whose caller gave up (`amqp.timeout`) stays in flight, as every call, so the `get-ok` that comes late is the answer to it and goes to nobody: the next `get` waits behind it and gets its own message. The late message is not kept for the next `get` and not given to another caller: it is put back in its queue (`basic.reject` with `requeue`, written before the next `get`), so a time for `get` that is too short loses nothing, except with `no_ack` true, where the broker took it as delivered and it is lost. That the message is back in its queue is proven with the scripted broker only (the frame is written); the tests against RabbitMQ in 7d prove it (a `get` with a short `rpc_timeout_ms`, then a passive declare shows `messages: 1`).
+A `get` whose caller gave up (`amqp.timeout`) stays in flight, as every call, so the `get-ok` that comes late is the answer to it and goes to nobody: the next `get` waits behind it and gets its own message. The late message is not kept for the next `get` and not given to another caller: it is put back in its queue (`basic.reject` with `requeue`, written before the next `get`), so a time for `get` that is too short loses nothing, except with `no_ack` true, where the broker took it as delivered and it is lost. The test against RabbitMQ (`it/consume_test.agc`) shows it: a `get` with a `rpc_timeout_ms` of 1 times out, and a passive declare shows `messages: 1`.
 
 ## The opening of a connection
 

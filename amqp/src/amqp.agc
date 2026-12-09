@@ -1,8 +1,9 @@
 ## An AMQP 0-9-1 client for RabbitMQ, built in parts. This release connects (`connect`) and closes (`close`), with the
 ## heartbeat, and tells the owner what the broker says about the connection. It opens and closes channels (`open`,
 ## `close_channel`), declares, binds, unbinds and deletes exchanges and queues, purges a queue, and publishes messages
-## with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); consuming comes
-## next. It also has the parser of `amqp://` URLs. Every call
+## with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`), and takes messages:
+## `consume` with its events, `get`, `ack`, `nack`, `reject`, `cancel` and `qos`. It also has the parser of `amqp://`
+## URLs. Every call
 ## returns a `Result`, and bytes from the network that break the format give an `amqp.protocol` error, so they never
 ## halt a program.
 ##
@@ -26,6 +27,9 @@ import Uri from "connection/uri"
 export Frames.Value
 export Connect.Notice
 export Messages.Message
+export Messages.Delivery
+export Messages.Event
+export Client.Consumer
 export Connect.Options
 export Frames.QueueState
 export Frames.Return
@@ -282,6 +286,53 @@ end
 ## batches under 10 000 publishes.
 def await_confirms(chan: Client.Chan, timeout_ms: Int = Client.CONFIRM_WAIT_MS) -> Result[Map[Int, Confirms.Outcome]]
   Client.await_confirms(chan, timeout_ms)
+end
+
+## Sets the prefetch of the consumers that start on the channel from now on (`basic.qos`): at most `prefetch_count`
+## messages that are not acked for each of them. Only a `qos` that is not `global` (the limit of the whole channel,
+## which RabbitMQ deprecates) sets it, and it counts once the broker has answered: wait for `qos` before `consume`. A
+## channel with no such answer gets 100 at its first `consume`. 0 is no limit, and then the events of a consumer hold
+## 1000 messages. A count over 65535 is `amqp.argument`.
+def qos(chan: Client.Chan, prefetch_count: Int, global: Bool = false) -> Result[Void]
+  Client.qos(chan, prefetch_count, global)
+end
+
+## Starts a consumer on a queue (`basic.consume`) and returns it with its events: read them with
+## `consumer.events.recv(timeout_ms)`. See `Consumer`, `Delivery` and `Event`.
+def consume(
+  chan: Client.Chan,
+  queue: String,
+  tag: String = "",
+  exclusive: Bool = false,
+  no_ack: Bool = false,
+) -> Result[Client.Consumer]
+  Client.consume(chan, queue, tag, exclusive, no_ack)
+end
+
+## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the
+## events and can be acked; nothing comes after, and the events close.
+def cancel(chan: Client.Chan, consumer: Client.Consumer) -> Result[Void] = Client.cancel(chan, consumer)
+
+## Acks a delivery (`basic.ack`), or all the deliveries of its channel up to it with `multiple`.
+def ack(chan: Client.Chan, delivery: Messages.Delivery, multiple: Bool = false) -> Result[Void]
+  Client.ack(chan, delivery, multiple)
+end
+
+## Refuses a delivery (`basic.nack`), or all up to it with `multiple`, and puts it back in its queue unless `requeue` is
+## false. It is `amqp.argument` when the broker did not say that it has `basic.nack`.
+def nack(chan: Client.Chan, delivery: Messages.Delivery, multiple: Bool = false, requeue: Bool = true) -> Result[Void]
+  Client.nack(chan, delivery, multiple, requeue)
+end
+
+## Refuses one delivery (`basic.reject`), and puts it back in its queue unless `requeue` is false.
+def reject(chan: Client.Chan, delivery: Messages.Delivery, requeue: Bool = true) -> Result[Void]
+  Client.reject(chan, delivery, requeue)
+end
+
+## One message of a queue, or none when it is empty (`basic.get`), as a `Delivery`. Without `no_ack` (the default) it
+## waits for `ack`, `nack` or `reject`. For a stream of messages, use `consume`.
+def get(chan: Client.Chan, queue: String, no_ack: Bool = false) -> Result[Optional[Messages.Delivery]]
+  Client.get(chan, queue, no_ack)
 end
 
 private

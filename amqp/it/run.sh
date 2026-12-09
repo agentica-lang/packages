@@ -13,6 +13,10 @@ set -euo pipefail
 # is a change of this line and a new recording of test/support/recorded.agc.
 IMAGE=rabbitmq:4.2.9-alpine@sha256:260a1a45e055e8481ca5665bc4468e94b094200f6a58f11e3be0839adf702011
 READY_SECONDS=90
+# The steps of a test: the default of `agentica test`, and for the files of it/ (other than the smoke ones) ten times
+# that, since a test that moves a thousand messages through a real broker takes 5 000 000.
+MAX_STEPS=1000000
+IT_MAX_STEPS=10000000
 RUN_SECONDS=${AMQP_IT_TIMEOUT:-600}
 USAGE="usage: it/run.sh fast|smoke|all AGENTICA MIN"
 
@@ -73,7 +77,7 @@ run_tests() {
   local left=$((run_deadline - $(date +%s)))
   [ "$left" -gt 0 ] || fail "$label: the run is over its limit of $RUN_SECONDS seconds"
   # `timeout` is not on every machine (macOS): without it a run has no limit but the one of each test.
-  local run=(agentica test --jobs "$jobs" --test-timeout-ms 60000 "$@")
+  local run=(agentica test --jobs "$jobs" --max-steps "$MAX_STEPS" --test-timeout-ms 60000 "$@")
   if command -v timeout >/dev/null 2>&1; then run=(timeout "$left" "${run[@]}"); fi
   # In the background and waited for, so that a signal to this script is handled at once (the trap stops the run)
   # and not when the run ends. The trap stops it by killing `timeout`, which forwards TERM to `agentica test`; without
@@ -163,6 +167,7 @@ case "$mode" in
     for file in it/*_test.agc; do
       if [ "$file" != it/smoke_test.agc ]; then others+=("$file"); fi
     done
+    MAX_STEPS=$IT_MAX_STEPS
     run_tests it "$((min - smoke_count))" 2 "${others[@]}"
     ;;
   *)
