@@ -43,7 +43,8 @@ export Member.stop
 
 ## Starts this member of the group, as a follower, with what its storage holds. The members of the group are
 ## `config.members` and this one is the address of the transport. Start the members from the task that will stop
-## them (the actor is its child).
+## them (the actor is its child). The storage is yours until this returns ok: on an error nothing was started and you
+## close it; after an ok the member closes it when it is gone.
 def start[S](
   config: Ports.Config,
   machine: Ports.Machine[S],

@@ -54,6 +54,7 @@ end
 
 ## Starts a member with what the storage holds, as a follower. An error when the options do not hold
 ## (`raft.argument`), what the storage holds cannot be (`raft.corrupt`) or the address is taken (`raft.argument`).
+## On an error the caller still owns the storage and closes it; after an ok the member closes it when it is gone.
 def start[S](
   config: Ports.Config,
   machine: Ports.Machine[S],

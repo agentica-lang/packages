@@ -1,10 +1,20 @@
 # The layers of src/: the core is pure and imports only itself, `types` and `ports`; the shell (the actor) imports the
 # core and the ports; the adapters fill the ports and import neither; `raft.agc` puts them together. Paths are relative
 # to raft/, where `agentica test` runs.
+#
+# `ports` imports `core/log` (for `Saved`, which holds a `Log`) and the core imports `ports`: that is intended, and
+# there is no cycle as `log` imports only `types`. `Saved` cannot move to `types` for the same reason.
 private
 
 SRC = "src"
+# A new file of src/ is added to the list of its folder (or to ROOT_FILES, with the rule that its imports must follow).
 ROOT_FILES = ["types", "ports", "raft", "memnet", "memstore", "net"]
+CORE_FILES = ["calls", "core", "election", "log", "node", "reads", "replication", "rng", "rpc"]
+SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
+ADAPTER_FILES = ["memnet", "memstore", "net", "outbox", "registry", "ticks"]
+# What a pure module never touches: tasks, channels, tables, clocks, files, entropy and actors. They are builtins, so
+# no import shows them.
+IMPURE = ["Task.", "Channel", "ATS", "Time.", "File.", "Random.", "Actor"]
 # The public paths of the adapters (`pkg/raft/net`, ...): a file at the root that does nothing but re-export.
 PUBLIC_PATHS = ["memnet", "memstore", "net"]
 # What an adapter may reach: its own folder, the ports it fills, the types, and the log that a store reads.
@@ -87,6 +97,24 @@ def breaches(
   ok(found)
 end
 
+# The uses of IMPURE in the code (not the comments) of `files`.
+def impure_uses(files: List[String]) -> Result[List[String]]
+  found: List[String] = []
+  for file in files
+    for line in (try File.read_text(file)).split("\n")
+      next if line.strip.start_with?("#")
+
+      for word in IMPURE.select { |word| line.include?(word) }
+        found = found.push("#{file} uses #{word}")
+      end
+    end
+  end
+
+  ok(found)
+end
+
+def names_of(files: List[String]) -> List[String] = files.map { |file| file.split("/").last.split(".")[0] }.sort
+
 def folder(name: String) -> Result[List[String]] = agc_files("#{SRC}/#{name}")
 
 def root_file(name: String) -> String = "#{SRC}/#{name}.agc"
@@ -107,6 +135,10 @@ end
 
 def test_the_core_is_pure_and_imports_only_itself_the_types_and_the_ports() -> Result[Void]
   Test.eq(try breaches(try folder("core"), ["core/", "types", "ports"], [], false), [])
+end
+
+def test_the_core_uses_no_task_channel_table_clock_file_entropy_or_actor() -> Result[Void]
+  Test.eq(try impure_uses(try folder("core")), [])
 end
 
 def test_the_types_import_nothing_and_the_ports_only_the_types_and_the_log() -> Result[Void]
@@ -144,7 +176,7 @@ end
 def test_the_layers_are_there_to_be_checked() -> Result[Void]
   at_root = (try agc_files(SRC)).select { |file| file.split("/").size == 2 }.sort
   try Test.eq(at_root, ROOT_FILES.map { |name| root_file(name) }.sort)
-  try Test.assert((try folder("core")).size >= 9, "the core files")
-  try Test.assert((try folder("shell")).size >= 5, "the shell files")
-  Test.assert((try folder("adapters")).size >= 6, "the adapter files")
+  try Test.eq(names_of(try folder("core")), CORE_FILES)
+  try Test.eq(names_of(try folder("shell")), SHELL_FILES)
+  Test.eq(names_of(try folder("adapters")), ADAPTER_FILES)
 end

@@ -172,6 +172,25 @@ def test_a_member_whose_address_is_taken_does_not_start_and_does_not_take_it_fro
   leaves_no_tasks(before, group)
 end
 
+def test_a_member_that_does_not_start_leaves_its_storage_to_the_caller() -> Result[Void]
+  closes: ATS[String, Int] = ATS.new()
+  clock = Raft.manual(50)
+  net = Memnet.new()
+  config = Raft.Config(members: ["a"])
+  first = try Raft.start(
+    config,
+    Group.machine(),
+    Memnet.transport(net, "a"),
+    Memstore.storage(Memstore.new()),
+    clock.ticks,
+  )
+
+  taken = Raft.start(config, Group.machine(), Memnet.transport(net, "a"), closing(Memstore.new(), closes), clock.ticks)
+  try Test.eq(kind_of(taken), Raft.ARGUMENT)
+  try Test.eq(closes.get("closed").unwrap_or(0), 0)
+  Raft.stop(first)
+end
+
 def test_options_that_do_not_hold_are_refused_before_any_task_starts() -> Result[Void]
   before = Task.pending_count()
   net = Memnet.new()

@@ -57,8 +57,9 @@ end
 ## is fast (the memory store does), or from another task later. The writes are reported in the order they were made
 ## (`done` of an earlier write first), and a write that fails is an error of `write` and no `done`. A `done` that
 ## cannot reach the member because its inbox stayed full ends the member, which a stalled follower would otherwise
-## wait on for ever. `close` frees what the disk holds (a file, say): the member calls it once, when it is gone,
-## however it ended, and a `done` that comes after is ignored.
+## wait on for ever. `close` frees what the disk holds (a file, say). The caller owns the storage until `start`
+## returns ok: when `start` is an error the member never ran and the caller closes the storage itself; after an ok
+## the member calls `close` once, when it is gone, however it ended, and a `done` that comes after is ignored.
 struct Storage
   load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]
