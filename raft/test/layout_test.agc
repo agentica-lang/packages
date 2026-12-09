@@ -1,6 +1,6 @@
 # The layers of src/: the core is pure and imports only itself, `types` and `ports`; the shell (the actor) imports the
-# core and the ports; the adapters fill the ports and import neither; `raft.agc` puts them together. Paths are relative
-# to raft/, where `agentica test` runs.
+# core and the ports; the adapters fill the ports and import neither (`adapters/record` fills none: it is the pure
+# format of the disk log); `raft.agc` puts them together. Paths are relative to raft/, where `agentica test` runs.
 #
 # `ports` imports `core/log` (for `Saved`, which holds a `Log`) and the core imports `ports`: that is intended, and
 # there is no cycle as `log` imports only `types`. `Saved` cannot move to `types` for the same reason.
@@ -11,7 +11,7 @@ SRC = "src"
 ROOT_FILES = ["types", "ports", "raft", "memnet", "memstore", "net"]
 CORE_FILES = ["calls", "core", "election", "log", "node", "reads", "replication", "rng", "rpc"]
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
-ADAPTER_FILES = ["memnet", "memstore", "net", "outbox", "registry", "ticks"]
+ADAPTER_FILES = ["memnet", "memstore", "net", "outbox", "record", "registry", "ticks"]
 # What a pure module never touches: tasks, channels, tables, clocks, files, entropy and actors. They are builtins, so
 # no import shows them.
 IMPURE = ["Task.", "Channel", "ATS", "Time.", "File.", "Random.", "Actor"]
@@ -151,6 +151,12 @@ def test_an_adapter_imports_the_ports_the_types_and_the_log_and_only_net_the_wir
   net = "#{SRC}/adapters/net.agc"
   try Test.eq(try breaches(files.select { |file| file != net }, ADAPTER_IMPORTS, [], true), [])
   Test.eq(try breaches([net], ADAPTER_IMPORTS + ["core/rpc"], [], true), [])
+end
+
+def test_the_record_format_is_pure_and_imports_only_the_types_and_the_binary_module() -> Result[Void]
+  record = "#{SRC}/adapters/record.agc"
+  try Test.eq(try impure_uses([record]), [])
+  Test.eq(try breaches([record], ["types"], ["std/binary"], false), [])
 end
 
 def test_the_shell_imports_the_core_the_ports_and_the_types_never_an_adapter() -> Result[Void]
