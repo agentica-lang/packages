@@ -297,3 +297,32 @@ def test_the_config_takes_the_url_over_the_options() -> Result[Void]
   plain = try Uri.parse("amqp://guest:guest@h")
   Test.eq(Handshake.config_of(plain, Connect.with_url(Connect.Options(), plain)), Handshake.Config())
 end
+
+# The broker says that it has `basic.nack` in the capabilities of its `connection.start`, as a true flag: a start with
+# no capabilities, with the capability off, or with the capability not as a flag has none, and the state keeps what it
+# said through the opening.
+def test_basic_nack_is_there_only_when_the_broker_says_so() -> Result[Void]
+  absent: Optional[Frames.Value] = none
+  for flag in [absent, some(Frames.Value.Flag(false)), some(Frames.Value.Text("true"))]
+    capabilities = {"publisher_confirms": Frames.Value.Flag(true)}
+    case flag
+      some(value) -> capabilities = capabilities.put("basic.nack", value)
+      none -> nil
+    end
+
+    method = Frames.Method.ConnectionStart(
+      Frames.Start(
+        version_major: 0,
+        version_minor: 9,
+        properties: {"capabilities": Frames.Value.Table(capabilities)},
+        mechanisms: "PLAIN".bytes,
+        locales: "en_US".bytes,
+      ),
+    )
+
+    try Test.eq(Handshake.nack?(step_ok(state_of(config()), method).state), false)
+  end
+
+  try Test.eq(Handshake.nack?(state_of(config())), false)
+  ok()
+end

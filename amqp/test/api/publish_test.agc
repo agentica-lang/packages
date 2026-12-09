@@ -3,6 +3,7 @@ import Broker from "../support/broker"
 import Connect from "../support/connect"
 import Content from "../../src/protocol/content"
 import Handshake from "../../src/connection/handshake"
+import Messages from "../../src/message"
 import Methods from "../../src/protocol/methods"
 import Client from "../../src/session/client"
 import Frames from "../../src/protocol/frames"
@@ -415,17 +416,13 @@ def test_a_get_gives_the_message_without_the_header_of_publish_and_none_for_an_e
   setup = Broker.begin(steps)
   connection = try connect(setup)
   chan = try Amqp.open(connection)
-  got = try Client.get(chan, "q", false)
-  expected = Content.Command(
-    method: get_ok(),
-    content: Content.Content(
-      body: body_of(9_000),
-      properties: Content.Properties(message_id: some("g1"), headers: some({"k": Frames.Value.Text("v")})),
-    ),
-  )
-
-  try Test.eq(got, some(expected))
-  try Test.eq(try Client.get(chan, "q"), none)
+  got = (try Client.get(chan, "q", false)).unwrap!
+  expected = Messages.Message(body: body_of(9_000), message_id: some("g1"), headers: {"k": Frames.Value.Text("v")})
+  try Test.eq(got.message, expected)
+  try Test.eq([got.consumer_tag, got.exchange, got.routing_key], ["", "x", "k1"])
+  try Test.eq(got.delivery_tag, 5)
+  try Test.eq(got.redelivered, true)
+  try Test.eq(try Client.get(chan, "q", true), none)
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   asked = Broker.methods(played).filter { |method| method.name == "BasicGet" }
@@ -458,7 +455,7 @@ def test_a_get_of_a_message_with_only_the_header_of_publish_has_no_headers() -> 
   connection = try connect(setup)
   chan = try Amqp.open(connection)
   got = (try Client.get(chan, "q")).unwrap!
-  try Test.eq(got.content.properties, Content.Properties())
+  try Test.eq(got.message.headers, {})
   try Amqp.close(connection)
   _ = try Broker.finish(setup)
   ok()
@@ -550,8 +547,8 @@ def test_a_heartbeat_between_the_header_and_the_body_does_not_break_the_message(
   connection = try connect(setup)
   chan = try Amqp.open(connection)
   got = (try Client.get(chan, "q")).unwrap!
-  try Test.eq(got.content.body, "hello".bytes)
-  try Test.eq(got.method, get_ok())
+  try Test.eq(got.message.body, "hello".bytes)
+  try Test.eq(got.delivery_tag, 5)
   try Amqp.close(connection)
   _ = try Broker.finish(setup)
   ok()
@@ -587,8 +584,9 @@ def test_a_header_followed_by_endless_empty_bodies_ends_the_connection() -> Resu
 end
 
 # A `get` whose caller gave up stays in flight, so the `get-ok` that comes late is the answer to it, not to the next
-# call: that one waits behind it and gets its own message. The late message goes to nobody: the client drops it.
-def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get() -> Result[Void]
+# call: that one waits behind it and gets its own message. The late message goes to nobody, and goes back to its queue
+# with `basic.reject` and `requeue` (the get waits for an ack by default), before the next get is written.
+def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get_and_puts_it_back() -> Result[Void]
   late = Content.Content(body: "late".bytes, properties: Content.Properties(message_id: some("a")))
   next = Content.Content(body: "next".bytes, properties: Content.Properties(message_id: some("b")))
   steps = (
@@ -598,6 +596,7 @@ def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get() -> Res
       Broker.Step.Read(READ_MS),
       Broker.Step.Sleep(600),
       Broker.command(1, get_ok(), late),
+      Broker.Step.Read(READ_MS),
       Broker.Step.Read(READ_MS),
       Broker.command(1, get_ok(), next),
       Broker.Step.AnswerClose(CLOSE_MS),
@@ -609,10 +608,71 @@ def test_a_get_that_timed_out_does_not_hand_its_message_to_the_next_get() -> Res
   chan = try Amqp.open(connection)
   try Test.eq(outcome(Client.get(chan, "q")), "amqp.timeout none")
   got = (try Client.get(chan, "q")).unwrap!
-  try Test.eq(got.content.body, "next".bytes)
-  try Test.eq(got.content.properties.message_id, some("b"))
+  try Test.eq(got.message.body, "next".bytes)
+  try Test.eq(got.message.message_id, some("b"))
   try Amqp.close(connection)
   played = try Broker.finish(setup)
-  try Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 BasicGet", "1 BasicGet", "0 ConnectionClose"])
+  try Test.eq(
+    Broker.sent(played).drop(3),
+    ["1 ChannelOpen", "1 BasicGet", "1 BasicReject", "1 BasicGet", "0 ConnectionClose"],
+  )
+
+  rejects = Broker.methods(played).select { |method|
+    method == Frames.Method.BasicReject(Frames.Reject(tag: 5, requeue: true))
+  }
+
+  try Test.eq(rejects.size, 1)
   ok()
+end
+
+# The same with `no_ack`: the broker took the late message as delivered, so it cannot be put back, and nothing is
+# written for it.
+def test_a_get_with_no_ack_that_timed_out_loses_its_late_message() -> Result[Void]
+  late = Content.Content(body: "late".bytes, properties: Content.Properties())
+  steps = (
+    Broker.opening() +
+    [
+      Broker.Step.Answer(1),
+      Broker.Step.Read(READ_MS),
+      Broker.Step.Sleep(600),
+      Broker.command(1, get_ok(), late),
+      Broker.Step.AnswerClose(CLOSE_MS),
+    ]
+  )
+
+  setup = Broker.begin(steps)
+  connection = try connect(setup, Amqp.Options(rpc_timeout_ms: 400))
+  chan = try Amqp.open(connection)
+  try Test.eq(outcome(Client.get(chan, "q", true)), "amqp.timeout none")
+  Task.sleep(500)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  try Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 BasicGet", "0 ConnectionClose"])
+  ok()
+end
+
+# A get delivery is settled once, on its own channel of its own connection, as a consumer's is: a second ack is
+# `amqp.argument`, and so is the ack on another connection that has the same channel and tag. Nothing is written for
+# them.
+def test_a_get_delivery_is_acked_once_and_only_on_its_own_connection() -> Result[Void]
+  content = Content.Content(body: "one".bytes, properties: Content.Properties())
+  script = Broker.opening() + [Broker.Step.Answer(1), Broker.Step.Read(READ_MS), Broker.command(1, get_ok(), content)]
+  setup_a = Broker.begin(script + [Broker.Step.AnswerClose(CLOSE_MS)])
+  connection_a = try connect(setup_a)
+  chan_a = try Amqp.open(connection_a)
+  from_a = (try Client.get(chan_a, "q")).unwrap!
+  setup_b = Broker.begin(script + [Broker.Step.Read(READ_MS), Broker.Step.AnswerClose(CLOSE_MS)])
+  connection_b = try connect(setup_b)
+  chan_b = try Amqp.open(connection_b)
+  from_b = (try Client.get(chan_b, "q")).unwrap!
+  try Test.eq(outcome(Client.ack(chan_b, from_a)), "amqp.argument none")
+  try Client.ack(chan_b, from_b)
+  try Test.eq(outcome(Client.ack(chan_b, from_b)), "amqp.argument none")
+  try Amqp.close(connection_b)
+  one = Frames.Method.BasicAck(Frames.Ack(tag: 5, multiple: false))
+  acks_b = Broker.methods(try Broker.finish(setup_b)).select { |method| method == one }
+  try Amqp.close(connection_a)
+  acks_a = Broker.methods(try Broker.finish(setup_a)).select { |method| method == one }
+  try Test.eq(acks_a.size, 0)
+  Test.eq(acks_b.size, 1)
 end

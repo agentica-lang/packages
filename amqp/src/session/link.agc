@@ -31,8 +31,8 @@ PUBLISH_ITEMS = 256
 # makes a peer read that much until the tune (RabbitMQ reads more); `Handshake.begin` keeps the login small enough.
 OPENING_FRAME_MAX = 131_072
 
-## What the link tells the session, in order: the opening ended (`Opened` with the limits and the channel that the
-## writer reads) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
+## What the link tells the session, in order: the opening ended (`Opened` with the limits, the channel that the
+## writer reads and whether the broker has `basic.nack`) or failed (`Failed`), then each method of the connection (channel 0), each method of a channel
 ## (`ChannelMethod`), each method of a channel that comes with a message once the message is whole (`ChannelCommand`:
 ## `Assembly` puts it together, one frame at a time, and a heartbeat in the middle is not part of it) and each other
 ## frame that the broker sent (a header or a body with no method before it), then, once, the end of the link (`Ended`)
@@ -45,7 +45,7 @@ OPENING_FRAME_MAX = 131_072
 ## socket. So the channel is always closed when the link has ended, also when it was cancelled. `write_timeout_ms` is
 ## also the time of each send of at most 1 MiB, not of a whole frame.
 enum Event
-  Opened(Frames.Tune, Channel[Bytes])
+  Opened(Frames.Tune, Channel[Bytes], Bool)
   Failed(Error)
   Command(Frames.Method)
   ChannelMethod(Int, Frames.Method)
@@ -115,6 +115,13 @@ JOIN_READS = 1_024
 struct Open
   socket: TCP.Socket
   tune: Frames.Tune
+  nack: Bool
+end
+
+# What the opening agreed: the limits, and whether the broker said that it has `basic.nack`.
+struct Agreed
+  tune: Frames.Tune
+  nack: Bool
 end
 
 # Where to read from and until when (`none`: with no limit).
@@ -144,7 +151,7 @@ def open(dial: Dial, deadline: Int) -> Result[Open]
   socket = try connect(dial, deadline)
   reader = Reader(socket: socket, seen: dial.seen, deadline: some(deadline))
   case handshake(reader, dial.config, deadline)
-    ok(tune) -> ok(Open(socket: socket, tune: tune))
+    ok(agreed) -> ok(Open(socket: socket, tune: agreed.tune, nack: agreed.nack))
     error(e) ->
       TCP.close(socket)
       error(e)
@@ -167,7 +174,7 @@ def left(deadline: Int) -> Result[Int]
   ok(remaining)
 end
 
-def handshake(reader: Reader, config: Handshake.Config, deadline: Int) -> Result[Frames.Tune]
+def handshake(reader: Reader, config: Handshake.Config, deadline: Int) -> Result[Agreed]
   state = try Handshake.begin(config)
   try send(reader.socket, Wire.protocol_header(), deadline)
   agreed: Optional[Frames.Tune] = none
@@ -182,7 +189,7 @@ def handshake(reader: Reader, config: Handshake.Config, deadline: Int) -> Result
     agreed = Handshake.ready(state)
   end
 
-  ok(agreed.unwrap!)
+  ok(Agreed(tune: agreed.unwrap!, nack: Handshake.nack?(state)))
 end
 
 def send(socket: TCP.Socket, bytes: Bytes, deadline: Int) -> Result[Void]
@@ -304,7 +311,7 @@ def serve(dial: Dial, open: Open) -> Void
     ),
   )
 
-  heard = dial.report(Event.Opened(open.tune, outbox)).ok?
+  heard = dial.report(Event.Opened(open.tune, outbox, open.nack)).ok?
   if heard
     reader = Reader(socket: open.socket, seen: dial.seen, deadline: none)
     heard = tell_end(dial, failed, read_until_end(dial, reader, open.tune))

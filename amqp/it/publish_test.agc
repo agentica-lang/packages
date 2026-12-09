@@ -64,7 +64,7 @@ def test_a_published_message_is_read_back_with_its_properties_and_without_the_nu
   number = (try Amqp.publish(on.chan, "", on.queue, message, mandatory: true)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   got = (try Client.get(on.chan, on.queue)).unwrap!
-  try Test.eq(Messages.message_of(got.content), message)
+  try Test.eq(got.message, message)
   try finish(on)
   ok()
 end
@@ -132,8 +132,8 @@ def round_trip(on: Setup, size: Int) -> Result[Void]
   number = (try Amqp.publish(on.chan, "", on.queue, message)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   got = (try Client.get(on.chan, on.queue)).unwrap!
-  try Test.eq(got.content.body.size, size)
-  Test.eq(Messages.message_of(got.content), message)
+  try Test.eq(got.message.body.size, size)
+  Test.eq(got.message, message)
 end
 
 # A body of no bytes sends no body frame, one of a frame with the header (`frame_max - 8`) is one frame and one byte
@@ -182,7 +182,7 @@ def test_four_tasks_publish_1000_messages_with_confirms_and_none_is_lost_or_doub
   bodies: List[String] = []
   for _ in 1..(TASKS * PER_TASK)
     got = (try Client.get(on.chan, on.queue)).unwrap!
-    bodies = bodies.push(try String.from_bytes(got.content.body))
+    bodies = bodies.push(try String.from_bytes(got.message.body))
   end
 
   expected = (1..TASKS).flat_map { |task| (1..PER_TASK).map { |index| "#{task}-#{index}" } }
@@ -259,13 +259,13 @@ def test_a_message_taken_with_get_and_not_acked_is_back_in_its_queue_when_the_ch
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   taken = try Amqp.open(on.connection)
   got = (try Client.get(taken, on.queue, false)).unwrap!
-  try Test.eq(got.content.body, "keep".bytes)
+  try Test.eq(got.message.body, "keep".bytes)
   try Test.eq((try Amqp.declare_queue(on.chan, on.queue, passive: true)).messages, 0)
   try Amqp.close_channel(taken)
   try wait_for_messages(on, 1)
   other = try Amqp.open(on.connection)
   again = (try Client.get(other, on.queue)).unwrap!
-  try Test.eq(again.content.body, "keep".bytes)
+  try Test.eq(again.message.body, "keep".bytes)
   try finish(on)
   ok()
 end
@@ -280,7 +280,7 @@ def test_the_expiration_that_rabbitmq_takes_ends_at_ten_years_of_milliseconds() 
   number = (try Amqp.publish(on.chan, "", on.queue, most)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")
   got = (try Client.get(on.chan, on.queue)).unwrap!
-  try Test.eq(Messages.message_of(got.content).expiration_ms, some(Messages.MAX_EXPIRATION_MS))
+  try Test.eq(got.message.expiration_ms, some(Messages.MAX_EXPIRATION_MS))
   older = Amqp.Message(body: "old".bytes, expiration_ms: some(4_294_967_296))
   number = (try Amqp.publish(on.chan, "", on.queue, older)).unwrap!
   try Test.eq(text(try Amqp.await_confirm(on.chan, number, WAIT_MS)), "acked")

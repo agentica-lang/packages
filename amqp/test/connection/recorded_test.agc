@@ -61,7 +61,8 @@ def test_the_recorded_opening_runs_through_the_handshake() -> Result[Void]
   agreed = Frames.Tune(channel_max: 2047, frame_max: 131_072, heartbeat: 30)
   try Test.eq(second.send, [Frames.Method.ConnectionTuneOk(agreed), Frames.Method.ConnectionOpen("/")])
   third = step_ok(second.state, Recorded.open_ok())
-  Test.eq(Handshake.ready(third.state), some(agreed))
+  try Test.eq(Handshake.ready(third.state), some(agreed))
+  Test.eq(Handshake.nack?(third.state), true)
 end
 
 def test_the_recorded_closes_have_the_kind_and_the_code_of_the_broker() -> Result[Void]

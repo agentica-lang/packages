@@ -40,12 +40,13 @@ struct Config
   connection_name: Optional[String] = none
 end
 
-## Where the opening is, with what the next step needs: what the client asks for, and then what was agreed.
+## Where the opening is, with what the next step needs: what the client asks for, and then what was agreed. The `Bool`
+## is whether the broker said in its `connection.start` that it has `basic.nack` (its capabilities).
 enum State
   AwaitStart(Config)
-  AwaitTune(Config)
-  AwaitOpenOk(Frames.Tune)
-  Ready(Frames.Tune)
+  AwaitTune(Config, Bool)
+  AwaitOpenOk(Frames.Tune, Bool)
+  Ready(Frames.Tune, Bool)
 end
 
 ## The next state and the methods to send, in order.
@@ -81,20 +82,30 @@ end
 ## The agreed limits once the broker has answered `open`, else none.
 def ready(state: State) -> Optional[Frames.Tune]
   case state
-    State.Ready(tune) -> some(tune)
+    State.Ready(tune, _) -> some(tune)
     State.AwaitStart(_) -> none
-    State.AwaitTune(_) -> none
-    State.AwaitOpenOk(_) -> none
+    State.AwaitTune(_, _) -> none
+    State.AwaitOpenOk(_, _) -> none
+  end
+end
+
+## Whether the broker said that it has `basic.nack`: only then may a client send one.
+def nack?(state: State) -> Bool
+  case state
+    State.Ready(_, nack) -> nack
+    State.AwaitOpenOk(_, nack) -> nack
+    State.AwaitTune(_, nack) -> nack
+    State.AwaitStart(_) -> false
   end
 end
 
 ## True once the broker has tuned the connection: a heartbeat may come from then on.
 def tuned?(state: State) -> Bool
   case state
-    State.AwaitOpenOk(_) -> true
-    State.Ready(_) -> true
+    State.AwaitOpenOk(_, _) -> true
+    State.Ready(_, _) -> true
     State.AwaitStart(_) -> false
-    State.AwaitTune(_) -> false
+    State.AwaitTune(_, _) -> false
   end
 end
 
@@ -102,10 +113,10 @@ end
 ## (it does so when it is not told `authentication_failure_close`).
 def refused_after?(state: State) -> Bool
   case state
-    State.AwaitTune(_) -> true
+    State.AwaitTune(_, _) -> true
     State.AwaitStart(_) -> false
-    State.AwaitOpenOk(_) -> false
-    State.Ready(_) -> false
+    State.AwaitOpenOk(_, _) -> false
+    State.Ready(_, _) -> false
   end
 end
 
@@ -144,19 +155,19 @@ private
 # Once the connection is open, a close is the close of an open connection, and a 403 is not a refused login.
 def scope_of(state: State) -> Failure.Scope
   case state
-    State.Ready(_) -> Failure.Scope.Connection
+    State.Ready(_, _) -> Failure.Scope.Connection
     State.AwaitStart(_) -> Failure.Scope.Handshake
-    State.AwaitTune(_) -> Failure.Scope.Handshake
-    State.AwaitOpenOk(_) -> Failure.Scope.Handshake
+    State.AwaitTune(_, _) -> Failure.Scope.Handshake
+    State.AwaitOpenOk(_, _) -> Failure.Scope.Handshake
   end
 end
 
 def advance(state: State, method: Frames.Method) -> Result[Step]
   case state
     State.AwaitStart(config) -> on_start(config, method)
-    State.AwaitTune(config) -> on_tune(config, method)
-    State.AwaitOpenOk(tune) -> on_open_ok(tune, method)
-    State.Ready(_) -> out_of_turn(state, method)
+    State.AwaitTune(config, nack) -> on_tune(config, nack, method)
+    State.AwaitOpenOk(tune, nack) -> on_open_ok(tune, nack, method)
+    State.Ready(_, _) -> out_of_turn(state, method)
   end
 end
 
@@ -173,27 +184,40 @@ def on_start(config: Config, method: Frames.Method) -> Result[Step]
         locale: locale,
       )
 
-      ok(Step(state: State.AwaitTune(config), send: [Frames.Method.ConnectionStartOk(start_ok)]))
+      ok(
+        Step(
+          state: State.AwaitTune(config, advertises?(start, "basic.nack")),
+          send: [Frames.Method.ConnectionStartOk(start_ok)],
+        ),
+      )
     _ -> out_of_turn(State.AwaitStart(config), method)
   end
 end
 
-def on_tune(config: Config, method: Frames.Method) -> Result[Step]
+# Whether the broker lists the capability `name` as true in its properties.
+def advertises?(start: Frames.Start, name: String) -> Bool
+  case start.properties.get("capabilities")
+    some(Frames.Value.Table(table)) -> table.get(name) == some(Frames.Value.Flag(true))
+    _ -> false
+  end
+end
+
+def on_tune(config: Config, nack: Bool, method: Frames.Method) -> Result[Step]
   case method
     Frames.Method.ConnectionTune(offer) ->
       tune = try negotiate(offer, config)
       send = [Frames.Method.ConnectionTuneOk(tune), Frames.Method.ConnectionOpen(config.vhost)]
-      ok(Step(state: State.AwaitOpenOk(tune), send: send))
+      ok(Step(state: State.AwaitOpenOk(tune, nack), send: send))
     Frames.Method.ConnectionSecure(_) ->
       error("amqp: the broker asked for a challenge, which PLAIN does not have", kind: Errors.AUTH)
-    _ -> out_of_turn(State.AwaitTune(config), method)
+    _ -> out_of_turn(State.AwaitTune(config, nack), method)
   end
 end
 
-def on_open_ok(tune: Frames.Tune, method: Frames.Method) -> Result[Step]
+def on_open_ok(tune: Frames.Tune, nack: Bool, method: Frames.Method) -> Result[Step]
   case method
-    Frames.Method.ConnectionOpenOk -> ok(Step(state: State.Ready(tune), send: []))
-    _ -> out_of_turn(State.AwaitOpenOk(tune), method)
+    Frames.Method.ConnectionOpenOk -> ok(Step(state: State.Ready(tune, nack), send: []))
+    _ -> out_of_turn(State.AwaitOpenOk(tune, nack), method)
   end
 end
 
