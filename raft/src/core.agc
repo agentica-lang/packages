@@ -6,8 +6,9 @@
 ##
 ## `Core` is the front of the parts: `node` has the state and its words (re-exported here), `election` the elections of
 ## sections 5.2 and 5.4.1 of the Raft paper, `replication` the log (5.3), the commit rule of 5.4.2 and the durability of
-## the replies, and `reads` the reads of the leader (thesis 6.4). `step` is the one place that puts the effects of a
-## step in their order.
+## the replies, and `reads` the reads of the leader (thesis 6.4). The order of the effects (`SaveVote`, `Persist`,
+## `Send`, `Apply`, then the reads) is made in two places: `step` puts `SaveVote` first, and `Replication.serve`
+## puts the sends of a read round ahead of what the step did and `ReadReady` after it.
 
 import Election from "election"
 import Log from "log"
@@ -18,7 +19,7 @@ import Replication from "replication"
 import Rng from "rng"
 import Rpc from "rpc"
 import Types from "types"
-import {Config, Effect, Node, Role, Stepped, arm, idle} from "node"
+import {Config, Effect, Node, Role, Stepped, advance, arm, idle} from "node"
 
 export Ports.Saved
 export Nodes.Ack
@@ -142,11 +143,11 @@ end
 ## The next node and the effects of one input.
 def step(node: Node, input: Input) -> Stepped
   stepped = case input
-    Input.Tick(now) -> tick(Nodes.advance(node, now))
+    Input.Tick(now) -> tick(advance(node, now))
     Input.Received(from, message) -> received(node, from, message)
     Input.Propose(data) -> Replication.propose(node, data)
     Input.Persisted(index, term) -> Replication.written(node, index, term)
-    Input.Read(id) -> Replication.settle(Reads.read(node, id))
+    Input.Read(id) -> Replication.serve(Reads.read(node, id))
     Input.Abandon(ids) -> Reads.abandoned(node, ids)
     Input.Reached(peer) -> reached(node, peer)
   end

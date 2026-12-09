@@ -42,6 +42,26 @@ def rounds(effects: List[Core.Effect]) -> List[Int]
   )
 end
 
+# The kind of each effect, in order: the contract of `Core.step` is the order of this list.
+def shape(effects: List[Core.Effect]) -> List[String]
+  effects.map(
+    ->(effect) {
+      case effect
+        Core.Effect.SaveVote(_, _) -> "save"
+        Core.Effect.Persist(_, _) -> "persist"
+        Core.Effect.Send(_, Rpc.Message.Append(append)) -> "send #{append.round}"
+        Core.Effect.Send(_, _) -> "send"
+        Core.Effect.Apply(entries) -> "apply #{entries.size}"
+        Core.Effect.Accepted(_, _) -> "accepted"
+        Core.Effect.NotLeader(_) -> "not_leader"
+        Core.Effect.Rejected(_) -> "rejected"
+        Core.Effect.ReadReady(id, _) -> "ready #{id}"
+        Core.Effect.ReadFailed(id, _) -> "failed #{id}"
+      end
+    },
+  )
+end
+
 def readies(effects: List[Core.Effect]) -> List[Core.Effect]
   effects.select(
     ->(effect) {
@@ -91,6 +111,23 @@ def test_reads_that_come_while_a_round_is_out_share_the_next_one() -> Result[Voi
   later = hear(confirmed.node, "c", reply(2))
   try Test.eq(readies(later.effects), [Core.Effect.ReadReady(2, 1), Core.Effect.ReadReady(3, 1)])
   Test.eq(later.node.reads, [])
+end
+
+def test_a_commit_with_a_read_ready_and_a_round_due_sends_then_applies_then_answers() -> Result[Void]
+  first = Core.step(committed(), Core.Input.Read(7))
+  # The second read waits for the round after the first, which is out.
+  second = Core.step(first.node, Core.Input.Read(8))
+  proposed = Core.step(second.node, Core.Input.Propose("x".bytes))
+  durable = Core.step(proposed.node, Core.Input.Persisted(2, 1))
+  committing = hear(durable.node, "b", reply(1, true, 2))
+  try Test.eq(committing.node.commit_index, 2)
+  Test.eq(shape(committing.effects), ["send 2", "send 2", "apply 1", "ready 7"])
+end
+
+def test_the_sends_of_a_round_go_before_the_read_that_an_ack_answers() -> Result[Void]
+  first = Core.step(committed(), Core.Input.Read(7))
+  second = Core.step(first.node, Core.Input.Read(8))
+  Test.eq(shape(hear(second.node, "b", reply(1)).effects), ["send 2", "send 2", "ready 7"])
 end
 
 def test_a_leader_that_steps_down_fails_the_reads_it_holds() -> Result[Void]

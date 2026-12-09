@@ -109,18 +109,20 @@ def acked(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
     if reply.success
       matched(noted, from, reply.match_index)
     else
-      settle(Reads.serving(backed_off(noted, from, reply.match_index)))
+      serve(backed_off(noted, from, reply.match_index))
     end
   end
 end
 
-## What the reads asked for goes with the effects of the step: the heartbeats of a round they start go first.
-def settle(served: Reads.Served) -> Stepped
+### What the reads of a leader do after a step, put in the order of the contract: the heartbeats of a round that they
+## start, the effects of the step (which end with `Apply`), and then `ReadReady`.
+def serve(stepped: Stepped) -> Stepped
+  served = Reads.serving(stepped)
   if served.start_round
     sent = broadcast(served.node, true)
-    Stepped(node: sent.node, effects: sent.effects + served.effects)
+    Stepped(node: sent.node, effects: sent.effects + served.effects + served.ready)
   else
-    Stepped(node: served.node, effects: served.effects)
+    Stepped(node: served.node, effects: served.effects + served.ready)
   end
 end
 
@@ -282,9 +284,9 @@ def committing(node: Node) -> Stepped
   agreed = held.sort[held.size - quorum(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
     applied = applies(node.log, node.commit_index, agreed)
-    settle(Reads.serving(Stepped(node: node.with(commit_index: agreed), effects: applied)))
+    serve(Stepped(node: node.with(commit_index: agreed), effects: applied))
   else
-    settle(Reads.serving(idle(node)))
+    serve(idle(node))
   end
 end
 

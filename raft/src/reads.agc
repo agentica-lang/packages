@@ -9,19 +9,20 @@
 import Log from "log"
 import {Effect, Node, Read, Role, Stepped, idle, progress_of, quorum} from "node"
 
-## What the reads of a leader asked for: the node, the effects (`ReadReady` after the ones before them), and whether a
-## round of heartbeats must start. `node.round` already holds the number of that round.
+## What the reads of a leader asked for: the node, the effects that go ahead of the `ready` ones (`ReadReady`), and
+## whether a round of heartbeats must start, whose sends go before both. `node.round` already holds its number.
 struct Served
   node: Node
   effects: List[Effect]
+  ready: List[Effect]
   start_round: Bool
 end
 
-def read(node: Node, id: Int) -> Served
+def read(node: Node, id: Int) -> Stepped
   case node.role
-    Role.Leader -> serving(idle(node.with(queued: node.queued.push(id))))
-    Role.Follower(leader) -> held(Stepped(node: node, effects: [Effect.ReadFailed(id, leader)]))
-    Role.Candidate(_) -> held(Stepped(node: node, effects: [Effect.ReadFailed(id, none)]))
+    Role.Leader -> idle(node.with(queued: node.queued.push(id)))
+    Role.Follower(leader) -> Stepped(node: node, effects: [Effect.ReadFailed(id, leader)])
+    Role.Candidate(_) -> Stepped(node: node, effects: [Effect.ReadFailed(id, none)])
   end
 end
 
@@ -42,17 +43,23 @@ def serving(stepped: Stepped) -> Served
   return held(stepped) if stepped.node.role != Role.Leader
 
   freed = release(index(stepped.node))
-  effects = stepped.effects + freed.effects
-  if due?(freed.node)
-    Served(node: freed.node.with(round: freed.node.round + 1), effects: effects, start_round: true)
+  if round_due?(freed.node)
+    Served(
+      node: freed.node.with(round: freed.node.round + 1),
+      effects: stepped.effects,
+      ready: freed.effects,
+      start_round: true,
+    )
   else
-    Served(node: freed.node, effects: effects, start_round: false)
+    Served(node: freed.node, effects: stepped.effects, ready: freed.effects, start_round: false)
   end
 end
 
 private
 
-def held(stepped: Stepped) -> Served = Served(node: stepped.node, effects: stepped.effects, start_round: false)
+def held(stepped: Stepped) -> Served
+  Served(node: stepped.node, effects: stepped.effects, ready: [], start_round: false)
+end
 
 # The commit index is the read index only after an entry of the term is committed, as an earlier leader may have
 # committed more than this one knows until then (thesis 6.4).
@@ -80,7 +87,7 @@ def confirmed?(node: Node, round: Int) -> Bool
 end
 
 # A round starts only when none is out, so the reads that come meanwhile share the next one.
-def due?(node: Node) -> Bool
+def round_due?(node: Node) -> Bool
   out = node.reads.any?(->(read) { read.round <= node.round })
   not out and not node.reads.empty?
 end
