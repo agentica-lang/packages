@@ -25,13 +25,16 @@ end
 
 ## What the task that writes the groups of this node to a peer needs: its socket, the signal that there is a newer
 ## frame, and the slot that has it. A write that fails may have sent half a frame, so the link is closed, as
-## `Cluster.send` does.
+## `Cluster.send` does. A frame over `max_frame_bytes`, the limit of the link, is not written but counted in `counts`
+## as dropped, since the peer would close the link for it.
 struct Writer
   socket: TCP.Socket
   signal: Channel[Int]
   slot: ATS[String, Bytes]
   once: Channel[Bytes]
   wait_ms: Int
+  max_frame_bytes: Int
+  counts: ATS[String, Int]
 end
 
 ## What a task that waits to dial a peer of the list again needs.
@@ -87,7 +90,16 @@ def sender(config: Types.Config, peer: Types.Peer) -> Types.Sender
   slot: ATS[String, Bytes] = ATS.new()
   once: Channel[Bytes] = Channel.new(ONCE_FRAMES)
   wait_ms = SILENT_HEARTBEATS * config.heartbeat_ms
-  writer = Writer(socket: peer.socket, signal: signal, slot: slot, once: once, wait_ms: wait_ms)
+  writer = Writer(
+    socket: peer.socket,
+    signal: signal,
+    slot: slot,
+    once: once,
+    wait_ms: wait_ms,
+    max_frame_bytes: peer.max_frame_bytes,
+    counts: config.counts,
+  )
+
   task = Task.spawn(&write_groups, writer)
   Types.Sender(task: task, signal: signal, slot: slot, once: once)
 end
@@ -180,7 +192,7 @@ def run_client(args: Dial, socket: TCP.Socket, deadline: Int) -> Void
       fail(args, error(e.message, kind: e.kind))
 
     ok(peer) ->
-      case opened(config, socket, deadline)
+      case opened(config, socket, deadline, peer.max_frame_bytes)
         error(e) ->
           TCP.close(socket)
           fail(args, error(e.message, kind: e.kind))
@@ -209,8 +221,8 @@ def opened_after(
   socket: TCP.Socket,
   deadline: Int,
 ) -> Result[Opening]
-  _ = try handshake
-  opened(config, socket, deadline)
+  peer = try handshake
+  opened(config, socket, deadline, peer.max_frame_bytes)
 end
 
 # Right after the welcome each side writes its groups (a `pong` when it is in none) and a `ping`, and reads the first
@@ -218,9 +230,9 @@ end
 # runs beside the read, so two sides with big frames do not wait for each other. A peer of an older version writes no
 # such frame, so its first frame of any kind (its address, its groups, or the `pong` of our ping) opens the link, and
 # one that is a `groups` is kept as its memberships (the `ping` is there for such a peer). It all ends by the deadline
-# of the handshake.
-def opened(config: Types.Config, socket: TCP.Socket, deadline: Int) -> Result[Opening]
-  said = try opening_frame(config, deadline)
+# of the handshake. Groups over the limit of the link (`limit`) are not said: the peer would close the link.
+def opened(config: Types.Config, socket: TCP.Socket, deadline: Int, limit: Int) -> Result[Opening]
+  said = within(try opening_frame(config, deadline), limit)
   frames = [said.frame, Wire.encode(Types.Message.Ping).unwrap!]
   writer = Task.spawn(&write_first, First(socket: socket, frames: frames, deadline: deadline))
   read = read_message(socket, config.max_frame_bytes, deadline, none)
@@ -249,6 +261,12 @@ def write_first(first: First) -> Result[Void]
   end
 
   ok()
+end
+
+def within(said: Types.Said, limit: Int) -> Types.Said
+  return said if said.frame.size - HEADER_BYTES <= limit
+
+  Types.Said(version: 0, frame: Wire.encode(Types.Message.Pong).unwrap!)
 end
 
 def opening_frame(config: Types.Config, deadline: Int) -> Result[Types.Said]
@@ -383,7 +401,7 @@ def write_groups(args: Writer) -> Void
         alive = write_once(args)
         latest = args.slot.get(FRAME).unwrap_or(sent)
         if alive and latest != sent
-          alive = written(args, TCP.send_bytes(args.socket, latest, args.wait_ms))
+          alive = written(args, latest)
           sent = latest
         end
 
@@ -396,13 +414,13 @@ def write_once(args: Writer) -> Bool
   case args.slot.get(ADDRESS)
     ok(frame) ->
       args.slot.delete(ADDRESS)
-      return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+      return false if not written(args, frame)
     error(_) -> nil
   end
 
   while true
     case args.once.recv(0)
-      ok(frame) -> return false if not written(args, TCP.send_bytes(args.socket, frame, args.wait_ms))
+      ok(frame) -> return false if not written(args, frame)
       error(_) -> return true
     end
   end
@@ -410,8 +428,14 @@ def write_once(args: Writer) -> Bool
   true
 end
 
-def written(args: Writer, result: Result[Void]) -> Bool
-  case result
+# Whether the link is still up after the frame: one over the limit of the link is dropped and the link stays.
+def written(args: Writer, frame: Bytes) -> Bool
+  if frame.size - HEADER_BYTES > args.max_frame_bytes
+    _ = args.counts.add(Types.DROPPED, 1)
+    return true
+  end
+
+  case TCP.send_bytes(args.socket, frame, args.wait_ms)
     ok(_) -> true
     error(_) ->
       TCP.close(args.socket)
@@ -454,7 +478,7 @@ def client_handshake(
   deadline: Int,
   nonce: Bytes,
 ) -> Result[Types.Peer]
-  hello = try Wire.encode(Types.Message.Hello(config.name, nonce))
+  hello = try Wire.encode(Types.Message.Hello(config.name, nonce, some(config.max_frame_bytes)))
   try send(socket, Wire.preamble() + hello, deadline)
   try Wire.check_preamble(try read_exact(socket, PREAMBLE_BYTES, deadline, none))
   case try read_message(socket, Types.PRE_AUTH_MAX_FRAME_BYTES, deadline, none)
@@ -467,7 +491,7 @@ def client_handshake(
       session = try Handshake.session(config.name, name, nonce, server_nonce)
       proof = try Handshake.answer(config.cookie, session, server_proof)
       try send(socket, try Wire.encode(proof), deadline)
-      try expect_welcome(socket, deadline)
+      said = try expect_welcome(socket, deadline)
       ok(
         Types.Peer(
           name: name,
@@ -475,6 +499,7 @@ def client_handshake(
           endpoint: Endpoint.key(endpoint),
           link: Task.current(),
           socket: socket,
+          max_frame_bytes: link_limit(config, said),
         ),
       )
     _ -> out_of_order()
@@ -485,15 +510,24 @@ def server_handshake(config: Types.Config, socket: TCP.Socket, deadline: Int) ->
   try send(socket, Wire.preamble(), deadline)
   try Wire.check_preamble(try read_exact(socket, PREAMBLE_BYTES, deadline, none))
   case try read_message(socket, Types.PRE_AUTH_MAX_FRAME_BYTES, deadline, none)
-    Types.Message.Hello(client, client_nonce) ->
+    Types.Message.Hello(client, client_nonce, said) ->
       try not_itself(config, client, client_nonce)
       session = try Handshake.session(client, config.name, client_nonce, Handshake.fresh_nonce())
       try send(socket, try Wire.encode(Handshake.challenge(config.cookie, session)), deadline)
       case try read_message(socket, Types.PRE_AUTH_MAX_FRAME_BYTES, deadline, none)
         Types.Message.Proof(proof) ->
-          welcome = try Handshake.accept(config.cookie, session, proof)
+          welcome = try Handshake.accept(config.cookie, session, proof, config.max_frame_bytes)
           try send(socket, try Wire.encode(welcome), deadline)
-          ok(Types.Peer(name: client, dialer: client, endpoint: "", link: Task.current(), socket: socket))
+          ok(
+            Types.Peer(
+              name: client,
+              dialer: client,
+              endpoint: "",
+              link: Task.current(),
+              socket: socket,
+              max_frame_bytes: link_limit(config, said),
+            ),
+          )
         _ -> out_of_order()
       end
 
@@ -511,11 +545,18 @@ def not_itself(config: Types.Config, client: String, client_nonce: Bytes) -> Res
   closed("the node dialed itself")
 end
 
-def expect_welcome(socket: TCP.Socket, deadline: Int) -> Result[Void]
+# The frame limit that the server said in its welcome.
+def expect_welcome(socket: TCP.Socket, deadline: Int) -> Result[Optional[Int]]
   case try read_message(socket, Types.PRE_AUTH_MAX_FRAME_BYTES, deadline, none)
-    Types.Message.Welcome -> ok()
+    Types.Message.Welcome(said) -> ok(said)
     _ -> out_of_order()
   end
+end
+
+# A frame over the limit of the peer would make it close the link, so the link takes the smaller limit. A peer before
+# 0.6.0 says none, and gets this node's, as it did then.
+def link_limit(config: Types.Config, said: Optional[Int]) -> Int
+  [config.max_frame_bytes, said.unwrap_or(config.max_frame_bytes)].min.unwrap!
 end
 
 def out_of_order[T]() -> Result[T]

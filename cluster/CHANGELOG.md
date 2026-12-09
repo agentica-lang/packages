@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Add `Cluster.frame_overhead(mailbox)`: the most bytes that a mail frame adds to a body against `max_frame_bytes` (25 for `raft`), so a caller can size its messages.
+- Two nodes tell each other their `max_frame_bytes` in the handshake (a new `max_frame_bytes` field of `hello` and `welcome`, which an older node skips), and each writes no frame over the smaller one: `send` and `group_send` fail with `cluster.too_large` for that peer and the link stays, and a `groups` or `members` frame over it is not written (counted in `dropped`). Before, the receiver closed the whole link, and the reconnects did it again. A node before 0.6.0 says no limit and is written up to the node's own, as before.
 - **Breaking:** needs Agentica 0.42.0. No behaviour change.
 - **Breaking:** `Cluster.watch` gives the id of the watch (`Result[Int]`, was `Result[Void]`), and a new watch first hears a `NodeUp` for each connected peer, in order of name, so it misses no peer whenever it starts. A watcher that started after its peers linked now hears a `NodeUp` for each of them.
 - Add `Cluster.unwatch(node, id)`: the watch ends, and its address hears no more events, so a stopped watcher is no longer counted in `dropped` and a second start does not double the events.

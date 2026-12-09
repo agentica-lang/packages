@@ -52,7 +52,7 @@ def node_has_cookie(ctx: BDD.Context, args: List[String]) -> BDD.Context = keep_
 def decide(ctx: BDD.Context, by: String, whom: String, result: Result[Types.Message]) -> BDD.Context
   verdict = case result
     ok(Types.Message.Proof(_)) -> "accepted"
-    ok(Types.Message.Welcome) -> "accepted"
+    ok(Types.Message.Welcome(_)) -> "accepted"
     error(e) if e.kind == Types.REFUSED -> "refused"
     _ -> "unexpected"
   end
@@ -92,7 +92,7 @@ def connect(ctx: BDD.Context, client: String, server: String) -> BDD.Context
   answer = Handshake.answer(client_cookie, session, server_proof(server_cookie, session))
   return decide(ctx, client, server, answer) if not answer.ok?
 
-  welcomed = Handshake.accept(server_cookie, session, proof_of(answer))
+  welcomed = Handshake.accept(server_cookie, session, proof_of(answer), Types.MAX_FRAME_BYTES)
   decide(decide(ctx, client, server, answer), server, client, welcomed)
 end
 
@@ -110,7 +110,7 @@ def answers_unchecked(ctx: BDD.Context, args: List[String]) -> BDD.Context
   session = new_session(args[0], args[1])
   own = cookie_of(ctx, args[0])
   answer = Handshake.answer(own, session, server_proof(own, session))
-  welcomed = Handshake.accept(cookie_of(ctx, args[1]), session, proof_of(answer))
+  welcomed = Handshake.accept(cookie_of(ctx, args[1]), session, proof_of(answer), Types.MAX_FRAME_BYTES)
   decide(ctx, args[1], args[0], welcomed)
 end
 
@@ -132,7 +132,7 @@ def stranger_sends(
   send: Fn[Handshake.Session, Bytes],
 ) -> BDD.Context
   session = new_session(as_name, server)
-  welcomed = Handshake.accept(cookie_of(ctx, server), session, send.call(session))
+  welcomed = Handshake.accept(cookie_of(ctx, server), session, send.call(session), Types.MAX_FRAME_BYTES)
   decide(ctx, server, STRANGER, welcomed)
 end
 

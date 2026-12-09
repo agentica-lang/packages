@@ -6,6 +6,15 @@ private
 PROBE_BYTES = 100_000
 FILLER_CHUNK = 1000
 
+# The bodies of a hello and a welcome as a node before 0.6.0 reads them.
+struct OldHello
+  node: String
+  nonce: Bytes
+end
+
+struct OldWelcome
+end
+
 def bytes_of(text: String) -> Bytes = OpenSSL.Digest.hexdecode(text).unwrap!
 
 def hex(data: Bytes) -> String = OpenSSL.Digest.hexencode(data)
@@ -106,7 +115,10 @@ def test_the_handshake_messages_read_back_as_they_were_written() -> Result[Void]
   nonce = Bytes.from_list((1..32).map { |n| n }).unwrap!
   proof = Bytes.from_list((1..32).map { |n| 255 - n }).unwrap!
   messages = [
-    Types.Message.Hello("alpha", nonce),
+    Types.Message.Hello("alpha", nonce, none),
+    Types.Message.Hello("alpha", nonce, some(Types.MAX_FRAME_BYTES)),
+    Types.Message.Welcome(none),
+    Types.Message.Welcome(some(256)),
     Types.Message.Challenge("beta", nonce, proof),
     Types.Message.Proof(proof),
   ]
@@ -121,7 +133,7 @@ end
 
 def test_a_hello_is_a_name_and_a_nonce_of_32_bytes() -> Result[Void]
   nonce = "00000000000000000000000000000000".bytes
-  frame = try Wire.encode(Types.Message.Hello("alpha", nonce))
+  frame = try Wire.encode(Types.Message.Hello("alpha", nonce, none))
   # 01 hello; a2 a map of two; "node" "alpha"; "nonce" then a byte string of 32 bytes (5820).
   body = "a2" + "646e6f6465" + "65616c706861" + "656e6f6e6365" + "5820" + hex(nonce)
   Test.eq(hex(frame), "00000035" + "01" + body)
@@ -130,9 +142,9 @@ end
 def test_a_handshake_frame_with_a_bad_name_nonce_or_proof_is_refused() -> Result[Void]
   nonce = "00000000000000000000000000000000".bytes
   short = "0000000000".bytes
-  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("Alpha", nonce))), Types.PROTOCOL)
-  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("", nonce))), Types.PROTOCOL)
-  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("alpha", short))), Types.PROTOCOL)
+  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("Alpha", nonce, none))), Types.PROTOCOL)
+  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("", nonce, none))), Types.PROTOCOL)
+  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("alpha", short, none))), Types.PROTOCOL)
   try Test.eq(kind_of(Wire.encode(Types.Message.Challenge("beta", nonce, short))), Types.PROTOCOL)
   try Test.eq(kind_of(Wire.encode(Types.Message.Proof(short))), Types.PROTOCOL)
   # The reader applies the same rules: a hello with an upper case name, and a proof of 5 bytes.
@@ -222,4 +234,55 @@ def test_an_address_or_a_member_that_is_not_valid_is_not_written() -> Result[Voi
   one = Types.Contact(node: "beta", address: "127.0.0.1:7000")
   try Test.ok?(Wire.encode(Types.Message.Members((1..Types.MAX_MEMBERS).to_a.map { |_| one })))
   Test.eq(kind_of(Wire.encode(Types.Message.Members((0..Types.MAX_MEMBERS).to_a.map { |_| one }))), Types.PROTOCOL)
+end
+
+def test_a_hello_from_0_6_0_on_says_the_frame_limit_after_the_name_and_the_nonce() -> Result[Void]
+  nonce = "00000000000000000000000000000000".bytes
+  frame = try Wire.encode(Types.Message.Hello("alpha", nonce, some(Types.MAX_FRAME_BYTES)))
+  # a3 a map of three; then "max_frame_bytes" (6f + 15 bytes) and the integer 1048572 (1a 000ffffc).
+  limit = "6f" + "6d61785f6672616d655f6279746573" + "1a000ffffc"
+  body = "a3" + "646e6f6465" + "65616c706861" + "656e6f6e6365" + "5820" + hex(nonce) + limit
+  try Test.eq(hex(frame), "0000004a" + "01" + body)
+  welcome = try Wire.encode(Types.Message.Welcome(some(Types.MAX_FRAME_BYTES)))
+  Test.eq(hex(welcome), "00000017" + "04" + "a1" + limit)
+end
+
+def test_a_node_before_0_6_0_and_this_one_read_each_other_s_hello_and_welcome() -> Result[Void]
+  nonce = "00000000000000000000000000000000".bytes
+  new_hello = try Wire.encode(Types.Message.Hello("alpha", nonce, some(300)))
+  old_hello = try Term.decode(new_hello.drop(5), OldHello)
+  try Test.eq(old_hello.node, "alpha")
+  _ = try Term.decode((try Wire.encode(Types.Message.Welcome(some(300)))).drop(5), OldWelcome)
+  # What a node before 0.6.0 writes, recorded from docs/protocol.md: no limit.
+  recorded = "00000035" + "01" + "a2" + "646e6f6465" + "65616c706861" + "656e6f6e6365" + "5820" + hex(nonce)
+  try Test.eq(try Wire.read(bytes_of(recorded), Types.MAX_FRAME_BYTES), Types.Message.Hello("alpha", nonce, none))
+  Test.eq(try Wire.read(bytes_of("0000000204a0"), Types.MAX_FRAME_BYTES), Types.Message.Welcome(none))
+end
+
+def test_a_frame_limit_out_of_range_is_not_written_or_read() -> Result[Void]
+  nonce = "00000000000000000000000000000000".bytes
+  try Test.eq(kind_of(Wire.encode(Types.Message.Hello("alpha", nonce, some(255)))), Types.PROTOCOL)
+  try Test.eq(kind_of(Wire.encode(Types.Message.Welcome(some(Types.MAX_FRAME_BYTES + 1)))), Types.PROTOCOL)
+  # A welcome that says 255 (18 ff), and one that says 1048573 (1a 000ffffd).
+  key = "6f" + "6d61785f6672616d655f6279746573"
+  try Test.eq(kind_of(Wire.decode(bytes_of("04" + "a1" + key + "18ff"))), Types.PROTOCOL)
+  Test.eq(kind_of(Wire.decode(bytes_of("04" + "a1" + key + "1a000ffffd"))), Types.PROTOCOL)
+end
+
+# A body of the limit less the overhead fits, for every size of the head of the name and of the body; from 65,536
+# bytes on the overhead is exact, so one byte more does not fit.
+def test_the_frame_overhead_leaves_room_for_the_body() -> Result[Void]
+  for name_bytes in [1, 4, 23, 24, 255]
+    mailbox = "m" * name_bytes
+    for size in [0, 23, 24, 255, 256, 65_535, 65_536, 1_000_000]
+      limit = size + Wire.mail_overhead(mailbox)
+      mail = Types.Message.Mail(mailbox, filler(size))
+      try Test.assert(Wire.encode(mail, limit).ok?, "#{size} bytes for #{name_bytes} do not fit #{limit}")
+      if size >= 65_536
+        try Test.eq(kind_of(Wire.encode(mail, limit - 1)), Types.TOO_LARGE)
+      end
+    end
+  end
+
+  Test.eq(Wire.mail_overhead("raft"), 25)
 end

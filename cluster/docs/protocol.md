@@ -13,7 +13,7 @@ frame      u32 length | u8 kind | body
 
 The length is big-endian, and it counts the kind and the body, not itself. It is never 0. A reader checks the length against its limit before it reads the body: 1,048,572 bytes by default (and at most, so that a frame and its length go out in one write of 1 MiB), and a frame over it is `cluster.too_large`. A preamble that is not these 6 bytes, such as an HTTP request or another major version, is `cluster.protocol`, and the socket is closed at once.
 
-The body is the [CBOR](https://www.rfc-editor.org/rfc/rfc8949) of a struct, as `Term.encode` writes it: a map from the name of the field to its value, with the shortest head of each item. A key that the reader does not know is ignored, and a field that is missing is an error, so a field is only ever added with a new kind.
+The body is the [CBOR](https://www.rfc-editor.org/rfc/rfc8949) of a struct, as `Term.encode` writes it: a map from the name of the field to its value, with the shortest head of each item. A key that the reader does not know is ignored, and a field that is missing is an error, so a field is only ever added with a new kind. The one exception is `max_frame_bytes` of `hello` and `welcome`, which 0.6.0 added: a reader takes a `hello` or a `welcome` without it as one of a node before 0.6.0, and an older node skips it.
 
 The format evolves by the major byte of the preamble and by new kinds from 64 to 127, which an older node skips (`groups`, 64, is the first).
 
@@ -21,10 +21,10 @@ The format evolves by the major byte of the preamble and by new kinds from 64 to
 
 | Kind | Name | Body |
 |---|---|---|
-| 1 | hello | `{node: text, nonce: bytes}`: the client's name and a nonce of 32 bytes |
+| 1 | hello | `{node: text, nonce: bytes, max_frame_bytes: int}`: the client's name, a nonce of 32 bytes and its frame limit (256 to 1,048,572; a node before 0.6.0 writes no `max_frame_bytes`) |
 | 2 | challenge | `{node: text, nonce: bytes, proof: bytes}`: the server's name, a nonce of 32 bytes and its proof of 32 bytes |
 | 3 | proof | `{proof: bytes}`: the client's proof of 32 bytes |
-| 4 | welcome | `{}` |
+| 4 | welcome | `{max_frame_bytes: int}`: the server's frame limit (`{}` from a node before 0.6.0) |
 | 5 | mail | `{mailbox: text, body: bytes}`: `body` is the `Term.encode` of the value, which the mailbox of the receiving node decodes |
 | 6 | ping | `{}` |
 | 7 | pong | `{}` |
@@ -52,7 +52,7 @@ A proof is the HMAC-SHA256, with the cookie as the key, of this transcript: the 
 Rules for a node that reads these frames:
 
 - Before `welcome`, only the frame that comes next in the list above is allowed. A `mail`, a `ping`, a frame of an ignored kind or any other frame out of order is `cluster.protocol`, and the socket is closed.
-- A frame is at most 256 bytes before `welcome` (the biggest one of the handshake has less than 200). The length is checked before the body is read, so a stranger cannot make a node read more. After `welcome` the limit of the connection applies.
+- A frame is at most 256 bytes before `welcome` (the biggest one of the handshake has less than 200). A `max_frame_bytes` under 256 or over 1,048,572 is `cluster.protocol`. The length is checked before the body is read, so a stranger cannot make a node read more. After `welcome` the limit of the connection applies.
 - The handshake has a deadline (the `connect_ms` of the options, 5 seconds by default). A connection that has not finished by then is closed.
 - A proof that does not match closes the socket at once, with no other frame, so a wrong guess learns nothing from the answer. The error is `cluster.refused`.
 - A node name is a lowercase letter, then up to 62 lowercase letters, digits, `_` or `-`. The two names differ, and so do the two nonces (32 bytes each). A client that dialed a node by its name uses that name in the transcript, never the one in the challenge, so a node that answers under another name fails the proof.
@@ -62,9 +62,10 @@ Rules for a node that reads these frames:
 ## After the welcome
 
 - Each frame is written with one `TCP.send_bytes` (a frame is at most 1,048,572 bytes, under the 1 MiB that one write takes), which holds the writer lock of the socket for the whole call, so frames that several tasks write to one link (a `ping`, a `pong`, a `mail` from `Cluster.send` or `Cluster.group_send` and a `groups`) never interleave. A write that fails or times out may have sent half a frame, so the node closes the link.
+- The limit of a link is the smaller of the two `max_frame_bytes` that the `hello` and the `welcome` said, or the node's own when the peer said none. A node writes no frame over it: a `mail` over it fails at the sender with `cluster.too_large`, a `groups` or a `members` over it is not written (it is counted as dropped), and a first frame of groups over it is a `pong` instead. A reader still closes the link on a frame over its own limit, as a node before 0.6.0 may write one.
 - A `mail` goes to the mailbox that it names; a frame of an ignored kind is skipped; a `bye` ends the link (as left, when its reason is `leave`; the other reasons end it as a closed link).
 - Right after the welcome, before any other frame, each side writes `groups` with all its memberships (a `pong` when it has none), then a `ping`. It writes them while it reads, so two sides with big frames do not wait for each other. A node keeps the link (and tells `node_up`) only once the first frame of the other side has arrived; when that frame is a `groups`, the memberships of the peer are known from then on. A node of 0.3.0 writes no such frame, so its first frame of any kind opens the link: its `address`, its `groups`, or the `pong` of that `ping`, which it writes as soon as it reads. A node of 0.3.0 reads these frames as an ordinary `groups`, `pong` and `ping`. The first frame has to arrive within the time of the handshake (`connect_ms` from the start of the connection), or the connection is closed: on a slow network, a node in many groups needs a `connect_ms` that leaves room for its whole `groups` frame. Each side decides on its own clock, so when that time runs out on a slow link one side may keep the link a moment before the other closes it.
-- A node that has memberships writes `groups` to each peer when a link is kept, and again after each change. It always says all of them, with a number that grows by one at each change, so a frame that is lost or comes twice is harmless: a reader keeps the one with the highest number, and forgets what a peer said when its link ends (a new link starts from nothing). A `groups` that comes from a node that is not linked is not kept, and one that is not a valid body (a version under 1, a name that is not valid, or the same pair twice) is `cluster.protocol`. A node has one writer for each link, which sends the newest `groups` it has, so a change that a later one replaced before it was written is not sent, and a `groups` that was sent is not sent again. Every node of a cluster should have the same `max_frame_bytes`, since a frame over the limit of a reader ends the link there.
+- A node that has memberships writes `groups` to each peer when a link is kept, and again after each change. It always says all of them, with a number that grows by one at each change, so a frame that is lost or comes twice is harmless: a reader keeps the one with the highest number, and forgets what a peer said when its link ends (a new link starts from nothing). A `groups` that comes from a node that is not linked is not kept, and one that is not a valid body (a version under 1, a name that is not valid, or the same pair twice) is `cluster.protocol`. A node has one writer for each link, which sends the newest `groups` it has, so a change that a later one replaced before it was written is not sent, and a `groups` that was sent is not sent again.
 - A node that knows its address (its `advertise`, or the `host` and port it listens on, unless that is `0.0.0.0` or `::`) writes `address` once on each link that it keeps, before any `groups` other than the first frame. The reader keeps it until the link ends. A node answers each `ask_members` with one `members`, through the writer of the link (16 answers wait at most on a link; one more is not answered): itself, then each linked peer that told its address, ordered by name. A `members` of more than 1024 is `cluster.protocol`. A node of an older version skips `ask_members`, so a join through it waits for its time and fails.
 - Every heartbeat, a node that has heard nothing on a link for half of one writes a `ping`, and every `ping` is answered with a `pong`. Any bytes that arrive are a sign of life, so a link with traffic needs no ping. A link that is silent for 3 heartbeats is closed, and so is one where a `ping` cannot be written in 3 heartbeats. The heartbeat is a choice of each node (`heartbeat_ms`): a peer with a longer one is still answered, but it will take the link for silent if it pings less than every 3 heartbeats of the other.
 
@@ -98,12 +99,13 @@ a6 68 70726f746f636f6c 65 6167636e31          protocol: "agcn1"
    6c 7365727665725f6e6f6e6365 5820 <32 bytes>   server_nonce
 ```
 
-The proof of the server is `098d13838e49805392f7e8cc2205cdd7a128ff9a484d52ed06703630c9f7f648`. With the role `client` (`66 636c69656e74`) in its place, the proof of the client is `7cfd4793fba3a3380878d326cfcec934954c42143fc63840c2caa604da7674a5`. The four frames, each with its length (after the preamble that both sides wrote):
+The proof of the server is `098d13838e49805392f7e8cc2205cdd7a128ff9a484d52ed06703630c9f7f648`. With the role `client` (`66 636c69656e74`) in its place, the proof of the client is `7cfd4793fba3a3380878d326cfcec934954c42143fc63840c2caa604da7674a5`. The four frames, each with its length (after the preamble that both sides wrote), with the default limit of 1,048,572 in the `hello` and the `welcome` (a node before 0.6.0 writes `0000003501a2...` and `0000000204a0`, with no limit):
 
 ```text
-hello      0000003501a2646e6f646565616c706861656e6f6e63655820000102...1d1e1f
+hello      0000004a01a3646e6f646565616c706861656e6f6e63655820000102...1d1e1f
+           6f6d61785f6672616d655f62797465731a000ffffc
 challenge  0000005c02a3646e6f64656462657461656e6f6e636558206465666768...80818283
            6570726f6f665820098d13838e49805392f7e8cc2205cdd7a128ff9a484d52ed06703630c9f7f648
 proof      0000002a03a16570726f6f6658207cfd4793fba3a3380878d326cfcec934954c42143fc63840c2caa604da7674a5
-welcome    0000000204a0
+welcome    0000001704a16f6d61785f6672616d655f62797465731a000ffffc
 ```

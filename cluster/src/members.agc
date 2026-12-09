@@ -105,7 +105,7 @@ def handle(state: Types.State, message: Types.Msg) -> Actor.Step[Types.State]
     Types.Msg.Register(name, take, reply) ->
       answer(state.with(mailboxes: state.mailboxes.put(name, take)), reply, true)
     Types.Msg.Unregister(name, reply) -> answer(unregistered(state, name), reply, true)
-    Types.Msg.Route(name, reply) -> answer(state, reply, socket_of(state, name))
+    Types.Msg.Route(name, reply) -> answer(state, reply, state.peers.get(name))
     Types.Msg.Watch(tell, reply) -> watched(state, tell, reply)
     Types.Msg.Unwatch(id, reply) -> answer(state.with(watchers: state.watchers.delete(id)), reply, true)
     Types.Msg.Advertise(address) -> Actor.continue(advertised(state, address))
@@ -139,13 +139,6 @@ end
 def dropped(state: Types.State) -> Types.State
   _ = state.config.counts.add(Types.DROPPED, 1)
   state
-end
-
-def socket_of(state: Types.State, name: String) -> Optional[TCP.Socket]
-  case state.peers.get(name)
-    some(peer) -> some(peer.socket)
-    none -> none
-  end
 end
 
 # Every link and every dial in flight ends with the node, and the callers that wait for a dial hear that. The actor

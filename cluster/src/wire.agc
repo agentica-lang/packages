@@ -38,6 +38,14 @@ def encode(message: Types.Message, max_bytes: Int = Types.MAX_FRAME_BYTES) -> Re
   Binary.frame(payload)
 end
 
+## The most bytes that a mail frame for `mailbox` adds to its body, against a limit of `max_frame_bytes` (the kind, and
+## the CBOR of the mailbox and of the head of the body; not the 4 bytes of the length): a body of at most `limit -
+## mail_overhead(mailbox)` bytes fits a frame of that limit. It is exact for a body of 65,536 bytes or more, and up to
+## 4 bytes more than a smaller body needs.
+def mail_overhead(mailbox: String) -> Int
+  MAIL_FIXED_BYTES + head_bytes(mailbox.bytes.size) + mailbox.bytes.size + head_bytes(Types.MAX_FRAME_BYTES)
+end
+
 ## Reads the payload of a frame (the kind and the body, with no length) as a message. A kind that this version does
 ## not know is a `cluster.protocol` error, except the kinds 64 to 127, which read as `Ignored`.
 def decode(payload: Bytes) -> Result[Types.Message]
@@ -51,7 +59,7 @@ def decode(payload: Bytes) -> Result[Types.Message]
     _ if kind == KIND_HELLO -> hello(body)
     _ if kind == KIND_CHALLENGE -> challenge(body)
     _ if kind == KIND_PROOF -> proof(body)
-    _ if kind == KIND_WELCOME -> empty(body, Types.Message.Welcome)
+    _ if kind == KIND_WELCOME -> welcome(body)
     _ if kind == KIND_PING -> empty(body, Types.Message.Ping)
     _ if kind == KIND_PONG -> empty(body, Types.Message.Pong)
     _ if kind == KIND_BYE -> bye(body)
@@ -92,6 +100,12 @@ KIND_ADDRESS = 65
 KIND_ASK_MEMBERS = 66
 KIND_MEMBERS = 67
 IGNORABLE = 64..127
+# The kind, the head of the map of two, and the keys `mailbox` and `body` with their heads.
+MAIL_FIXED_BYTES = 1 + 1 + 8 + 5
+# The most that a CBOR head of a length takes in one byte, two, three and five.
+TINY_LENGTH = 23
+BYTE_LENGTH = 255
+SHORT_LENGTH = 65_535
 KNOWN_IGNORABLE = [KIND_GROUPS, KIND_ADDRESS, KIND_ASK_MEMBERS, KIND_MEMBERS]
 
 struct Empty
@@ -100,6 +114,17 @@ end
 struct HelloBody
   node: String
   nonce: Bytes
+end
+
+# A hello from 0.6.0 on: with the frame limit of the client, which an older node skips as a key that it does not know.
+struct LimitedHelloBody
+  node: String
+  nonce: Bytes
+  max_frame_bytes: Int
+end
+
+struct WelcomeBody
+  max_frame_bytes: Int
 end
 
 struct ChallengeBody
@@ -142,10 +167,10 @@ end
 
 def payload_of(message: Types.Message) -> Result[Bytes]
   case message
-    Types.Message.Hello(node, nonce) -> hello_payload(node, nonce)
+    Types.Message.Hello(node, nonce, limit) -> hello_payload(node, nonce, limit)
     Types.Message.Challenge(node, nonce, proof) -> challenge_payload(node, nonce, proof)
     Types.Message.Proof(proof) -> proof_payload(proof)
-    Types.Message.Welcome -> with_kind(KIND_WELCOME, Term.encode(Empty()))
+    Types.Message.Welcome(limit) -> welcome_payload(limit)
     Types.Message.Ping -> with_kind(KIND_PING, Term.encode(Empty()))
     Types.Message.Pong -> with_kind(KIND_PONG, Term.encode(Empty()))
     Types.Message.Bye(reason) -> with_kind(KIND_BYE, Term.encode(ByeBody(reason: reason)))
@@ -158,9 +183,40 @@ def payload_of(message: Types.Message) -> Result[Bytes]
   end
 end
 
-def hello_payload(node: String, nonce: Bytes) -> Result[Bytes]
+# A hello with no limit is the one of a node before 0.6.0.
+def hello_payload(node: String, nonce: Bytes, limit: Optional[Int]) -> Result[Bytes]
   try check_hello(node, nonce)
-  with_kind(KIND_HELLO, Term.encode(HelloBody(node: node, nonce: nonce)))
+  case limit
+    some(bytes) ->
+      try check_limit(bytes)
+      with_kind(KIND_HELLO, Term.encode(LimitedHelloBody(node: node, nonce: nonce, max_frame_bytes: bytes)))
+    none -> with_kind(KIND_HELLO, Term.encode(HelloBody(node: node, nonce: nonce)))
+  end
+end
+
+def welcome_payload(limit: Optional[Int]) -> Result[Bytes]
+  case limit
+    some(bytes) ->
+      try check_limit(bytes)
+      with_kind(KIND_WELCOME, Term.encode(WelcomeBody(max_frame_bytes: bytes)))
+    none -> with_kind(KIND_WELCOME, Term.encode(Empty()))
+  end
+end
+
+def check_limit(bytes: Int) -> Result[Void]
+  if bytes < Types.PRE_AUTH_MAX_FRAME_BYTES or bytes > Types.MAX_FRAME_BYTES
+    return protocol("a frame limit is #{Types.PRE_AUTH_MAX_FRAME_BYTES} to #{Types.MAX_FRAME_BYTES} bytes")
+  end
+
+  ok()
+end
+
+def head_bytes(length: Int) -> Int
+  return 1 if length <= TINY_LENGTH
+  return 2 if length <= BYTE_LENGTH
+  return 3 if length <= SHORT_LENGTH
+
+  5
 end
 
 def challenge_payload(node: String, nonce: Bytes, proof: Bytes) -> Result[Bytes]
@@ -299,16 +355,35 @@ def empty(body: Bytes, message: Types.Message) -> Result[Types.Message]
   end
 end
 
+# A hello with no limit, or one that is not an integer, is read as the hello of a node before 0.6.0.
 def hello(body: Bytes) -> Result[Types.Message]
-  case Term.decode(body, HelloBody)
-    ok(h) -> hello_of(h)
-    error(e) -> protocol("a hello with a bad body: #{e.message}")
+  case Term.decode(body, LimitedHelloBody)
+    ok(h) -> hello_of(h.node, h.nonce, some(h.max_frame_bytes))
+    error(_) ->
+      case Term.decode(body, HelloBody)
+        ok(h) -> hello_of(h.node, h.nonce, none)
+        error(e) -> protocol("a hello with a bad body: #{e.message}")
+      end
   end
 end
 
-def hello_of(h: HelloBody) -> Result[Types.Message]
-  try check_hello(h.node, h.nonce)
-  ok(Types.Message.Hello(h.node, h.nonce))
+def hello_of(node: String, nonce: Bytes, limit: Optional[Int]) -> Result[Types.Message]
+  try check_hello(node, nonce)
+  case limit
+    some(bytes) -> try check_limit(bytes)
+    none -> nil
+  end
+
+  ok(Types.Message.Hello(node, nonce, limit))
+end
+
+def welcome(body: Bytes) -> Result[Types.Message]
+  case Term.decode(body, WelcomeBody)
+    ok(w) ->
+      try check_limit(w.max_frame_bytes)
+      ok(Types.Message.Welcome(some(w.max_frame_bytes)))
+    error(_) -> empty(body, Types.Message.Welcome(none))
+  end
 end
 
 def challenge(body: Bytes) -> Result[Types.Message]

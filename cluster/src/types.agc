@@ -64,12 +64,13 @@ MIN_COOKIE_BYTES = 16
 ## What a node says: the four messages of the handshake (src/handshake.agc), then ping, pong and bye. A `Mail` goes
 ## to the mailbox of the receiving node, with the Term CBOR bytes of the value. `Address` is where the sender is
 ## dialed, `AskMembers` asks a seed for its members and `Members` is its answer. A frame of a kind that this version
-## does not know, but that is meant to be skipped, reads as `Ignored`.
+## does not know, but that is meant to be skipped, reads as `Ignored`. `Hello` and `Welcome` carry the frame limit of
+## their sender, which a node before 0.6.0 does not say (`none`).
 enum Message
-  Hello(String, Bytes)
+  Hello(String, Bytes, Optional[Int])
   Challenge(String, Bytes, Bytes)
   Proof(Bytes)
-  Welcome
+  Welcome(Optional[Int])
   Ping
   Pong
   Bye(String)
@@ -169,12 +170,14 @@ enum Event
 end
 
 ## A node that connected and proved the cookie: the link of its connection, `dialer` is the side that opened it.
+## `max_frame_bytes` is the limit of the link, the smaller of the two nodes' (this node's, when the peer said none).
 struct Peer
   name: String
   dialer: String
   endpoint: String
   link: TaskRef
   socket: TCP.Socket
+  max_frame_bytes: Int
 end
 
 ## A message that a peer sent to a mailbox of this node: the name of the peer, the mailbox and the bytes that the peer
@@ -209,7 +212,7 @@ enum Msg
   Deliver(String, String, Bytes)
   Register(String, Fn[Delivery, Bool], Actor.Reply[Bool])
   Unregister(String, Actor.Reply[Bool])
-  Route(String, Actor.Reply[Optional[TCP.Socket]])
+  Route(String, Actor.Reply[Optional[Peer]])
   Watch(Fn[Event, Bool], Actor.Reply[Int])
   Unwatch(Int, Actor.Reply[Bool])
   Keep(List[Endpoint])

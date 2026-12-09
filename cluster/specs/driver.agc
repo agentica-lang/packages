@@ -342,7 +342,7 @@ end
 # node must close the connection and say nothing more.
 def wrong_proof(socket: TCP.Socket, within_ms: Int) -> String
   nonce = OpenSSL.Random.random_bytes(Types.NONCE_BYTES)
-  hello = Wire.encode(Types.Message.Hello("stranger", nonce)).unwrap!
+  hello = Wire.encode(Types.Message.Hello("stranger", nonce, none)).unwrap!
   _ = TCP.send_bytes(socket, Wire.preamble() + hello, PREAMBLE_MS)
   said = read_to_end(socket, within_ms, CHALLENGE_BYTES)
   proof = Wire.encode(Types.Message.Proof(OpenSSL.Random.random_bytes(Types.PROOF_BYTES))).unwrap!

@@ -191,19 +191,27 @@ end
 ## the receiver decodes them into its own type with `Term.decode`, so what does not fit is an error there, not a crash.
 ## The call returns once the bytes are in the socket, which says nothing about the mailbox: delivery is at most once,
 ## with no reply and no retry. It fails with `cluster.argument` (`timeout_ms` is less than 1), `cluster.not_connected`
-## (no link to that peer), `cluster.too_large` (the frame is over `max_frame_bytes`) or `cluster.closed` (the node
-## stopped, the link broke, or the write took more than `timeout_ms`: that closes the link, and the peer is down until
-## it is connected again). A frame over the limit of the receiver also ends the whole link there.
+## (no link to that peer), `cluster.too_large` (the frame is over `max_frame_bytes` of this node or of the peer, which
+## the peer said when the link opened; the link stays) or `cluster.closed` (the node stopped, the link broke, or the
+## write took more than `timeout_ms`: that closes the link, and the peer is down until it is connected again). A body
+## of at most `max_frame_bytes - frame_overhead(mailbox)` bytes, with the smaller `max_frame_bytes` of the two nodes,
+## is never too large.
 def send(node: Types.Node, peer: String, mailbox: String, body: Bytes, timeout_ms: Int = ASK_MS) -> Result[Void]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
-  frame = try Wire.encode(Types.Message.Mail(mailbox, body), node.max_frame_bytes)
-  asked = try ask(node, ->(reply: Actor.Reply[Optional[TCP.Socket]]) { Types.Msg.Route(peer, reply) })
+  asked = try ask(node, ->(reply: Actor.Reply[Optional[Types.Peer]]) { Types.Msg.Route(peer, reply) })
   case asked
-    some(socket) -> write(socket, frame, timeout_ms)
+    some(linked) ->
+      frame = try Wire.encode(Types.Message.Mail(mailbox, body), linked.max_frame_bytes)
+      write(linked.socket, frame, timeout_ms)
     none -> error("cluster: that peer is not connected", kind: Types.NOT_CONNECTED)
   end
 end
+
+## The most bytes that a mail frame for `mailbox` adds to a body, against `max_frame_bytes` (the length of 4 bytes in
+## front of a frame is not counted there): a body of at most `max_frame_bytes - frame_overhead(mailbox)` bytes fits. It
+## is exact for a body of 65,536 bytes or more, and a smaller body needs up to 4 bytes less. It is 25 for `raft`.
+def frame_overhead(mailbox: String) -> Int = Wire.mail_overhead(mailbox)
 
 ## Puts the registered mailbox `mailbox` of this node in the group `group` (a name of 1 to 255 bytes, as a mailbox
 ## has), and tells the connected peers; the ones that connect later hear it when they connect. Joining twice is one
@@ -243,7 +251,8 @@ end
 ## ones that this node has now: a peer's memberships from when its link opened are known at its `NodeUp`, but a peer
 ## that joined a group a moment ago may not get it. Delivery is at most once, as for `send`. It fails with
 ## `cluster.argument` (a name that is not valid, or `timeout_ms` is less than 1), `cluster.too_large` (a frame is over
-## `max_frame_bytes`: then nothing is sent) or `cluster.closed` (the node is stopped).
+## `max_frame_bytes`: then nothing is sent) or `cluster.closed` (the node is stopped). A peer with a smaller limit is
+## sent no frame over it, and its members from that frame on are not counted.
 def group_send(node: Types.Node, group: String, body: Bytes, timeout_ms: Int = ASK_MS) -> Result[Int]
   return error("cluster: timeout_ms is at least 1", kind: Types.ARGUMENT) if timeout_ms < 1
 
@@ -349,7 +358,6 @@ struct Job
   peer: String
   mailboxes: List[String]
   body: Bytes
-  max_frame_bytes: Int
   timeout_ms: Int
 end
 
@@ -381,7 +389,7 @@ def peer_jobs(node: Types.Node, members: List[Types.Member], body: Bytes, timeou
   remote = members.select { |member| member.node != node.name }
   remote.map { |member| member.node }.uniq.map do |peer|
     mailboxes = remote.select { |member| member.node == peer }.map { |member| member.mailbox }
-    Job(actor: node.actor.address, peer: peer, mailboxes: mailboxes, body: body, max_frame_bytes: node.max_frame_bytes, timeout_ms: timeout_ms)
+    Job(actor: node.actor.address, peer: peer, mailboxes: mailboxes, body: body, timeout_ms: timeout_ms)
   end
 end
 
@@ -391,14 +399,14 @@ def members_of(node: Types.Node, seed: String, deadline: Int) -> Result[List[Typ
   waiting = try ask(node, ->(reply: Actor.Reply[Bool]) { Types.Msg.Await(seed, members, reply) }, left_until(deadline))
   return error("cluster: the seed is not connected", kind: Types.CLOSED) if not waiting
 
-  socket = try ask(
+  linked = try ask(
     node,
-    ->(reply: Actor.Reply[Optional[TCP.Socket]]) { Types.Msg.Route(seed, reply) },
+    ->(reply: Actor.Reply[Optional[Types.Peer]]) { Types.Msg.Route(seed, reply) },
     left_until(deadline),
   )
 
-  case socket
-    some(link) -> try write(link, Wire.encode(Types.Message.AskMembers).unwrap!, left_until(deadline))
+  case linked
+    some(peer) -> try write(peer.socket, Wire.encode(Types.Message.AskMembers).unwrap!, left_until(deadline))
     none -> return error("cluster: the seed is not connected", kind: Types.CLOSED)
   end
 
@@ -457,14 +465,14 @@ end
 def left_until(deadline: Int) -> Int = [deadline - Time.monotonic_ms(), 1].max.unwrap!
 
 def say_goodbye(job: Goodbye) -> Result[Bool]
-  asked: Result[Optional[TCP.Socket]] = Actor.call(
+  asked: Result[Optional[Types.Peer]] = Actor.call(
     job.actor,
     [job.timeout_ms, ASK_MS].min.unwrap!,
     ->(reply) { Types.Msg.Route(job.peer, reply) },
   )
 
   case asked
-    ok(some(socket)) -> ok(write(socket, job.frame, job.timeout_ms).ok?)
+    ok(some(peer)) -> ok(write(peer.socket, job.frame, job.timeout_ms).ok?)
     _ -> ok(false)
   end
 end
@@ -473,26 +481,28 @@ end
 # written.
 def write_to_peer(job: Job) -> Result[Int]
   deadline = Time.monotonic_ms() + job.timeout_ms
-  asked: Result[Optional[TCP.Socket]] = Actor.call(
+  asked: Result[Optional[Types.Peer]] = Actor.call(
     job.actor,
     [job.timeout_ms, ASK_MS].min.unwrap!,
     ->(reply) { Types.Msg.Route(job.peer, reply) },
   )
 
   case asked
-    ok(some(socket)) -> write_all(job, socket, deadline)
+    ok(some(peer)) -> write_all(job, peer, deadline)
     _ -> ok(0)
   end
 end
 
-def write_all(job: Job, socket: TCP.Socket, deadline: Int) -> Result[Int]
+# A frame over the limit of the link is not written, and neither are the ones after it.
+def write_all(job: Job, peer: Types.Peer, deadline: Int) -> Result[Int]
   written = 0
   for mailbox in job.mailboxes
     left = deadline - Time.monotonic_ms()
     return ok(written) if left < 1
 
-    frame = try Wire.encode(Types.Message.Mail(mailbox, job.body), job.max_frame_bytes)
-    return ok(written) if not write(socket, frame, left).ok?
+    frame = Wire.encode(Types.Message.Mail(mailbox, job.body), peer.max_frame_bytes)
+    return ok(written) if not frame.ok?
+    return ok(written) if not write(peer.socket, frame.unwrap!, left).ok?
 
     written += 1
   end
