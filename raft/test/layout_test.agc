@@ -1,6 +1,6 @@
 # The layers of src/: the core is pure and imports only itself, `types` and `ports`; the shell (the actor) imports the
-# core and the ports; the adapters fill the ports and import neither; `raft.agc` puts them together. Paths are relative
-# to raft/, where `agentica test` runs.
+# core and the ports; the adapters fill the ports and import neither (`adapters/record` fills none: it is the pure
+# format of the disk log); `raft.agc` puts them together. Paths are relative to raft/, where `agentica test` runs.
 #
 # `ports` imports `core/log` (for `Saved`, which holds a `Log`) and the core imports `ports`: that is intended, and
 # there is no cycle as `log` imports only `types`. `Saved` cannot move to `types` for the same reason.

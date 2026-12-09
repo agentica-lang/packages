@@ -231,8 +231,12 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      ports.agc shared (`ports` imports core/log, as `Saved` holds a `Log`, and core imports `ports`:
                      intended, and no cycle, as log imports only `types`) and raft.agc, the one importer of shell/ and
                      the one that gives the ticks their clock port, as the API;
-                     adapters/record.agc the record format of the disk log (pure, with `std/binary` as its only import;
-                     the disk store of P2.2 is its one user); src/memnet.agc, memstore.agc and
+                     adapters/record.agc the record format of the disk log
+                     (pure, with `std/binary` as its only import; its one user is the disk store of P2.2, which reads
+                     the facts of `decode_all` as its header says: `Decoded.tail` is `Clean`, `Torn` or `Hole`; a sealed
+                     segment with any tail but `Clean` is corrupt; the active one is truncated at `offset`, fsynced
+                     before any append, opened, and a warning logs the bytes dropped and whether a hole was seen; only a
+                     whole record that is wrong is `raft.corrupt`); src/memnet.agc, memstore.agc and
                      net.agc only re-export the adapters of the same name, to keep the paths `pkg/raft/net` and the
                      others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (start,
                      `Member.command`, `query`, `local_query`, `leader`, `status` and `stop` re-exported, manual;
@@ -321,10 +325,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      disk that holds its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
                      ports_test.agc the memory network, disk and ticks alone; record_test.agc the record format (byte
-                     vectors written by hand, properties of round trip, truncation and flipped bytes, and a differential
-                     test of the framing and the cut against test/record_peer.py, Python with the standard library only:
-                     an exception to the rule below against a peer, as a codec gets one); the transport on `cluster` is
-                     tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the outbox against a list,
+                     vectors written by hand and properties of round trip, truncation and flipped bytes); the transport
+                     on `cluster` is tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the
+                     outbox against a list,
                      net_test.agc the routing, the frame limit, `close`, the count of what is lost, the announce of a
                      link, and net_cluster_test.agc three nodes of `cluster` in one program (elect, write, forward,
                      read, stop the leader and its node, bring it back, no task left), with test/sites.agc the nodes
