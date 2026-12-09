@@ -98,11 +98,14 @@ private
 SEEN = "seen"
 WRITTEN = "written"
 ITEMS = "items"
-# The items that wait for the writer, as a budget: two for each channel that can be open (a call, and its close) and
-# 64 for the session's own (a heartbeat, a close, an answer to `channel.flow`), which the session never holds back, and
-# `Dial.publish_items` for the publishes, which wait for room before they are queued. So a producer cannot fill the
-# queue that the session needs, and a session that finds the outbox full has a writer that is stuck.
-FRAMES_PER_CHANNEL = 2
+# The items that wait for the writer, as a budget: four for each channel that can be open (a call, its close, and
+# what a step of its consumers makes: the default `qos`, a cancel with the rejects that put messages back) and 64
+# for the session's own (a heartbeat, a close, an answer to `channel.flow`), which the session never holds back, and
+# `Dial.publish_items` for the publishes and the acks of callers, which wait for room before they are queued. So a
+# producer cannot fill the queue that the session needs, and a session that finds the outbox full has a writer that
+# is stuck. The frames of one step are one item. The budget is shared, `4 * channel_max + 64` items in all, not kept
+# for each channel: a busy channel can use what the others do not.
+FRAMES_PER_CHANNEL = 4
 SESSION_FRAMES = 64
 # TCP.send_bytes and TCP.recv_bytes take at most 1 MiB.
 IO_PIECE = 1_048_576

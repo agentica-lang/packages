@@ -40,12 +40,18 @@ import Handshake from "../connection/handshake"
 import Heartbeat from "../connection/heartbeat"
 import Link from "link"
 import Methods from "../protocol/methods"
+import Messages from "../message"
 import Request from "request"
 import Rooms from "../channels/room"
 import Shutdown from "shutdown"
+import Sinks from "sinks"
 import Frames from "../protocol/frames"
 import Connect from "../connect"
 import Wire from "../protocol/wire"
+
+## The messages that a channel lets a consumer have unacked when no `qos` was set before its first `consume`: the
+## session sets it (`basic.qos` with this count, for each consumer) so that a forgotten `qos` is not an unbounded queue.
+DEFAULT_PREFETCH = 100
 
 ## What a connection needs to open: where, how it opens, and the time of the opening and of each write.
 struct Start
@@ -98,6 +104,14 @@ enum Msg
   # A caller that waits for the confirm of a number: the id and the serial of the channel, the number and the time
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
+  # A consumer for a caller: the channel (id and serial), who asked, the request, where to hand the events of the
+  # consumer (the session makes them when the broker answers, for the prefetch that it applies) and the time it waits
+  # until.
+  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Int)
+  # The cancel of a consumer: the channel, who asked, the tag and the time it waits until.
+  Cancel(Int, Int, Who, String, Int)
+  # An `ack`, `nack` or `reject`: the channel, who asked and the method.
+  Settle(Int, Int, Who, Frames.Method)
 end
 
 ## The state of the actor. Internal: the caller side starts it with `behaviour`.
@@ -143,6 +157,7 @@ struct Wires
   beat: Heartbeat.State
   channels: Channels.State[Who]
   room: Rooms.Room
+  sinks: Sinks.Sinks
 end
 
 # `Draining` is the end of a connection whose last frame (`connection.close` or its answer) is queued: the writer sends
@@ -234,7 +249,99 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
         now,
       )
+    Msg.Consume(id, serial, who, request, handoff, deadline) ->
+      on_consume(state, id, serial, who, request, handoff, deadline, now)
+    Msg.Cancel(id, serial, who, tag, deadline) ->
+      with_channels(
+        state,
+        who,
+        ->(channels: Channels.State[Who]) { Channels.cancel(channels, id, serial, tag, who, deadline, now) },
+        now,
+      )
+    Msg.Settle(id, serial, who, method) -> on_settle(state, id, serial, who, method, now)
   end
+end
+
+# A consumer starts: it waits for its `consume-ok`, and when that comes its events are made (`apply`), for the prefetch
+# that the broker applies by then, and handed to the caller, who takes them when `consume` returns. A consume that is
+# dropped for its time, or whose channel ends, is forgotten with them (`Sinks.stale`).
+def on_consume(
+  state: State,
+  id: Int,
+  serial: Int,
+  who: Who,
+  request: Frames.Consume,
+  handoff: Channel[Channel[Messages.Event]],
+  deadline: Int,
+  now: Int,
+) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) ->
+      case Channels.consume(wires.channels, id, serial, request, who, deadline, DEFAULT_PREFETCH, now)
+        error(e) ->
+          _ = Actor.reply(who, error(e))
+          Actor.continue(state)
+        ok(consuming) ->
+          sinks = wires.sinks
+          if consuming.step.answers.empty?
+            sinks = Sinks.wait(sinks, Sinks.Waiting(id: id, tag: consuming.tag, handoff: handoff))
+          end
+
+          apply(state, wires.with(sinks: sinks), consuming.step, now)
+      end
+
+    _ ->
+      refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
+      _ = Actor.reply(who, refused)
+      Actor.continue(state)
+  end
+end
+
+# `ack`, `nack` or `reject`: the frame is written, unless the tag does not wait for an ack (`amqp.argument`) or the
+# writer holds as many items as the room allows (`amqp.limit`: the tag stays as it was, so the call can be made again),
+# and the caller is told which. A caller that left has nothing written and its tag stays as it was.
+def on_settle(state: State, id: Int, serial: Int, who: Who, method: Frames.Method, now: Int) -> Actor.Step[State]
+  case state.phase
+    Phase.Open(wires) ->
+      case Channels.acknowledge(wires.channels, id, serial, method)
+        error(e) ->
+          _ = Actor.reply(who, error(e))
+          Actor.continue(state)
+        ok(step) -> settle_written(state, wires, who, method, step, now)
+      end
+
+    _ ->
+      refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
+      _ = Actor.reply(who, refused)
+      Actor.continue(state)
+  end
+end
+
+def settle_written(
+  state: State,
+  wires: Wires,
+  who: Who,
+  method: Frames.Method,
+  step: Channels.Step[Who],
+  now: Int,
+) -> Actor.Step[State]
+  if wires.outbox.closed?
+    refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection cannot be written")
+    _ = Actor.reply(who, refused)
+    return Actor.continue(state)
+  end
+
+  fresh = wires.with(room: written_room(state, wires))
+  stored = state.with(phase: Phase.Open(fresh))
+  if not Rooms.fits?(fresh.room, step.frames.map { |frame| frame.size }.sum)
+    full: Result[Channels.Reply] = Errors.limit("the writer holds too many frames to take the #{method.name}")
+    _ = Actor.reply(who, full)
+    return Actor.continue(stored)
+  end
+
+  return Actor.continue(stored) if not Actor.reply(who, ok(Channels.Reply.Answered(method)))
+
+  apply(stored, fresh, step, now)
 end
 
 # The link returns after it told its end (once) and the writer is done, so for a connection that is draining it is the
@@ -283,6 +390,7 @@ def while_opening(state: State, event: Link.Event, now: Int) -> Actor.Step[State
             beat: beat,
             channels: channels,
             room: Rooms.new(state.room_bytes, state.room_items),
+            sinks: Sinks.new(),
           )
 
           Actor.continue(state.with(phase: Phase.Open(wires)))
@@ -457,10 +565,9 @@ def publish_numbered(
   end
 end
 
-# The state with the new number is kept when the caller has been told: a caller that gave up has no number, so
-# the state
-# stays as it was. A write that fails after that (the writer ended) keeps the numbered state and ends the connection,
-# which fails the confirm of the number that the caller holds.
+# The state with the new number is kept when the caller has been told: a caller that gave up has no number, so the
+# state stays as it was. A write that fails after that (the writer ended) keeps the numbered state and ends the
+# connection, which fails the confirm of the number that the caller holds.
 def publish_write(
   state: State,
   wires: Wires,
@@ -521,17 +628,52 @@ end
 def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Actor.Step[State]
   channels = step.state
   frames = step.frames
+  dropped = step.dropped
+  sinks = wires.sinks
   for answer in step.answers
+    sinks = begun(sinks, channels, answer)
     if not Actor.reply(answer.to, answer.outcome)
       left = Channels.untaken(channels, answer)
       channels = left.state
       frames = frames + left.frames
+      dropped = dropped + left.dropped
     end
   end
 
-  case flush(state, wires.with(channels: channels), frames, now)
+  for delivered in step.deliveries
+    if not Sinks.deliver(sinks, delivered)
+      tag = delivered.deliver.consumer_tag
+      buffered = Sinks.drain(sinks, delivered.id, tag)
+      unread = Channels.unread(channels, delivered.id, delivered, buffered, now)
+      channels = unread.state
+      frames = frames + unread.frames
+      sinks = Sinks.overflow(sinks, delivered.id, delivered.deliver.consumer_tag)
+    end
+  end
+
+  for ended in step.ended + dropped
+    sinks = Sinks.finish(sinks, ended)
+  end
+
+  if Sinks.starting?(sinks)
+    sinks = Sinks.stale(sinks, ->(id: Int, tag: String) { Channels.consumer?(channels, id, tag) })
+  end
+
+  moved = wires.with(channels: channels, sinks: sinks)
+
+  case flush(state, moved, frames, now)
     ok(next) -> Actor.continue(next)
-    error(e) -> lost(state.with(phase: Phase.Open(wires.with(channels: channels))), e)
+    error(e) -> lost(state.with(phase: Phase.Open(moved)), e)
+  end
+end
+
+# A consumer that starts gets its events now, for the prefetch that the broker applies to it: the broker answers in
+# order, so the `qos` that it answered before this `consume-ok` are the ones that count.
+def begun(sinks: Sinks.Sinks, channels: Channels.State[Who], answer: Channels.Answer[Who]) -> Sinks.Sinks
+  case answer.outcome
+    ok(Channels.Reply.Started(id, _, tag)) ->
+      Sinks.begin(sinks, id, tag, Channels.prefetch_of(channels, id, DEFAULT_PREFETCH))
+    _ -> sinks
   end
 end
 
@@ -548,18 +690,25 @@ def flush(state: State, wired: Wires, frames: List[Bytes], now: Int) -> Result[S
 end
 
 def fail_channels(wires: Wires, e: Error) -> Void
-  for answer in Channels.fail_all(wires.channels, e).answers
+  step = Channels.fail_all(wires.channels, e)
+  for answer in step.answers
     _ = Actor.reply(answer.to, answer.outcome)
   end
-end
 
-def write_frames(wires: Wires, frames: List[Bytes], now: Int) -> Result[Wires]
-  written = wires
-  for frame in frames
-    written = try write(written, frame, now)
+  sinks = wires.sinks
+  for ended in step.ended
+    sinks = Sinks.finish(sinks, ended)
   end
 
-  ok(written)
+  Sinks.release_all(sinks, e)
+end
+
+# The frames of one step are one item of the outbox, as the frames of a publish are: a step cannot fill the outbox, and
+# nothing comes between its frames.
+def write_frames(wires: Wires, frames: List[Bytes], now: Int) -> Result[Wires]
+  return ok(wires) if frames.empty?
+
+  write(wires, Bytes.concat(frames), now)
 end
 
 # The broker closed: `close-ok`, the error of its reply code as the notice, and the writer sends what is queued.
@@ -709,9 +858,8 @@ def notify(notices: Channel[Connect.Notice], notice: Connect.Notice) -> Void
   _ = notices.send(notice, 0)
 end
 
-# A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck.
-# Any frame
-# counts for the heartbeat, so the wires that come back have the time of this write.
+# A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck. Any
+# frame counts for the heartbeat, so the wires that come back have the time of this write.
 def queue(wires: Wires, method: Frames.Method, now: Int) -> Result[Wires]
   write(wires, try Methods.frame(0, method, wires.tune.frame_max), now)
 end
@@ -764,12 +912,10 @@ def watch_open(state: State, wires: Wires, now: Int) -> Result[State]
   end
 end
 
-# A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because the
-# channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket to
-# its end,
-# so what the broker said just before it closed (a `connection.close`) is not lost to this error. The time of the
-# try is
-# kept, so that it is not tried again at once.
+# A heartbeat that does not fit is a writer that is stuck: the connection ends. One that cannot be queued because
+# the channel of the writer is closed is a writer that ended: the link tells the end when it has read the socket
+# to its end, so what the broker said just before it closed (a `connection.close`) is not lost to this error. The
+# time of the try is kept, so that it is not tried again at once.
 def heartbeat(state: State, wires: Wires, now: Int) -> Result[State]
   case write(wires, Wire.heartbeat(), now)
     ok(written) -> ok(state.with(phase: Phase.Open(written)))
@@ -847,9 +993,22 @@ end
 
 def terminate(state: State) -> Void
   case state.phase
-    Phase.Open(wires) -> Shutdown.release(state.notices, some(wires.outbox))
-    Phase.Closing(wires, _, _) -> Shutdown.release(state.notices, some(wires.outbox))
+    Phase.Open(wires) ->
+      release_sinks(wires)
+      Shutdown.release(state.notices, some(wires.outbox))
+    Phase.Closing(wires, _, _) ->
+      release_sinks(wires)
+      Shutdown.release(state.notices, some(wires.outbox))
     Phase.Draining(_, _) -> Shutdown.release(state.notices, none)
     Phase.Opening -> Shutdown.release(state.notices, none)
+  end
+end
+
+# The session ends in any way (also a crash or a cancel): the consumers that still read are told, and not left to wait.
+def release_sinks(wires: Wires) -> Void
+  ending: Result[Void] = Errors.closed("the connection ended")
+  case ending
+    error(e) -> Sinks.release_all(wires.sinks, e)
+    ok(_) -> nil
   end
 end

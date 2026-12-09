@@ -78,6 +78,15 @@ def leaving?(state: State, tag: String) -> Bool
   end
 end
 
+## Whether nobody takes the messages of the consumer (the session cancelled it for its reader, or it started for
+## nobody).
+def orphaned?(state: State, tag: String) -> Bool
+  case state.consumers.get(tag)
+    some(consumer) -> consumer.phase == Phase.Orphaned
+    none -> false
+  end
+end
+
 ## The delivery tags that wait for an ack, lowest first.
 def outstanding(state: State) -> List[Int] = state.outstanding.keys.sort()
 
