@@ -4,10 +4,10 @@
 
 import Actor from "std/actor"
 import Logger from "std/logger"
-import Calls from "calls"
-import Core from "core"
-import Rpc from "rpc"
-import Types from "types"
+import Calls from "../core/calls"
+import Core from "../core/core"
+import Rpc from "../core/rpc"
+import Types from "../types"
 import {Held, LOST} from "held"
 import {GONE, Mailbox, Msg, tell} from "mailbox"
 
@@ -174,7 +174,7 @@ def persist[S](held: Held[S], after: Optional[Int], entries: List[Types.Entry]) 
 
   last = entries[entries.size - 1]
   inbox: Channel[Msg[S]] = Actor.inbox
-  box = Mailbox(address: inbox.address, ticks: held.ticks, name: Core.me(held.node))
+  box = Mailbox(address: inbox.address, clock: held.clock, name: Core.me(held.node))
   lost = held.lost
   done = -> { report(box, lost, last) }
   try held.storage.write.call(after, entries, done)

@@ -1,9 +1,9 @@
 import Prop from "pkg/prop/prop"
 import Cluster from "cluster"
-import Core from "../src/core"
+import Core from "../src/core/core"
 import Invariants from "invariants"
-import Log from "../src/log"
-import Rpc from "../src/rpc"
+import Log from "../src/core/log"
+import Rpc from "../src/core/rpc"
 import Sim from "sim"
 import Types from "../src/types"
 

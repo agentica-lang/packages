@@ -4,8 +4,8 @@
 
 import Cluster from "pkg/cluster/cluster"
 import Group from "group"
-import Memstore from "../src/memstore"
-import Net from "../src/net"
+import Memstore from "../src/adapters/memstore"
+import Net from "../src/adapters/net"
 import Raft from "../src/raft"
 
 COOKIE = "a-random-secret-of-16-bytes-or-more"

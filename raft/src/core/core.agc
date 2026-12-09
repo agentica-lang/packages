@@ -11,15 +11,15 @@
 ## `Deposed` before what the message did (the `Apply` of its entries), and `Replication.serve` puts the sends of a read
 ## round ahead of what the step did and `ReadReady` after it.
 
+import Ports from "../ports"
+import Types from "../types"
 import Election from "election"
 import Log from "log"
 import Nodes from "node"
-import Ports from "ports"
 import Reads from "reads"
 import Replication from "replication"
 import Rng from "rng"
 import Rpc from "rpc"
-import Types from "types"
 import {Config, Effect, Node, Role, Stepped, advance, arm, idle} from "node"
 
 export Ports.Saved

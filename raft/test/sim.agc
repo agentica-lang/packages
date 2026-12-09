@@ -18,12 +18,12 @@
 ## appends is one atomic write (a flush here is whole, so there are no torn writes); and a disk never loses what it
 ## flushed.
 
-import Calls from "../src/calls"
+import Calls from "../src/core/calls"
 import Cluster from "cluster"
-import Core from "../src/core"
-import Log from "../src/log"
-import Rng from "../src/rng"
-import Rpc from "../src/rpc"
+import Core from "../src/core/core"
+import Log from "../src/core/log"
+import Rng from "../src/core/rng"
+import Rpc from "../src/core/rpc"
 import Shell from "shell"
 
 ## The rounds of elections that the group is given after the faults stop, each as long as the longest election

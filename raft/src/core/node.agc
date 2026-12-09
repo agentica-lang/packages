@@ -1,10 +1,10 @@
 ## The state of a node and the words of the core: the options, the roles, what a leader knows of a peer, the input
 ## and the effects, and the few functions that every part of the core shares. No task, no I/O.
 
+import Types from "../types"
 import Log from "log"
 import Rng from "rng"
 import Rpc from "rpc"
-import Types from "types"
 
 ## The options of a node. The times are in ticks: a follower that hears nothing for a time between `election_min` and
 ## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the

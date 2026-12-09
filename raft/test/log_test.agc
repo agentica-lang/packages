@@ -1,5 +1,5 @@
 import Prop from "pkg/prop/prop"
-import Log from "../src/log"
+import Log from "../src/core/log"
 import Types from "../src/types"
 
 # The log rules of the paper (5.3, Figure 2) against a model written the other way: a plain list of entries, walked

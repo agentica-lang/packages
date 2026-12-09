@@ -1,7 +1,7 @@
 import Group from "group"
-import Memnet from "../src/memnet"
+import Memnet from "../src/adapters/memnet"
 import Raft from "../src/raft"
-import Rpc from "../src/rpc"
+import Rpc from "../src/core/rpc"
 
 # The reads and the forwarding of the member, on real actors: a group on a memory network with a manual clock. A call
 # that waits for a tick runs in a task of its own while the test gives the ticks, and no test waits for time: the

@@ -1,4 +1,4 @@
-import Outbox from "../src/outbox"
+import Outbox from "../src/adapters/outbox"
 import Prop from "pkg/prop/prop"
 
 # The outbox of a peer against a list that follows the same rules: it holds at most `capacity` messages, keeps their

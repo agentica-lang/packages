@@ -1,6 +1,6 @@
 import Prop from "pkg/prop/prop"
-import Log from "../src/log"
-import Rpc from "../src/rpc"
+import Log from "../src/core/log"
+import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 
 private

@@ -2,10 +2,10 @@
 ## another member forwarded, and a call of a caller of its own is given to `Calls`.
 
 import Logger from "std/logger"
-import Calls from "calls"
-import Core from "core"
+import Calls from "../core/calls"
+import Core from "../core/core"
+import Rpc from "../core/rpc"
 import Effects from "effects"
-import Rpc from "rpc"
 import {Held} from "held"
 
 def receive[S](held: Held[S], bytes: Bytes) -> Result[Held[S]]

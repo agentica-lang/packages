@@ -7,8 +7,9 @@
 ## handled it and whatever it did is on its way in turn, so `advance` and `settle` return when no message is left
 ## anywhere: what a tick caused, an election, a replication, a commit, has happened.
 
+import Ports from "../ports"
+import Types from "../types"
 import Registry from "registry"
-import Types from "types"
 
 ## Where the ticks come from. `Every` is one tick each `ms` of real time. `Manual` is a source made by `manual`.
 enum Ticks
@@ -39,6 +40,20 @@ def manual(wait_ms: Int = 5_000) -> Manual
   idle: Channel[Bool] = Channel.new(1)
   gate = Gate(busy: ATS.new(), idle: idle, members: Registry.new(), wait_ms: wait_ms)
   Manual(ticks: Ticks.Manual(gate), advance: ->(count: Int) { advance(gate, count) }, settle: -> { settle(gate) })
+end
+
+## The clock port of a source: the member joins it and leaves it, and counts what is on its way.
+def clock(ticks: Ticks) -> Ports.Clock
+  Ports.Clock(
+    every_ms: every_ms(ticks),
+    join: ->(name: String, tick: Fn[Result[Void]]) { join(ticks, name, tick) },
+    leave: ->(name: String) {
+      leave(ticks, name)
+      forget(ticks, name)
+    },
+    began: ->(name: String) { began(ticks, name) },
+    ended: ->(name: String) { ended(ticks, name) },
+  )
 end
 
 ## The member `name` of a manual source gets its ticks by `tick`, which gives an error when the member is gone.
@@ -88,6 +103,13 @@ def forget(ticks: Ticks, name: String) -> Void
 end
 
 private
+
+def every_ms(ticks: Ticks) -> Optional[Int]
+  case ticks
+    Ticks.Every(ms) -> some(ms)
+    Ticks.Manual(_) -> none
+  end
+end
 
 def advance(gate: Gate, count: Int) -> Result[Void]
   for _ in 1..count

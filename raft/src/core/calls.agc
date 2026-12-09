@@ -8,9 +8,9 @@
 ## keeps them by token and an action names the token it is for. A call that a member forwarded is the name of that
 ## member and its id.
 
+import Types from "../types"
 import Core from "core"
 import Rpc from "rpc"
-import Types from "types"
 
 # A forwarded call, or a read that waits for the state to reach its index, is given up after this many election
 # timeouts (in ticks) without an answer.

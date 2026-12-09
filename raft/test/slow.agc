@@ -2,9 +2,9 @@
 ## does it reach the store and tell the member. A disk that was not paused writes at once. The vote is always saved
 ## at once. The writes are flushed in the order they were made.
 
-import Memstore from "../src/memstore"
+import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
-import Registry from "../src/registry"
+import Registry from "../src/adapters/registry"
 
 struct Slow
   store: Memstore.Store
@@ -19,6 +19,7 @@ def storage(slow: Slow) -> Raft.Storage
   Raft.Storage(
     load: inner.load,
     save_vote: inner.save_vote,
+    close: inner.close,
     write: ->(after: Optional[Int], entries: List[Raft.Entry], done: Fn[Void]) {
       hold(slow, inner, after, entries, done)
     },

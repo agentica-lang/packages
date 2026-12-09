@@ -1,7 +1,7 @@
 ## The messages that wait for one peer: a bounded queue that never makes its sender wait. When it is full the oldest
 ## message goes, since Raft sends again what it needs and the newest message is the one that says what is true now.
 
-import Types from "types"
+import Types from "../types"
 
 struct Outbox
   queue: Channel[Bytes]

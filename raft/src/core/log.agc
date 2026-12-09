@@ -5,7 +5,7 @@
 ## kept (today dense, the entry at index i at position i - 1): the rest reads with the functions below and writes with
 ## `append` and `truncate_after`.
 
-import Types from "types"
+import Types from "../types"
 
 struct Log
   private

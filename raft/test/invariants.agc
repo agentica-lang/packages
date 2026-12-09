@@ -6,9 +6,9 @@
 ## What a rule needs from the past of the run is in a `History`, which the caller keeps next to its nodes. The checks
 ## are pure: they read the nodes and the disks that they are given and never change them.
 
-import Core from "../src/core"
-import Log from "../src/log"
-import Rpc from "../src/rpc"
+import Core from "../src/core/core"
+import Log from "../src/core/log"
+import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 
 ## The history of a run, not of a node. `leaders` maps a term to its leader, `votes` maps "node/term" to the member

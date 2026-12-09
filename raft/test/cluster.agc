@@ -3,11 +3,11 @@
 ## one step at a time; `sim.agc` is the simulator, which has a clock and faults and moves this cluster by `drive`,
 ## `flush` and `restart`.
 
-import Calls from "../src/calls"
-import Core from "../src/core"
+import Calls from "../src/core/calls"
+import Core from "../src/core/core"
 import Invariants from "invariants"
-import Log from "../src/log"
-import Rpc from "../src/rpc"
+import Log from "../src/core/log"
+import Rpc from "../src/core/rpc"
 import Shell from "shell"
 import Types from "../src/types"
 

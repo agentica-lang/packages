@@ -2,10 +2,10 @@
 ## of the node's own makes it a follower. A new leader appends an entry of its term, a no-op, so that it can commit the
 ## entries of the terms before it (thesis 6.4).
 
+import Types from "../types"
 import Log from "log"
 import Replication from "replication"
 import Rpc from "rpc"
-import Types from "types"
 import {Effect, Node, Progress, Role, Stepped, arm, idle, quorum} from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,

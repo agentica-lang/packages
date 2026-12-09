@@ -1,8 +1,8 @@
 import Prop from "pkg/prop/prop"
 import Cluster from "cluster"
-import Core from "../src/core"
-import Log from "../src/log"
-import Rpc from "../src/rpc"
+import Core from "../src/core/core"
+import Log from "../src/core/log"
+import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 
 # The election rules of the core. First the properties, over a small simulated cluster (the full simulator comes in

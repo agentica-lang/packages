@@ -28,22 +28,21 @@
 ## the storage was lost) ends the same way: the commands still in its inbox are lost, and their callers get
 ## `raft.timeout`.
 ##
-## However a member ends, a task that watches it frees its address and its ticks when it is gone, and `stop` waits
-## for that, so a member can start again on the same address as soon as `stop` returns.
+## However a member ends, a task that watches it frees its address, its ticks and its storage when it is gone, and
+## `stop` waits for that, so a member can start again on the same address as soon as `stop` returns.
 ##
 ## The actor is a child of the task that calls `start`: start the members from `main`.
 
 import Actor from "std/actor"
 import Logger from "std/logger"
-import Calls from "calls"
-import Core from "core"
+import Calls from "../core/calls"
+import Core from "../core/core"
+import Rpc from "../core/rpc"
+import Ports from "../ports"
+import Types from "../types"
 import Effects from "effects"
 import Inbound from "inbound"
 import Mailbox from "mailbox"
-import Ports from "ports"
-import Rpc from "rpc"
-import Ticks from "ticks"
-import Types from "types"
 import {Held, LOST} from "held"
 import {Msg, Watch} from "mailbox"
 
@@ -55,12 +54,13 @@ end
 
 ## Starts a member with what the storage holds, as a follower. An error when the options do not hold
 ## (`raft.argument`), what the storage holds cannot be (`raft.corrupt`) or the address is taken (`raft.argument`).
+## On an error the caller still owns the storage and closes it; after an ok the member closes it when it is gone.
 def start[S](
   config: Ports.Config,
   machine: Ports.Machine[S],
   transport: Ports.Transport,
   storage: Ports.Storage,
-  ticks: Ticks.Ticks,
+  clock: Ports.Clock,
 ) -> Result[Ref[S]]
   saved = try storage.load.call()
   overhead = try Rpc.append_overhead(config.group, transport.me)
@@ -87,7 +87,7 @@ def start[S](
     machine: machine,
     transport: transport,
     storage: storage,
-    ticks: ticks,
+    clock: clock,
     group: config.group,
     node: node,
     state: machine.init.call(),
@@ -102,11 +102,11 @@ def start[S](
     init: -> { held },
     handle: &handle,
     terminate: some(&Effects.close),
-    timeout: timer(ticks),
+    timeout: timer(clock),
   )
 
   actor = Actor.start(behaviour, Actor.Options(capacity: INBOX))
-  case Mailbox.join(actor, transport, ticks)
+  case Mailbox.join(actor, transport, clock)
     ok(_) -> nil
     error(e) ->
       # Not `stop`: the address is another member's, and the watcher would free it.
@@ -117,25 +117,25 @@ def start[S](
 
   down: Channel[TaskDown] = Channel.new(1)
   Task.monitor(actor.task, down) do |notice| notice end
-  watcher = Task.spawn(&Mailbox.watch, Watch(down: down, transport: transport, ticks: ticks))
+  watcher = Task.spawn(&Mailbox.watch, Watch(down: down, transport: transport, storage: storage, clock: clock))
   ok(Ref(actor: actor, watcher: watcher))
 end
 
-## The bytes that the state machine answered for the command, once it is applied by the group. A follower that knows
-## the leader forwards the command to it. `raft.not_leader` when the member is not the leader and no leader is known
-## (or the one it forwarded to was not the leader), `raft.too_large` when the entry could not be sent in a frame,
-## `raft.unknown` when the leader was deposed first, `raft.timeout` when it took more than `timeout_ms`, and
-## `raft.closed` when the member ended.
+## Gives a command, bytes that `apply` reads, to the group and waits until it is applied; the answer is what `apply`
+## replied. On a follower that knows the leader the command goes to the leader (one hop) and the answer comes back;
+## with no leader known it is `raft.not_leader` (also when the one it forwarded to was not the leader),
+## `raft.too_large` when the entry could not be sent in a frame, `raft.unknown` when the leader was deposed first,
+## `raft.timeout` when it took more than `timeout_ms` and `raft.closed` when the member ended. A command that timed
+## out may still be applied later, and one that the caller repeats may be applied twice.
 def command[S](member: Ref[S], bytes: Bytes, timeout_ms: Int = 5_000) -> Result[Bytes]
   answer = try asked(Actor.call(member.actor.address, timeout_ms) do |reply| Msg.Command(bytes, reply) end)
   answer
 end
 
-## A linearizable read: `read` applied to the state of the group as of the moment of the call or later, so that it
-## shows every command that was answered before. The leader confirms with a majority that it still leads, and the
-## member waits until it has applied what the leader had committed. A follower that knows the leader asks it for the
-## read index. The errors are those of `command` (a read has no effect, so `raft.not_leader` is the answer when the
-## leader changed, and the caller may ask again).
+## A linearizable read: `read` applied to a state that has every command that was answered before the call. The
+## leader confirms with a round of heartbeats that it still leads, and a follower asks the leader for the point to wait
+## for in its own state. `raft.not_leader` when there is no leader or it changed on the way: ask again, a read has no
+## effect.
 def query[S, T](member: Ref[S], read: Fn[S, T], timeout_ms: Int = 5_000) -> Result[T]
   answer = try asked(
     Actor.call(member.actor.address, timeout_ms) do |reply: Actor.Reply[Result[S]]| Msg.Query(reply) end,
@@ -145,27 +145,26 @@ def query[S, T](member: Ref[S], read: Fn[S, T], timeout_ms: Int = 5_000) -> Resu
   ok(read.call(state))
 end
 
-## The state of the member now, with `read` applied to it. The member may be behind the leader: this is a read of
-## the state that it has applied, not a linearizable one.
+## Reads the state of this member with `read`, whatever the member is: the state may be behind the group, so this is
+## not a linearizable read.
 def local_query[S, T](member: Ref[S], read: Fn[S, T], timeout_ms: Int = 5_000) -> Result[T]
   state = try asked(Actor.call(member.actor.address, timeout_ms) do |reply: Actor.Reply[S]| Msg.State(reply) end)
   ok(read.call(state))
 end
 
-## The leader that the member knows: itself when it leads, none when it follows nobody (an election is on).
+## The leader that this member knows, itself included, or none while there is no one (an election is on).
 def leader[S](member: Ref[S], timeout_ms: Int = 5_000) -> Result[Optional[String]]
   asked(Actor.call(member.actor.address, timeout_ms) do |reply| Msg.Leader(reply) end)
 end
 
-## The role, term, leader and indexes of the member now.
+## The role, term, leader, commit index and applied index of this member now, whatever the member is.
 def status[S](member: Ref[S], timeout_ms: Int = 5_000) -> Result[Types.Status]
   asked(Actor.call(member.actor.address, timeout_ms) do |reply| Msg.Status(reply) end)
 end
 
-## Ends the member after it handled what its inbox held, and waits until its address and its ticks are free. The
-## callers that wait get `raft.closed`. An error is how the member ended if it did not stop (the crash of `apply`,
-## kind
-## `task.crashed`), or `raft.timeout`.
+## Ends the member after it handled what its inbox held, and waits until its address, its ticks and its storage are
+## free. The callers that wait get `raft.closed`. An error is how the member ended if it did not stop (the crash of
+## `apply`, kind `task.crashed`), or `raft.timeout`.
 def stop[S](member: Ref[S], timeout_ms: Int = 5_000) -> Result[Void]
   stopped = asked(Actor.stop(member.actor, timeout_ms))
   Task.await(member.watcher)
@@ -181,12 +180,12 @@ SEED_MAX = 2_147_483_647
 # answer that comes late for a call of an earlier start matches none of this one.
 ID_MAX = 4_611_686_018_427_387_904
 
-def timer[S](ticks: Ticks.Ticks) -> Optional[Actor.Timeout[Held[S]]]
-  case ticks
-    Ticks.Ticks.Every(ms) ->
+def timer[S](clock: Ports.Clock) -> Optional[Actor.Timeout[Held[S]]]
+  case clock.every_ms
+    some(ms) ->
       some(Actor.Timeout(after_ms: ->(_held: Held[S]) { some(ms) }, handle: &beat, kind: Actor.TimeoutKind.Deadline))
 
-    Ticks.Ticks.Manual(_) -> none
+    none -> none
   end
 end
 
@@ -206,11 +205,8 @@ end
 
 def handle[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
   step = serve_or_end(held, message)
-  case message
-    Msg.Rpc(_) -> Ticks.ended(held.ticks, Core.me(held.node))
-    Msg.Persisted(_, _) -> Ticks.ended(held.ticks, Core.me(held.node))
-    Msg.Tick -> Ticks.ended(held.ticks, Core.me(held.node))
-    _ -> nil
+  if Mailbox.counted?(message)
+    held.clock.ended.call(Core.me(held.node))
   end
 
   step

@@ -1,9 +1,9 @@
 import Group from "group"
 import Slow from "slow"
-import Memnet from "../src/memnet"
-import Memstore from "../src/memstore"
+import Memnet from "../src/adapters/memnet"
+import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
-import Rpc from "../src/rpc"
+import Rpc from "../src/core/rpc"
 
 # The member on real actors: a group on a memory network with a manual clock, so that a test gives the ticks and no
 # test waits for time. Each test ends with the members stopped and checks that no task is left.
@@ -172,6 +172,25 @@ def test_a_member_whose_address_is_taken_does_not_start_and_does_not_take_it_fro
   leaves_no_tasks(before, group)
 end
 
+def test_a_member_that_does_not_start_leaves_its_storage_to_the_caller() -> Result[Void]
+  closes: ATS[String, Int] = ATS.new()
+  clock = Raft.manual(50)
+  net = Memnet.new()
+  config = Raft.Config(members: ["a"])
+  first = try Raft.start(
+    config,
+    Group.machine(),
+    Memnet.transport(net, "a"),
+    Memstore.storage(Memstore.new()),
+    clock.ticks,
+  )
+
+  taken = Raft.start(config, Group.machine(), Memnet.transport(net, "a"), closing(Memstore.new(), closes), clock.ticks)
+  try Test.eq(kind_of(taken), Raft.ARGUMENT)
+  try Test.eq(closes.get("closed").unwrap_or(0), 0)
+  Raft.stop(first)
+end
+
 def test_options_that_do_not_hold_are_refused_before_any_task_starts() -> Result[Void]
   before = Task.pending_count()
   net = Memnet.new()
@@ -211,6 +230,43 @@ end
 def crash(state: Int, command: Bytes) -> Raft.Applied[Int]
   nothing: Optional[Int] = none
   Raft.Applied(state: state + nothing.unwrap!, reply: command)
+end
+
+# A storage that counts its closes, by the member that holds it.
+def closing(store: Memstore.Store, closes: ATS[String, Int]) -> Raft.Storage
+  inner = Memstore.storage(store)
+  Raft.Storage(
+    load: inner.load,
+    save_vote: inner.save_vote,
+    write: inner.write,
+    close: -> { _ = closes.add("closed", 1) },
+  )
+end
+
+def test_a_member_closes_its_storage_once_when_it_stops_and_when_it_crashes() -> Result[Void]
+  closes: ATS[String, Int] = ATS.new()
+  clock = Raft.manual(50)
+  net = Memnet.new()
+  config = Raft.Config(members: ["a"])
+  stopped = try Raft.start(
+    config,
+    Group.machine(),
+    Memnet.transport(net, "a"),
+    closing(Memstore.new(), closes),
+    clock.ticks,
+  )
+
+  try Test.eq(closes.get("closed").unwrap_or(0), 0)
+  try Raft.stop(stopped)
+  try Raft.stop(stopped)
+  try Test.eq(closes.get("closed").unwrap_or(0), 1)
+  machine = Raft.Machine(init: -> { 0 }, apply: ->(state: Int, command: Bytes) { crash(state, command) })
+  crashing = try Raft.start(config, machine, Memnet.transport(net, "a"), closing(Memstore.new(), closes), clock.ticks)
+
+  try clock.advance.call(25)
+  try Test.eq(kind_of(Raft.command(crashing, Group.command(1), 100)), Raft.TIMEOUT)
+  try Test.eq(kind_of(Raft.stop(crashing)), "task.crashed")
+  Test.eq(closes.get("closed").unwrap_or(0), 2)
 end
 
 def test_a_state_machine_that_crashes_ends_its_member_and_stop_reports_it_and_frees_what_it_held() -> Result[Void]
