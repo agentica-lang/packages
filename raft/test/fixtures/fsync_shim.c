@@ -1,0 +1,39 @@
+/* A counting fdatasync and fsync, loaded with LD_PRELOAD on Linux (test/fsync_test.agc). Each call on a regular file or a
+   directory appends "<call> <path> <size>\n" to the file FSYNC_SHIM_LOG, so a test sees the order of the syncs against
+   the marks that the program under test appends to the same file; then the real call runs. A copy of
+   tests/fixtures/fsync_shim.c of the agentica repository, which logs regular files only. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void note(const char *call, int fd) {
+  const char *log = getenv("FSYNC_SHIM_LOG");
+  struct stat info;
+  if (!log || fstat(fd, &info) != 0 || !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode))) return;
+  char link[64], path[4096];
+  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(link, path, sizeof path - 1);
+  if (n < 0) return;
+  path[n] = '\0';
+  char line[4200];
+  int len = snprintf(line, sizeof line, "%s %s %lld\n", call, path, (long long)info.st_size);
+  int out = open(log, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+  if (out < 0) return;
+  /* One write per line: O_APPEND keeps lines of two pool threads whole. */
+  (void)!write(out, line, (size_t)len);
+  close(out);
+}
+
+int fdatasync(int fd) {
+  note("fdatasync", fd);
+  return ((int (*)(int))dlsym(RTLD_NEXT, "fdatasync"))(fd);
+}
+
+int fsync(int fd) {
+  note("fsync", fd);
+  return ((int (*)(int))dlsym(RTLD_NEXT, "fsync"))(fd);
+}

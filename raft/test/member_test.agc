@@ -239,6 +239,7 @@ def closing(store: Memstore.Store, closes: ATS[String, Int]) -> Raft.Storage
     load: inner.load,
     save_vote: inner.save_vote,
     write: inner.write,
+    failed: inner.failed,
     close: -> { _ = closes.add("closed", 1) },
   )
 end

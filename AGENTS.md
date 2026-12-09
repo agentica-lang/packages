@@ -268,7 +268,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      does the actions of a rule: it finds the reply handle of a token and answers, or posts, and never
                      runs the core) and src/shell/inbound.agc (decode, `call`: a call of a caller or of a member that
                      forwarded it, given to `Calls`, and the `Arrival` run on the core), src/ports.agc the records of
-                     the ports (Machine, Transport, Storage with `close`, `Clock` the clock of a member that
+                     the ports (Machine, Transport, Storage with `failed` and `close`, `Clock` the clock of a member that
                      `Ticks.clock` fills, `Saved` what the storage holds; `Core.Saved` re-exports it) and Config,
                      src/adapters/ticks.agc the ticks (a timer, or a manual source whose `advance` returns when no
                      message is left on its way; `Mailbox.counted?` says which `Msg` it counts),
@@ -338,7 +338,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      memory store and on the disk store (two segment sizes), disk_test.agc the disk across a restart (a torn
                      tail and a hole cut with a warning, a sealed segment, a gap or a vote that is damaged is corrupt, a cut
                      never comes back, a directory held once, a failed disk, a group of three on disk restarted),
-                     places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
+                     fsync_test.agc the order of the fsyncs (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims; Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
                      vectors written by hand and properties of round trip, truncation and flipped bytes); the transport
                      on `cluster` is tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the
                      outbox against a list,

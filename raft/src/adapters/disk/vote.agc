@@ -11,12 +11,18 @@ struct Vote
   voted_for: Optional[String]
 end
 
-## The vote that the directory holds. A file that is not a vote is `raft.corrupt`.
+## The vote that the directory holds. No file is no vote; a file that cannot be read, or is not a vote, is
+## `raft.corrupt`: a member that read it as no vote could vote twice in a term.
 def load(dir: String) -> Result[Vote]
   path = file_of(dir)
-  return ok(Vote(term: 0, voted_for: none)) if not File.stat(path, IO_MS).ok?
+  read = File.binread(path, IO_MS)
+  if not read.ok?
+    return ok(Vote(term: 0, voted_for: none)) if kind_of(read) == "io.not_found"
 
-  bytes = try File.binread(path, IO_MS)
+    return error("raft: the vote file #{path} cannot be read: #{read.message}", kind: Types.CORRUPT)
+  end
+
+  bytes = read.unwrap!
   return error("raft: the vote file #{path} is too short", kind: Types.CORRUPT) if bytes.size < CRC
   return error("raft: the vote file #{path} is damaged", kind: Types.CORRUPT) if not sound?(bytes)
 
@@ -46,6 +52,13 @@ CRC = 4
 IO_MS = 30_000
 
 def file_of(dir: String) -> String = "#{dir}/vote"
+
+def kind_of[T](result: Result[T]) -> String
+  case result
+    ok(_) -> ""
+    error(e) -> e.kind
+  end
+end
 
 def sound?(bytes: Bytes) -> Bool
   wanted = Binary.read_u32_be(bytes, 0)

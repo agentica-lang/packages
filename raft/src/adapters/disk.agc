@@ -26,9 +26,10 @@
 ## failure of it is not reported by std.
 ##
 ## `load` is `raft.corrupt` for a sealed segment that is not whole, a gap or an overlap of the indexes, or a vote file
-## that is not one: the log was damaged after it was made durable, and nothing here repairs it. The operator keeps the
-## directory, brings the member back from the others (an empty directory joins as a new member) and does not edit the
-## segments by hand.
+## that is damaged or cannot be read (only a missing one is no vote): the log was damaged after it was made durable,
+## and nothing here repairs it. The operator keeps the directory and does not edit the segments by hand. Starting
+## the member on an empty directory is a member with no memory: it may vote again in a term in which it voted (see
+## the page of the package for when that is acceptable).
 
 import Log from "../core/log"
 import Ports from "../ports"
@@ -51,6 +52,7 @@ def storage(dir: String, options: Options = Options()) -> Result[Ports.Storage]
     return error("raft: segment_bytes is #{options.segment_bytes}, it must be at least 1", kind: Types.ARGUMENT)
   end
 
+  # Unbounded: `write` must never wait, and what is queued is bounded by what the member has in flight.
   jobs: Channel[Job] = Channel.new()
   started: Channel[Bool] = Channel.new(1)
   flags: ATS[String, Int] = ATS.new()
@@ -71,6 +73,7 @@ def storage(dir: String, options: Options = Options()) -> Result[Ports.Storage]
       write: ->(after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) {
         write(disk, after, entries, done)
       },
+      failed: -> { broken?(disk) },
       close: -> { close(disk) },
     ),
   )
@@ -85,6 +88,8 @@ LOAD_MS = 600_000
 SEND_MS = 1_000
 IDLE_MS = 60_000
 FAILED = "failed"
+# The last index that the caller has handed over, so that a write that does not follow the log is refused at once.
+LAST = "last"
 
 struct Disk
   dir: String
@@ -108,8 +113,11 @@ end
 
 def closed() -> Result[Void] = error("raft: the disk store is closed", kind: Types.CLOSED)
 
+# The writer ended with no one asking it to, as a crash would end it: the store is as failed as after an error.
+def broken?(disk: Disk) -> Bool = disk.flags.get(FAILED).ok? or (not disk.jobs.closed? and not disk.task.alive?)
+
 def usable(disk: Disk) -> Result[Void]
-  return closed() if disk.jobs.closed? or disk.flags.get(FAILED).ok?
+  return closed() if disk.jobs.closed? or broken?(disk)
 
   ok()
 end
@@ -126,7 +134,11 @@ def load(disk: Disk) -> Result[Ports.Saved]
   reply: Channel[Result[Ports.Saved]] = Channel.new(1)
   try submit(disk, Job.Load(reply))
   case reply.recv(LOAD_MS)
-    ok(result) -> result
+    ok(result) ->
+      saved = try result
+      disk.flags.put(LAST, Log.last_index(saved.log))
+      ok(saved)
+
     error(_) -> error("raft: the disk store did not answer a load", kind: Types.CLOSED)
   end
 end
@@ -138,7 +150,34 @@ end
 
 def write(disk: Disk, after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) -> Result[Void]
   try usable(disk)
-  submit(disk, Job.Write(after, try Segments.encode(entries), done))
+  try follows(disk, after, entries)
+  try submit(disk, Job.Write(after, try Segments.encode(entries), done))
+  remember(disk, after, entries)
+  ok()
+end
+
+# Before a load the store does not know the log, so only a cut that is given can be checked.
+def follows(disk: Disk, after: Optional[Int], entries: List[Types.Entry]) -> Result[Void]
+  known = disk.flags.get(LAST)
+  return ok() if not known.ok? and after.none?
+
+  base = after.unwrap_or(known.unwrap_or(0))
+  if base < 0 or (known.ok? and base > known.unwrap!) or not Log.consecutive?(base, entries)
+    return error(
+      "raft: a write of #{entries.size} entries after #{base} does not follow the log",
+      kind: Types.ARGUMENT,
+    )
+  end
+
+  ok()
+end
+
+def remember(disk: Disk, after: Optional[Int], entries: List[Types.Entry]) -> Void
+  if not entries.empty?
+    disk.flags.put(LAST, entries.last.index)
+  elsif after.some?
+    disk.flags.put(LAST, after.unwrap!)
+  end
 end
 
 # Refuses later calls, waits for what was accepted and for the writer to free its files and its lock.
@@ -269,7 +308,7 @@ end
 # One fsync for the writes of the batch, then their reports in the order of the writes.
 def report(writer: Writer, current: Optional[Segments.Segments], waiting: List[Fn[Void]]) -> Void
   case current
-    some(held) if not waiting.empty? ->
+    some(held) if not waiting.empty? and not writer.flags.get(FAILED).ok? ->
       case Segments.sync(held)
         ok(_) -> waiting.each(->(done) { done.call() })
         error(e) -> fail(writer, e)

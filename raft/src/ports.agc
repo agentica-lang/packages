@@ -54,18 +54,24 @@ end
 ## The disk of a member. `load` is what it holds after a crash. `save_vote` is durable when it returns, and the
 ## member carries out nothing that follows before. `write` cuts the log after an index when there is one and then
 ## appends the entries, as one atomic write, and calls `done` when it is durable: from `write` itself when the disk
-## is fast (the memory store does), or from another task later. The writes are reported in the order they were made
-## (`done` of an earlier write first), and a write that fails is an error of `write` and no `done`. A `done` that
-## cannot reach the member because its inbox stayed full ends the member, which a stalled follower would otherwise
-## wait on for ever. `close` frees what the disk holds (a file, say) once the writes that it accepted are durable and
-## reported; it may be called again, and a `write` or `save_vote` after it is `raft.closed`. The caller owns the
-## storage until `start` returns ok: when `start` is an error the member never ran and the caller closes the storage
-## itself; after an ok the member calls `close` once, when it is gone, however it ended, and a `done` that comes after
-## is ignored. `Conformance` runs the cases that a storage must pass.
+## is fast (the memory store does), or from another task later. The entries must carry the indexes after the cut (or
+## after the last entry when there is none), and a cut can be at most at the last entry, else `write` is
+## `raft.argument` and nothing is done. A write with no entries and no cut is whole too: its `done` is called, once
+## and in its turn. The writes are reported in the order they were made (`done` of an earlier write first), and a write
+## that fails is an error of `write` and no `done`. A `done` that cannot reach the member because its inbox stayed full
+## ends the member, which a stalled follower would otherwise wait on for ever. `failed` says that the disk broke after
+## `write` had returned (a write or an fsync that gave an error): the reports that were not made never will be, and the
+## member, which asks on each message, ends at once instead of waiting for them. `close` frees what the disk holds (a
+## file, say) once the writes that it accepted are durable and reported; it may be called again, and a `write` or
+## `save_vote` after it is `raft.closed`. The caller owns the storage until `start` returns ok: when `start` is an
+## error the member never ran and the caller closes the storage itself; after an ok the member calls `close` once,
+## when it is gone, however it ended, and a `done` that comes after is ignored. `Conformance` runs the cases that a
+## storage must pass.
 struct Storage
   load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]
   write: Fn[Optional[Int], List[Types.Entry], Fn[Void], Result[Void]]
+  failed: Fn[Bool]
   close: Fn[Void]
 end
 

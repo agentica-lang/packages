@@ -9,9 +9,10 @@
 ##
 ## What the cases hold a storage to: a new place loads nothing; the vote of `save_vote` is what `load` gives; a `write`
 ## that returned is in what `load` gives, in order, after a cut of the log; the `done` of each write is called once, in
-## the order of the writes, before `close` returns; `close` may be called again; a `write` or a `save_vote` after it is
-## `raft.closed` and calls no `done`; a batch over 1 MiB is whole; and what was written is there after a close and a
-## new storage over the same place.
+## the order of the writes (a write with no entries and no cut too), before `close` returns; a write whose entries do
+## not follow the log is `raft.argument` and does nothing; `failed` is false; `close` may be called again; a `write` or
+## a `save_vote` after it is `raft.closed` and calls no `done`; a batch over 1 MiB is whole; and what was written is
+## there after a close and a new storage over the same place.
 
 import Log from "core/log"
 import Ports from "ports"
@@ -77,9 +78,12 @@ def cases() -> List[Case]
   [
     Case(name: "a new place loads nothing", body: &loads_nothing),
     Case(name: "a vote is what load gives", body: &keeps_the_vote),
-    Case(name: "written entries are loaded in order", body: &loads_what_was_written),
+    Case(name: "written entries are loaded in order, whatever their kind", body: &loads_what_was_written),
+    Case(name: "a load twice gives the same", body: &loads_twice),
     Case(name: "a write cuts the log after an index and appends", body: &cuts_and_appends),
-    Case(name: "each write is reported once, in the order of the writes", body: &reports_in_order),
+    Case(name: "a write that does not follow the log is raft.argument and does nothing", body: &refuses_a_gap),
+    Case(name: "each write is reported once, in the order of the writes, an empty one too", body: &reports_in_order),
+    Case(name: "a storage is not failed", body: &is_not_failed),
     Case(name: "what was written is there after a close and a new storage", body: &survives_a_reopen),
     Case(name: "close can be called again", body: &closes_twice),
     Case(name: "a call after close is raft.closed", body: &refuses_after_close),
@@ -131,6 +135,10 @@ end
 def entry(index: Int, term: Int, size: Int = 3) -> Types.Entry
   data = Bytes.concat(List.repeat(Bytes.from_list([index % 256]).unwrap!, size))
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: data)
+end
+
+def kinded(index: Int, kind: Types.EntryKind) -> Types.Entry
+  Types.Entry(index: index, term: 2, kind: kind, data: Bytes.from_list([index]).unwrap!)
 end
 
 def entries(first: Int, last: Int, term: Int) -> List[Types.Entry]
@@ -188,7 +196,63 @@ def loads_what_was_written(place: Place) -> Result[Void]
       try disk.write.call(none, entries(1, 3, 1), nothing())
       try expect(try log_of(disk) == entries(1, 3, 1), "the three entries")
       try disk.write.call(none, entries(4, 5, 2), nothing())
-      expect(try log_of(disk) == entries(1, 3, 1) + entries(4, 5, 2), "the five entries")
+      try expect(try log_of(disk) == entries(1, 3, 1) + entries(4, 5, 2), "the five entries")
+      kinds = [kinded(6, Types.EntryKind.Noop), kinded(7, Types.EntryKind.Config), kinded(8, Types.EntryKind.Command)]
+      try disk.write.call(none, kinds, nothing())
+      expect(try log_of(disk) == entries(1, 3, 1) + entries(4, 5, 2) + kinds, "a Noop, a Config and a Command")
+    },
+  )
+end
+
+def loads_twice(place: Place) -> Result[Void]
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.save_vote.call(2, some("a"))
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      first = try disk.load.call()
+      second = try disk.load.call()
+      try expect(first.term == second.term and first.voted_for == second.voted_for, "the same vote twice")
+      expect(Log.to_list(first.log) == Log.to_list(second.log), "the same log twice")
+    },
+  )
+end
+
+def refuses_a_gap(place: Place) -> Result[Void]
+  reports: Channel[Int] = Channel.new()
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      # A member loads before it writes: that is when the store learns what the log is.
+      try disk.load.call()
+      try disk.write.call(none, entries(1, 3, 1), nothing())
+      report = -> { _ = reports.send(1, 0) }
+      try expect(
+        kind_of(disk.write.call(none, [entry(5, 1)], report)) == Types.ARGUMENT,
+        "an entry that skips an index",
+      )
+
+      try expect(
+        kind_of(disk.write.call(none, [entry(4, 1), entry(6, 1)], report)) == Types.ARGUMENT,
+        "a batch with a gap",
+      )
+
+      try expect(
+        kind_of(disk.write.call(some(9), [entry(10, 1)], report)) == Types.ARGUMENT,
+        "a cut past the last entry",
+      )
+
+      try expect(
+        kind_of(disk.write.call(some(1), [entry(3, 1)], report)) == Types.ARGUMENT,
+        "an entry that skips after a cut",
+      )
+
+      try expect(try log_of(disk) == entries(1, 3, 1), "the log as it was")
+      try disk.write.call(none, [entry(4, 1)], nothing())
+      expect(
+        try log_of(disk) == entries(1, 4, 1) and reports.empty?,
+        "the next entry taken and no report of a refused one",
+      )
     },
   )
 end
@@ -211,8 +275,16 @@ end
 def reports_in_order(place: Place) -> Result[Void]
   reports: Channel[Int] = Channel.new()
   disk = try place.open.call()
+  index = 1
   for n in 1..WRITES
-    try disk.write.call(none, [entry(n, 1)], -> { _ = reports.send(n, 0) })
+    # Every fifth write has no entries and no cut: it is reported in its turn too.
+    held: List[Types.Entry] = []
+    if n % 5 != 0
+      held = [entry(index, 1)]
+      index = index + 1
+    end
+
+    try disk.write.call(none, held, -> { _ = reports.send(n, 0) })
   end
 
   disk.close.call()
@@ -225,6 +297,15 @@ def reports_in_order(place: Place) -> Result[Void]
   end
 
   expect(reported == (1..WRITES).to_a, "each write reported once, in order, by the time close returns")
+end
+
+def is_not_failed(place: Place) -> Result[Void]
+  disk = try place.open.call()
+  try expect(not disk.failed.call(), "a new storage that is not failed")
+  try disk.write.call(none, entries(1, 2, 1), nothing())
+  try expect(not disk.failed.call(), "a storage that wrote is not failed")
+  disk.close.call()
+  expect(not disk.failed.call(), "a storage that was closed is not failed")
 end
 
 def survives_a_reopen(place: Place) -> Result[Void]

@@ -184,9 +184,8 @@ end
 
 def path_of(dir: String, first: Int) -> String = "#{dir}/#{name_of(first)}"
 
-# The first indexes of the segments in `names`, in order. A name that ends in `.log` and is not a segment is a
-# mistake of
-# an operator, and a log with a file missing would be worse than one that does not start.
+# The first indexes of the segments in `names`, in order. A name that ends in `.log` and is not a segment is a mistake
+# of an operator, and a log that skips a file would be worse than one that does not start.
 def firsts_of(names: List[String]) -> Result[List[Int]]
   firsts: List[Int] = []
   for name in names.select(->(name) { name.end_with?(SEGMENT) })

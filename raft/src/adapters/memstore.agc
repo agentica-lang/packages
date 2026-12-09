@@ -30,6 +30,7 @@ def storage(store: Store) -> Ports.Storage
     write: ->(cut: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) {
       write(store, closed, cut, entries, done)
     },
+    failed: -> { false },
     close: -> { closed.put(CLOSED, 1) },
   )
 end
@@ -60,7 +61,12 @@ def write(
 ) -> Result[Void]
   try ensure_open(closed)
   held = saved(store)
-  kept = Log.truncate_after(held.log, after.unwrap_or(Log.last_index(held.log)))
+  cut = after.unwrap_or(Log.last_index(held.log))
+  if cut < 0 or cut > Log.last_index(held.log) or not Log.consecutive?(cut, entries)
+    return error("raft: a write of #{entries.size} entries after #{cut} does not follow the log", kind: Types.ARGUMENT)
+  end
+
+  kept = Log.truncate_after(held.log, cut)
   store.saved.put(KEY, held.with(log: Log.append(kept, entries)))
   done.call()
   ok()
