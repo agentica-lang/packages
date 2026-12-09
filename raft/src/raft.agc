@@ -9,9 +9,9 @@
 ##
 ## Not yet: the cluster network, and a disk that survives the program.
 
-import Member from "member"
+import Clock from "adapters/ticks"
 import Ports from "ports"
-import Clock from "ticks"
+import Member from "shell/member"
 import Types from "types"
 
 export Ports.Applied

@@ -1,6 +1,6 @@
-import Calls from "../src/calls"
-import Core from "../src/core"
-import Rpc from "../src/rpc"
+import Calls from "../src/core/calls"
+import Core from "../src/core/core"
+import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 
 # The rules of the calls that wait in a member, with no actor: what a call becomes at each event, as the actions that

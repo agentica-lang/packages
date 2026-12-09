@@ -1,8 +1,8 @@
-import Log from "../src/log"
-import Memnet from "../src/memnet"
-import Memstore from "../src/memstore"
+import Log from "../src/core/log"
+import Memnet from "../src/adapters/memnet"
+import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
-import Ticks from "../src/ticks"
+import Ticks from "../src/adapters/ticks"
 import Types from "../src/types"
 
 # The memory network, the memory disk and the manual ticks, alone: what a member relies on of each.

@@ -7,8 +7,8 @@
 ## handled it and whatever it did is on its way in turn, so `advance` and `settle` return when no message is left
 ## anywhere: what a tick caused, an election, a replication, a commit, has happened.
 
+import Types from "../types"
 import Registry from "registry"
-import Types from "types"
 
 ## Where the ticks come from. `Every` is one tick each `ms` of real time. `Manual` is a source made by `manual`.
 enum Ticks

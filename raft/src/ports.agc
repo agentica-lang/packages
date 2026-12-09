@@ -2,7 +2,7 @@
 ## options of the group. A port is a record of functions that an adapter fills (`Memnet`, `Memstore`, and later the
 ## cluster and the disk) and a test replaces.
 
-import Log from "log"
+import Log from "core/log"
 import Types from "types"
 
 ## What a node keeps across a crash: the term and the vote that `SaveVote` wrote, and the log that `Persist` wrote

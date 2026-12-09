@@ -4,10 +4,10 @@
 ## an AppendEntries only once the entries it vouches for are durable; a leader sends at once (its disk and the network
 ## work in parallel, thesis 10.2.1) but counts itself in a majority only up to what is durable.
 
+import Types from "../types"
 import Log from "log"
 import Reads from "reads"
 import Rpc from "rpc"
-import Types from "types"
 import {Ack, Effect, Node, Role, Stepped, arm, idle, progress_of, quorum} from "node"
 
 ## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for

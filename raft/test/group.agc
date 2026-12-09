@@ -2,11 +2,11 @@
 ## list of the numbers that it was given (so that a test sees what every member applied, and in what order), a
 ## command is a number in `Term`, and its reply is the sum so far.
 
-import Log from "../src/log"
-import Memnet from "../src/memnet"
-import Memstore from "../src/memstore"
+import Log from "../src/core/log"
+import Memnet from "../src/adapters/memnet"
+import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
-import Rpc from "../src/rpc"
+import Rpc from "../src/core/rpc"
 import Slow from "slow"
 
 ## The members that run (by name), and the storage of each one, which outlives it. The disk of a member can be

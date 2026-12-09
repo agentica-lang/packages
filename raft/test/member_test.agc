@@ -1,9 +1,9 @@
 import Group from "group"
 import Slow from "slow"
-import Memnet from "../src/memnet"
-import Memstore from "../src/memstore"
+import Memnet from "../src/adapters/memnet"
+import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
-import Rpc from "../src/rpc"
+import Rpc from "../src/core/rpc"
 
 # The member on real actors: a group on a memory network with a manual clock, so that a test gives the ticks and no
 # test waits for time. Each test ends with the members stopped and checks that no task is left.

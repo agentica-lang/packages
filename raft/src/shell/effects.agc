@@ -4,10 +4,10 @@
 
 import Actor from "std/actor"
 import Logger from "std/logger"
-import Calls from "calls"
-import Core from "core"
-import Rpc from "rpc"
-import Types from "types"
+import Calls from "../core/calls"
+import Core from "../core/core"
+import Rpc from "../core/rpc"
+import Types from "../types"
 import {Held, LOST} from "held"
 import {GONE, Mailbox, Msg, tell} from "mailbox"
 

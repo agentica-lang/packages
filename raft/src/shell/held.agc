@@ -2,10 +2,10 @@
 ## `calls`, which knows nothing of the reply handles of the actor: those are here, by the token that `calls` gives.
 
 import Actor from "std/actor"
-import Calls from "calls"
-import Core from "core"
-import Ports from "ports"
-import Ticks from "ticks"
+import Ticks from "../adapters/ticks"
+import Calls from "../core/calls"
+import Core from "../core/core"
+import Ports from "../ports"
 
 LOST = "lost"
 

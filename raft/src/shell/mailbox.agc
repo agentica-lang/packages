@@ -2,9 +2,9 @@
 ## and the task that frees the address when the member is gone.
 
 import Actor from "std/actor"
-import Ports from "ports"
-import Ticks from "ticks"
-import Types from "types"
+import Ticks from "../adapters/ticks"
+import Ports from "../ports"
+import Types from "../types"
 import {Held} from "held"
 
 GONE = ["channel.gone", "channel.closed"]

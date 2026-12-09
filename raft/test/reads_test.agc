@@ -1,7 +1,7 @@
 import Cluster from "cluster"
-import Core from "../src/core"
-import Log from "../src/log"
-import Rpc from "../src/rpc"
+import Core from "../src/core/core"
+import Log from "../src/core/log"
+import Rpc from "../src/core/rpc"
 import Sim from "sim"
 
 # The reads of the leader (thesis 6.4) in the core, one rule at a time. The properties are the simulator's: its

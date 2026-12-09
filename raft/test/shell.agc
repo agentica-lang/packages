@@ -13,10 +13,10 @@
 ## storage. A `Forward` is never repeated by the simulated network: the leader keeps no id of the calls it took, so a
 ## command that came twice would be done twice (memnet and net do not repeat messages).
 
-import Calls from "../src/calls"
-import Core from "../src/core"
+import Calls from "../src/core/calls"
+import Core from "../src/core/core"
 import Invariants from "invariants"
-import Rpc from "../src/rpc"
+import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 
 ## The bound of `max_pending` of a node of the simulator, low enough for a run to reach it. The numbers of the calls

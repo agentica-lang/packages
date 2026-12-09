@@ -4,7 +4,7 @@
 ## Every message travels in an `Envelope` that names the group and the sender, so one mailbox of a node can serve many
 ## groups. The bytes are `Term` (CBOR); a message that does not decode is a `raft.corrupt` error.
 
-import Types from "types"
+import Types from "../types"
 
 # The most bytes that CBOR spends on the length of a list of entries (a 64-bit length: 1 + 8), reserved in every frame.
 LIST_HEADER_BYTES = 9
