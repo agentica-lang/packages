@@ -48,6 +48,35 @@ Feature: Groups of mailboxes
     And the members of the group "auditors" on "beta" are "" within 3000 ms
     And the members of the group "workers" on "alpha" are "alpha/audit" within 100 ms
 
+  Scenario: A peer with a smaller frame limit is sent no frame over it, and the link stays
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
+    And the node "beta" starts with the cookie "the-cookie-of-the-cluster", dials "alpha" and has a frame limit of 256 bytes
+    And "alpha" has the peers "beta" within 5000 ms
+    And "alpha" has the mailbox "jobs"
+    And "beta" has the mailbox "jobs"
+    And "beta" joins the group "workers" with the mailbox "jobs"
+    When "alpha" sends "beta" a message of 1000 bytes in the mailbox "jobs" and it fails with "cluster.too_large"
+    And "alpha" joins a group of a name of 240 bytes with the mailbox "jobs"
+    And "alpha" joins the group "workers" with the mailbox "jobs"
+    Then "alpha" still has the peers "beta" 1000 ms later
+    And "alpha" sends "beta" the job 5 named "small" in the mailbox "jobs"
+    And the mailbox "jobs" of "beta" has received within 3000 ms:
+      | job 5 small from alpha |
+    And the members of the group "workers" on "beta" are "beta/jobs" within 100 ms
+    And the members of the group "workers" on "alpha" are "alpha/jobs, beta/jobs" within 3000 ms
+
+  Scenario: Groups over the frame limit of a peer that links are not said, and the link comes up
+    Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
+    And "alpha" has the mailbox "jobs"
+    And "alpha" joins a group of a name of 240 bytes with the mailbox "jobs"
+    And "alpha" joins the group "workers" with the mailbox "jobs"
+    When the node "beta" starts with the cookie "the-cookie-of-the-cluster", dials "alpha" and has a frame limit of 256 bytes
+    Then "alpha" has the peers "beta" within 5000 ms
+    And "beta" has the peers "alpha" within 5000 ms
+    And "alpha" has dropped 1 messages within 3000 ms
+    And the members of the group "workers" on "beta" are "" within 100 ms
+    And "beta" still has the peers "alpha" 500 ms later
+
   Scenario: The members of a node that goes down are gone
     Given the node "alpha" starts with the cookie "the-cookie-of-the-cluster"
     And the node "beta" starts with the cookie "the-cookie-of-the-cluster" and dials "alpha"

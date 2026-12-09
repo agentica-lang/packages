@@ -80,8 +80,8 @@ def test_the_client_answers_with_its_proof_once_the_server_proof_is_right() -> R
   answer = try Handshake.answer(cookie(), session(), bytes_of(SERVER_PROOF))
   try Test.eq(answer, Types.Message.Proof(bytes_of(CLIENT_PROOF)))
   proof = bytes_of(CLIENT_PROOF)
-  try Test.eq(Handshake.accept(cookie(), session(), proof), ok(Types.Message.Welcome))
-  Test.eq(kind_of(Handshake.accept(cookie(), session(), proof.take(Types.PROOF_BYTES - 1))), Types.REFUSED)
+  try Test.eq(Handshake.accept(cookie(), session(), proof, 1000), ok(Types.Message.Welcome(some(1000))))
+  Test.eq(kind_of(Handshake.accept(cookie(), session(), proof.take(Types.PROOF_BYTES - 1), 1000)), Types.REFUSED)
 end
 
 def test_the_client_refuses_a_server_proof_that_is_wrong_or_is_its_own() -> Result[Void]
@@ -116,10 +116,10 @@ def test_every_frame_of_the_handshake_fits_before_the_welcome() -> Result[Void]
   nonce = bytes_of(CLIENT_NONCE)
   proof = bytes_of(SERVER_PROOF)
   messages = [
-    Types.Message.Hello(name, nonce),
+    Types.Message.Hello(name, nonce, some(Types.MAX_FRAME_BYTES)),
     Types.Message.Challenge(name, bytes_of(SERVER_NONCE), proof),
     Types.Message.Proof(proof),
-    Types.Message.Welcome,
+    Types.Message.Welcome(some(Types.MAX_FRAME_BYTES)),
   ]
 
   for message in messages

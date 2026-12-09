@@ -77,11 +77,12 @@ def answer(cookie: Bytes, session: Session, server_proof: Bytes) -> Result[Types
   ok(Types.Message.Proof(proof(cookie, CLIENT, session)))
 end
 
-## What the server writes after a proof: `Welcome`, when the proof of the client is right.
-def accept(cookie: Bytes, session: Session, client_proof: Bytes) -> Result[Types.Message]
+## What the server writes after a proof: `Welcome` with its frame limit `max_frame_bytes`, when the proof of the client
+## is right.
+def accept(cookie: Bytes, session: Session, client_proof: Bytes, max_frame_bytes: Int) -> Result[Types.Message]
   return refused("the node does not know the cookie") if not right?(cookie, CLIENT, session, client_proof)
 
-  ok(Types.Message.Welcome)
+  ok(Types.Message.Welcome(some(max_frame_bytes)))
 end
 
 private
