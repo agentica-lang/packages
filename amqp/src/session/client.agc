@@ -15,6 +15,8 @@ import Methods from "../protocol/methods"
 import Request from "request"
 import Session from "session"
 import Shutdown from "shutdown"
+import Sinks from "sinks"
+import Watch from "watch"
 
 export Session.Start
 
@@ -48,12 +50,13 @@ struct Chan
 end
 
 ## A consumer of a channel: the tag that names it (the one the caller gave, or one made for it), and its events, which
-## the caller reads with `consumer.events.recv(ms)`: the messages, and then its end, once (`Messages.Event`). The session
-## makes the events for the prefetch that the broker applies to the consumer (the answered `qos` of the channel, or 100)
-## and 2 more, so a consumer that acks what it reads never fills them; one that does fill them (it reads too slowly, or
-## has `no_ack`) is cancelled, and its events close with `amqp.limit`. A reader that is done must `cancel` the consumer
-## and not close its events: the messages that were in stay unacked until the channel closes, and the consumer timeout
-## of RabbitMQ then closes the channel.
+## the caller reads with `consumer.events.recv(ms)`: the messages, and then its end, once (`Messages.Event`). The
+## session makes the events when the broker answers `consume-ok`, for the prefetch that it applies to the consumer (the
+## answered `qos` of the channel, or 100) and 2 more, so a consumer that acks what it reads never fills them. A reader
+## that fills them (it reads too slowly, or has `no_ack`) is cancelled: what was in the events goes back to its queue
+## with `basic.reject` and `requeue` (a `no_ack` consumer loses it), and the events close with `amqp.limit`, which is
+## all the reader gets. A reader that is done must `cancel` the consumer and not close its events: the messages that
+## were in stay unacked until the channel closes, and the consumer timeout of RabbitMQ then closes the channel.
 struct Consumer
   tag: String
   events: Channel[Messages.Event]
@@ -277,10 +280,10 @@ def get(chan: Chan, queue: String, no_ack: Bool = true) -> Result[Optional[Conte
 end
 
 ## Sets the prefetch of the consumers that start on the channel from now on (`basic.qos`): at most `prefetch_count`
-## messages that are not acked for each of them. Only a `qos` that is not `global` (the limit of the whole channel, which
-## RabbitMQ deprecates) sets it, and it counts once the broker has answered: wait for `qos` before `consume`. A channel
-## with no such answer gets 100 at its first `consume`. 0 is no limit, and then the events of a consumer hold 1000
-## messages. A count over 65535 is `amqp.argument`.
+## messages that are not acked for each of them. Only a `qos` that is not `global` (the limit of the whole channel,
+## which RabbitMQ deprecates) sets it, and it counts once the broker has answered: wait for `qos` before `consume`. A
+## channel with no such answer gets 100 at its first `consume`. 0 is no limit, and then the events of a consumer hold
+## 1000 messages. A count over 65535 is `amqp.argument`.
 def qos(chan: Chan, prefetch_count: Int, global: Bool = false) -> Result[Void]
   if prefetch_count < 0 or prefetch_count > MAX_PREFETCH
     return Errors.argument("the prefetch #{prefetch_count} is not from 0 to #{MAX_PREFETCH}")
@@ -297,14 +300,21 @@ end
 ## Starts a consumer on a queue (`basic.consume`). `tag` names it (empty: one is made, `agentica.N`, which no other
 ## consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each
 ## message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`,
-## `nack` or `reject`. A channel that had no `qos` gets the default prefetch of 100 first. The call is a call of the
-## channel and has its `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers.
+## `nack` or `reject`. A channel with no answered `qos` gets the default prefetch of 100 first. The call is a call of
+## the channel and has its `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never
+## delivers. `on_end` is what happens to the reader when the session ends in a way that tells nothing (a crash, or a
+## cancel of the task that opened the connection). `Close`, the default: the events get `Ended` after the messages that
+## were in, which stay readable (acking them fails, and the broker puts back what was not acked when a connection is
+## lost; a `no_ack` message is not lost). `Link`: the task that called `consume` is cancelled when the session ends, as
+## if it were linked to it, and what was buffered is dropped; a reader that must not outlive the connection uses it, and
+## it must not be the `main` task, which cannot be cancelled.
 def consume(
   chan: Chan,
   queue: String,
   tag: String = "",
   exclusive: Bool = false,
   no_ack: Bool = false,
+  on_end: Messages.OnEnd = Messages.OnEnd.Close,
 ) -> Result[Consumer]
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   request = Frames.Consume(
@@ -318,17 +328,34 @@ def consume(
   )
 
   handoff: Channel[Channel[Messages.Event]] = Channel.new(1)
-  make = ->(reply: Session.Who) { Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, deadline) }
-  reply = try await(chan.connection, deadline, make)
-  case reply
-    Channels.Reply.Started(_, _, started) -> taken(handoff, started)
-    _ -> mismatch(reply, "a basic.consume")
+  signal = watched(chan.connection, on_end)
+  make = ->(reply: Session.Who) {
+    Session.Msg.Consume(chan.id, chan.serial, reply, request, handoff, on_end, signal, deadline)
+  }
+
+  case await(chan.connection, deadline, make)
+    ok(Channels.Reply.Started(_, _, started)) -> taken(handoff, started)
+    ok(other) -> mismatch(other, "a basic.consume")
+    error(e) ->
+      Sinks.stop(signal)
+      error(e)
   end
+end
+
+# With `Link` a watcher of the caller falls it with the session, and the session closes its signal when the consumer is
+# over.
+def watched(connection: Connection, on_end: Messages.OnEnd) -> Optional[Channel[Bool]]
+  return none if on_end == Messages.OnEnd.Close
+
+  signal: Channel[Bool] = Channel.new(1)
+  Watch.start(connection.task, signal)
+  some(signal)
 end
 
 ## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the
 ## events and can be acked; nothing comes after, and the events close. A consumer that is not one of the channel (the
-## broker cancelled it, or it is being cancelled) is `amqp.argument`.
+## broker cancelled it, or it is being cancelled) is `amqp.argument`; one that the session cancelled for a reader that
+## did not read is `ok` while its cancel is on its way.
 def cancel(chan: Chan, consumer: Consumer) -> Result[Void]
   deadline = Time.monotonic_ms() + chan.connection.rpc_timeout_ms
   make = ->(reply: Session.Who) { Session.Msg.Cancel(chan.id, chan.serial, reply, consumer.tag, deadline) }

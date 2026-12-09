@@ -228,8 +228,8 @@ def test_the_cancel_of_the_broker_is_an_event_and_is_answered() -> Result[Void]
 end
 
 # A reader that does not read: the events hold the prefetch and 2 more, so the fourth message of a consumer with
-# `qos(1)` and no ack finds them full. The consumer is cancelled and its events close with `amqp.limit`, after the
-# three messages that were in. The session never waited for the reader.
+# `qos(1)` finds them full. With `no_ack` what was in is lost (the broker took it as delivered), the consumer is
+# cancelled and the reader gets only `amqp.limit`. The session never waited for the reader.
 def test_a_consumer_that_does_not_read_is_cancelled_when_its_events_are_full() -> Result[Void]
   sent = (1..5).map { |number| deliver(number, "m") }
   script = Broker.opening() + [Broker.Step.Answer(3)] + sent + [Broker.Step.Read(READ_MS)]
@@ -242,7 +242,7 @@ def test_a_consumer_that_does_not_read_is_cancelled_when_its_events_are_full() -
   try Client.qos(chan, 1)
   consumer = try Client.consume(chan, "q", no_ack: true)
   Task.sleep(400)
-  try Test.eq(read_all(consumer), ["m1", "m2", "m3", "amqp.limit"])
+  try Test.eq(read_all(consumer), ["amqp.limit"])
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   Test.eq(
@@ -251,38 +251,33 @@ def test_a_consumer_that_does_not_read_is_cancelled_when_its_events_are_full() -
   )
 end
 
-# A consumer that acks by hand and does not keep up: what its events hold when they fill is still there to read,
-# and the
-# acks of it are written after `amqp.limit`; the message that did not fit went back to the queue.
-def test_a_manual_ack_consumer_that_overflows_keeps_its_buffered_messages_to_read_and_ack() -> Result[Void]
+# A consumer that acks by hand and does not keep up: what its events held and the message that did not fit all go back
+# to their queue (`basic.reject` with `requeue`, the message first), nothing stays unacked, the reader gets only
+# `amqp.limit`, and its `cancel` is `ok` while the cancel of the session is on its way.
+def test_a_manual_ack_consumer_that_overflows_has_all_its_messages_put_back() -> Result[Void]
   sent = (1..4).map { |number| deliver(number, "m") }
-  script = Broker.opening() + [Broker.Step.Answer(3)] + sent + reads(2)
-  acks = [on_channel(Frames.Method.BasicCancelOk(TAG))] + reads(3)
-  setup = Broker.begin(script + acks + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  script = Broker.opening() + [Broker.Step.Answer(3)] + sent + reads(5)
+  late = [Broker.Step.Sleep(600), on_channel(Frames.Method.BasicCancelOk(TAG))]
+  setup = Broker.begin(script + late + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
 
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
   try Client.qos(chan, 1)
   consumer = try Client.consume(chan, "q")
-  Task.sleep(400)
-  first = delivery_of(consumer)
-  second = delivery_of(consumer)
-  third = delivery_of(consumer)
-  try Test.eq([first.delivery_tag, second.delivery_tag, third.delivery_tag], [1, 2, 3])
+  Task.sleep(300)
   try Test.eq(read_all(consumer), ["amqp.limit"])
-  try Client.ack(chan, first)
-  try Client.ack(chan, second)
-  try Client.ack(chan, third)
+  try Test.eq(outcome(Client.cancel(chan, consumer)), "ok")
+  Task.sleep(800)
   try Amqp.close(connection)
   played = try Broker.finish(setup)
   Test.eq(
     Broker.methods(played).drop(6),
     [
       Frames.Method.BasicReject(Frames.Reject(tag: 4, requeue: true)),
+      Frames.Method.BasicReject(Frames.Reject(tag: 1, requeue: true)),
+      Frames.Method.BasicReject(Frames.Reject(tag: 2, requeue: true)),
+      Frames.Method.BasicReject(Frames.Reject(tag: 3, requeue: true)),
       Frames.Method.BasicCancel(Frames.Cancel(consumer_tag: TAG, nowait: false)),
-      Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false)),
-      Frames.Method.BasicAck(Frames.Ack(tag: 2, multiple: false)),
-      Frames.Method.BasicAck(Frames.Ack(tag: 3, multiple: false)),
       Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
     ],
   )
@@ -347,10 +342,9 @@ def ack_patiently(chan: Amqp.Chan, delivery: Messages.Delivery) -> Result[Void]
   ok()
 end
 
-# The ack of a caller waits for room like a publish does. The broker reads nothing for a while, so the writer is
-# stuck on
-# big publishes and the room is full: the acks are `amqp.limit` with nothing written and their tags still waiting, the
-# connection stays, and the same acks go out when the broker reads again.
+# The ack of a caller waits for room like a publish does. The broker reads nothing for a while, so the writer is stuck
+# on big publishes and the room is full: the acks are `amqp.limit` with nothing written and their tags still waiting,
+# the connection stays, and the same acks go out when the broker reads again.
 def test_acks_with_no_room_in_the_writer_are_a_limit_and_the_connection_stays() -> Result[Void]
   sent = (1..3).map { |number| deliver(number, "m") }
   stuck = [Broker.Step.Sleep(2_500), Broker.Step.AnswerClose(15_000)]
@@ -375,4 +369,107 @@ def test_acks_with_no_room_in_the_writer_are_a_limit_and_the_connection_stays() 
   try Amqp.close(connection)
   _ = try Broker.finish(setup)
   ok()
+end
+
+# The events are made when the broker answers `consume-ok`, for the prefetch that it applies by then: a `qos(50)` that
+# timed out for its caller but is still in flight (the broker answers it before the consume) counts, so ten messages
+# sent at once fit and a reader that keeps up is never cancelled.
+def test_the_events_follow_a_qos_that_was_still_in_flight_when_the_consume_was_asked() -> Result[Void]
+  slow = [Broker.Step.Read(READ_MS), Broker.Step.Sleep(700), on_channel(Frames.Method.BasicQosOk)]
+  started = [Broker.Step.Read(READ_MS), on_channel(Frames.Method.BasicConsumeOk(TAG))]
+  sent = (1..10).map { |number| deliver(number, "m") }
+  setup = Broker.begin(
+    Broker.opening() + [Broker.Step.Answer(2)] + slow + started + sent + [Broker.Step.AnswerClose(CLOSE_ANSWER_MS)],
+  )
+
+  connection = try Amqp.connect(setup.url, Amqp.Options(rpc_timeout_ms: 500))
+  chan = try Amqp.open(connection)
+  try Client.qos(chan, 1)
+  try Test.eq(outcome(Client.qos(chan, 50)), "amqp.timeout none")
+  consumer = try Client.consume(chan, "q")
+  Task.sleep(300)
+  try Test.eq(read_all(consumer, 10).size, 10)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(
+    Broker.methods(played).drop(5),
+    [
+      Frames.Method.BasicQos(Frames.Qos(prefetch_size: 0, prefetch_count: 50, global: false)),
+      Frames.Method.BasicConsume(
+        Frames.Consume(
+          queue: "q",
+          consumer_tag: TAG,
+          no_local: false,
+          no_ack: false,
+          exclusive: false,
+          nowait: false,
+          arguments: {},
+        ),
+      ),
+      Frames.Method.ConnectionClose(Frames.Close(code: 200, text: "Goodbye", class_id: 0, method_id: 0)),
+    ],
+  )
+end
+
+# The connection of a test, opened by the task that runs this and kept open until it is cancelled.
+def open_and_consume(url: String, on_end: Messages.OnEnd, out: Channel[Client.Consumer]) -> Void
+  connection = Amqp.connect(url).unwrap!
+  chan = Amqp.open(connection).unwrap!
+  consumer = Client.consume(chan, "q", on_end: on_end).unwrap!
+  _ = out.send(consumer, 1_000)
+  Task.sleep(60_000)
+end
+
+# The task that opened the connection is cancelled, which stops the session without a word: a reader with `Close` (the
+# default) finds what was buffered and then `Ended`, and does not wait for ever.
+def test_a_cancelled_session_ends_the_events_of_a_reader_with_close() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), deliver(1, "one"), Broker.Step.Eof(5_000)])
+  out: Channel[Client.Consumer] = Channel.new(1)
+  opener = Task.spawn do open_and_consume(setup.url, Messages.OnEnd.Close, out) end
+  consumer = try out.recv(5_000)
+  Task.sleep(200)
+  Task.cancel(opener)
+  try Test.eq(read_all(consumer, 2), ["m1", "ended amqp.closed.connection"])
+  _ = try Broker.finish(setup)
+  ok()
+end
+
+# The reader of a consumer with `Link` is a task of its own: it asks for the consumer and then reads its events for
+# ever, whatever they say, so only a cancel stops it.
+def read_linked(chans: Channel[Amqp.Chan], consumed: Channel[Bool]) -> Void
+  chan = chans.recv(5_000).unwrap!
+  consumer = Client.consume(chan, "q", on_end: Messages.OnEnd.Link).unwrap!
+  _ = consumed.send(true, 1_000)
+  while true
+    _ = consumer.events.recv(100)
+    Task.sleep(50)
+  end
+end
+
+def open_and_give(url: String, chans: Channel[Amqp.Chan]) -> Void
+  connection = Amqp.connect(url).unwrap!
+  _ = chans.send(Amqp.open(connection).unwrap!, 1_000)
+  Task.sleep(60_000)
+end
+
+# With `Link` the task that called `consume` falls with the session, also when the session is cancelled (a link
+# of tasks
+# carries only a crash).
+def test_a_cancelled_session_cancels_the_reader_with_link() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.Eof(5_000)])
+  chans: Channel[Amqp.Chan] = Channel.new(1)
+  consumed: Channel[Bool] = Channel.new(1)
+  opener = Task.spawn do open_and_give(setup.url, chans) end
+  reader = Task.spawn do read_linked(chans, consumed) end
+  try consumed.recv(5_000)
+  try Test.eq(Task.alive?(reader), true)
+  Task.cancel(opener)
+  for _ in 1..50
+    break if not Task.alive?(reader)
+
+    Task.sleep(100)
+  end
+
+  _ = try Broker.finish(setup)
+  Test.eq(Task.alive?(reader), false)
 end

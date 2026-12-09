@@ -315,8 +315,8 @@ def test_a_consume_ok_that_comes_after_the_caller_left_cancels_the_consumer_and_
   empty = try Channels.on_method(dropped.state, 1, Frames.Method.BasicGetEmpty, NOW + 12)
   try Test.eq(written(empty), ["1 BasicCancel"])
 
-  # Nobody can cancel it twice.
-  Test.eq(answers(Channels.cancel(late.state, 1, 1, "acks", 9, LATER, NOW)), ["9: amqp.argument"])
+  # A cancel of it is answered at once, as the one of the session is on its way.
+  Test.eq(answers(Channels.cancel(late.state, 1, 1, "acks", 9, LATER, NOW)), ["9: answered BasicCancelOk"])
 end
 
 # The same for a `consume-ok` that was in time but whose caller was gone when the session gave it (`untaken`), and
@@ -428,7 +428,7 @@ end
 def test_a_message_that_the_consumer_cannot_take_goes_back_and_the_consumer_is_cancelled() -> Result[Void]
   state = started(started(opened(), "acks"), "quiet", true)
   first = try Channels.on_command(state, 1, deliver_of("acks", 5), NOW)
-  unread = Channels.unread(first.state, 1, first.deliveries[0], NOW)
+  unread = Channels.unread(first.state, 1, first.deliveries[0], [], NOW)
   try Test.eq(written(unread), ["1 BasicReject 5 requeue true", "1 BasicCancel"])
   try Test.eq(unread.dropped.map { |gone| "#{gone.id} #{gone.tag}" }, ["1 acks"])
   try Test.eq(
@@ -443,16 +443,15 @@ def test_a_message_that_the_consumer_cannot_take_goes_back_and_the_consumer_is_c
   try Test.eq(ended(done), [])
 
   quiet = try Channels.on_command(state, 1, deliver_of("quiet", 7), NOW)
-  Test.eq(written(Channels.unread(quiet.state, 1, quiet.deliveries[0], NOW)), ["1 BasicCancel"])
+  Test.eq(written(Channels.unread(quiet.state, 1, quiet.deliveries[0], [], NOW)), ["1 BasicCancel"])
 end
 
-# A channel gets `basic.qos` 100 before its first consumer unless a `qos` of the channel (not `global`) was
-# answered: what
-# is queued or dropped for its time does not count, and a retry of the consume sends no second one while one is queued.
+# A channel gets `basic.qos` 100 before its first consumer unless a `qos` of the channel (not `global`) was answered:
+# what is queued or dropped for its time does not count, and a retry of the consume sends no second one while one is
+# queued.
 def test_a_consume_sets_the_default_prefetch_until_a_qos_of_the_channel_is_answered() -> Result[Void]
   first = try Channels.consume(bare(), 1, 1, consume_of("c1"), 1, LATER, 100, NOW)
   try Test.eq(written(first.step), ["1 BasicQos"])
-  try Test.eq(first.prefetch, 100)
   second = try Channels.consume(first.step.state, 1, 1, consume_of("c2"), 2, LATER, 100, NOW)
   try Test.eq(written(second.step), [])
   qos_ok = try Channels.on_method(second.step.state, 1, Frames.Method.BasicQosOk, NOW)
@@ -482,19 +481,63 @@ def answered_qos(count: Int, global: Bool) -> Channels.State[Int]
   Channels.on_method(asked.state, 1, Frames.Method.BasicQosOk, NOW).unwrap!.state
 end
 
-# The prefetch of a consumer is the one the broker answered; a `global` one does not count (it limits the channel), and
-# the default still goes out for the consumer.
-def test_the_prefetch_of_a_consumer_is_the_one_the_broker_answered_and_global_does_not_count() -> Result[Void]
+# The prefetch of a consumer is what the broker had answered when it answered the `consume` (it answers in order): a
+# `qos` that was in flight when the consume was queued counts, and one with `global` raises it without deciding the
+# default, which still goes out.
+def test_the_prefetch_of_a_consumer_is_what_the_broker_answered_before_its_consume_ok() -> Result[Void]
   seven = try Channels.consume(answered_qos(7, false), 1, 1, consume_of("c"), 1, LATER, 100, NOW)
-  try Test.eq(seven.prefetch, 7)
   try Test.eq(written(seven.step), ["1 BasicConsume"])
-  unlimited = try Channels.consume(answered_qos(0, false), 1, 1, consume_of("c"), 1, LATER, 100, NOW)
-  try Test.eq(unlimited.prefetch, 0)
+  try Test.eq(Channels.prefetch_of(seven.step.state, 1, 100), 7)
+  try Test.eq(Channels.prefetch_of(answered_qos(0, false), 1, 100), 0)
+  try Test.eq(Channels.prefetch_of(bare(), 1, 100), 100)
+  try Test.eq(Channels.prefetch_of(bare(), 9, 100), 100)
+
+  # `qos(10)` answered, then `qos(500)` in flight: the consume waits behind it, and the answer is the one that counts.
+  slow = Channels.call(answered_qos(10, false), 1, 1, call_on(qos_of(500, false), 7, LATER), NOW)
+  waiting = try Channels.consume(slow.state, 1, 1, consume_of("c"), 8, LATER, 100, NOW)
+  try Test.eq(written(waiting.step), [])
+  try Test.eq(Channels.prefetch_of(waiting.step.state, 1, 100), 10)
+  answered = try Channels.on_method(waiting.step.state, 1, Frames.Method.BasicQosOk, NOW)
+  try Test.eq(Channels.prefetch_of(answered.state, 1, 100), 500)
+
   wide = try Channels.consume(answered_qos(500, true), 1, 1, consume_of("c"), 1, LATER, 100, NOW)
-  try Test.eq(wide.prefetch, 100)
   try Test.eq(written(wide.step), ["1 BasicQos"])
+  one = try Channels.on_method(wide.step.state, 1, Frames.Method.BasicQosOk, NOW)
+  try Test.eq(Channels.prefetch_of(one.state, 1, 100), 500)
+  try Test.eq(Channels.prefetch_of(answered_qos(0, true), 1, 100), 0)
   stale = Channels.consume(answered_qos(7, false), 1, 2, consume_of("c"), 1, LATER, 100, NOW)
   Test.eq(kind_of(stale), "amqp.closed.channel none")
+end
+
+# A consumer whose events are full while our cancel is in flight is not cancelled twice, and the tags that its events
+# held go back with the message: a `cancel` of it is `ok` at once, and a second one of a consumer being cancelled
+# by the
+# caller is still an argument error.
+def test_an_overflow_rejects_the_buffered_tags_and_never_cancels_a_consumer_twice() -> Result[Void]
+  state = started(opened(), "acks")
+  with_two = (try Channels.on_command(state, 1, deliver_of("acks", 1), NOW)).state
+  with_both = (try Channels.on_command(with_two, 1, deliver_of("acks", 2), NOW)).state
+  third = try Channels.on_command(with_both, 1, deliver_of("acks", 3), NOW)
+  unread = Channels.unread(third.state, 1, third.deliveries[0], [1, 2], NOW)
+  try Test.eq(
+    written(unread),
+    ["1 BasicReject 3 requeue true", "1 BasicReject 1 requeue true", "1 BasicReject 2 requeue true", "1 BasicCancel"],
+  )
+
+  try Test.eq(
+    kind_of(settle(unread.state, Frames.Method.BasicAck(Frames.Ack(tag: 1, multiple: false)))),
+    "amqp.argument none",
+  )
+
+  answered = Channels.cancel(unread.state, 1, 1, "acks", 4, LATER, NOW)
+  try Test.eq(answered.frames.size, 0)
+  try Test.eq(answered.answers.size, 1)
+
+  # The caller cancelled first: the overflow does not write a second cancel.
+  cancelling = Channels.cancel(started(opened(), "acks"), 1, 1, "acks", 5, LATER, NOW)
+  delivered = try Channels.on_command(cancelling.state, 1, deliver_of("acks", 9), NOW)
+  again = Channels.unread(delivered.state, 1, delivered.deliveries[0], [], NOW)
+  Test.eq(written(again), ["1 BasicReject 9 requeue true"])
 end
 
 def test_a_delivery_tag_is_settled_once_and_multiple_settles_all_up_to_it() -> Result[Void]

@@ -69,12 +69,11 @@ struct Step[W]
   dropped: List[Replies.Ended] = []
 end
 
-## A consumer that is starting: the step of its `basic.consume` (written now or queued behind the call in flight), the
-## tag that names it, and the prefetch that the broker will apply to it (the answered `qos` of the channel, or the default).
+## A consumer that is starting: the step of its `basic.consume` (written now or queued behind the call in flight) and
+## the tag that names it.
 struct Consuming[W]
   step: Step[W]
   tag: String
-  prefetch: Int
 end
 
 ## What a publish gets from its channel: the state with the number registered (a channel in confirm mode), the number,
@@ -146,9 +145,8 @@ end
 ## consume that is waiting) has already is `amqp.argument`, and so is `nowait`, which has no answer to start the
 ## consumer from. The frame is made here, so one over `frame_max` is `amqp.too_large` with nothing sent, and a channel
 ## that is not open is `amqp.closed.channel`. A channel whose `qos` has not been answered (a `qos` with `global` is not
-## one) gets `basic.qos` with `default_prefetch` first, as a call that nobody waits for, unless one is queued already: it
-## has the time of the consume, so it never goes out after the consume is dropped. The prefetch is the one that the
-## broker answered for, or the default.
+## one) gets `basic.qos` with `default_prefetch` first, as a call that nobody waits for, unless one is queued already:
+## it has the time of the consume, so it never goes out after the consume is dropped.
 def consume[W](
   state: State[W],
   id: Int,
@@ -169,19 +167,35 @@ def consume[W](
   held = slot.with(consumers: chosen.state)
   first = defaulted(state, id, held, default_prefetch, deadline, now)
   step = place(first.state, id, first.state.slots.get(id).unwrap!, call, now)
-  ok(
-    Consuming(
-      step: step.with(frames: first.frames + step.frames),
-      tag: chosen.tag,
-      prefetch: held.prefetch.unwrap_or(default_prefetch),
-    ),
-  )
+  ok(Consuming(step: step.with(frames: first.frames + step.frames), tag: chosen.tag))
+end
+
+## The prefetch that the broker applies to a consumer that starts now on the channel `id`: what its answers have set so
+## far (the broker answers in order, so a `consume-ok` has them all), the `default` before any, and the widest of them
+## when a `qos` with `global` was answered too (RabbitMQ 4.3 and later apply it to each consumer). 0 is no limit.
+def prefetch_of[W](state: State[W], id: Int, default: Int) -> Int
+  case state.slots.get(id)
+    some(slot) ->
+      base = slot.prefetch.unwrap_or(default)
+      case slot.wide
+        some(wide) ->
+          return 0 if base == 0 or wide == 0
+
+          return wide if wide > base
+
+          base
+        none -> base
+      end
+
+    none -> default
+  end
 end
 
 ## Cancels a consumer: `basic.cancel` is a call of the channel, answered with `cancel-ok`. What the broker sent before
 ## it answers is still delivered, and can be acked. A tag that is not a consumer of the channel (it never was, or the
 ## broker cancelled it) and one that is being cancelled already are `amqp.argument`, and a channel that is not open
-## `amqp.closed.channel`.
+## `amqp.closed.channel`. A consumer that the session cancelled itself (its reader left or did not read) is answered
+## `ok` at once, as its cancel is on its way.
 def cancel[W](state: State[W], id: Int, serial: Int, tag: String, reply: W, deadline: Int, now: Int) -> Step[W]
   case usable_slot(state, id, serial)
     error(e) -> answer_with(state, reply, error(e))
@@ -192,6 +206,10 @@ def cancel[W](state: State[W], id: Int, serial: Int, tag: String, reply: W, dead
           reply,
           Errors.argument("the channel has no consumer named #{Failure.printable(tag)}"),
         )
+      end
+
+      if Consumers.orphaned?(slot.consumers, tag)
+        return answer_with(state, reply, ok(Replies.Reply.Answered(Frames.Method.BasicCancelOk(tag))))
       end
 
       if Consumers.leaving?(slot.consumers, tag) or cancelling_tags(slot).include?(tag)
@@ -388,22 +406,28 @@ def consumer?[W](state: State[W], id: Int, tag: String) -> Bool
   end
 end
 
-## A message that its consumer cannot take (the reader of its events left, or does not read): it goes back to its queue
-## (`basic.reject` with `requeue`, unless the consumer has `no_ack`, and then it is lost), and the consumer is
-## cancelled as one that nobody takes, so the messages that come before `cancel-ok` go back too.
-def unread[W](state: State[W], id: Int, delivered: Replies.Delivered, now: Int) -> Step[W]
+## A message that its consumer cannot take (the reader of its events left, or does not read) and the `buffered` tags
+## that its events held, which the reader never gets: they go back to their queue (`basic.reject` with `requeue`, unless
+## the consumer has `no_ack`, and then they are lost), and the consumer is cancelled as one that nobody takes, so the
+## messages that come before `cancel-ok` go back too. A consumer that we cancelled already is not cancelled again.
+def unread[W](state: State[W], id: Int, delivered: Replies.Delivered, buffered: List[Int], now: Int) -> Step[W]
   tag = delivered.deliver.consumer_tag
   found = state.slots.get(id)
   case found
     some(slot) ->
-      back: List[Bytes] = []
-      kept = state
-      case Consumers.settle(slot.consumers, delivered.deliver.tag, false)
-        ok(consumers) ->
-          kept = put(state, id, slot.with(consumers: consumers))
-          back = put_back(state, id, [delivered.deliver.tag])
-        error(_) -> nil
+      tags: List[Int] = []
+      consumers = slot.consumers
+      for number in [delivered.deliver.tag] + buffered
+        case Consumers.settle(consumers, number, false)
+          ok(left) ->
+            consumers = left
+            tags = tags.push(number)
+          error(_) -> nil
+        end
       end
+
+      back = put_back(state, id, tags)
+      kept = put(state, id, slot.with(consumers: consumers))
 
       step = orphaning(kept, id, kept.slots.get(id), tag)
       step.with(frames: back + step.frames)
@@ -450,6 +474,7 @@ struct Slot[W]
   confirms: Optional[Confirms.State[W]] = none
   consumers: Consumers.State
   prefetch: Optional[Int] = none
+  wide: Optional[Int] = none
 end
 
 # The slot after an answer, and the consumers that the answer ended.
@@ -604,11 +629,13 @@ def default_queued?[W](slot: Slot[W]) -> Bool
   end
 end
 
-# The `qos` that the broker answered sets the prefetch of the consumers that start after it, when it is not `global`
-# (the limit of the channel, which does not bound one consumer).
+# The `qos` that the broker answered sets the prefetch of the consumers that start after it, when it is not `global`;
+# one with `global` limits the channel and is kept apart, since RabbitMQ 4.3 and later apply it to each consumer and a
+# consumer must have room for it. It does not decide whether the default `qos` is written.
 def prefetched[W](slot: Slot[W], request: Frames.Method) -> Slot[W]
   case request
-    Frames.Method.BasicQos(qos) if not qos.global -> slot.with(prefetch: some(qos.prefetch_count))
+    Frames.Method.BasicQos(qos) if qos.global -> slot.with(wide: some(qos.prefetch_count))
+    Frames.Method.BasicQos(qos) -> slot.with(prefetch: some(qos.prefetch_count))
     _ -> slot
   end
 end
@@ -865,8 +892,12 @@ def orphaning[W](state: State[W], id: Int, found: Optional[Slot[W]], tag: String
   case found
     some(slot) ->
       if Consumers.known?(slot.consumers, tag) and usable(slot).ok?
+        waiting = Consumers.orphaned?(slot.consumers, tag) or cancelling_tags(slot).include?(tag)
         orphaned = put(state, id, slot.with(consumers: Consumers.orphan(slot.consumers, tag)))
-        return cancel_orphan(Step(state: orphaned, frames: [], answers: []), id, tag, 0)
+        step = Step(state: orphaned, frames: [], answers: [])
+        return step if waiting
+
+        return cancel_orphan(step, id, tag, 0)
       end
 
       Step(state: state, frames: [], answers: [])
@@ -874,9 +905,8 @@ def orphaning[W](state: State[W], id: Int, found: Optional[Slot[W]], tag: String
   end
 end
 
-# A `get-ok` that nobody took: its tag no longer waits for an ack, and the message goes back (a get with `no_ack`
-# left no
-# tag, and its message cannot be saved).
+# A `get-ok` that nobody took: its tag no longer waits for an ack, and the message goes back (a get with `no_ack` left
+# no tag, and its message cannot be saved).
 def reject_got[W](state: State[W], id: Int, serial: Int, command: Content.Command) -> Step[W]
   nothing = Step(state: state, frames: [], answers: [])
   case named(state, id, serial)

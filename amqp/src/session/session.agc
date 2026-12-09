@@ -105,8 +105,9 @@ enum Msg
   # (monotonic ms) until which it waits.
   Confirm(Int, Int, Int, Who, Int)
   # A consumer for a caller: the channel (id and serial), who asked, the request, where to hand the events of the
-  # consumer (the session makes them, for the prefetch that the broker applies) and the time it waits until.
-  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Int)
+  # consumer (the session makes them when the broker answers, for the prefetch that it applies), what becomes of the
+  # reader when the session ends, the signal of its watcher (for `Link`) and the time it waits until.
+  Consume(Int, Int, Who, Frames.Consume, Channel[Channel[Messages.Event]], Messages.OnEnd, Optional[Channel[Bool]], Int)
   # The cancel of a consumer: the channel, who asked, the tag and the time it waits until.
   Cancel(Int, Int, Who, String, Int)
   # An `ack`, `nack` or `reject`: the channel, who asked and the method.
@@ -248,8 +249,17 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
         ->(channels: Channels.State[Who]) { Channels.await(channels, id, serial, number, reply, deadline) },
         now,
       )
-    Msg.Consume(id, serial, who, request, handoff, deadline) ->
-      on_consume(state, id, serial, who, request, handoff, deadline, now)
+    Msg.Consume(id, serial, who, request, handoff, on_end, signal, deadline) ->
+      on_consume(
+        state,
+        id,
+        serial,
+        who,
+        request,
+        Sinks.Waiting(id: id, tag: request.consumer_tag, handoff: handoff, on_end: on_end, signal: signal),
+        deadline,
+        now,
+      )
     Msg.Cancel(id, serial, who, tag, deadline) ->
       with_channels(
         state,
@@ -261,17 +271,16 @@ def handle(state: State, msg: Msg) -> Actor.Step[State]
   end
 end
 
-# A consumer starts: its events are made here, for the prefetch that the channel gives it (`Channels.consume` sets the
-# default one first when no `qos` was answered), and handed to the caller, who takes them when `consume` returns. They
-# go when its start does not (`untaken`, a late `consume-ok`, a `consume` dropped for its time, the end of
-# the channel).
+# A consumer starts: it waits for its `consume-ok`, and when that comes its events are made (`apply`), for the prefetch
+# that the broker applies by then, and handed to the caller, who takes them when `consume` returns. A consume that is
+# dropped for its time, or whose channel ends, is forgotten with them (`Sinks.stale`).
 def on_consume(
   state: State,
   id: Int,
   serial: Int,
   who: Who,
   request: Frames.Consume,
-  handoff: Channel[Channel[Messages.Event]],
+  waiting: Sinks.Waiting,
   deadline: Int,
   now: Int,
 ) -> Actor.Step[State]
@@ -279,20 +288,20 @@ def on_consume(
     Phase.Open(wires) ->
       case Channels.consume(wires.channels, id, serial, request, who, deadline, DEFAULT_PREFETCH, now)
         error(e) ->
+          Sinks.stop(waiting.signal)
           _ = Actor.reply(who, error(e))
           Actor.continue(state)
         ok(consuming) ->
           sinks = wires.sinks
           if consuming.step.answers.empty?
-            opened = Sinks.open(sinks, id, consuming.tag, consuming.prefetch)
-            sinks = opened.sinks
-            _ = handoff.send(opened.events, 0)
+            sinks = Sinks.wait(sinks, waiting.with(tag: consuming.tag))
           end
 
           apply(state, wires.with(sinks: sinks), consuming.step, now)
       end
 
     _ ->
+      Sinks.stop(waiting.signal)
       refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection is closing")
       _ = Actor.reply(who, refused)
       Actor.continue(state)
@@ -327,6 +336,12 @@ def settle_written(
   step: Channels.Step[Who],
   now: Int,
 ) -> Actor.Step[State]
+  if wires.outbox.closed?
+    refused: Result[Channels.Reply] = Request.ending(state.ended, "the connection cannot be written")
+    _ = Actor.reply(who, refused)
+    return Actor.continue(state)
+  end
+
   fresh = wires.with(room: written_room(state, wires))
   stored = state.with(phase: Phase.Open(fresh))
   if not Rooms.fits?(fresh.room, step.frames.map { |frame| frame.size }.sum)
@@ -628,9 +643,8 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
   dropped = step.dropped
   sinks = wires.sinks
   for answer in step.answers
-    if Actor.reply(answer.to, answer.outcome)
-      sinks = started(sinks, answer)
-    else
+    sinks = begun(sinks, channels, answer)
+    if not Actor.reply(answer.to, answer.outcome)
       left = Channels.untaken(channels, answer)
       channels = left.state
       frames = frames + left.frames
@@ -640,7 +654,9 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
 
   for delivered in step.deliveries
     if not Sinks.deliver(sinks, delivered)
-      unread = Channels.unread(channels, delivered.id, delivered, now)
+      tag = delivered.deliver.consumer_tag
+      buffered = Sinks.drain(sinks, delivered.id, tag)
+      unread = Channels.unread(channels, delivered.id, delivered, buffered, now)
       channels = unread.state
       frames = frames + unread.frames
       sinks = Sinks.overflow(sinks, delivered.id, delivered.deliver.consumer_tag)
@@ -663,10 +679,12 @@ def apply(state: State, wires: Wires, step: Channels.Step[Who], now: Int) -> Act
   end
 end
 
-# A consumer that was given to its caller: its events are its own from now on.
-def started(sinks: Sinks.Sinks, answer: Channels.Answer[Who]) -> Sinks.Sinks
+# A consumer that starts gets its events now, for the prefetch that the broker applies to it: the broker answers in
+# order, so the `qos` that it answered before this `consume-ok` are the ones that count.
+def begun(sinks: Sinks.Sinks, channels: Channels.State[Who], answer: Channels.Answer[Who]) -> Sinks.Sinks
   case answer.outcome
-    ok(Channels.Reply.Started(id, _, tag)) -> Sinks.started(sinks, id, tag)
+    ok(Channels.Reply.Started(id, _, tag)) ->
+      Sinks.begin(sinks, id, tag, Channels.prefetch_of(channels, id, DEFAULT_PREFETCH))
     _ -> sinks
   end
 end
@@ -852,9 +870,8 @@ def notify(notices: Channel[Connect.Notice], notice: Connect.Notice) -> Void
   _ = notices.send(notice, 0)
 end
 
-# A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck.
-# Any frame
-# counts for the heartbeat, so the wires that come back have the time of this write.
+# A frame that is queued waits for the writer. A queue that is full or closed says the writer is gone or stuck. Any
+# frame counts for the heartbeat, so the wires that come back have the time of this write.
 def queue(wires: Wires, method: Frames.Method, now: Int) -> Result[Wires]
   write(wires, try Methods.frame(0, method, wires.tune.frame_max), now)
 end

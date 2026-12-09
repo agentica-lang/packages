@@ -9,28 +9,34 @@ import Failure from "../protocol/failure"
 import Messages from "../message"
 import Replies from "../channels/replies"
 
-## The messages that the events of a consumer hold when its channel has no limit (0), besides the 2 that every events has
-## for its end.
+## The messages that the events of a consumer hold when its channel has no limit (0), besides the 2 that every events
+## has for its end.
 UNLIMITED_EVENTS = 1_000
 
-## A consumer whose `consume-ok` was not given to its caller yet.
+## A consumer whose `consume-ok` was not given to its caller yet: where its events go when it starts (`handoff`), what
+## becomes of its reader when the session ends, and the signal that stops the watcher of a reader with `Link`.
 struct Waiting
   id: Int
   tag: String
+  handoff: Channel[Channel[Messages.Event]]
+  on_end: Messages.OnEnd
+  signal: Optional[Channel[Bool]]
+end
+
+## The events of a consumer, the monitor that tells them the session ended (`Close`), and the signal of the watcher of
+## its reader (`Link`): both are removed when the consumer is over.
+struct Sink
+  events: Channel[Messages.Event]
+  monitor: Optional[Ref]
+  signal: Optional[Channel[Bool]]
 end
 
 ## The events channels, by channel id and consumer tag, and the consumers that wait to start.
 struct Sinks
   private
 
-  by_channel: Map[Int, Map[String, Channel[Messages.Event]]]
+  by_channel: Map[Int, Map[String, Sink]]
   starting: List[Waiting]
-end
-
-## The events that `open` made, and the sinks with them.
-struct Opened
-  sinks: Sinks
-  events: Channel[Messages.Event]
 end
 
 ## No consumer.
@@ -39,49 +45,59 @@ def new() -> Sinks = Sinks(by_channel: {}, starting: [])
 ## The channel ids that have a consumer, lowest first.
 def ids(sinks: Sinks) -> List[Int] = sinks.by_channel.keys.sort()
 
-## The events of the consumer `tag` of the channel `id`, made for the `prefetch` that the broker applies to it. The
-## consumer waits to start: `started` tells that its caller has it, and `stale` closes it when it never will.
-def open(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Opened
-  capacity = prefetch + 2
-  if prefetch < 1
-    capacity = UNLIMITED_EVENTS + 2
+## A consumer that waits for its `consume-ok`: its events are made when it comes (`begin`), for the prefetch that the
+## broker applies by then, and `stale` forgets it when it never does.
+def wait(sinks: Sinks, waiting: Waiting) -> Sinks = sinks.with(starting: sinks.starting.push(waiting))
+
+## The signal of the watcher of a reader (`Link`) closes, and the watcher ends: nothing watches the reader any more.
+def stop(signal: Optional[Channel[Bool]]) -> Void
+  case signal
+    some(watched) -> watched.close
+    none -> nil
   end
-
-  events: Channel[Messages.Event] = Channel.new(capacity)
-  held = add(sinks, id, tag, events)
-  Opened(sinks: held.with(starting: held.starting.push(Waiting(id: id, tag: tag))), events: events)
-end
-
-## The events of the consumer `tag` of the channel `id`, as they are (the caller has them already).
-def add(sinks: Sinks, id: Int, tag: String, events: Channel[Messages.Event]) -> Sinks
-  consumers = sinks.by_channel.get(id).unwrap_or({})
-  sinks.with(by_channel: sinks.by_channel.put(id, consumers.put(tag, events)))
-end
-
-## The consumer `tag` of the channel `id` was given to its caller.
-def started(sinks: Sinks, id: Int, tag: String) -> Sinks
-  sinks.with(starting: sinks.starting.select { |waiting| waiting.id != id or waiting.tag != tag })
 end
 
 ## Whether a consumer waits to start.
 def starting?(sinks: Sinks) -> Bool = not sinks.starting.empty?
 
+## The consumer `tag` of the channel `id` starts: its events hold the `prefetch` and 2 more (1000 and 2 more with no
+## limit), so a reader that acks what it reads never fills them, and go to its caller through the handoff of its
+## `consume`. With `Close` the events are told when the session ends, even by a cancel or a crash, which run no code of
+## the session.
+def begin(sinks: Sinks, id: Int, tag: String, prefetch: Int) -> Sinks
+  case waiting_for(sinks, id, tag)
+    some(waiting) ->
+      capacity = prefetch + 2
+      if prefetch < 1
+        capacity = UNLIMITED_EVENTS + 2
+      end
+
+      events: Channel[Messages.Event] = Channel.new(capacity)
+      monitor: Optional[Ref] = none
+      if waiting.on_end == Messages.OnEnd.Close
+        monitor = some(Task.monitor(Task.current(), events) do |_| session_ended() end)
+      end
+
+      _ = waiting.handoff.send(events, 0)
+      sink = Sink(events: events, monitor: monitor, signal: waiting.signal)
+      consumers = sinks.by_channel.get(id).unwrap_or({})
+      left = sinks.starting.select { |other| other.id != id or other.tag != tag }
+      Sinks(by_channel: sinks.by_channel.put(id, consumers.put(tag, sink)), starting: left)
+    none -> sinks
+  end
+end
+
 ## The consumers that wait to start and are not `alive` any more (their `consume` was dropped for its time, or its
-## channel is gone) close with no event: nobody has their events.
+## channel is gone) are forgotten: nobody has their events yet.
 def stale(sinks: Sinks, alive: Fn[Int, String, Bool]) -> Sinks
-  left = sinks
+  kept = sinks.starting.select { |waiting| alive.call(waiting.id, waiting.tag) }
   for waiting in sinks.starting
-    next if alive.call(waiting.id, waiting.tag)
-
-    case events_of(left, waiting.id, waiting.tag)
-      some(events) -> events.close
-      none -> nil
+    if not alive.call(waiting.id, waiting.tag)
+      stop(waiting.signal)
     end
-
-    left = started(forget(left, waiting.id, waiting.tag), waiting.id, waiting.tag)
   end
 
-  left
+  sinks.with(starting: kept)
 end
 
 ## Gives the message to its consumer: true when it was taken, false when the consumer has no events (it is over, or
@@ -112,7 +128,28 @@ def finish(sinks: Sinks, ended: Replies.Ended) -> Sinks
   end
 end
 
-## The consumer `tag` of the channel `id` did not read its events: they close with `amqp.limit`, after what is in.
+## The delivery tags of the messages that the events of the consumer still hold, which are taken out of them: the reader
+## never gets them, so the session rejects them with `requeue` (a consumer with `no_ack` loses them).
+def drain(sinks: Sinks, id: Int, tag: String) -> List[Int]
+  taken: List[Int] = []
+  case events_of(sinks, id, tag)
+    some(events) ->
+      while true
+        case events.recv(0)
+          ok(Messages.Event.Delivered(delivery)) -> taken = taken.push(delivery.delivery_tag)
+          ok(_) -> nil
+          error(_) -> break
+        end
+      end
+
+    none -> nil
+  end
+
+  taken
+end
+
+## The consumer `tag` of the channel `id` did not read its events (`drain` took what was in): they close with
+## `amqp.limit`, and that is all the reader gets.
 def overflow(sinks: Sinks, id: Int, tag: String) -> Sinks
   full: Result[Void] = Errors.limit("the consumer #{Failure.printable(tag)} does not read its messages")
   case events_of(sinks, id, tag)
@@ -137,7 +174,12 @@ def release(sinks: Sinks, id: Int, e: Error) -> Sinks
     end
   end
 
-  sinks.with(by_channel: sinks.by_channel.delete(id))
+  left = sinks
+  for tag in sinks.by_channel.get(id).unwrap_or({}).keys.sort()
+    left = forget(left, id, tag)
+  end
+
+  left
 end
 
 ## Every consumer of every channel ends with `e`: the connection is over.
@@ -150,12 +192,45 @@ end
 private
 
 def events_of(sinks: Sinks, id: Int, tag: String) -> Optional[Channel[Messages.Event]]
-  sinks.by_channel.get(id).unwrap_or({}).get(tag)
+  sinks.by_channel.get(id).unwrap_or({}).get(tag).map { |sink| sink.events }
+end
+
+def waiting_for(sinks: Sinks, id: Int, tag: String) -> Optional[Waiting]
+  case sinks.starting.find { |waiting| waiting.id == id and waiting.tag == tag }
+    ok(waiting) -> some(waiting)
+    error(_) -> none
+  end
+end
+
+# What the events tell a reader of a session that ended in a way that told nothing (a crash or a cancel): the end
+# of the
+# connection, after the messages that were in.
+def session_ended() -> Messages.Event
+  gone: Result[Void] = Errors.closed("the connection ended")
+  case gone
+    error(e) -> Messages.Event.Ended(e)
+    ok(_) -> Messages.Event.Cancelled("")
+  end
+end
+
+# The consumer is over: the session no longer tells its events when it ends, and its reader is not watched.
+def retire(sink: Sink) -> Void
+  case sink.monitor
+    some(monitor) -> _ = Task.demonitor(monitor)
+    none -> nil
+  end
+
+  stop(sink.signal)
 end
 
 def forget(sinks: Sinks, id: Int, tag: String) -> Sinks
   case sinks.by_channel.get(id)
     some(consumers) ->
+      case consumers.get(tag)
+        some(sink) -> retire(sink)
+        none -> nil
+      end
+
       left = consumers.delete(tag)
       return sinks.with(by_channel: sinks.by_channel.delete(id)) if left.empty?
 
