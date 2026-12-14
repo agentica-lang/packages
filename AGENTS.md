@@ -359,8 +359,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that elects it, each `Config` entry one name from the one before it, and a snapshot with the
                      members that the run had committed (the run's own fold over the entries, with its own decoding,
                      not `Members`). The `quorums` of `History` keep the voters that the leader had when it committed
-                     each entry, a leader must have the votes of a majority of its own voters, and a change that a
-                     leader took is committed with the members that it was asked for; the shell has
+                     each entry, a leader must have the votes of a majority of its own voters, a change that a
+                     leader took is committed with the members that it was asked for, and the `members` of a node,
+                     which all of these read, are the ones of its own log, else its snapshot, else its options
+                     (the same fold; `scenarios_test.agc` has the plan in which a log with a change is cut); the shell has
                      the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has

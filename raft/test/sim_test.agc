@@ -310,6 +310,24 @@ def test_a_leader_is_a_voter_of_its_group_with_one_change_open_and_none_before_i
   )
 end
 
+def test_the_members_of_a_node_are_the_ones_that_its_own_log_and_snapshot_say() -> Result[Void]
+  h = Invariants.empty(3)
+  four = Types.voters(["n0", "n1", "n2", "n3"])
+  grown = node_with([config_entry(1, four)])
+  # The entry is cut from the log and the node keeps its member, and a node that never had it gets one.
+  try refused(Invariants.changing(h, grown, grown.with(log: Log.empty())), "its log and snapshot say")
+  try refused(Invariants.changing(h, node_with([]), node_with([]).with(members: four)), "its log and snapshot say")
+  # The same names with another record are other members.
+  learner = Types.voters(names()) + [Types.Member(name: "n3", membership: Types.Membership.NonVoter)]
+  try refused(Invariants.changing(h, node_with([]), grown.with(members: learner)), "its log and snapshot say")
+  held = Types.Snapshot(index: 1, term: 1, members: four, bytes: "".bytes)
+  based = node_with([]).with(snapshot: some(held), log: Log.based(1, 1))
+  committed = h.with(committed: [config_entry(1, four)])
+  try refused(Invariants.changing(committed, node_with([]), based), "its log and snapshot say")
+  try Invariants.changing(committed, node_with([]), based.with(members: four))
+  Invariants.changing(h, grown, node_with([]))
+end
+
 def test_a_change_that_a_leader_took_is_committed_with_the_members_that_it_was_asked_for() -> Result[Void]
   four = Types.voters(["n0", "n1", "n2", "n3"])
   took = Core.Stepped(node: leader_with([]), effects: [Core.Effect.Accepted(1, 3)])

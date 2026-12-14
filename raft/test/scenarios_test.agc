@@ -435,3 +435,25 @@ def test_a_plan_with_a_change_commits_it_and_the_run_counts_it() -> Result[Void]
   played = try Sim.play(plan)
   Test.eq(played.changes, 1)
 end
+
+# A change that is taken while the leader is cut off, and that the next leader cuts from a log: the node goes back to
+# the members before it, which `Invariants.changing` checks at the step that cuts. The plan is the one that a core that
+# kept the members of a cut log shrank to.
+def test_a_change_that_the_next_leader_cuts_leaves_the_node_with_the_members_before_it() -> Result[Void]
+  moves = [Sim.Move(gap: 1, act: Sim.Act.Isolate(0, 8)), Sim.Move(gap: 1, act: Sim.Act.Change(8))]
+  plan = Sim.Plan(
+    size: 3,
+    sim_seed: 1,
+    batch: 64,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: moves,
+    tail: 0,
+    versions: [0, 0, 3],
+    spare: 1,
+    grow: true,
+  )
+
+  played = try Sim.play(plan)
+  Test.eq(played.changes, 1)
+end

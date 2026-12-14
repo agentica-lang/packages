@@ -292,8 +292,8 @@ end
 ## Single-server changes (thesis 4.1): a leader is a voter of its members, has at most one `Config` entry that is not
 ## committed, and starts a change only after it has committed an entry of its own term (without it, two leaders could be
 ## elected in one term by different majorities), and never in the step that elects it; in any log, each `Config` entry
-## differs by one member from the one before it; and a snapshot holds the members that the run had committed at its
-## index. It reads what the run has committed, so it goes after `commits` in the step of a node (`Cluster.drive`).
+## differs by one member from the one before it; a snapshot holds the members that the run had committed at its
+## index; and the members of a node are those of its own log, else of its snapshot, else of its options. It reads what the run has committed, so it goes after `commits` in the step of a node (`Cluster.drive`).
 def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   name = after.config.me
   if after.role == Core.Role.Leader
@@ -317,38 +317,21 @@ def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
     end
   end
 
-  # What is read below is a log, or a snapshot, that a step changes.
-  return ok() if after.log == before.log and after.snapshot == before.snapshot
+  # What is read below is a log, a snapshot or a list of members that a step changes.
+  return ok() if after.log == before.log and after.snapshot == before.snapshot and after.members == before.members
 
   try steps(name, after)
-  case after.snapshot
-    some(snapshot) ->
-      try must(
-        snapshot.index <= h.committed.size,
-        "#{name} holds a snapshot at #{snapshot.index}, and the run had committed #{h.committed.size}",
-      )
-
-      expected = members_after(h.committed, snapshot.index, after.config.members)
-      must(
-        snapshot.members == expected,
-        "#{name} holds a snapshot at #{snapshot.index} with the members #{snapshot.members}, not #{expected}",
-      )
-
-    none -> ok()
-  end
+  try snapshot_held(h, name, after)
+  # Every rule that counts voters reads the members of the node, so they must be what its own log says: a log that
+  # is cut goes back to the list before.
+  own = folded(started_from(after), Log.of_kind(after.log, Types.EntryKind.Config))
+  must(after.members == own, "#{name} has the members #{after.members}, and its log and snapshot say #{own}")
 end
 
 ## The members that a run has committed after `index` entries, from the `initial` ones: the last `Config` entry at or
 ## below `index` wins, as a fold over the entries and with its own decoding. An entry that does not decode is nobody's.
 def members_after(committed: List[Types.Entry], index: Int, initial: List[String]) -> List[Types.Member]
-  folded = Types.voters(initial)
-  for entry in committed.take(index)
-    if entry.kind == Types.EntryKind.Config
-      folded = decoded(entry).unwrap_or(folded)
-    end
-  end
-
-  folded
+  folded(Types.voters(initial), committed.take(index))
 end
 
 ## The members that a `Config` entry holds, read with `Term` and not with `Members`: none when it is not a list with a
@@ -610,6 +593,37 @@ def steps(name: String, node: Core.Node) -> Result[Void]
   end
 
   ok()
+end
+
+# A snapshot holds the members that the run had committed at its index.
+def snapshot_held(h: History, name: String, after: Core.Node) -> Result[Void]
+  case after.snapshot
+    some(snapshot) ->
+      try must(
+        snapshot.index <= h.committed.size,
+        "#{name} holds a snapshot at #{snapshot.index}, and the run had committed #{h.committed.size}",
+      )
+
+      expected = members_after(h.committed, snapshot.index, after.config.members)
+      must(
+        snapshot.members == expected,
+        "#{name} holds a snapshot at #{snapshot.index} with the members #{snapshot.members}, not #{expected}",
+      )
+
+    none -> ok()
+  end
+end
+
+# The last list of members of the `Config` entries, in their order, or `from` when none holds one.
+def folded(from: List[Types.Member], entries: List[Types.Entry]) -> List[Types.Member]
+  current = from
+  for entry in entries
+    if entry.kind == Types.EntryKind.Config
+      current = decoded(entry).unwrap_or(current)
+    end
+  end
+
+  current
 end
 
 # The members that the log of a node starts from: those of its snapshot, else the ones of its options.
