@@ -38,7 +38,13 @@ ELECT_ROUNDS = 30
 
 ## The most bytes of a message, which cuts a snapshot of some entries into chunks and a long log into messages. A
 ## `Config` entry of the 7 nodes that a plan has most is 333 bytes of it.
-CHUNK = 336
+CHUNK = 128
+
+## The same for a plan with spare nodes, whose `Config` entries of 7 nodes are 333 bytes, so that a message holds one.
+CHUNK_GROWN = 336
+
+## The ticks that the opening of a plan that grows has, for a leader and for its first change to commit with no faults.
+OPENING_TICKS = 2_000
 
 ## The fresh commands that the leader is given when the group is stable.
 FRESH = 2
@@ -84,11 +90,12 @@ struct Move
 end
 
 ## A run: `size` nodes that send at most `batch` entries in a message and ask for a snapshot every `snapshot_every`
-## entries (and send at most `CHUNK` bytes of one in a message), the faults, the script, and `tail` ticks of faults after
+## entries (and send at most `CHUNK` bytes of one in a message, `CHUNK_GROWN` with spare nodes), the faults, the script, and `tail` ticks of faults after
 ## the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
 ## the plan). `versions` are the newest versions of the machine that the nodes support at the start (0 for a node that
 ## has none in the list), and a node that restarts goes up by one, to `newest` at most: a rolling upgrade. The last
-## `spare` nodes are not members at the start: they know the group, and are in it only after a `Change` adds them.
+## `spare` nodes are not members at the start: they know the group, and are in it only after a `Change` adds them. A
+## plan that `grow`s opens with no faults until the leader has added the first spare node and the change is committed.
 struct Plan
   size: Int
   sim_seed: Int
@@ -100,6 +107,7 @@ struct Plan
   versions: List[Int] = []
   newest: Int = 0
   spare: Int = 0
+  grow: Bool = false
 end
 
 ## Something that happens at a time. `Write` is a disk that finishes its first write and `Revive` a node that comes
@@ -143,19 +151,22 @@ struct Outcome
   changes: Int
 end
 
-def start(plan: Plan) -> Sim
+def start(plan: Plan) -> Sim = scripted(unscripted(plan), plan, 0)
+
+# The nodes with no script: the script of a plan starts when this has run to the clock that `scripted` is given.
+def unscripted(plan: Plan) -> Sim
   cluster = Cluster.shaped(
     plan.sim_seed,
     plan.batch,
     List.repeat(Cluster.fresh(), plan.size),
     plan.snapshot_every,
-    CHUNK,
+    chunk_of(plan),
     plan.versions,
     plan.newest,
     plan.spare,
   )
 
-  base = Sim(
+  Sim(
     cluster: cluster,
     clock: 0,
     rng: Rng.seed(plan.sim_seed, "sim"),
@@ -169,15 +180,57 @@ def start(plan: Plan) -> Sim
     queue: {},
     events: 0,
   )
+end
 
-  at = 0
-  scripted = base
+# The acts of the plan, each its `gap` after the one before, the first after `from`, and the end of the faults.
+def scripted(base: Sim, plan: Plan, from: Int) -> Sim
+  at = from
+  current = base
   for move in plan.moves
     at = at + move.gap + 1
-    scripted = schedule(scripted, at, Event.Do(move.act))
+    current = schedule(current, at, Event.Do(move.act))
   end
 
-  schedule(scripted, at + plan.tail + 1, Event.Calm)
+  schedule(current, at + plan.tail + 1, Event.Calm)
+end
+
+def chunk_of(plan: Plan) -> Int
+  if plan.spare > 0
+    CHUNK_GROWN
+  else
+    CHUNK
+  end
+end
+
+# A leader that has committed an entry of its own term, which is what a change waits for.
+def committed_own?(s: Sim) -> Bool
+  leaders(s).any?(
+    ->(i) {
+      node = s.cluster.nodes[i]
+      Log.term_at(node.log, node.commit_index) == some(node.term)
+    },
+  )
+end
+
+## The run of a plan, as `start` has it, or, for a plan that `grow`s, after its opening: with no faults, the leader adds
+## the first spare node and the change commits, and the script starts then, so that every such plan has a change
+## committed whatever its faults do after.
+def begin(plan: Plan) -> Result[Sim]
+  return ok(start(plan)) if not plan.grow
+
+  return error("a plan that grows needs a spare node") if plan.spare < 1
+
+  quiet = unscripted(plan).with(rates: Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0))
+  led = try until(quiet, OPENING_TICKS, ->(s) { committed_own?(s) }, "no leader with an entry of its term committed")
+  added = try act(led, Act.Change(plan.size - plan.spare))
+  done = try until(
+    added,
+    added.clock + OPENING_TICKS,
+    ->(s) { s.cluster.history.committed.any?(->(entry) { entry.kind == Types.EntryKind.Config }) },
+    "the first change did not commit",
+  )
+
+  ok(scripted(done.with(rates: plan.rates), plan, done.clock))
 end
 
 ## The plan as the `Sim.Plan(...)` that a test can hold, for the message of a failed property.
@@ -191,14 +244,14 @@ def show(plan: Plan) -> String
   (
     "Sim.Plan(size: #{plan.size}, sim_seed: #{plan.sim_seed}, batch: #{plan.batch}, " +
     "snapshot_every: #{plan.snapshot_every}, rates: #{faults}, moves: [#{moves}], tail: #{plan.tail}, " +
-    "versions: #{plan.versions}, newest: #{plan.newest}, spare: #{plan.spare})"
+    "versions: #{plan.versions}, newest: #{plan.newest}, spare: #{plan.spare}, grow: #{plan.grow})"
   )
 end
 
 ## The whole run: the faults, then the proof of recovery. An error is a rule that broke, or a group that did not
 ## recover in time.
 def play(plan: Plan) -> Result[Outcome]
-  faulty = try until(start(plan), 1_000_000, ->(s) { s.calm }, "the faults never stopped")
+  faulty = try until(try begin(plan), 1_000_000, ->(s) { s.calm }, "the faults never stopped")
   calm_at = faulty.clock
   elected = try until(
     faulty,
@@ -235,7 +288,6 @@ def play(plan: Plan) -> Result[Outcome]
     "#{Shell.pending(answered.cluster.ledger)}",
   )
 
-  try keeps(quiet)
   changes = quiet.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
   ok(Outcome(sim: quiet, elected: elected.clock - calm_at, settled: settled.clock - elected.clock, changes: changes))
 end
@@ -295,7 +347,8 @@ end
 ## leader inside that time, or its timer would have run out and changed a term, and the heartbeats that follow come
 ## before the timer can run out again. A node that is not a member (one that holds a change that the group never took,
 ## or that was removed and never heard of it) asks for votes that nobody counts and its term moves for ever, so it is
-## left out of this and of `converged?`; `keeps` checks that it holds what it committed.
+## left out of this and of `converged?`; `Invariants.commits` still checks every step of it, so that it holds only what
+## the run committed.
 def stable?(s: Sim) -> Bool
   case leader_of(s)
     none -> false
@@ -342,30 +395,6 @@ def read_bound(s: Sim) -> Int = 2 * (leader_of(s).unwrap!.config.heartbeat + 3) 
 ## leader or for the state (`Calls.FORWARD_TICKS` election timeouts), and a node that is due to look at the time.
 def call_bound(s: Sim) -> Int
   (Calls.FORWARD_TICKS + 2) * s.cluster.nodes[0].config.election_max + s.rates.jitter + 10
-end
-
-## A node that is not a member of the group of the leader, one that was removed or is not added yet, is out of what
-## `stable?` and `converged?` ask, and keeps what it committed: it is a prefix of what the run committed.
-def keeps(s: Sim) -> Result[Void]
-  case leader_of(s)
-    none -> error("no leader to tell the group")
-    some(leader) ->
-      group = Invariants.members_of(s.cluster.names, leader)
-      committed = s.cluster.history.committed
-      for i in 0...s.cluster.nodes.size
-        node = s.cluster.nodes[i]
-        base = Log.base_index(node.log)
-        held = Log.from(node.log, base + 1).take(node.commit_index - base)
-        if (
-          not group.include?(i) and
-          (node.commit_index > committed.size or held != committed.drop(base).take(held.size))
-        )
-          return error("#{s.cluster.names[i]} is out of the group and holds #{held} that the run did not commit")
-        end
-      end
-
-      ok()
-  end
 end
 
 private

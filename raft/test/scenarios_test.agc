@@ -2,6 +2,7 @@ import Cluster from "cluster"
 import Core from "../src/core/core"
 import Invariants from "invariants"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
 import Shell from "shell"
 import Sim from "sim"
 import Types from "../src/types"
@@ -325,7 +326,7 @@ def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
     Sim.show(plan),
     "Sim.Plan(size: 3, sim_seed: 9, batch: 2, snapshot_every: 4, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
     "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5, " +
-    "versions: [1, 2], newest: 2, spare: 0)",
+    "versions: [1, 2], newest: 2, spare: 0, grow: false)",
   )
 end
 
@@ -335,8 +336,8 @@ end
 def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chunks() -> Result[Void]
   s = try Sim.until(Sim.start(quiet(3, 21, 3)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
   f = (leader_of(s) + 1) % 3
-  current = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 130))
-  for _ in 0...30
+  current = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 70))
+  for _ in 0...12
     current = try Sim.act(current, Sim.Act.Propose(0))
     at = current.clock + 3
     current = try Sim.until(current, at + 10, ->(x) { x.clock >= at }, "the clock did not move")
@@ -373,15 +374,24 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
   added = try Sim.act(s, Sim.Act.Change(3))
   # The leader holds the list of four from the moment it appends the entry, committed or not.
   try Test.eq(Types.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
-  try Test.assert(added.cluster.nodes[old].commit_index < Log.last_index(added.cluster.nodes[old].log), "committed")
-  # A second change while the first is not committed is refused: the log has one entry of a change.
-  second = try Sim.act(added, Sim.Act.Change(1))
+  leader = added.cluster.nodes[old]
+  try Test.assert(
+    leader.commit_index < Log.last_index(leader.log),
+    "the change is committed in the step that appends it",
+  )
+
+  # A second change, of a member that is not the leader, is refused while the first is not committed: the leader is in
+  # the list that it would make, and the reason is the entry that is pending.
+  other = (old + 1) % 3
+  without = leader.members.select(->(member) { member.name != added.cluster.names[other] })
+  try Test.eq(Members.permitted(leader, without).message.include?("not committed yet"), true)
+  second = try Sim.act(added, Sim.Act.Change(other))
   try Test.eq(configs(second.cluster.nodes[old]), 1)
   four = try Sim.until(second, second.clock + 200, ->(x) { whole?(x) }, "the group of four did not settle")
   try Test.eq(four.cluster.nodes.map(->(node) { Types.names(node.members) }), List.repeat(["n0", "n1", "n2", "n3"], 4))
 
   try Test.eq(Invariants.members_of(four.cluster.names, four.cluster.nodes[leader_of(four)]), [0, 1, 2, 3])
-  gone = try Sim.act(four, Sim.Act.Change(1))
+  gone = try Sim.act(four, Sim.Act.Change(other))
   three = try Sim.until(
     gone,
     gone.clock + 200,
@@ -389,14 +399,16 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
     "no group of three",
   )
 
-  try Test.eq(Types.names(leader_of_node(three).members), ["n0", "n2", "n3"])
+  try Test.eq(Types.names(leader_of_node(three).members), four_names().select(->(name) { name != "n#{other}" }))
   # The group of three commits a command that the node that was removed never hears of.
   given = three.cluster.proposals
   more = try Sim.act(three, Sim.Act.Propose(0))
   done = try Sim.until(more, more.clock + 100, ->(x) { whole?(x) and has(leader_of_node(x), given) }, "no commit")
-  try Test.assert(not has(done.cluster.nodes[1], given), "the node that was removed has the command")
+  try Test.assert(not has(done.cluster.nodes[other], given), "the node that was removed has the command")
   Test.eq(done.cluster.history.committed.size, Log.last_index(leader_of_node(done).log))
 end
+
+def four_names() -> List[String] = ["n0", "n1", "n2", "n3"]
 
 def leader_of_node(s: Sim.Sim) -> Core.Node = s.cluster.nodes[leader_of(s)]
 

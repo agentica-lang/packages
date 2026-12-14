@@ -8,7 +8,6 @@
 
 import Core from "../src/core/core"
 import Log from "../src/core/log"
-import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 import Versions from "../src/core/versions"
@@ -19,7 +18,7 @@ import Versions from "../src/core/versions"
 ## run has committed: a node that commits another entry at an index of it breaks State Machine Safety. `accepted` has
 ## the commands that a leader took, by "index/term", and `applied` the entries that each node has handed to its state
 ## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
-## vouched for, by "node/term/leader". `quorums` has the members that a leader had when it committed an entry, as the
+## vouched for, by "node/term/leader". `quorums` has the voters that a leader had when it committed an entry, as the
 ## indexes of the nodes, by the index of the entry: a majority of them holds it for ever, whatever the group became.
 struct History
   leaders: Map[Int, String]
@@ -43,6 +42,12 @@ end
 ## What the snapshot of a state machine holds: the entries that it was handed.
 struct State
   entries: List[Types.Entry]
+end
+
+## What a `Config` entry holds, shaped as the package writes it and decoded here, so that what the checks below expect
+## of the members does not come from the code that they check (`Members`).
+struct Listed
+  members: List[Types.Member]
 end
 
 def empty(size: Int) -> History
@@ -244,12 +249,12 @@ def commits(
     "#{name} has committed #{prefix.take(shared)} and the run had committed #{seen.take(shared)}",
   )
 
-  # A leader counts a majority of its own members when it commits, so the quorum of an entry is the members of the
-  # leader of the step that committed it first, and no other node can be the first.
+  # A leader counts a majority of its own voters when it commits, so the quorum of an entry is the voters of the leader
+  # of the step that committed it first, and no other node can be the first.
   kept = h.quorums
   for k in (h.committed.size + 1)..(base + prefix.size)
     try must(node.role == Core.Role.Leader, "#{name} committed #{k} before any leader of the run did")
-    kept = kept.put(k, members_of(names, node))
+    kept = kept.put(k, voters_of(names, node))
   end
 
   for k in (max(before.commit_index, base) + 1)..node.commit_index
@@ -328,14 +333,38 @@ def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   end
 end
 
-## The members that a run has committed after `index` entries, from the `initial` ones.
+## The members that a run has committed after `index` entries, from the `initial` ones: the last `Config` entry at or
+## below `index` wins, as a fold over the entries and with its own decoding. An entry that does not decode is nobody's.
 def members_after(committed: List[Types.Entry], index: Int, initial: List[String]) -> List[Types.Member]
-  Members.at(Log.append(Log.empty(), committed.take(index)), index, none, initial)
+  folded = Types.voters(initial)
+  for entry in committed.take(index)
+    if entry.kind == Types.EntryKind.Config
+      folded = decoded(entry).unwrap_or(folded)
+    end
+  end
+
+  folded
+end
+
+## The members that a `Config` entry holds, read with `Term` and not with `Members`: none when it is not a list with a
+## voter and each name once.
+def decoded(entry: Types.Entry) -> Result[List[Types.Member]]
+  case Term.decode(entry.data, Listed)
+    ok(listed) if listed.members.any?(&Types.voter?) and Types.names(listed.members).uniq.size == listed.members.size ->
+      ok(listed.members)
+    _ -> error("the config entry at #{entry.index} does not hold members")
+  end
 end
 
 ## The nodes of `names` that are members of `node`, by their index.
 def members_of(names: List[String], node: Core.Node) -> List[Int]
   held = Types.names(node.members)
+  (0...names.size).select(->(j) { held.include?(names[j]) })
+end
+
+## The nodes of `names` that are voters of `node`, by their index: who counts in its elections and its commits.
+def voters_of(names: List[String], node: Core.Node) -> List[Int]
+  held = Types.names(node.members.select(&Types.voter?))
   (0...names.size).select(->(j) { held.include?(names[j]) })
 end
 
@@ -560,15 +589,14 @@ def steps(name: String, node: Core.Node) -> Result[Void]
   entries = Log.of_kind(node.log, Types.EntryKind.Config)
   lists: List[List[Types.Member]] = []
   for entry in entries
-    case Members.read(entry)
+    case decoded(entry)
       ok(members) -> lists = lists.push(members)
       error(e) -> return error("#{name} has a config entry at #{entry.index} that does not hold members: #{e.message}")
     end
   end
 
-  from = Members.at(Log.empty(), 0, node.snapshot, node.config.members)
   covered = node.snapshot.map(->(snapshot) { snapshot.index }).unwrap_or(0)
-  chain = with_base(from, lists, entries.empty? or entries[0].index > covered)
+  chain = with_base(started_from(node), lists, entries.empty? or entries[0].index > covered)
   for k in 1...chain.size
     try must(
       differing(chain[k - 1], chain[k]) == 1,
@@ -579,6 +607,16 @@ def steps(name: String, node: Core.Node) -> Result[Void]
   ok()
 end
 
+# The members that the log of a node starts from: those of its snapshot, else the ones of its options.
+def started_from(node: Core.Node) -> List[Types.Member]
+  held = node.snapshot.map(->(snapshot) { snapshot.members }).unwrap_or([])
+  if held.empty?
+    Types.voters(node.config.members)
+  else
+    held
+  end
+end
+
 def with_base(from: List[Types.Member], lists: List[List[Types.Member]], known: Bool) -> List[List[Types.Member]]
   if known
     [from] + lists
@@ -587,11 +625,20 @@ def with_base(from: List[Types.Member], lists: List[List[Types.Member]], known: 
   end
 end
 
-# How many members differ between two lists, by name: one in only one of them, or in both with another record.
+# How many changes make `before` into `after`: the names that are in one only, and those in both with another record.
+# Written on purpose in another way than `Members.differing` (a sum of three sets), so that the rule of the core
+# and the
+# one that checks it do not share a mistake.
 def differing(before: List[Types.Member], after: List[Types.Member]) -> Int
-  names = (Types.names(before) + Types.names(after)).uniq
-  names.select(->(name) { before.select(->(m) { m.name == name }) != after.select(->(m) { m.name == name }) }).size
+  was = Types.names(before)
+  now = Types.names(after)
+  added = now.select(->(name) { not was.include?(name) })
+  removed = was.select(->(name) { not now.include?(name) })
+  altered = now.select(->(name) { was.include?(name) and record(before, name) != record(after, name) })
+  added.size + removed.size + altered.size
 end
+
+def record(members: List[Types.Member], name: String) -> Types.Member = members.select(->(m) { m.name == name })[0]
 
 def read_key(i: Int, id: Int) -> String = "#{i}/#{id}"
 

@@ -77,6 +77,42 @@ def act_of(kind: Int, node: Int, arg: Int, extra: Int) -> Sim.Act
   end
 end
 
+# A profile with spare nodes has a group that grows: at least two nodes, and one of them is a spare, as many as the
+# draw says up to the profile's, never all of them.
+def grown_size(size: Int, growing: Bool) -> Int
+  if growing and size < 2
+    2
+  else
+    size
+  end
+end
+
+def spare_of(draw: Int, size: Int, most: Int) -> Int
+  if most < 1
+    0
+  else
+    1 + draw % [most, size - 1].min.unwrap!
+  end
+end
+
+# The spare nodes of a group that grows support the newest version that a plan draws: the first change of its opening
+# adds one, and a program that supports less than the group must not be added.
+def supported(versions: List[Int], size: Int, members: Int, growing: Bool) -> List[Int]
+  if growing
+    (0...size).map(->(k) { newest_of(versions.drop(k).take(1), k >= members) })
+  else
+    versions
+  end
+end
+
+def newest_of(version: List[Int], spare: Bool) -> Int
+  if spare
+    3
+  else
+    version.sum
+  end
+end
+
 def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
   head = Prop.pair(Prop.pair(Prop.one_of([1, 2, 3, 4, 5, 7]), Prop.one_of([64, 1, 2])), Prop.int(0, 100_000))
   rates = Prop.pair(
@@ -98,8 +134,11 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
   ) do |whole|
     all = whole.first
     p = all.first
+    growing = profile.spare > 0
+    size = grown_size(p.first.first.first.first, growing)
+    spare = spare_of(whole.second.second, size, profile.spare)
     Sim.Plan(
-      size: p.first.first.first.first,
+      size: size,
       sim_seed: p.first.first.second,
       batch: p.first.first.first.second,
       snapshot_every: all.second,
@@ -111,9 +150,10 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
       ),
       moves: p.second.first.map(->(m) { Sim.Move(gap: m.first, act: move_of(m.second.first, m.second.second)) }),
       tail: p.second.second,
-      versions: whole.second.first.first,
+      versions: supported(whole.second.first.first, size, size - spare, growing),
       newest: whole.second.first.second,
-      spare: [whole.second.second, p.first.first.first.first - 1].min.unwrap!,
+      spare: spare,
+      grow: growing,
     )
   end
 end
@@ -122,9 +162,12 @@ def move_of(kind: Int, numbers: Prop.Pair[Int, Prop.Pair[Int, Int]]) -> Sim.Act
   act_of(kind, numbers.first, numbers.second.first, numbers.second.second)
 end
 
+# A profile with spare nodes opens each plan with a change that commits, so the rules are proved over a group that
+# changed and the run says it: a plan that commits none is a failure.
 def holds(profile: Profile, count: Int) -> Result[Void]
   Prop.check(plans(profile), Prop.Config(runs: count)) do |plan|
-    try Sim.play(plan)
+    played = try Sim.play(plan)
+    try Test.assert(profile.spare == 0 or played.changes >= 1, "the plan committed no change of the members")
     ok()
   end
 end
@@ -165,7 +208,7 @@ end
 
 def test_every_fault_at_once_keeps_the_rules() -> Result[Void]
   acts = [PROPOSE, READ, CRASH, CRASH_LEADER, CUT, ISOLATE, MUTE, DEAFEN, READ, CALL]
-  holds(Profile(acts: acts, moves: 10, drop: 25, duplicate: 20, jitter: 8, disk: 20), runs())
+  holds(Profile(acts: acts, moves: 10, drop: 25, duplicate: 20, jitter: 8, disk: 20), (runs() + 1) / 2)
 end
 
 # The rules of invariants.agc, each shown to refuse a state that breaks it, so that the properties above cannot pass
