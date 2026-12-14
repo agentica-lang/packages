@@ -14,10 +14,13 @@
 #   docker compose -f examples/kv/docker-compose.yml exec kv curl ...   # the image has curl
 #   curl http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' CONTAINER):8080/status
 #
-# `MEMBERS` is fixed: do not scale this service. Do not restart a container either: the log is in memory in this
-# version, so a node that comes back is empty, which a Raft member must never be. Without TLS (it is planned) the frames
-# are not encrypted, so `INSECURE` is only for a network that you trust, such as this one. Change the cookie: it is an
-# example value.
+# `MEMBERS` is fixed: do not scale this service. The log, the vote and the snapshot of each node are on disk, in the
+# folder `/data/NODE_NAME` of the volume `kv-data`: Compose gives one volume to all the replicas of a service, so each
+# node keeps its own folder in it, by its name, which is the id of its container. `docker compose restart`, `stop` and
+# `start`, or a kill, bring a node back with its vote and its log. Recreating a container (`up --force-recreate`, or
+# `down` and `up`) gives it a new name, so it is a member that nobody knows and whose old folder is of no use. A plain
+# `down` and `up` starts an empty group under new names and leaves the old folders unused: `down -v` clears them. Without TLS (it is planned) the frames are not encrypted, so `INSECURE` is only for
+# a network that you trust, such as this one. Change the cookie: it is an example value.
 name: raft-kv
 services:
   kv:
@@ -32,4 +35,10 @@ services:
       DISCOVER_MS: "1000"
       INSECURE: "1"
       MEMBERS: "3"
+      SNAPSHOT_EVERY: ${SNAPSHOT_EVERY:-1000}
       CLUSTER_COOKIE: ${CLUSTER_COOKIE:-an-example-cookie-of-16-bytes-or-more}
+    volumes:
+      - kv-data:/data
+
+volumes:
+  kv-data:

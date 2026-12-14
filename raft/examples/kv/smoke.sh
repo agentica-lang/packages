@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # The smoke test of the group on real nodes: the replicated KV of kv.agc, three containers on a compose network, and
 # curl from the host. It brings the stack up, writes and reads through every replica, pauses the leader, cuts a
-# follower off the network, deletes a key, and removes the stack, whatever the way it ends (a failure, Ctrl-C).
+# follower off the network, deletes a key, kills a follower and starts it again after enough writes for it to need a
+# snapshot, kills the leader while writes go on, kills all three nodes and starts them again, and removes the stack,
+# whatever the way it ends (a failure, Ctrl-C). The log is on disk, in a volume, so a node that comes back has its vote
+# and its log, and every write that was acknowledged is read through every node at the end of each step.
 #
-# What it does not do: stop or kill a container and start it again. The log of this version is in memory, so a member
-# that comes back is empty, and a voter that forgot its log and its vote can break the promises of the group (two
-# leaders in a term, a lost commit). A restart waits for the disk of phase P2 of packages#362, and adding or removing
-# a node (`--scale`) for the membership changes of P3.
+# What it does not do: add or remove a node (`--scale`), which waits for the membership changes of P3 of packages#362.
 #
-# Needs bash 4 or later, docker with compose, curl and jq. Every wait polls up to a deadline; the log of the nodes is printed on failure.
+# Needs bash 4.4 or later (empty associative arrays under `set -u`), docker with compose, curl and jq. Every wait
+# polls up to a deadline; the log of the nodes is printed on failure.
 # From anywhere: raft/examples/kv/smoke.sh (or `make -C raft smoke`).
 set -euo pipefail
 
-if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-  echo "smoke: bash 4 or later is needed (this is $BASH_VERSION)" >&2
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+  echo "smoke: bash 4.4 or later is needed (this is $BASH_VERSION)" >&2
   exit 2
 fi
 
@@ -24,13 +25,18 @@ NETWORK=${PROJECT}_default
 HTTP_PORT=8080
 GROUP_SECONDS=${SMOKE_GROUP_SECONDS:-30}
 CALL_SECONDS=${SMOKE_CALL_SECONDS:-20}
+# So small that a node that is down for a few dozen writes finds the log that it needs already replaced by a snapshot.
+export SNAPSHOT_EVERY=${SMOKE_SNAPSHOT_EVERY:-10}
+BULK_WRITES=${SMOKE_BULK_WRITES:-60}
 
-declare -A IP_OF CONTAINER_OF
+declare -A IP_OF CONTAINER_OF ACKED DELETED
 NODES=()
 LEADER=
 PAUSED=
 CUT=
 BIG=$(mktemp)
+BACKGROUND=$(mktemp -d)
+WRITER_PID=
 started=$SECONDS
 step_started=$SECONDS
 
@@ -55,7 +61,8 @@ cleanup() {
     "${COMPOSE[@]}" logs --no-color --tail 40 >&2 || true
   fi
   if [ -n "$PAUSED" ]; then docker unpause "$PAUSED" >/dev/null 2>&1 || true; fi
-  rm -f "$BIG"
+  if [ -n "$WRITER_PID" ]; then kill "$WRITER_PID" >/dev/null 2>&1 || true; fi
+  rm -rf "$BIG" "$BACKGROUND"
   "${COMPOSE[@]}" down -v --remove-orphans --timeout 3 >/dev/null 2>&1 || true
   echo "smoke: $([ "$code" -eq 0 ] && echo passed || echo failed) in $((SECONDS - started))s"
   exit "$code"
@@ -137,14 +144,20 @@ call() {
   BODY=${out%???}
 }
 
+# What a 204 answered is what every node must read from then on: ACKED has the keys that are there, DELETED the ones
+# that are not.
 put_once() {
   call PUT "$1" "$2" --data-binary "$3"
-  [ "$CODE" = 204 ]
+  [ "$CODE" = 204 ] || return 1
+  ACKED[$2]=$3
+  unset "DELETED[$2]"
 }
 
 delete_once() {
   call DELETE "$1" "$2"
-  [ "$CODE" = 204 ]
+  [ "$CODE" = 204 ] || return 1
+  unset "ACKED[$2]"
+  DELETED[$2]=1
 }
 
 # The group may be electing (503, 504, 429 or no answer): a PUT is asked again until it is taken, which is safe, as
@@ -165,7 +178,7 @@ get_is() {
 }
 
 expect_get_soon() {
-  wait_for "$CALL_SECONDS" "GET $2 on $1 to be $3 $4" get_is "$@"
+  wait_for "$CALL_SECONDS" "GET $2 on $1 to be $3 ${4:-}" get_is "$@"
 }
 
 expect_code() {
@@ -175,11 +188,13 @@ expect_code() {
   [ "$CODE" = "$want" ] || fail "$*: $CODE, wanted $want ($BODY)"
 }
 
+container_ip() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" "$1"; }
+
 # The nodes that run: one container each, the address on the compose network, and the name the node gives itself.
 discover_nodes() {
   local container ip status
   for container in $("${COMPOSE[@]}" ps -q kv); do
-    ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" "$container")
+    ip=$(container_ip "$container")
     wait_for 60 "status of $ip" reachable "$ip"
     status=$(node_status "$ip")
     NODES+=("$(field node "$status")")
@@ -187,6 +202,54 @@ discover_nodes() {
     CONTAINER_OF[$(field node "$status")]=$container
   done
   [ "${#NODES[@]}" -eq 3 ] || fail "${#NODES[@]} nodes run, wanted 3"
+}
+
+# A killed node that is started again has the same name, and so the same folder on the volume, but may have a new
+# address. A node answers once it has met the others, so a group that is all down starts every container first.
+await_node() {
+  local name=$1 ip
+  ip=$(container_ip "${CONTAINER_OF[$name]}")
+  IP_OF[$name]=$ip
+  wait_for 60 "status of $name at $ip" reachable "$ip"
+  [ "$(field node "$(node_status "$ip")")" = "$name" ] || fail "the node at $ip is not $name"
+}
+
+# Docker may still hold the network of a container that was just killed ("Address already in use"): start asks again.
+try_start() { docker start "$1" >/dev/null 2>&1; }
+
+start_container() { wait_for 20 "docker start of $1" try_start "${CONTAINER_OF[$1]}"; }
+
+restart_node() {
+  start_container "$1"
+  await_node "$1"
+}
+
+# Every acknowledged key has its value on every node, and a deleted key is a 404 on every node. Each read is a
+# linearizable one, so a node that did not have a commit would not say so.
+verify_everywhere() {
+  local name key
+  for name in "${NODES[@]}"; do
+    for key in "${!ACKED[@]}"; do
+      expect_get_soon "${IP_OF[$name]}" "$key" 200 "${ACKED[$key]}"
+    done
+    for key in "${!DELETED[@]}"; do
+      expect_get_soon "${IP_OF[$name]}" "$key" 404
+    done
+  done
+}
+
+# Puts keys through the nodes at these addresses until $BACKGROUND/stop is there, and lists the keys that were answered
+# 204 in $BACKGROUND/acked; the others may or may not have been applied, which is the point.
+write_in_background() {
+  local n=0 ip
+  while [ ! -e "$BACKGROUND/stop" ]; do
+    for ip in "$@"; do
+      n=$((n + 1))
+      call PUT "$ip" "background$n" --data-binary "background write $n"
+      if [ "$CODE" = 204 ]; then echo "$n" >>"$BACKGROUND/acked"; fi
+      sleep 0.05
+    done
+  done
 }
 
 check_image_matches_version() {
@@ -280,6 +343,56 @@ for name in "${NODES[@]}"; do
   expect_get "${IP_OF[$name]}" key2 200 "value 2 from ${NODES[1]}"
 done
 expect_code 204 DELETE "${IP_OF[${NODES[0]}]}" key1
+took
+
+step "kill a follower, write past its snapshot, start it again: it catches up with a snapshot"
+FOLLOWER=$(others_than "$LEADER" | head -1)
+docker kill "${CONTAINER_OF[$FOLLOWER]}" >/dev/null
+mapfile -t UP < <(others_than "$FOLLOWER")
+wait_for "$GROUP_SECONDS" "one leader among the two that run" agree $(addresses "${UP[@]}")
+for i in $(seq 1 "$BULK_WRITES"); do
+  put "${IP_OF[${UP[$((i % 2))]}]}" "bulk$i" "bulk write $i"
+done
+wait_for "$CALL_SECONDS" "DELETE key3" delete_once "${IP_OF[${UP[0]}]}" key3
+restart_node "$FOLLOWER"
+wait_for "$GROUP_SECONDS" "one leader on every node after the follower came back" agree $(addresses "${NODES[@]}")
+wait_for "$GROUP_SECONDS" "the follower to apply what it missed" caught_up $(addresses "${NODES[@]}")
+# `restored` logs once for a snapshot read from the disk (before the node serves) and once for each one that a leader
+# sends: the follower was down for more commands than the log keeps after a snapshot, so it must have got one.
+INSTALLED=$(docker logs "${CONTAINER_OF[$FOLLOWER]}" 2>&1 | awk '/serving/ { n = 0 } /restored a snapshot/ { n++ } END { print n + 0 }')
+[ "$INSTALLED" -ge 1 ] || fail "$FOLLOWER did not install a snapshot from the leader"
+verify_everywhere
+took
+
+step "kill the leader while writes go on, start it again: it comes back with its vote and its log"
+OLD_LEADER=$LEADER
+mapfile -t SURVIVORS < <(others_than "$OLD_LEADER")
+: >"$BACKGROUND/acked"
+write_in_background $(addresses "${SURVIVORS[@]}") &
+WRITER_PID=$!
+sleep 1
+docker kill "${CONTAINER_OF[$OLD_LEADER]}" >/dev/null
+wait_for "$GROUP_SECONDS" "a new leader among the two that run" agree $(addresses "${SURVIVORS[@]}")
+sleep 2
+restart_node "$OLD_LEADER"
+wait_for "$GROUP_SECONDS" "one leader on every node after the old leader came back" agree $(addresses "${NODES[@]}")
+touch "$BACKGROUND/stop"
+wait "$WRITER_PID"
+WRITER_PID=
+while read -r n; do ACKED[background$n]="background write $n"; done <"$BACKGROUND/acked"
+echo "   $(wc -l <"$BACKGROUND/acked") background writes were acknowledged"
+wait_for "$GROUP_SECONDS" "every node to apply what it missed" caught_up $(addresses "${NODES[@]}")
+verify_everywhere
+took
+
+step "kill all three nodes, start them again: nothing that was acknowledged is lost"
+for name in "${NODES[@]}"; do docker kill "${CONTAINER_OF[$name]}" >/dev/null; done
+for name in "${NODES[@]}"; do start_container "$name"; done
+for name in "${NODES[@]}"; do await_node "$name"; done
+wait_for "$GROUP_SECONDS" "one leader on every node after all of them came back" agree $(addresses "${NODES[@]}")
+wait_for "$GROUP_SECONDS" "every node to apply the log" caught_up $(addresses "${NODES[@]}")
+put "${IP_OF[${NODES[0]}]}" after_restart "written after all the nodes restarted"
+verify_everywhere
 took
 
 step "bad requests"

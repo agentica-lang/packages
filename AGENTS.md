@@ -367,8 +367,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      examples/kv/ a replicated KV on `cluster` with an HTTP API (kv.agc, Dockerfile,
                      docker-compose.yml: three replicas that find each other by the service name) and smoke.sh, its
                      test on real containers (`make -C raft smoke`, workflow raft-smoke.yml on ubuntu-latest; the root
-                     Makefile never runs it, so `make test` needs no Docker); it never restarts a container, as the log
-                     is in memory until the disk phase
+                     Makefile never runs it, so `make test` needs no Docker); it kills and starts containers: a follower
+                     that needs a snapshot, the leader while writes go on, all three; the log is on disk in a volume
 prop/                property-based testing: src/prop.agc is the API (check, eq, assume, the generators, the laws, of,
                      exhaustive); src/gen.agc the generators (with their small cases), src/tree.agc the shrink trees,
                      src/seed.agc the seed hashing (pure), src/check.agc the runner and the shrinking, src/laws.agc
