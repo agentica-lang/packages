@@ -23,7 +23,6 @@ import Cluster from "cluster"
 import Core from "../src/core/core"
 import Invariants from "invariants"
 import Log from "../src/core/log"
-import Members from "../src/core/members"
 import Types from "../src/types"
 import Rng from "../src/core/rng"
 import Rpc from "../src/core/rpc"
@@ -342,7 +341,7 @@ end
 ## The leader and the members of its group: a node that was removed, or that is not added yet, is none of the group and
 ## keeps what it has.
 def members_of(s: Sim, leader: Core.Node) -> List[Int]
-  held = Members.names(leader.members)
+  held = Types.names(leader.members)
   (0...s.cluster.nodes.size).select(
     ->(i) { s.cluster.names[i] == leader.config.me or held.include?(s.cluster.names[i]) },
   )
@@ -647,7 +646,7 @@ end
 
 # The member of that name removed from the members when it is one, else added.
 def if_member(members: List[Types.Member], name: String) -> List[Types.Member]
-  if Members.names(members).include?(name)
+  if Types.names(members).include?(name)
     members.select(->(other) { other.name != name })
   else
     members.push(Types.Member(name: name))

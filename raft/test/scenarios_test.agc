@@ -1,7 +1,6 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
 import Log from "../src/core/log"
-import Members from "../src/core/members"
 import Shell from "shell"
 import Sim from "sim"
 import Types from "../src/types"
@@ -369,19 +368,16 @@ def names_of(s: Sim.Sim, indexes: List[Int]) -> List[String] = indexes.map(->(i)
 def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group_commits_in_each_list() -> Result[Void]
   s = try stable(4, 31, 1)
   old = leader_of(s)
-  try Test.eq(Members.names(s.cluster.nodes[3].members), ["n0", "n1", "n2"])
+  try Test.eq(Types.names(s.cluster.nodes[3].members), ["n0", "n1", "n2"])
   added = try Sim.act(s, Sim.Act.Change(3))
   # The leader holds the list of four from the moment it appends the entry, committed or not.
-  try Test.eq(Members.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
+  try Test.eq(Types.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
   try Test.assert(added.cluster.nodes[old].commit_index < Log.last_index(added.cluster.nodes[old].log), "committed")
   # A second change while the first is not committed is refused: the log has one entry of a change.
   second = try Sim.act(added, Sim.Act.Change(1))
   try Test.eq(configs(second.cluster.nodes[old]), 1)
   four = try Sim.until(second, second.clock + 200, ->(x) { whole?(x) }, "the group of four did not settle")
-  try Test.eq(
-    four.cluster.nodes.map(->(node) { Members.names(node.members) }),
-    List.repeat(["n0", "n1", "n2", "n3"], 4),
-  )
+  try Test.eq(four.cluster.nodes.map(->(node) { Types.names(node.members) }), List.repeat(["n0", "n1", "n2", "n3"], 4))
 
   try Test.eq(Sim.members_of(four, four.cluster.nodes[leader_of(four)]), [0, 1, 2, 3])
   gone = try Sim.act(four, Sim.Act.Change(1))
@@ -392,7 +388,7 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
     "no group of three",
   )
 
-  try Test.eq(Members.names(leader_of_node(three).members), ["n0", "n2", "n3"])
+  try Test.eq(Types.names(leader_of_node(three).members), ["n0", "n2", "n3"])
   # The group of three commits a command that the node that was removed never hears of.
   given = three.cluster.proposals
   more = try Sim.act(three, Sim.Act.Propose(0))
