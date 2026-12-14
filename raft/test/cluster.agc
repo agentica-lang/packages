@@ -151,11 +151,10 @@ def shaped(
 ) -> Cluster
   names = (0...saved.size).map(->(k) { "n#{k}" })
   initial = saved.size - spare
+  named = names.take(initial)
   supported = (0...saved.size).map(->(k) { version_of(versions, k) })
   nodes = (0...saved.size).map(
-    ->(k) {
-      Core.recover(config(names.take(initial), names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap!
-    },
+    ->(k) { Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap! },
   )
 
   Cluster(
@@ -351,12 +350,15 @@ end
 
 ## The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that were
 ## waiting are lost, and its state machine starts over.
+## The names of the nodes that are members at the start.
+def initial_names(c: Cluster) -> List[String] = c.names.take(c.initial)
+
 def restart(c: Cluster, i: Int) -> Result[Cluster]
   before = c.nodes[i]
   entropy = c.seed + 7919 * (c.starts + 1)
   version = upgraded(c.versions[i], c.newest)
   node = try Core.recover(
-    config(c.names.take(c.initial), c.names[i], entropy, c.batch, c.every, c.bytes, version),
+    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version),
     before.now,
     c.saved[i],
   )
@@ -417,6 +419,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
+  # `changing` reads what `commits` has just recorded, so it goes after it.
   try Invariants.changing(history, before, stepped.node)
   moved = c.with(
     nodes: nodes,
@@ -437,7 +440,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   end
 
   if before.role != Core.Role.Leader and stepped.node.role == Core.Role.Leader
-    moved = moved.with(history: try Invariants.leading(moved.history, c.names.size, stepped.node))
+    moved = moved.with(history: try Invariants.leading(moved.history, c.names, stepped.node))
   end
 
   shelled_up = try shelled(
@@ -481,7 +484,7 @@ def snapshotted(c: Cluster, i: Int, effects: List[Core.Effect]) -> Result[Cluste
 
         members = Core.members_at(current.nodes[i], index)
         try must(
-          members == Invariants.members_after(current.history.committed, index, current.names.take(current.initial)),
+          members == Invariants.members_after(current.history.committed, index, initial_names(current)),
           "#{current.names[i]} would snapshot at #{index} with the members #{members}",
         )
 

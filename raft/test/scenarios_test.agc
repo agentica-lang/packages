@@ -1,5 +1,6 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Invariants from "invariants"
 import Log from "../src/core/log"
 import Shell from "shell"
 import Sim from "sim"
@@ -379,12 +380,12 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
   four = try Sim.until(second, second.clock + 200, ->(x) { whole?(x) }, "the group of four did not settle")
   try Test.eq(four.cluster.nodes.map(->(node) { Types.names(node.members) }), List.repeat(["n0", "n1", "n2", "n3"], 4))
 
-  try Test.eq(Sim.members_of(four, four.cluster.nodes[leader_of(four)]), [0, 1, 2, 3])
+  try Test.eq(Invariants.members_of(four.cluster.names, four.cluster.nodes[leader_of(four)]), [0, 1, 2, 3])
   gone = try Sim.act(four, Sim.Act.Change(1))
   three = try Sim.until(
     gone,
     gone.clock + 200,
-    ->(x) { whole?(x) and Sim.members_of(x, leader_of_node(x)).size == 3 },
+    ->(x) { whole?(x) and Invariants.members_of(x.cluster.names, leader_of_node(x)).size == 3 },
     "no group of three",
   )
 
@@ -398,3 +399,22 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
 end
 
 def leader_of_node(s: Sim.Sim) -> Core.Node = s.cluster.nodes[leader_of(s)]
+
+# What the property of the changes is for: a plan with no faults, in which the group commits a change and a command
+# after it, so that the run proves the rules on a group that grew, and its `Outcome` says how many changes committed.
+def test_a_plan_with_a_change_commits_it_and_the_run_counts_it() -> Result[Void]
+  moves = [Sim.Move(gap: 30, act: Sim.Act.Change(3)), Sim.Move(gap: 60, act: Sim.Act.Propose(0))]
+  plan = Sim.Plan(
+    size: 4,
+    sim_seed: 5,
+    batch: 4,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: moves,
+    tail: 5,
+    spare: 1,
+  )
+
+  played = try Sim.play(plan)
+  Test.eq(played.changes, 1)
+end

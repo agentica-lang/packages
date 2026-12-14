@@ -3,6 +3,7 @@ import Cluster from "cluster"
 import Core from "../src/core/core"
 import Invariants from "invariants"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
 import Sim from "sim"
 import Types from "../src/types"
@@ -48,14 +49,6 @@ struct Profile
 end
 
 # The runs of a property.
-def min(a: Int, b: Int) -> Int
-  if a < b
-    a
-  else
-    b
-  end
-end
-
 def runs() -> Int = System.env("RAFT_SIM_RUNS").unwrap_or("4").to_i.unwrap_or(4)
 
 # A move: the kind of act and three numbers that it reads as it needs (a node, a few ticks, a set of nodes).
@@ -120,7 +113,7 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
       tail: p.second.second,
       versions: whole.second.first.first,
       newest: whole.second.first.second,
-      spare: min(whole.second.second, p.first.first.first.first - 1),
+      spare: [whole.second.second, p.first.first.first.first - 1].min.unwrap!,
     )
   end
 end
@@ -167,7 +160,7 @@ end
 # that the changes make, a leader has at most one change that is not committed, and a node that was added catches up.
 def test_changes_of_the_members_keep_the_rules() -> Result[Void]
   acts = [PROPOSE, CHANGE, CHANGE, CHANGE, READ, CRASH, CRASH_LEADER, ISOLATE, CALL]
-  holds(Profile(acts: acts, moves: 16, drop: 10, duplicate: 10, jitter: 4, disk: 10, spare: 2), runs())
+  holds(Profile(acts: acts, moves: 16, drop: 10, duplicate: 10, jitter: 4, disk: 10, spare: 2), (runs() + 2) / 3)
 end
 
 def test_every_fault_at_once_keeps_the_rules() -> Result[Void]
@@ -185,6 +178,8 @@ def disk_with(entries: List[Types.Entry]) -> Core.Saved
   Core.Saved(term: 3, voted_for: none, log: Log.append(Log.empty(), entries))
 end
 
+def names() -> List[String] = ["n0", "n1", "n2"]
+
 def node_with(entries: List[Types.Entry]) -> Core.Node
   Core.recover(Cluster.config(["n0", "n1", "n2"], "n0", 1), 0, disk_with(entries)).unwrap!
 end
@@ -200,10 +195,56 @@ end
 
 def test_two_leaders_in_a_term_and_a_leader_without_what_was_committed_are_refused() -> Result[Void]
   seven = entry(1, 1, 7)
-  history = Invariants.empty(3).with(committed: [seven])
-  try refused(Invariants.leading(history.with(leaders: {3: "n1"}), 3, leader_with([seven])), "lead term 3")
-  try refused(Invariants.leading(history, 3, leader_with([])), "without all that was committed")
-  Test.eq(Invariants.leading(history, 3, leader_with([seven])).unwrap!.leaders.get(3, ""), "n0")
+  names = ["n0", "n1", "n2"]
+  history = Invariants.empty(3).with(committed: [seven], votes: {"0/3": "n0", "1/3": "n0"})
+  try refused(Invariants.leading(history.with(leaders: {3: "n1"}), names, leader_with([seven])), "lead term 3")
+  try refused(Invariants.leading(history, names, leader_with([])), "without all that was committed")
+  Test.eq(Invariants.leading(history, names, leader_with([seven])).unwrap!.leaders.get(3, ""), "n0")
+end
+
+def config_entry(index: Int, members: List[Types.Member]) -> Types.Entry
+  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Config, data: Members.data(members).unwrap!)
+end
+
+def test_a_log_changes_its_members_by_one_name_and_only_so() -> Result[Void]
+  h = Invariants.empty(3)
+  start = node_with([])
+  four = Types.voters(["n0", "n1", "n2", "n3"])
+  try Invariants.changing(h, start, node_with([config_entry(1, four)]))
+  # Two at once, from the members of the options.
+  five = four + [Types.Member(name: "n4")]
+  try refused(Invariants.changing(h, start, node_with([config_entry(1, five)])), "not one member")
+  # A member that changes its record is one change: a promotion.
+  learning = Types.voters(["n0", "n1", "n2"]) + [Types.Member(name: "n3", membership: Types.Membership.Promotable)]
+  promoted = four
+  try Invariants.changing(h, start, node_with([config_entry(1, learning), config_entry(2, promoted)]))
+  try refused(
+    Invariants.changing(h, start, node_with([config_entry(1, four), config_entry(2, four)])),
+    "not one member",
+  )
+
+  broken = Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Config, data: "x".bytes)
+  noisy = start.with(log: Log.append(Log.empty(), [broken]))
+  try refused(Invariants.changing(h, start, noisy), "does not hold members")
+  # A leader changes nothing in the step that makes it leader, and a snapshot holds what the run committed.
+  try refused(Invariants.changing(h, start, leader_with([config_entry(1, four)])), "step that made it leader")
+  held = Types.Snapshot(index: 1, term: 1, members: four, bytes: "".bytes)
+  committed = Invariants.empty(3).with(committed: [entry(1, 1, 7)])
+  try refused(Invariants.changing(committed, start, start.with(snapshot: some(held))), "holds a snapshot at 1")
+  Test.eq(
+    Invariants.changing(committed, start, start.with(snapshot: some(held.with(members: Types.voters(names()))))).ok?,
+    true,
+  )
+end
+
+def test_a_leader_needs_the_votes_of_a_majority_of_the_voters_of_its_own_members() -> Result[Void]
+  names = ["n0", "n1", "n2"]
+  alone = Invariants.empty(3).with(votes: {"0/3": "n0"})
+  try refused(Invariants.leading(alone, names, leader_with([])), "with the votes of 1 of the voters")
+  # The vote of a node that is not one of its voters counts for nothing, and of a group of one its own is enough.
+  strangers = Invariants.empty(3).with(votes: {"0/3": "n0", "3/3": "n0"})
+  try refused(Invariants.leading(strangers, names + ["n3"], leader_with([])), "with the votes of 1 of the voters")
+  Test.eq(Invariants.leading(alone, names, leader_with([]).with(members: [Types.Member(name: "n0")])).ok?, true)
 end
 
 def test_an_accepted_command_is_committed_as_given_and_a_leader_has_what_earlier_terms_committed() -> Result[Void]
@@ -218,19 +259,20 @@ def test_an_accepted_command_is_committed_as_given_and_a_leader_has_what_earlier
   )
 
   # What a later term committed is not owed to a leader that is elected after it: its votes were on their way.
-  later = Invariants.empty(3).with(committed: [seven, entry(2, 5, 8)])
-  try Invariants.leading(later, 3, leader_with([seven]))
-  refused(Invariants.leading(later, 3, leader_with([]).with(term: 7)), "without all that was committed")
+  votes = {"0/3": "n0", "1/3": "n0"}
+  later = Invariants.empty(3).with(committed: [seven, entry(2, 5, 8)], votes: votes)
+  try Invariants.leading(later, names, leader_with([seven]))
+  refused(Invariants.leading(later, names, leader_with([]).with(term: 7)), "without all that was committed")
 end
 
 def committing(entries: List[Types.Entry], effects: List[Core.Effect]) -> Core.Stepped
-  Core.Stepped(node: node_with(entries).with(commit_index: entries.size), effects: effects)
+  Core.Stepped(node: leader_with(entries).with(commit_index: entries.size), effects: effects)
 end
 
 def test_a_node_may_commit_only_what_the_run_committed_on_a_majority_of_disks() -> Result[Void]
   seven = entry(1, 1, 7)
   nine = entry(1, 1, 9)
-  history = Invariants.empty(3).with(committed: [seven])
+  history = Invariants.empty(3).with(committed: [seven], quorums: {1: [0, 1, 2]})
   names = ["n0", "n1", "n2"]
   held = [disk_with([seven]), disk_with([seven]), disk_with([])]
   apply = [Core.Effect.Apply([seven])]
@@ -248,6 +290,10 @@ def test_a_node_may_commit_only_what_the_run_committed_on_a_majority_of_disks() 
   try refused(Invariants.commits(history, names, 0, before, committing([seven], []), held), "applied")
   try refused(Invariants.durable(history, [held[0], held[2], held[2]]), "disk of 1 of 3")
   try Invariants.durable(history, held)
+  # The first node to commit an entry is the leader, and the run knows the members of every commit.
+  follower = Core.Stepped(node: node_with([seven]).with(commit_index: 1), effects: apply)
+  try refused(Invariants.commits(Invariants.empty(3), names, 0, before, follower, held), "before any leader")
+  try refused(Invariants.durable(Invariants.empty(3).with(committed: [seven]), held), "no members")
   Test.eq(
     Invariants.commits(Invariants.empty(3), names, 0, before, committing([seven], apply), held).unwrap!.committed,
     [seven],

@@ -347,10 +347,17 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a time, calls_test.agc the rules of the pure `Calls` (forwarding,
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
-                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that are not members until a `Change` act adds them (the group of a leader decides who has to be stable and converged) and a message is at
-                     most `Sim.CHUNK` bytes, so a snapshot goes in chunks, the invariants check a snapshot against
-                     what the run committed and `scenarios_test.agc` has a follower that is cut off and catches up
-                     with one; the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
+                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
+                     are not members until a `Change` act adds them (the group of a leader decides who has to be stable and converged;
+                     a node outside it must keep what it committed, `Sim.keeps`) and a message is at most `Sim.CHUNK`
+                     bytes (336: a `Config` entry of 7 nodes is 333), so a snapshot goes in chunks, the invariants
+                     check a snapshot against what the run committed and `scenarios_test.agc` has a follower that is
+                     cut off and catches up with one; `Invariants.changing` checks the changes (a leader that is in its
+                     members, one change not committed at a time, none before an entry of its term is committed or in
+                     the step that elects it, each `Config` entry one name from the one before it, a snapshot with the
+                     members that the run had committed), `Invariants.quorums` keeps the members that the leader had
+                     when it committed each entry, and a leader must have the votes of a majority of its own voters;
+                     the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has
                      applied what the run had committed when it was made and the index that the leader gave it, and
@@ -360,9 +367,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      user, the transport that refuses a message, the storage of the shell). A test file has a budget of
                      a million steps per test and a million more, pooled for the file: the run of a test file may use
                      up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3 million of it (0.8 at most).
-                     sim_test.agc at 4 runs a property passed 50 runs of the file in a row at the default, and 80 in a
-                     row at 800 thousand steps a test: size the `prop` runs for the file (4 a property, 2 for the
-                     calls; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
+                     sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default
+                     (30 in a row at 800 thousand steps a test, one of them failed on the budget of "every fault at
+                     once"): size the `prop` runs for the file (4 a property, 2 for the calls and for the changes;
+                     RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
                      `--max-steps 2000000` runs one test alone with `--only`). `prop` cannot be imported by a module
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every

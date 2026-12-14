@@ -244,17 +244,24 @@ def commits(
     "#{name} has committed #{prefix.take(shared)} and the run had committed #{seen.take(shared)}",
   )
 
-  here = members_of(names, node)
+  # A leader counts a majority of its own members when it commits, so the quorum of an entry is the members of the
+  # leader of the step that committed it first, and no other node can be the first.
+  kept = h.quorums
+  for k in (h.committed.size + 1)..(base + prefix.size)
+    try must(node.role == Core.Role.Leader, "#{name} committed #{k} before any leader of the run did")
+    kept = kept.put(k, members_of(names, node))
+  end
+
   for k in (max(before.commit_index, base) + 1)..node.commit_index
-    quorum = h.quorums.get(k, here)
+    try must(kept.has_key?(k), "the run has no members for the commit of #{k}")
+    quorum = kept[k]
     held = quorum.select(->(j) { holds?(disks[j], prefix[k - base - 1]) }).size
     try must(held * 2 > quorum.size, "#{name} committed #{k} with it on the disk of #{held} of #{quorum.size}")
     try given(h, prefix[k - base - 1])
   end
 
   if base + prefix.size > h.committed.size
-    recorded = ((h.committed.size + 1)..(base + prefix.size)).reduce(h.quorums, ->(kept, k) { kept.put(k, here) })
-    ok(h.with(committed: h.committed.take(base) + prefix, quorums: recorded))
+    ok(h.with(committed: h.committed.take(base) + prefix, quorums: kept))
   else
     ok(h)
   end
@@ -264,9 +271,9 @@ end
 ## the disks of a majority of the members that the leader that committed it had, in its log or in the snapshot that
 ## replaced it.
 def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
-  everyone = (0...disks.size).map(->(j) { j })
   for entry in h.committed
-    quorum = h.quorums.get(entry.index, everyone)
+    try must(h.quorums.has_key?(entry.index), "the run has no members for the commit of #{entry.index}")
+    quorum = h.quorums[entry.index]
     held = quorum.select(->(j) { holds?(disks[j], entry) }).size
     try must(
       held * 2 > quorum.size,
@@ -278,25 +285,26 @@ def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
 end
 
 ## Single-server changes (thesis 4.1): a leader is one of its members, has at most one `Config` entry that is not
-## committed, and starts a change
-## only after it has committed an entry of its own term (without it, two leaders could be elected in one term by
-## different majorities); and in any log, each `Config` entry differs by one member from the one before it.
+## committed, and starts a change only after it has committed an entry of its own term (without it, two leaders could be
+## elected in one term by different majorities), and never in the step that elects it; in any log, each `Config` entry
+## differs by one member from the one before it; and a snapshot holds the members that the run had committed at its
+## index. It reads what the run has committed, so it goes after `commits` in the step of a node (`Cluster.drive`).
 def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   name = after.config.me
   if after.role == Core.Role.Leader
     try must(
-      after.members.any?(->(member) { member.name == name }),
+      Types.names(after.members).include?(name),
       "#{name} leads a group of #{after.members}, which it is not in",
     )
 
     # A leader that came back does not know yet what was committed, so the run is asked.
     open = Log.from(after.log, h.committed.size + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
     try must(open.size <= 1, "#{name} leads with #{open.size} changes of the members that are not committed")
-    if before.role == Core.Role.Leader and before.term == after.term
-      started = Log.from(after.log, Log.last_index(before.log) + 1).any?(
-        ->(entry) { entry.kind == Types.EntryKind.Config },
-      )
-
+    appended = Log.from(after.log, Log.last_index(before.log) + 1)
+    started = appended.any?(->(entry) { entry.kind == Types.EntryKind.Config })
+    if before.role != Core.Role.Leader
+      try must(not started, "#{name} appended a change of the members in the step that made it leader")
+    elsif before.term == after.term
       try must(
         not started or Log.term_at(before.log, before.commit_index) == some(before.term),
         "#{name} started a change in term #{after.term} before it committed an entry of the term",
@@ -304,12 +312,31 @@ def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
     end
   end
 
-  steps(name, Log.to_list(after.log))
+  # What is read below is a log, or a snapshot, that a step changes.
+  return ok() if after.log == before.log and after.snapshot == before.snapshot
+
+  try steps(name, after)
+  case after.snapshot
+    some(snapshot) if snapshot.index <= h.committed.size ->
+      expected = members_after(h.committed, snapshot.index, after.config.members)
+      must(
+        snapshot.members == expected,
+        "#{name} holds a snapshot at #{snapshot.index} with the members #{snapshot.members}, not #{expected}",
+      )
+
+    _ -> ok()
+  end
 end
 
 ## The members that a run has committed after `index` entries, from the `initial` ones.
 def members_after(committed: List[Types.Entry], index: Int, initial: List[String]) -> List[Types.Member]
   Members.at(Log.append(Log.empty(), committed.take(index)), index, none, initial)
+end
+
+## The nodes of `names` that are members of `node`, by their index.
+def members_of(names: List[String], node: Core.Node) -> List[Int]
+  held = Types.names(node.members)
+  (0...names.size).select(->(j) { held.include?(names[j]) })
 end
 
 ## The command that a leader took at `index` of `term` is what was committed there.
@@ -498,10 +525,11 @@ def voting(h: History, i: Int, node: Core.Node) -> Result[History]
 end
 
 ## Election Safety, and at the moment of the win the election restriction: the log of the leader is at least as up to
-## date as the log that each member that voted for it had when it voted. A new leader also has Leader Completeness.
+## date as the log that each member that voted for it had when it voted, and it has the votes of a majority of the
+## voters of its own members. A new leader also has Leader Completeness.
 ## A command that a client was told of is an entry that was accepted and committed: `commits` makes the committed one
 ## the command that was given, so that completeness covers the acknowledged commands too.
-def leading(h: History, size: Int, node: Core.Node) -> Result[History]
+def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
   case node.role
     Core.Role.Leader ->
       try must(
@@ -512,8 +540,9 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
       if h.leaders.key?(node.term)
         ok(h)
       else
-        try voters_older(h, size, node)
+        try voters_older(h, names.size, node)
         try complete(h, node)
+        try majority(h, names, node)
         ok(h.with(leaders: h.leaders.put(node.term, node.config.me)))
       end
 
@@ -524,29 +553,44 @@ end
 
 private
 
-# The nodes of `names` that are members of `node`, by their index.
-def members_of(names: List[String], node: Core.Node) -> List[Int]
-  (0...names.size).select(->(j) { node.members.any?(->(member) { member.name == names[j] }) })
-end
+# The `Config` entries of a log hold lists of members that follow one another by one change: the first one from the
+# members that the log starts from (the snapshot's, else the options'; none when the log keeps entries from before its
+# snapshot), the others from the one before. A `Config` entry that does not hold members fails with its own message.
+def steps(name: String, node: Core.Node) -> Result[Void]
+  entries = Log.of_kind(node.log, Types.EntryKind.Config)
+  lists: List[List[Types.Member]] = []
+  for entry in entries
+    case Members.read(entry)
+      ok(members) -> lists = lists.push(members)
+      error(e) -> return error("#{name} has a config entry at #{entry.index} that does not hold members: #{e.message}")
+    end
+  end
 
-# Two `Config` entries that follow one another in a log hold lists of members that differ by one member.
-def steps(name: String, entries: List[Types.Entry]) -> Result[Void]
-  nobody: List[Types.Member] = []
-  lists = (
-    entries.select(->(entry) { entry.kind == Types.EntryKind.Config })
-      .map(->(entry) { Members.read(entry).unwrap_or(nobody) })
-  )
-
-  for k in 1...lists.size
-    added = lists[k].select(->(member) { not lists[k - 1].include?(member) }).size
-    removed = lists[k - 1].select(->(member) { not lists[k].include?(member) }).size
+  from = Members.at(Log.empty(), 0, node.snapshot, node.config.members)
+  covered = node.snapshot.map(->(snapshot) { snapshot.index }).unwrap_or(0)
+  chain = with_base(from, lists, entries.empty? or entries[0].index > covered)
+  for k in 1...chain.size
     try must(
-      added + removed == 1,
-      "#{name} has a change of the members from #{lists[k - 1]} to #{lists[k]}, which is not one member",
+      differing(chain[k - 1], chain[k]) == 1,
+      "#{name} has a change of the members from #{chain[k - 1]} to #{chain[k]}, which is not one member",
     )
   end
 
   ok()
+end
+
+def with_base(from: List[Types.Member], lists: List[List[Types.Member]], known: Bool) -> List[List[Types.Member]]
+  if known
+    [from] + lists
+  else
+    lists
+  end
+end
+
+# How many members differ between two lists, by name: one in only one of them, or in both with another record.
+def differing(before: List[Types.Member], after: List[Types.Member]) -> Int
+  names = (Types.names(before) + Types.names(after)).uniq
+  names.select(->(name) { before.select(->(m) { m.name == name }) != after.select(->(m) { m.name == name }) }).size
 end
 
 def read_key(i: Int, id: Int) -> String = "#{i}/#{id}"
@@ -668,6 +712,19 @@ def voters_older(h: History, size: Int, leader: Core.Node) -> Result[Void]
   end
 
   ok()
+end
+
+# The leader won the votes of a majority of the voters of its own list of members, itself counted.
+def majority(h: History, names: List[String], leader: Core.Node) -> Result[Void]
+  voters = Types.names(leader.members.select(&Types.voter?))
+  won = (0...names.size).select(
+    ->(j) { voters.include?(names[j]) and h.votes.get("#{j}/#{leader.term}", "") == leader.config.me },
+  )
+
+  must(
+    won.size * 2 > voters.size,
+    "#{leader.config.me} leads term #{leader.term} with the votes of #{won.size} of the voters #{voters}",
+  )
 end
 
 # The log `a` is more up to date than `b`: a later last term, or the same one and more entries.

@@ -60,8 +60,8 @@ end
 ## or a command, by the parity of the second number: the shell of the node forwards it to the leader that it knows. The
 ## client waits for the node to lead or to know a leader (a call before that is refused at once, and says little), for
 ## as many tries, 6 ticks apart, as the second number halved, modulo 8, says.
-## A `Change(n)` asks the leader (or the node of that number when none leads) to add the node `n` of the group (modulo its
-## size) if it is not a member, or to remove it if it is: a single-server change of the members.
+## A `Change(n)` asks the leader (or the node of that number when none leads) to add the node `n` of the group (modulo
+## its size) if it is not a member, or to remove it if it is: a single-server change of the members.
 ## `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
 ## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 enum Act
@@ -135,11 +135,12 @@ struct Sim
 end
 
 ## How the run went after the faults stopped, in ticks: until a leader had every node in its term, and until the
-## commands that it was then given were on every node.
+## commands that it was then given were on every node; and how many changes of the members the run committed.
 struct Outcome
   sim: Sim
   elected: Int
   settled: Int
+  changes: Int
 end
 
 def start(plan: Plan) -> Sim
@@ -234,7 +235,9 @@ def play(plan: Plan) -> Result[Outcome]
     "#{Shell.pending(answered.cluster.ledger)}",
   )
 
-  ok(Outcome(sim: quiet, elected: elected.clock - calm_at, settled: settled.clock - elected.clock))
+  try keeps(quiet)
+  changes = quiet.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
+  ok(Outcome(sim: quiet, elected: elected.clock - calm_at, settled: settled.clock - elected.clock, changes: changes))
 end
 
 ## Moves the clock to the next thing that happens and does it. An error is a rule that it broke.
@@ -287,18 +290,20 @@ def leaders(s: Sim) -> List[Int]
 end
 
 ## A leader that every node of its group follows and that nothing can take the term from: all the nodes run and the
-## members are in its term (a node that is not one, as one that holds a change that the group never took, asks for votes
-## that nobody counts, and its term moves for ever), and no term of them has changed for as long as the longest election timeout and a heartbeat with its delivery (which is 3 ticks,
-## under the shortest timeout). Every follower is then known to have heard the leader inside that time, or its timer
-## would have run out and changed a term, and the heartbeats that follow come before the timer can run out again.
+## members are in its term, and no term of them has changed for as long as the longest election timeout and a heartbeat
+## with its delivery (which is 3 ticks, under the shortest timeout). Every follower is then known to have heard the
+## leader inside that time, or its timer would have run out and changed a term, and the heartbeats that follow come
+## before the timer can run out again. A node that is not a member (one that holds a change that the group never took,
+## or that was removed and never heard of it) asks for votes that nobody counts and its term moves for ever, so it is
+## left out of this and of `converged?`; `keeps` checks that it holds what it committed.
 def stable?(s: Sim) -> Bool
   case leader_of(s)
     none -> false
     some(leader) ->
       (
-        members_of(s, leader).all?(->(i) { s.clock - s.since[i] >= quiet_time(s) }) and
+        Invariants.members_of(s.cluster.names, leader).all?(->(i) { s.clock - s.since[i] >= quiet_time(s) }) and
         s.up.all?(->(up) { up }) and
-        members_of(s, leader).all?(->(i) { s.cluster.nodes[i].term == leader.term })
+        Invariants.members_of(s.cluster.names, leader).all?(->(i) { s.cluster.nodes[i].term == leader.term })
       )
   end
 end
@@ -308,7 +313,8 @@ end
 def converged?(s: Sim, term: Int) -> Bool
   case leader_of(s)
     none -> false
-    some(leader) -> leader.term == term and members_of(s, leader).all?(->(i) { caught_up?(s, leader, i) })
+    some(leader) ->
+      leader.term == term and Invariants.members_of(s.cluster.names, leader).all?(->(i) { caught_up?(s, leader, i) })
   end
 end
 
@@ -338,13 +344,28 @@ def call_bound(s: Sim) -> Int
   (Calls.FORWARD_TICKS + 2) * s.cluster.nodes[0].config.election_max + s.rates.jitter + 10
 end
 
-## The leader and the members of its group: a node that was removed, or that is not added yet, is none of the group and
-## keeps what it has.
-def members_of(s: Sim, leader: Core.Node) -> List[Int]
-  held = Types.names(leader.members)
-  (0...s.cluster.nodes.size).select(
-    ->(i) { s.cluster.names[i] == leader.config.me or held.include?(s.cluster.names[i]) },
-  )
+## A node that is not a member of the group of the leader, one that was removed or is not added yet, is out of what
+## `stable?` and `converged?` ask, and keeps what it committed: it is a prefix of what the run committed.
+def keeps(s: Sim) -> Result[Void]
+  case leader_of(s)
+    none -> error("no leader to tell the group")
+    some(leader) ->
+      group = Invariants.members_of(s.cluster.names, leader)
+      committed = s.cluster.history.committed
+      for i in 0...s.cluster.nodes.size
+        node = s.cluster.nodes[i]
+        base = Log.base_index(node.log)
+        held = Log.from(node.log, base + 1).take(node.commit_index - base)
+        if (
+          not group.include?(i) and
+          (node.commit_index > committed.size or held != committed.drop(base).take(held.size))
+        )
+          return error("#{s.cluster.names[i]} is out of the group and holds #{held} that the run did not commit")
+        end
+      end
+
+      ok()
+  end
 end
 
 private
