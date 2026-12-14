@@ -4,10 +4,13 @@
 
 import Types from "../types"
 import Log from "log"
+import Members from "members"
 import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
-import {Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, peers, quorum, voter_peers} from "node"
+import {
+  Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, peers, quorum, relinquished, voter_peers,
+} from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
 ## and `catch_up` is the only way out of leading, so there is none to clear.
@@ -43,28 +46,20 @@ end
 ## any higher term on purpose, as etcd and LogCabin do; the pre-vote of P3.3 stops a disruptive server.
 def catch_up(node: Node, term: Int) -> Node
   if term > node.term
-    arm(
-      node.with(
-        term: term,
-        voted_for: none,
-        role: Role.Follower(none),
-        progress: {},
-        ack: none,
-        incoming: none,
-        round: 0,
-        queued: [],
-        reads: [],
-      ),
-    )
+    relinquished(node.with(term: term, voted_for: none))
   else
     node
   end
 end
 
-## RequestVote receiver (Figure 2, with the election restriction of 5.4.1).
+## RequestVote receiver (Figure 2, with the election restriction of 5.4.1). A member that does not vote grants a vote
+## only to a candidate whose log is ahead of its own: that log may hold the entry that makes the member a voter, whose
+## vote the candidate then needs (a leader that appended the promotion of the only other member and crashed). A vote
+## that a candidate does not count costs nothing: only a node that is counted by the list of the candidate matters.
 def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   free = node.voted_for == none or node.voted_for == some(candidate)
-  granted = not non_voting?(node) and request.term == node.term and free and up_to_date?(node.log, request)
+  eligible = not non_voting?(node) or ahead?(node.log, request)
+  granted = eligible and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
   voter = grant(node, candidate, granted)
 
@@ -103,7 +98,7 @@ private
 def lead(node: Node) -> Stepped
   start = Log.last_index(node.log) + 1
   progress: Map[String, Progress] = {}
-  for peer in peers(node)
+  for peer in peers(node) + Members.leaving(node)
     progress = progress.put(peer, Progress(next_index: start, match_index: 0))
   end
 

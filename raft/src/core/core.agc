@@ -45,8 +45,11 @@ export Nodes.Stepped
 ## to a member came up: a leader sends it what it lacks at once, to it alone, and does not move the next heartbeat.
 ## `Change(members)` is a change of the group that a caller asks for: the members that it has with one added or one
 ## removed or altered (a `Types.Member` each, all as they are but the one). A leader that may start it (see
-## `Members.permitted`) appends a `Config` entry and says `Accepted` with its place, else says `Rejected` with the error
-## kind; any other node says `NotLeader`.
+## `Members.permitted`) appends a `Config` entry and says `Accepted` with its place, else says `Rejected` with the
+## error kind; any other node says `NotLeader`. A member that is added as a `Promotable` with no `target` gets the
+## index of the entry as its target, and once the leader has the log of that member up to it, on a reply that says its
+## machine supports the version of the group, the leader makes the change that makes it a voter. A change may remove
+## the leader: it leads until the entry commits, counts no vote of its own, and steps down then.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
@@ -79,7 +82,7 @@ end
 ## timeouts as before the crash, and members that restart together would then tie again.
 def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
   try check(config)
-  members = Members.at(saved.log, Log.last_index(saved.log), saved.snapshot, config.members)
+  members = Members.at(saved.log, Log.last_index(saved.log), saved.snapshot, Nodes.starting(config))
   try verify(saved)
   node = Node(
     config: config,
@@ -124,8 +127,11 @@ def members(node: Node) -> List[Types.Member] = node.members
 ## The members that the group had at `index`, which the node has in its log or in its snapshot: what a snapshot of the
 ## state at `index` holds.
 def members_at(node: Node, index: Int) -> List[Types.Member]
-  Members.at(node.log, index, node.snapshot, node.config.members)
+  Members.at(node.log, index, node.snapshot, Nodes.starting(node.config))
 end
+
+## The members that caught up and are not made voters because their machine is older than the group's version.
+def outdated(node: Node) -> List[String] = Members.outdated(node)
 
 ## The name of the node in its group.
 def me(node: Node) -> String = node.config.me
@@ -328,9 +334,14 @@ def heard_from?(node: Node, from: String, message: Rpc.Message) -> Bool
     Rpc.Message.Install(install) -> Members.listed?(install.members)
     Rpc.Message.Request(request) -> voter_peers(node).include?(from) or unknown_ahead?(node, request)
     Rpc.Message.Voted(_) -> voter_peers(node).include?(from)
+    Rpc.Message.Appended(_) -> answers?(node, from)
+    Rpc.Message.Installed(_) -> answers?(node, from)
     _ -> knows?(node, from)
   end
 end
+
+# A leader hears a member that a change removes as long as it sends it the log, until the change commits.
+def answers?(node: Node, from: String) -> Bool = knows?(node, from) or node.progress.has_key?(from)
 
 def unknown_ahead?(node: Node, request: Rpc.RequestVote) -> Bool
   node.role != Role.Leader and Election.ahead?(node.log, request)

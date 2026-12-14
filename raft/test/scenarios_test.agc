@@ -370,7 +370,7 @@ def names_of(s: Sim.Sim, indexes: List[Int]) -> List[String] = indexes.map(->(i)
 def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group_commits_in_each_list() -> Result[Void]
   s = try stable(4, 31, 1)
   old = leader_of(s)
-  try Test.eq(Types.names(s.cluster.nodes[3].members), ["n0", "n1", "n2"])
+  try Test.eq(s.cluster.nodes[3].members, [])
   added = try Sim.act(s, Sim.Act.Change(3))
   # The leader holds the list of four from the moment it appends the entry, committed or not.
   try Test.eq(Types.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
@@ -413,6 +413,47 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
   Test.eq(done.cluster.history.committed.size, Log.last_index(leader_of_node(done).log))
 end
 
+# The leader removes itself from a group of three: it leads until the change commits and then steps down, the two
+# that stay elect a leader and commit a command, and the node that was removed holds the entry and starts no election.
+def test_a_leader_that_removes_itself_steps_down_and_the_node_that_was_removed_starts_no_election() -> Result[Void]
+  s = try stable(3, 31)
+  old = leader_of(s)
+  term = s.cluster.nodes[old].term
+  asked = try Sim.act(s, Sim.Act.Change(old))
+  try Test.eq(asked.cluster.nodes[old].role, Core.Role.Leader)
+  replaced = try Sim.until(
+    asked,
+    asked.clock + 300,
+    ->(x) { Sim.leaders(x).size == 1 and leader_of(x) != old and x.cluster.nodes[leader_of(x)].commit_index > 0 },
+    "the two that stay elected no leader",
+  )
+
+  try Test.eq(replaced.cluster.nodes[old].role, Core.Role.Follower(none))
+  try Test.eq(Types.names(replaced.cluster.nodes[old].members).include?("n#{old}"), false)
+  later = try Sim.until(replaced, replaced.clock + 200, ->(x) { x.clock >= replaced.clock + 150 }, "no time")
+  # It asks for no vote: the term of the group has not moved on, and it is a follower of a term that is not above it.
+  try Test.eq(later.cluster.nodes[leader_of(later)].term, replaced.cluster.nodes[leader_of(later)].term)
+  try Test.eq(Core.role(later.cluster.nodes[old]), Types.Role.Follower)
+  try Test.assert(later.cluster.nodes[old].term <= later.cluster.nodes[leader_of(later)].term, "it has a later term")
+  try Test.assert(later.cluster.nodes[old].term >= term, "the term went back")
+  given = later.cluster.proposals
+  more = try Sim.act(later, Sim.Act.Propose(0))
+  done = try Sim.until(
+    more,
+    more.clock + 100,
+    ->(x) {
+      (
+        Sim.leaders(x).size == 1 and
+        has(x.cluster.nodes[leader_of(x)], given) and
+        x.cluster.nodes[leader_of(x)].commit_index == Log.last_index(x.cluster.nodes[leader_of(x)].log)
+      )
+    },
+    "the two that stay did not commit",
+  )
+
+  Test.eq(Invariants.members_of(done.cluster.names, done.cluster.nodes[leader_of(done)]).size, 2)
+end
+
 def four_names() -> List[String] = ["n0", "n1", "n2", "n3"]
 
 def leader_of_node(s: Sim.Sim) -> Core.Node = s.cluster.nodes[leader_of(s)]
@@ -433,7 +474,8 @@ def test_a_plan_with_a_change_commits_it_and_the_run_counts_it() -> Result[Void]
   )
 
   played = try Sim.play(plan)
-  Test.eq(played.changes, 1)
+  # The member that was added, and its promotion once it had caught up.
+  Test.eq(played.changes, 2)
 end
 
 # A change that is taken while the leader is cut off, and that the next leader cuts from a log: the node goes back to
@@ -455,5 +497,5 @@ def test_a_change_that_the_next_leader_cuts_leaves_the_node_with_the_members_bef
   )
 
   played = try Sim.play(plan)
-  Test.eq(played.changes, 1)
+  Test.eq(played.changes, 2)
 end

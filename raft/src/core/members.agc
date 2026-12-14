@@ -9,7 +9,7 @@
 import Types from "../types"
 import Log from "log"
 import Rpc from "rpc"
-import {Node, Progress, Role, peers, voting?} from "node"
+import {Node, Progress, Role, peers, progress_of, starting} from "node"
 
 ## What a `Config` entry holds.
 struct Change
@@ -62,30 +62,76 @@ end
 
 ## The node with the members that its log says, for a follower whose log was cut or grew or that took a snapshot.
 def refreshed(node: Node) -> Node
-  node.with(members: at(node.log, Log.last_index(node.log), node.snapshot, node.config.members))
+  node.with(members: at(node.log, Log.last_index(node.log), node.snapshot, starting(node.config)))
 end
 
-## The leader with the members of a change it makes: a member that is new has nothing known of it, and one that left
-## loses what was known, so that it starts again from nothing if it comes back.
+## The leader with the members of a change it makes: a member that is new has nothing known of it. One that left keeps
+## what was known until the change commits (`settled`), as the leader goes on sending it the log so that it gets the
+## entry that removes it (thesis 4.2.2: else it never learns, and campaigns for ever).
 def resized(node: Node, members: List[Types.Member]) -> Node
   held = node.with(members: members)
   return held if node.role != Role.Leader
 
-  progress: Map[String, Progress] = {}
+  progress = node.progress
   for peer in peers(held)
-    progress = progress.put(peer, node.progress.get(peer, Progress(next_index: 1, match_index: 0)))
+    progress = progress.put(peer, progress_of(node, peer))
   end
 
   held.with(progress: progress)
 end
 
-## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list that
-## a group can have, when they are not the members it has with one added, removed or altered (the others as they are),
-## or when they leave the leader out of the voters (a leader that leads a group it is not in, and that crashes with the
-## entry only on its disk, leaves the others unable to elect a leader that has the entry and unable to count its vote;
-## it steps down with the change of P3.2). A `raft.too_large` error when a frame of the transport would leave a chunk of
-## a snapshot with them less than an eighth of `max_bytes`. A `raft.change_not_permitted` error while an entry of a
-## change is not committed or while none of its term is.
+## The leader without what it knew of the members that a committed change removed.
+def settled(node: Node) -> Node
+  kept = peers(node)
+  left = node.progress.keys.select(->(name) { not kept.include?(name) })
+  if left.empty? or pending?(node)
+    node
+  else
+    node.with(progress: left.reduce(node.progress, ->(held, name) { held.delete(name) }))
+  end
+end
+
+## The members that the uncommitted `Config` entry of the log removes: a new leader sends them the log until it
+## commits, as the leader that made the entry does.
+def leaving(node: Node) -> List[String]
+  open = Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
+  if open.empty?
+    []
+  else
+    before = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
+    kept = Types.names(node.members)
+    Types.names(before).select(->(name) { name != node.config.me and not kept.include?(name) })
+  end
+end
+
+## The members of a change that adds a member as `Promotable` with no `target`: the leader gives it the index of the
+## entry of the change, which the member reaches by catching up whatever else the group does (ra:
+## `ensure_promotion_target`).
+def filled(node: Node, members: List[Types.Member]) -> List[Types.Member]
+  held = Types.names(node.members)
+  next = Log.last_index(node.log) + 1
+  members.map(->(member) { targeted(member, not held.include?(member.name), next) })
+end
+
+## The members after the promotion of the first `Promotable` that has caught up, none when no one has (thesis 4.2.1;
+## ra: `maybe_promote_peer`). It has caught up when it holds the log up to its `target` and says that its machine
+## supports the version of the group: a member that does not would end on the first `Version` entry that it meets, and
+## must not count in a majority.
+def promotion(node: Node) -> Optional[List[Types.Member]]
+  case node.members.find(->(member) { caught_up?(node, member) })
+    ok(ready) -> some(node.members.map(->(member) { voting_if(member, member.name == ready.name) }))
+    error(_) -> none
+  end
+end
+
+## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list
+## that a group can have, when they are not the members it has with one added, removed or altered (the others as they
+## are), or when they take a voter out of a group of fewer than three voters (the one that leaves may be the only one
+## that has the entry, and the other cannot win its vote against that log, and the one with the entry does not
+## campaign: with three voters the two that stay are a majority of the old list without it). The leader may be the one
+## that leaves; it leads until the change commits (thesis 4.2.2). A `raft.too_large` error when a frame of the
+## transport would leave a chunk of a snapshot with them less than an eighth of `max_bytes`. A
+## `raft.change_not_permitted` error while an entry of a change is not committed or while none of its term is.
 def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   if not valid?(members)
     error("raft: the members need a voter and each name once, not #{Types.names(members)}", kind: Types.ARGUMENT)
@@ -94,8 +140,11 @@ def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
       "raft: a change adds, removes or alters one member, not #{Types.names(node.members)} to #{Types.names(members)}",
       kind: Types.ARGUMENT,
     )
-  elsif not voting?(node.with(members: members))
-    error("raft: a change leaves the leader #{node.config.me} out of the voters", kind: Types.ARGUMENT)
+  elsif loses_a_voter_too_few?(node.members, members)
+    error(
+      "raft: a group of #{Types.voter_count(node.members)} voters cannot lose one: add a member first",
+      kind: Types.ARGUMENT,
+    )
   elsif not room?(node, members)
     error(
       "raft: a frame of #{node.config.frame_bytes} bytes could not hold a snapshot of these members",
@@ -115,7 +164,50 @@ def pending?(node: Node) -> Bool
   Log.from(node.log, node.commit_index + 1).any?(->(entry) { entry.kind == Types.EntryKind.Config })
 end
 
+## The members that have the log up to their `target` and are not made voters because their machine supports less than
+## the version of the group: an operator replaces their program and adds them again.
+def outdated(node: Node) -> List[String]
+  waiting = node.members.select(->(member) { member.membership == Types.Membership.Promotable })
+  waiting.select(->(member) { reached?(node, member) and not supports?(node, member) }).map(->(member) { member.name })
+end
+
 private
+
+# A group that loses a voter keeps a majority of its old voters without it only from three voters on.
+MIN_VOTERS_TO_LOSE_ONE = 3
+
+def loses_a_voter_too_few?(before: List[Types.Member], after: List[Types.Member]) -> Bool
+  Types.voter_count(after) < Types.voter_count(before) and Types.voter_count(before) < MIN_VOTERS_TO_LOSE_ONE
+end
+
+def targeted(member: Types.Member, joining: Bool, target: Int) -> Types.Member
+  if joining and member.membership == Types.Membership.Promotable and member.target.none?
+    member.with(target: some(target))
+  else
+    member
+  end
+end
+
+def voting_if(member: Types.Member, promoted: Bool) -> Types.Member
+  if promoted
+    member.with(membership: Types.Membership.Voter)
+  else
+    member
+  end
+end
+
+def caught_up?(node: Node, member: Types.Member) -> Bool
+  member.membership == Types.Membership.Promotable and reached?(node, member) and supports?(node, member)
+end
+
+def reached?(node: Node, member: Types.Member) -> Bool
+  member.target.map(->(target) { progress_of(node, member.name).match_index >= target }).unwrap_or(false)
+end
+
+# A member says the newest version that it supports with its first reply, so one that has the log has said it.
+def supports?(node: Node, member: Types.Member) -> Bool
+  progress_of(node, member.name).version.map(->(version) { version >= node.logged_version }).unwrap_or(false)
+end
 
 # How many members differ between the lists, by name: one that is in only one of them, or in both with another record.
 def differing(before: List[Types.Member], after: List[Types.Member]) -> Int

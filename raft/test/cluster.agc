@@ -37,7 +37,7 @@ end
 ## too).
 ##
 ## `initial` is how many of the nodes, the first ones, are members of the group at the start: the others know it but
-## are not in it, and wait for a `Config` entry that has them.
+## are not in it, and wait for a `Config` entry that has them: they start as nodes that are joining.
 ##
 ## `installs` counts the snapshots of a leader that a node restored. `versions` is the newest version of the state
 ## machine that each node supports, and a restart upgrades the node by one up to `newest`, as a rolling upgrade does.
@@ -79,6 +79,7 @@ def config(
   every: Int = 4_096,
   bytes: Int = 262_144,
   version: Int = 0,
+  joining: Bool = false,
 ) -> Core.Config
   Core.Config(
     me: me,
@@ -91,6 +92,7 @@ def config(
     max_bytes: bytes,
     snapshot_every: every,
     version: version,
+    joining: joining,
   )
 end
 
@@ -154,7 +156,9 @@ def shaped(
   named = names.take(initial)
   supported = (0...saved.size).map(->(k) { version_of(versions, k) })
   nodes = (0...saved.size).map(
-    ->(k) { Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap! },
+    ->(k) {
+      Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k], k >= initial), 0, saved[k]).unwrap!
+    },
   )
 
   Cluster(
@@ -358,7 +362,7 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
   entropy = c.seed + 7919 * (c.starts + 1)
   version = upgraded(c.versions[i], c.newest)
   node = try Core.recover(
-    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version),
+    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial),
     before.now,
     c.saved[i],
   )
@@ -376,6 +380,12 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
 
   closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
   note_vote(try shelled(back, i, closed), i)
+end
+
+## The node goes for good: the calls and the reads that it held end, as they do when a node ends.
+def retire(c: Cluster, i: Int) -> Result[Cluster]
+  gone = c.with(history: Invariants.restarted(c.history, i, c.saved[i]))
+  shelled(gone, i, try Shell.closing(held_by(gone, i), i, gone.history, gone.starts, gone.nodes[i].commit_index))
 end
 
 ## A message comes to node `j` from node `from`. The calls that members forward are the shell's, as in `Inbound`; the
@@ -421,6 +431,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
   try Invariants.changing(history, before, stepped.node)
+  try Invariants.promoted(history, c.names, before, stepped.node, disks)
   moved = c.with(
     nodes: nodes,
     saved: disks,

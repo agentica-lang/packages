@@ -21,7 +21,8 @@ import Versions from "../src/core/versions"
 private
 
 # The numbers of the acts: a command, a crash of a node, of the leader, a cut of nodes, a cut of the leader, a cut in
-# one direction, a leader that hears nothing, a read, a call that a client makes to any node, a change of the members.
+# one direction, a leader that hears nothing, a read, a call that a client makes to any node, a change of the members,
+# a node that goes down for good.
 PROPOSE = 0
 CRASH = 1
 CRASH_LEADER = 2
@@ -32,6 +33,7 @@ DEAFEN = 6
 READ = 7
 CALL = 8
 CHANGE = 9
+GONE = 10
 
 # The newest version of the machine that a plan draws for a node.
 NEWEST = 3
@@ -75,6 +77,8 @@ def act_of(kind: Int, node: Int, arg: Int, extra: Int) -> Sim.Act
     Sim.Act.Call(node + arg, extra)
   elsif kind == CHANGE
     Sim.Act.Change(node + arg)
+  elsif kind == GONE
+    Sim.Act.Gone(node + arg)
   else
     Sim.Act.Deafen(node, 8 + 2 * arg)
   end
@@ -204,9 +208,10 @@ def test_calls_through_followers_keep_the_rules() -> Result[Void]
 end
 
 # Single-server changes while the network, the disks and the nodes fail: the rules of Figure 3 hold across the groups
-# that the changes make, a leader has at most one change that is not committed, and a node that was added catches up.
+# that the changes make, a leader has at most one change that is not committed, a node that was added catches up and is
+# made a voter, a leader that is removed leads until the change commits and steps down, and nodes go for good.
 def test_changes_of_the_members_keep_the_rules() -> Result[Void]
-  acts = [PROPOSE, CHANGE, CHANGE, CHANGE, READ, CRASH, CRASH_LEADER, ISOLATE, CALL]
+  acts = [PROPOSE, CHANGE, CHANGE, CHANGE, READ, CRASH, CRASH_LEADER, ISOLATE, CALL, GONE]
   holds(Profile(acts: acts, moves: 16, drop: 10, duplicate: 10, jitter: 4, disk: 10, spare: 2), (runs() + 2) / 3)
 end
 
@@ -308,6 +313,54 @@ def test_a_leader_is_a_voter_of_its_group_with_one_change_open_and_none_before_i
     leader_with([own]).with(commit_index: 1),
     leader_with([own, config_entry(2, four, 3)]).with(commit_index: 1),
   )
+end
+
+def test_a_leader_that_is_removed_leads_only_until_the_change_that_removes_it_is_committed() -> Result[Void]
+  h = Invariants.empty(3)
+  rest = Types.voters(["n1", "n2"])
+  removing = config_entry(1, rest, 3)
+  leader = leader_with([removing])
+  try Invariants.changing(h, leader, leader)
+  # The leader knows that the change is committed, and it has not stepped down.
+  try refused(Invariants.changing(h, leader, leader.with(commit_index: 1)), "not a voter of")
+  # A follower that is out of the list is nothing to check.
+  Invariants.changing(h, leader, leader.with(commit_index: 1, role: Core.Role.Follower(none)))
+end
+
+def test_a_member_is_made_a_voter_only_when_its_disk_holds_the_entry_of_its_target() -> Result[Void]
+  catching = (
+    Types.voters(["n0", "n1"]) +
+    [Types.Member(name: "n2", membership: Types.Membership.Promotable, target: some(1))]
+  )
+
+  promoted = Types.voters(["n0", "n1", "n2"]).take(2) + [Types.Member(name: "n2", target: some(1))]
+  seven = entry(1, 3, 7)
+  before = leader_with([seven]).with(members: catching)
+  after = leader_with([seven, config_entry(2, promoted, 3)]).with(members: promoted)
+  h = Invariants.empty(3).with(committed: [seven])
+  try refused(
+    Invariants.promoted(h, names(), before, after, [disk_with([seven]), disk_with([seven]), disk_with([])]),
+    "before its disk held",
+  )
+
+  try Invariants.promoted(h, names(), before, after, [disk_with([seven]), disk_with([seven]), disk_with([seven])])
+  # A member that has no target, or another one, was not made a voter by a leader that knew how far it should go.
+  other = promoted.take(2) + [Types.Member(name: "n2", target: some(0))]
+  moved = leader_with([seven, config_entry(2, other, 3)]).with(members: other)
+  held = [disk_with([seven]), disk_with([seven]), disk_with([seven])]
+  refused(Invariants.promoted(h, names(), before, moved, held), "another target")
+end
+
+def test_a_commit_that_the_step_of_a_promotion_makes_counts_the_voters_that_the_leader_had_before() -> Result[Void]
+  seven = entry(1, 3, 7)
+  one = [Types.Member(name: "n0")]
+  two = one + [Types.Member(name: "n1")]
+  before = leader_with([]).with(members: one)
+  after = leader_with([seven]).with(members: two, commit_index: 1)
+  stepped = Core.Stepped(node: after, effects: [Core.Effect.Apply([seven])])
+  disks = [disk_with([seven]), disk_with([]), disk_with([])]
+  # The entry committed under the list of one voter, the leader's, whose disk holds it.
+  Test.eq(Invariants.commits(Invariants.empty(3), names(), 0, before, stepped, disks).unwrap!.quorums, {1: [0]})
 end
 
 def test_the_members_of_a_node_are_the_ones_that_its_own_log_and_snapshot_say() -> Result[Void]

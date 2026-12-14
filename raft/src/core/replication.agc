@@ -11,7 +11,10 @@ import Reads from "reads"
 import Rpc from "rpc"
 import Snapshots from "snapshots"
 import Versions from "versions"
-import {Ack, Effect, Node, Role, Stepped, arm, idle, peers, progress_of, quorum, voter_peers} from "node"
+import {
+  Ack, Effect, Node, Role, Stepped, arm, idle, own_votes, peers, progress_of, quorum, relinquished, voter_peers,
+  voting?,
+} from "node"
 
 ## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
 ## the disk.
@@ -212,25 +215,48 @@ def chunk_answered(node: Node, from: String, reply: Rpc.SnapshotReply) -> Steppe
 end
 
 def changed(node: Node, members: List[Types.Member]) -> Stepped
-  case Members.permitted(node, members)
+  case appending(node, Members.filled(node, members))
+    ok(done) ->
+      Stepped(node: done.node, effects: [Effect.Accepted(Log.last_index(node.log) + 1, node.term)] + done.effects)
+
     error(e) -> Stepped(node: node, effects: [Effect.Rejected(e.kind)])
-    ok(_) ->
-      case Members.data(members)
-        ok(bytes) -> appending(node, members, next_entry(node, Types.EntryKind.Config, bytes))
-        error(_) -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
-      end
   end
 end
 
-def appending(node: Node, members: List[Types.Member], entry: Types.Entry) -> Stepped
+# The `Config` entry of a change that the rules allow, in force for the leader from now on and on its way to the
+# members.
+def appending(node: Node, members: List[Types.Member]) -> Result[Stepped]
+  try Members.permitted(node, members)
+  case Members.data(members)
+    ok(data) -> sized(node, members, next_entry(node, Types.EntryKind.Config, data))
+    error(_) -> error("raft: the members do not encode", kind: Types.TOO_LARGE)
+  end
+end
+
+def sized(node: Node, members: List[Types.Member], entry: Types.Entry) -> Result[Stepped]
   case Rpc.entry_size(entry)
     ok(size) if size <= node.config.max_bytes ->
       own = own_entry(Members.resized(node, members), entry)
       # A member that left no longer holds the version back (ra does the same after a change).
       raised = raising(own.node)
-      Stepped(node: raised.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects + raised.effects)
+      ok(Stepped(node: raised.node, effects: own.effects + raised.effects))
 
-    _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
+    _ -> error("raft: the change of members is over #{node.config.max_bytes} bytes", kind: Types.TOO_LARGE)
+  end
+end
+
+# A member that has caught up is made a voter, as one more change (thesis 4.2.1). One that cannot be now, because
+# a change
+# is not committed yet, waits for the next commit, which tries again.
+def promoting(node: Node) -> Stepped
+  case Members.promotion(node)
+    some(members) ->
+      case appending(node, members)
+        ok(done) -> done
+        error(_) -> idle(node)
+      end
+
+    none -> idle(node)
   end
 end
 
@@ -344,10 +370,17 @@ def replace(node: Node, leader: String, snapshot: Types.Snapshot, round: Int) ->
   )
 end
 
+# The members, and the ones that an uncommitted change removes: they get the log until it commits, so that they
+# learn it.
+def recipients(node: Node) -> List[String]
+  kept = peers(node)
+  kept + node.progress.keys.select(->(name) { not kept.include?(name) }).sort
+end
+
 def broadcast(node: Node, all: Bool) -> Stepped
   current = node
   effects: List[Effect] = []
-  for peer in peers(node)
+  for peer in recipients(node)
     if all or not progress_of(current, peer).inflight
       sent = send_to(current, peer)
       current = sent.node
@@ -519,19 +552,39 @@ def backed_off(node: Node, peer: String, hint: Int) -> Stepped
 end
 
 # Figure 2, leaders: commit the highest index that a majority holds, if it is an entry of this term (5.4.2). The leader
-# counts itself up to what is on its disk.
+# counts itself up to what is on its disk, when it is a voter. A leader that its own removal took out of the voters
+# steps down when the entry commits (thesis 4.2.2), after the commands that this commit applies are answered.
 def committing(node: Node) -> Stepped
   return idle(node) if node.role != Role.Leader
 
-  held = voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) + [node.persisted]
-  agreed = held.sort[held.size - quorum(node)]
-  if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
-    applied = applies(node.log, node.commit_index, agreed)
-    serve(Stepped(node: node.with(commit_index: agreed), effects: applied))
+  moved = advanced(node)
+  if retiring?(moved.node)
+    serve(Stepped(node: relinquished(moved.node), effects: moved.effects + [Effect.Deposed]))
   else
-    serve(idle(node))
+    promoted = promoting(moved.node)
+    serve(Stepped(node: promoted.node, effects: promoted.effects + moved.effects))
   end
 end
+
+def advanced(node: Node) -> Stepped
+  held = (
+    voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) +
+    [node.persisted].take(own_votes(node))
+  )
+
+  agreed = held.sort[held.size - quorum(node)]
+  if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
+    Stepped(
+      node: Members.settled(node.with(commit_index: agreed)),
+      effects: applies(node.log, node.commit_index, agreed),
+    )
+  else
+    idle(node)
+  end
+end
+
+# The leader is not a voter and the change that took it out is committed.
+def retiring?(node: Node) -> Bool = not voting?(node) and not Members.pending?(node)
 
 def max(a: Int, b: Int) -> Int
   if a > b

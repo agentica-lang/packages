@@ -104,5 +104,8 @@ def voters(names: List[String]) -> List[Member] = names.map(->(name) { Member(na
 ## The names of the members.
 def names(members: List[Member]) -> List[String] = members.map(->(member) { member.name })
 
+## How many of the members count in quorums and elections.
+def voter_count(members: List[Member]) -> Int = members.select(&voter?).size
+
 ## Whether the member counts in quorums and elections.
 def voter?(member: Member) -> Bool = member.membership == Membership.Voter
