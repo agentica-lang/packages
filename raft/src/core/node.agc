@@ -18,8 +18,10 @@ import Snapshots from "snapshots"
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
 ## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames` and `Rpc.install_overhead`), and a
-## leader refuses a command whose entry is over it, so that no entry is too large to send. A chunk of a snapshot is
-## `max_bytes` too.
+## leader refuses a command whose entry is over it, so that no entry is too large to send. With a `frame_bytes` (the
+## bytes of a frame of the transport, of the `group`) a chunk of a snapshot is what the frame leaves after the other
+## bytes of its message, whose members grow with the group (`Rpc.install_overhead`), and a leader refuses a change that
+## leaves no room; with none (0) a chunk is `max_bytes`.
 ##
 ## When the commit index is `snapshot_every` entries or more past the snapshot (the log base), the node asks for a new
 ## snapshot (the `Snapshot` effect), which replaces the entries up to it.
@@ -37,6 +39,8 @@ struct Config
   max_bytes: Int = 262_144
   snapshot_every: Int = 4_096
   version: Int = 0
+  group: String = ""
+  frame_bytes: Int = 0
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -180,26 +184,20 @@ end
 
 ## The members but the node itself, whatever their `membership`: the ones that a leader sends the log to and that
 ## apply it, so the ones that the version of the group waits for.
-def peers(node: Node) -> List[String]
-  node.members.map(->(member) { member.name }).select(->(name) { name != node.config.me })
-end
+def peers(node: Node) -> List[String] = Types.names(node.members).select(->(name) { name != node.config.me })
 
 ## The peers that vote: the ones that are asked for votes and counted in a commit and a read.
 def voter_peers(node: Node) -> List[String]
-  node.members
-    .select(->(member) { member.membership == Types.Membership.Voter and member.name != node.config.me })
-    .map(->(member) { member.name })
+  Types.names(node.members.select(&Types.voter?)).select(->(name) { name != node.config.me })
 end
 
 ## Whether the node is a voter of its members: it starts no election if not.
 def voting?(node: Node) -> Bool
-  node.members.any?(->(member) { member.name == node.config.me and member.membership == Types.Membership.Voter })
+  node.members.any?(->(member) { member.name == node.config.me and Types.voter?(member) })
 end
 
 ## How many voters make a majority: the one rule for elections, commits and reads.
-def quorum(node: Node) -> Int
-  node.members.select(->(member) { member.membership == Types.Membership.Voter }).size / 2 + 1
-end
+def quorum(node: Node) -> Int = node.members.select(&Types.voter?).size / 2 + 1
 
 def progress_of(node: Node, peer: String) -> Progress
   node.progress.get(peer, Progress(next_index: 1, match_index: 0))

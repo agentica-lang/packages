@@ -255,7 +255,7 @@ end
 
 def send_chunk(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
   before = progress_of(node, peer)
-  chunk = Snapshots.chunk(snapshot, before.offset, node.config.max_bytes)
+  chunk = Snapshots.chunk(snapshot, before.offset, chunk_room(node, snapshot))
   install = Rpc.InstallSnapshot(
     term: node.term,
     leader: node.config.me,
@@ -273,6 +273,19 @@ def send_chunk(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
     node: node.with(progress: node.progress.put(peer, before.with(inflight: true))),
     effects: [Effect.Send(peer, Rpc.Message.Install(install))],
   )
+end
+
+# What a chunk may hold: the frame less the rest of the message, whose members are those of the snapshot and grow.
+def chunk_room(node: Node, snapshot: Types.Snapshot) -> Int
+  config = node.config
+  if config.frame_bytes == 0
+    config.max_bytes
+  else
+    case Rpc.install_overhead(config.group, config.me, snapshot.members)
+      ok(overhead) -> max(config.frame_bytes - overhead, 1)
+      error(_) -> config.max_bytes
+    end
+  end
 end
 
 # A chunk of a snapshot that the leader sends: one that the follower has in its log already is confirmed, the others

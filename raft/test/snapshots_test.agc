@@ -371,15 +371,19 @@ end
 # the no-op
 # that it appended): its log keeps the 4 entries before the snapshot.
 def leader_with_a_window() -> Result[Core.Node]
+  leader_holding(Cluster.config(MEMBERS, "a", 3, 64, 4, 40), snapshot(11, 3, 40))
+end
+
+def leader_holding(config: Core.Config, taken: Types.Snapshot) -> Result[Core.Node]
   saved = Core.Saved(term: 2, voted_for: some("a"), log: Cluster.log_of(List.repeat(2, 10)))
-  node = Core.recover(Cluster.config(MEMBERS, "a", 3, 64, 4, 40), 0, saved).unwrap!
+  node = Core.recover(config, 0, saved).unwrap!
   stood = Core.step(node, Core.Input.Tick(node.deadline)).node
   voted = Core.step(stood, Core.Input.Received("b", Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: true)))).node
   held = Rpc.Message.Appended(Rpc.AppendReply(term: 3, success: true, match_index: 11))
   written = Core.step(voted, Core.Input.Persisted(11, 3)).node
   committed = Core.step(written, Core.Input.Received("b", held))
   try Test.eq(committed.effects.filter(->(effect) { effect == Core.Effect.Snapshot(11, 3) }).size, 1)
-  ok(Core.step(committed.node, Core.Input.Snapshotted(snapshot(11, 3, 40))).node)
+  ok(Core.step(committed.node, Core.Input.Snapshotted(taken)).node)
 end
 
 def sent_to(stepped: Core.Stepped, peer: String) -> List[Rpc.Message]
@@ -421,4 +425,35 @@ def test_a_follower_that_is_a_little_behind_the_snapshot_gets_entries_and_one_fa
   )
 
   Test.eq(chunk_sent_to(far, "c").map(->(chunk) { chunk.last_index }), [11])
+end
+
+def grown() -> List[Types.Member]
+  (0...12).map(->(k) { Types.Member(name: "node-#{k}", uid: "0123456789abcdef0123456789abcdef#{k}") })
+end
+
+# The members that a snapshot carries grow with the group: a chunk is cut to what the frame leaves for them, and not to
+# what it left for the members of the options.
+def test_the_chunks_of_a_snapshot_of_a_group_that_grew_fit_the_frame() -> Result[Void]
+  frame = 1_500
+  small = try Rpc.install_overhead("g", "a", Types.voters(MEMBERS))
+  config = Cluster.config(MEMBERS, "a", 3, 64, 4, frame - small).with(group: "g", frame_bytes: frame)
+  big = snapshot(11, 3, 3_000).with(members: grown())
+  try Test.assert(try Rpc.install_overhead("g", "a", big.members) > small + 600, "the members did not grow")
+  leader = try leader_holding(config, big)
+  refused = Rpc.Message.Appended(Rpc.AppendReply(term: 3, success: false, match_index: 0))
+  current = Core.step(leader, Core.Input.Received("c", refused))
+  frames: List[Int] = []
+  while true
+    sent = chunk_sent_to(current, "c")
+    try Test.assert(sent.size == 1, "no chunk went after #{frames.size}")
+    envelope = Rpc.Envelope(group: "g", from: "a", message: Rpc.Message.Install(sent[0]))
+    frames = frames.push((try Rpc.encode(envelope)).size)
+    break if sent[0].done
+
+    received = Rpc.SnapshotReply(term: 3, last_index: 11, received: sent[0].offset + sent[0].data.size)
+    current = Core.step(current.node, Core.Input.Received("c", Rpc.Message.Installed(received)))
+  end
+
+  try Test.assert(frames.size > 1, "the snapshot went in one frame")
+  Test.assert(frames.all?(->(size) { size <= frame }), "a frame is over #{frame}: #{frames}")
 end
