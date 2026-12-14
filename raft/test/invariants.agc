@@ -8,6 +8,7 @@
 
 import Core from "../src/core/core"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 import Versions from "../src/core/versions"
@@ -18,7 +19,8 @@ import Versions from "../src/core/versions"
 ## run has committed: a node that commits another entry at an index of it breaks State Machine Safety. `accepted` has
 ## the commands that a leader took, by "index/term", and `applied` the entries that each node has handed to its state
 ## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
-## vouched for, by "node/term/leader".
+## vouched for, by "node/term/leader". `quorums` has the members that a leader had when it committed an entry, as the
+## indexes of the nodes, by the index of the entry: a majority of them holds it for ever, whatever the group became.
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -28,6 +30,7 @@ struct History
   applied: List[List[Types.Entry]]
   heard: Map[String, Int]
   reads: Map[String, Mark]
+  quorums: Map[Int, List[Int]]
 end
 
 ## What a read of a node needs from the moment it was asked: the term of the node, and how many entries the run had
@@ -52,6 +55,7 @@ def empty(size: Int) -> History
     applied: List.repeat([], size),
     heard: {},
     reads: {},
+    quorums: {},
   )
 end
 
@@ -240,31 +244,72 @@ def commits(
     "#{name} has committed #{prefix.take(shared)} and the run had committed #{seen.take(shared)}",
   )
 
+  here = members_of(names, node)
   for k in (max(before.commit_index, base) + 1)..node.commit_index
-    held = disks.select(->(disk) { holds?(disk, prefix[k - base - 1]) }).size
-    try must(held * 2 > names.size, "#{name} committed #{k} with it on the disk of #{held} of #{names.size}")
+    quorum = h.quorums.get(k, here)
+    held = quorum.select(->(j) { holds?(disks[j], prefix[k - base - 1]) }).size
+    try must(held * 2 > quorum.size, "#{name} committed #{k} with it on the disk of #{held} of #{quorum.size}")
     try given(h, prefix[k - base - 1])
   end
 
   if base + prefix.size > h.committed.size
-    ok(h.with(committed: h.committed.take(base) + prefix))
+    recorded = ((h.committed.size + 1)..(base + prefix.size)).reduce(h.quorums, ->(kept, k) { kept.put(k, here) })
+    ok(h.with(committed: h.committed.take(base) + prefix, quorums: recorded))
   else
     ok(h)
   end
 end
 
 ## The commit of a majority holds on the disks for ever: when a disk has cut its log, every committed entry is still on
-## the disks of a majority, in its log or in the snapshot that replaced it.
+## the disks of a majority of the members that the leader that committed it had, in its log or in the snapshot that
+## replaced it.
 def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
+  everyone = (0...disks.size).map(->(j) { j })
   for entry in h.committed
-    held = disks.select(->(disk) { holds?(disk, entry) }).size
+    quorum = h.quorums.get(entry.index, everyone)
+    held = quorum.select(->(j) { holds?(disks[j], entry) }).size
     try must(
-      held * 2 > disks.size,
-      "the committed entry #{entry.index} of term #{entry.term} is on the disk of #{held} of #{disks.size}",
+      held * 2 > quorum.size,
+      "the committed entry #{entry.index} of term #{entry.term} is on the disk of #{held} of #{quorum.size}",
     )
   end
 
   ok()
+end
+
+## Single-server changes (thesis 4.1): a leader is one of its members, has at most one `Config` entry that is not
+## committed, and starts a change
+## only after it has committed an entry of its own term (without it, two leaders could be elected in one term by
+## different majorities); and in any log, each `Config` entry differs by one member from the one before it.
+def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
+  name = after.config.me
+  if after.role == Core.Role.Leader
+    try must(
+      after.members.any?(->(member) { member.name == name }),
+      "#{name} leads a group of #{after.members}, which it is not in",
+    )
+
+    # A leader that came back does not know yet what was committed, so the run is asked.
+    open = Log.from(after.log, h.committed.size + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
+    try must(open.size <= 1, "#{name} leads with #{open.size} changes of the members that are not committed")
+    if before.role == Core.Role.Leader and before.term == after.term
+      started = Log.from(after.log, Log.last_index(before.log) + 1).any?(
+        ->(entry) { entry.kind == Types.EntryKind.Config },
+      )
+
+      try must(
+        not started or Log.term_at(before.log, before.commit_index) == some(before.term),
+        "#{name} started a change in term #{after.term} before it committed an entry of the term",
+      )
+    end
+  end
+
+  steps(name, Log.to_list(after.log))
+end
+
+## The members that a run has committed after `index` entries, from the `initial` ones.
+def members_after(committed: List[Types.Entry], index: Int, initial: List[String]) -> List[Types.Member]
+  Members.at(Log.append(Log.empty(), committed.take(index)), index, none, initial)
 end
 
 ## The command that a leader took at `index` of `term` is what was committed there.
@@ -478,6 +523,31 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
 end
 
 private
+
+# The nodes of `names` that are members of `node`, by their index.
+def members_of(names: List[String], node: Core.Node) -> List[Int]
+  (0...names.size).select(->(j) { node.members.any?(->(member) { member.name == names[j] }) })
+end
+
+# Two `Config` entries that follow one another in a log hold lists of members that differ by one member.
+def steps(name: String, entries: List[Types.Entry]) -> Result[Void]
+  nobody: List[Types.Member] = []
+  lists = (
+    entries.select(->(entry) { entry.kind == Types.EntryKind.Config })
+      .map(->(entry) { Members.read(entry).unwrap_or(nobody) })
+  )
+
+  for k in 1...lists.size
+    added = lists[k].select(->(member) { not lists[k - 1].include?(member) }).size
+    removed = lists[k - 1].select(->(member) { not lists[k].include?(member) }).size
+    try must(
+      added + removed == 1,
+      "#{name} has a change of the members from #{lists[k - 1]} to #{lists[k]}, which is not one member",
+    )
+  end
+
+  ok()
+end
 
 def read_key(i: Int, id: Int) -> String = "#{i}/#{id}"
 

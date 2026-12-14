@@ -23,9 +23,12 @@ import Cluster from "cluster"
 import Core from "../src/core/core"
 import Invariants from "invariants"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
+import Types from "../src/types"
 import Rng from "../src/core/rng"
 import Rpc from "../src/core/rpc"
 import Shell from "shell"
+import Versions from "../src/core/versions"
 
 ## The rounds of elections that the group is given after the faults stop, each as long as the longest election
 ## timeout. A round elects a leader unless two nodes time out within a round trip of each other, and a node that ran
@@ -34,8 +37,9 @@ import Shell from "shell"
 ## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
 ELECT_ROUNDS = 30
 
-## The most bytes of a message, which cuts a snapshot of a few entries into chunks and a long log into messages.
-CHUNK = 128
+## The most bytes of a message, which cuts a snapshot of some entries into chunks and a long log into messages. A
+## `Config` entry of the 7 nodes that a plan has most is 333 bytes of it.
+CHUNK = 336
 
 ## The fresh commands that the leader is given when the group is stable.
 FRESH = 2
@@ -57,6 +61,8 @@ end
 ## or a command, by the parity of the second number: the shell of the node forwards it to the leader that it knows. The
 ## client waits for the node to lead or to know a leader (a call before that is refused at once, and says little), for
 ## as many tries, 6 ticks apart, as the second number halved, modulo 8, says.
+## A `Change(n)` asks the leader (or the node of that number when none leads) to add the node `n` of the group (modulo its
+## size) if it is not a member, or to remove it if it is: a single-server change of the members.
 ## `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
 ## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 enum Act
@@ -69,6 +75,7 @@ enum Act
   Isolate(Int, Int)
   Mute(Int, Int, Int)
   Deafen(Int, Int)
+  Change(Int)
 end
 
 ## An act, `gap` ticks after the one before it, and one more: two acts of a plan are never at the same tick.
@@ -81,7 +88,8 @@ end
 ## entries (and send at most `CHUNK` bytes of one in a message), the faults, the script, and `tail` ticks of faults after
 ## the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
 ## the plan). `versions` are the newest versions of the machine that the nodes support at the start (0 for a node that
-## has none in the list), and a node that restarts goes up by one, to `newest` at most: a rolling upgrade.
+## has none in the list), and a node that restarts goes up by one, to `newest` at most: a rolling upgrade. The last
+## `spare` nodes are not members at the start: they know the group, and are in it only after a `Change` adds them.
 struct Plan
   size: Int
   sim_seed: Int
@@ -92,6 +100,7 @@ struct Plan
   tail: Int
   versions: List[Int] = []
   newest: Int = 0
+  spare: Int = 0
 end
 
 ## Something that happens at a time. `Write` is a disk that finishes its first write and `Revive` a node that comes
@@ -110,7 +119,7 @@ end
 ## `up` says which nodes run, and `crashes` counts the crashes of each. `blocked` says, for the node of each row, which
 ## nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue` has the events of each time in the
 ## order they were made, and `events` counts what happened. `calm` is true when the faults have stopped, and `since`
-## is the clock of the last time that a term changed or that the faults stopped.
+## is, for each node, the clock of the last time that its term changed or that the faults stopped.
 struct Sim
   cluster: Cluster.Cluster
   clock: Int
@@ -121,7 +130,7 @@ struct Sim
   crashes: List[Int]
   blocked: List[List[Bool]]
   cuts: Int
-  since: Int
+  since: List[Int]
   queue: Map[Int, List[Event]]
   events: Int
 end
@@ -143,6 +152,7 @@ def start(plan: Plan) -> Sim
     CHUNK,
     plan.versions,
     plan.newest,
+    plan.spare,
   )
 
   base = Sim(
@@ -155,7 +165,7 @@ def start(plan: Plan) -> Sim
     crashes: List.repeat(0, plan.size),
     blocked: [],
     cuts: 0,
-    since: 0,
+    since: List.repeat(0, plan.size),
     queue: {},
     events: 0,
   )
@@ -181,7 +191,7 @@ def show(plan: Plan) -> String
   (
     "Sim.Plan(size: #{plan.size}, sim_seed: #{plan.sim_seed}, batch: #{plan.batch}, " +
     "snapshot_every: #{plan.snapshot_every}, rates: #{faults}, moves: [#{moves}], tail: #{plan.tail}, " +
-    "versions: #{plan.versions}, newest: #{plan.newest})"
+    "versions: #{plan.versions}, newest: #{plan.newest}, spare: #{plan.spare})"
   )
 end
 
@@ -268,6 +278,7 @@ def act(s: Sim, what: Act) -> Result[Sim]
     Act.Isolate(which, ticks) -> ok(isolate(s, which, ticks))
     Act.Mute(from, to, ticks) -> ok(mute(s, from, to, ticks))
     Act.Deafen(which, ticks) -> ok(deafen(s, which, ticks))
+    Act.Change(which) -> change(s, which)
   end
 end
 
@@ -276,8 +287,9 @@ def leaders(s: Sim) -> List[Int]
   (0...s.cluster.nodes.size).select(->(i) { s.up[i] and s.cluster.nodes[i].role == Core.Role.Leader })
 end
 
-## A leader that every node follows and that nothing can take the term from: all the nodes run and are in its term, and
-## no term has changed for as long as the longest election timeout and a heartbeat with its delivery (which is 3 ticks,
+## A leader that every node of its group follows and that nothing can take the term from: all the nodes run and the
+## members are in its term (a node that is not one, as one that holds a change that the group never took, asks for votes
+## that nobody counts, and its term moves for ever), and no term of them has changed for as long as the longest election timeout and a heartbeat with its delivery (which is 3 ticks,
 ## under the shortest timeout). Every follower is then known to have heard the leader inside that time, or its timer
 ## would have run out and changed a term, and the heartbeats that follow come before the timer can run out again.
 def stable?(s: Sim) -> Bool
@@ -285,19 +297,19 @@ def stable?(s: Sim) -> Bool
     none -> false
     some(leader) ->
       (
-        s.clock - s.since >= quiet_time(s) and
+        members_of(s, leader).all?(->(i) { s.clock - s.since[i] >= quiet_time(s) }) and
         s.up.all?(->(up) { up }) and
-        s.cluster.nodes.all?(->(node) { node.term == leader.term })
+        members_of(s, leader).all?(->(i) { s.cluster.nodes[i].term == leader.term })
       )
   end
 end
 
-## The log of every node is the leader's of that term (what a snapshot did not replace of it), all of it committed and
+## The log of every member is the leader's of that term (what a snapshot did not replace of it), all of it committed and
 ## handed to the state machine.
 def converged?(s: Sim, term: Int) -> Bool
   case leader_of(s)
     none -> false
-    some(leader) -> leader.term == term and (0...s.cluster.nodes.size).all?(->(i) { caught_up?(s, leader, i) })
+    some(leader) -> leader.term == term and members_of(s, leader).all?(->(i) { caught_up?(s, leader, i) })
   end
 end
 
@@ -325,6 +337,15 @@ def read_bound(s: Sim) -> Int = 2 * (leader_of(s).unwrap!.config.heartbeat + 3) 
 ## leader or for the state (`Calls.FORWARD_TICKS` election timeouts), and a node that is due to look at the time.
 def call_bound(s: Sim) -> Int
   (Calls.FORWARD_TICKS + 2) * s.cluster.nodes[0].config.election_max + s.rates.jitter + 10
+end
+
+## The leader and the members of its group: a node that was removed, or that is not added yet, is none of the group and
+## keeps what it has.
+def members_of(s: Sim, leader: Core.Node) -> List[Int]
+  held = Members.names(leader.members)
+  (0...s.cluster.nodes.size).select(
+    ->(i) { s.cluster.names[i] == leader.config.me or held.include?(s.cluster.names[i]) },
+  )
 end
 
 private
@@ -372,6 +393,7 @@ def show_act(act: Act) -> String
     Act.Isolate(which, ticks) -> "Sim.Act.Isolate(#{which}, #{ticks})"
     Act.Mute(from, to, ticks) -> "Sim.Act.Mute(#{from}, #{to}, #{ticks})"
     Act.Deafen(which, ticks) -> "Sim.Act.Deafen(#{which}, #{ticks})"
+    Act.Change(which) -> "Sim.Act.Change(#{which})"
   end
 end
 
@@ -458,7 +480,7 @@ def after(s: Sim, i: Int, moved: Cluster.Cluster) -> Sim
   waiting = moved.enqueued[i] - s.cluster.enqueued[i]
   current = s.with(cluster: moved.with(wire: []))
   if moved.nodes[i].term != s.cluster.nodes[i].term
-    current = current.with(since: s.clock)
+    current = current.with(since: s.since.set(i, s.clock))
   end
 
   for flight in moved.wire
@@ -605,6 +627,33 @@ def served?(s: Sim, i: Int) -> Bool
   node.role == Core.Role.Leader or Core.forward_to(node).some?
 end
 
+# The leader, or the node of that number when none leads, is asked to add or to remove a node.
+def change(s: Sim, which: Int) -> Result[Sim]
+  target = target_of(s, which)
+  return ok(s) if not s.up[target]
+
+  synced_to = synced(s, target)
+  node = synced_to.cluster.nodes[target]
+  at = which % s.cluster.names.size
+  members = if_member(node.members, s.cluster.names[at])
+  # A program that supports less than the version of the group cannot apply its entries: it must not be added. The core
+  # learns the version of a new member from its first reply, so a member that checks it is for the catch-up of P3.2.
+  if members.size > node.members.size and s.cluster.versions[at] < Versions.logged(node.log, node.snapshot)
+    return ok(s)
+  end
+
+  ok(after(synced_to, target, try Cluster.drive(synced_to.cluster, target, Core.Input.Change(members))))
+end
+
+# The member of that name removed from the members when it is one, else added.
+def if_member(members: List[Types.Member], name: String) -> List[Types.Member]
+  if Members.names(members).include?(name)
+    members.select(->(other) { other.name != name })
+  else
+    members.push(Types.Member(name: name))
+  end
+end
+
 # A command goes to the leader that the number picks, or to the node of that number when no node leads.
 def target_of(s: Sim, which: Int) -> Int
   running = leaders(s)
@@ -704,7 +753,7 @@ end
 
 # The faults stop: the network is whole and fair, and the nodes that were down come back.
 def calm(s: Sim) -> Result[Sim]
-  current = s.with(calm: true, blocked: [], since: s.clock)
+  current = s.with(calm: true, blocked: [], since: List.repeat(s.clock, s.since.size))
   for i in 0...s.cluster.nodes.size
     current = try revive(current, i)
   end

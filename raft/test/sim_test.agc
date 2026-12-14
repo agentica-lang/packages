@@ -20,7 +20,7 @@ import Versions from "../src/core/versions"
 private
 
 # The numbers of the acts: a command, a crash of a node, of the leader, a cut of nodes, a cut of the leader, a cut in
-# one direction, a leader that hears nothing, a read, a call that a client makes to any node.
+# one direction, a leader that hears nothing, a read, a call that a client makes to any node, a change of the members.
 PROPOSE = 0
 CRASH = 1
 CRASH_LEADER = 2
@@ -30,12 +30,13 @@ MUTE = 5
 DEAFEN = 6
 READ = 7
 CALL = 8
+CHANGE = 9
 
 # A `snapshot_every` that a run never reaches.
 NEVER = 1_000_000
 
 # What a family of plans may do: the acts that it picks from (the first is the simplest, and what a plan shrinks to),
-# the most moves of a plan, and the most of each fault.
+# the most moves of a plan, the most of each fault, and the most nodes that are not members at the start.
 struct Profile
   acts: List[Int]
   moves: Int
@@ -43,9 +44,18 @@ struct Profile
   duplicate: Int
   jitter: Int
   disk: Int
+  spare: Int = 0
 end
 
 # The runs of a property.
+def min(a: Int, b: Int) -> Int
+  if a < b
+    a
+  else
+    b
+  end
+end
+
 def runs() -> Int = System.env("RAFT_SIM_RUNS").unwrap_or("4").to_i.unwrap_or(4)
 
 # A move: the kind of act and three numbers that it reads as it needs (a node, a few ticks, a set of nodes).
@@ -67,6 +77,8 @@ def act_of(kind: Int, node: Int, arg: Int, extra: Int) -> Sim.Act
     Sim.Act.Read(node + arg)
   elsif kind == CALL
     Sim.Act.Call(node + arg, extra)
+  elsif kind == CHANGE
+    Sim.Act.Change(node + arg)
   else
     Sim.Act.Deafen(node, 8 + 2 * arg)
   end
@@ -86,7 +98,7 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
   every = Prop.one_of([NEVER, 3, 6])
   # The newest version that each node supports to begin with, and how far a restart upgrades it, as a rolling upgrade
   # does; the plans that it shrinks to have all nodes on version 0.
-  upgrades = Prop.pair(Prop.list(Prop.int(0, 3), 7), Prop.int(0, 3))
+  upgrades = Prop.pair(Prop.pair(Prop.list(Prop.int(0, 3), 7), Prop.int(0, 3)), Prop.int(0, profile.spare))
   Prop.map_shown(
     Prop.pair(Prop.pair(Prop.pair(Prop.pair(head, rates), script), every), upgrades),
     &Sim.show,
@@ -106,8 +118,9 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
       ),
       moves: p.second.first.map(->(m) { Sim.Move(gap: m.first, act: move_of(m.second.first, m.second.second)) }),
       tail: p.second.second,
-      versions: whole.second.first,
-      newest: whole.second.second,
+      versions: whole.second.first.first,
+      newest: whole.second.first.second,
+      spare: min(whole.second.second, p.first.first.first.first - 1),
     )
   end
 end
@@ -148,6 +161,13 @@ end
 def test_calls_through_followers_keep_the_rules() -> Result[Void]
   acts = [PROPOSE, CALL, CALL, CALL, ISOLATE, CRASH_LEADER]
   holds(Profile(acts: acts, moves: 8, drop: 5, duplicate: 5, jitter: 3, disk: 20), (runs() + 1) / 2)
+end
+
+# Single-server changes while the network, the disks and the nodes fail: the rules of Figure 3 hold across the groups
+# that the changes make, a leader has at most one change that is not committed, and a node that was added catches up.
+def test_changes_of_the_members_keep_the_rules() -> Result[Void]
+  acts = [PROPOSE, CHANGE, CHANGE, CHANGE, READ, CRASH, CRASH_LEADER, ISOLATE, CALL]
+  holds(Profile(acts: acts, moves: 16, drop: 10, duplicate: 10, jitter: 4, disk: 10, spare: 2), runs())
 end
 
 def test_every_fault_at_once_keeps_the_rules() -> Result[Void]

@@ -1,6 +1,7 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
 import Shell from "shell"
 import Sim from "sim"
 import Types from "../src/types"
@@ -13,7 +14,7 @@ import Types from "../src/types"
 private
 
 # Three or five nodes, no faults and no script: the faults never stop, and the test moves the run.
-def quiet(size: Int, seed: Int, every: Int = 1_000_000) -> Sim.Plan
+def quiet(size: Int, seed: Int, every: Int = 1_000_000, spare: Int = 0) -> Sim.Plan
   Sim.Plan(
     size: size,
     sim_seed: seed,
@@ -22,11 +23,12 @@ def quiet(size: Int, seed: Int, every: Int = 1_000_000) -> Sim.Plan
     rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
     moves: [],
     tail: 100_000,
+    spare: spare,
   )
 end
 
-def stable(size: Int, seed: Int) -> Result[Sim.Sim]
-  Sim.until(Sim.start(quiet(size, seed)), 300, ->(s) { Sim.stable?(s) }, "no stable leader")
+def stable(size: Int, seed: Int, spare: Int = 0) -> Result[Sim.Sim]
+  Sim.until(Sim.start(quiet(size, seed, 1_000_000, spare)), 300, ->(s) { Sim.stable?(s) }, "no stable leader")
 end
 
 # The group has one leader and every node has its log, all committed.
@@ -323,7 +325,7 @@ def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
     Sim.show(plan),
     "Sim.Plan(size: 3, sim_seed: 9, batch: 2, snapshot_every: 4, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
     "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5, " +
-    "versions: [1, 2], newest: 2)",
+    "versions: [1, 2], newest: 2, spare: 0)",
   )
 end
 
@@ -333,8 +335,8 @@ end
 def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chunks() -> Result[Void]
   s = try Sim.until(Sim.start(quiet(3, 21, 3)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
   f = (leader_of(s) + 1) % 3
-  current = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 70))
-  for _ in 0...12
+  current = try Sim.act(s, Sim.Act.Cut(1.shift_left(f), 130))
+  for _ in 0...30
     current = try Sim.act(current, Sim.Act.Propose(0))
     at = current.clock + 3
     current = try Sim.until(current, at + 10, ->(x) { x.clock >= at }, "the clock did not move")
@@ -354,3 +356,49 @@ def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chun
   try Test.eq(node.commit_index, Log.last_index(healed.cluster.nodes[leader_of(healed)].log))
   Test.assert(Log.base_index(node.log) > 0, "the follower has no snapshot")
 end
+
+def configs(node: Core.Node) -> Int
+  Log.to_list(node.log).select(->(entry) { entry.kind == Types.EntryKind.Config }).size
+end
+
+def names_of(s: Sim.Sim, indexes: List[Int]) -> List[String] = indexes.map(->(i) { s.cluster.names[i] })
+
+# Three nodes and a spare one: the leader adds it, and takes no second change while the first is not committed. Once it
+# is committed the group is of four and the new node has the log. Then a member is removed, the group of three commits
+# without it, and the node that was removed keeps what it had.
+def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group_commits_in_each_list() -> Result[Void]
+  s = try stable(4, 31, 1)
+  old = leader_of(s)
+  try Test.eq(Members.names(s.cluster.nodes[3].members), ["n0", "n1", "n2"])
+  added = try Sim.act(s, Sim.Act.Change(3))
+  # The leader holds the list of four from the moment it appends the entry, committed or not.
+  try Test.eq(Members.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
+  try Test.assert(added.cluster.nodes[old].commit_index < Log.last_index(added.cluster.nodes[old].log), "committed")
+  # A second change while the first is not committed is refused: the log has one entry of a change.
+  second = try Sim.act(added, Sim.Act.Change(1))
+  try Test.eq(configs(second.cluster.nodes[old]), 1)
+  four = try Sim.until(second, second.clock + 200, ->(x) { whole?(x) }, "the group of four did not settle")
+  try Test.eq(
+    four.cluster.nodes.map(->(node) { Members.names(node.members) }),
+    List.repeat(["n0", "n1", "n2", "n3"], 4),
+  )
+
+  try Test.eq(Sim.members_of(four, four.cluster.nodes[leader_of(four)]), [0, 1, 2, 3])
+  gone = try Sim.act(four, Sim.Act.Change(1))
+  three = try Sim.until(
+    gone,
+    gone.clock + 200,
+    ->(x) { whole?(x) and Sim.members_of(x, leader_of_node(x)).size == 3 },
+    "no group of three",
+  )
+
+  try Test.eq(Members.names(leader_of_node(three).members), ["n0", "n2", "n3"])
+  # The group of three commits a command that the node that was removed never hears of.
+  given = three.cluster.proposals
+  more = try Sim.act(three, Sim.Act.Propose(0))
+  done = try Sim.until(more, more.clock + 100, ->(x) { whole?(x) and has(leader_of_node(x), given) }, "no commit")
+  try Test.assert(not has(done.cluster.nodes[1], given), "the node that was removed has the command")
+  Test.eq(done.cluster.history.committed.size, Log.last_index(leader_of_node(done).log))
+end
+
+def leader_of_node(s: Sim.Sim) -> Core.Node = s.cluster.nodes[leader_of(s)]

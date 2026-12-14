@@ -347,7 +347,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a time, calls_test.agc the rules of the pure `Calls` (forwarding,
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
-                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6) and a message is at
+                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that are not members until a `Change` act adds them (the group of a leader decides who has to be stable and converged) and a message is at
                      most `Sim.CHUNK` bytes, so a snapshot goes in chunks, the invariants check a snapshot against
                      what the run committed and `scenarios_test.agc` has a follower that is cut off and catches up
                      with one; the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
