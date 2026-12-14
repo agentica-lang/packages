@@ -5,20 +5,20 @@ category: Infrastructure
 keywords: [raft, consensus, replication, state machine]
 ---
 
-`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362); this is the first release, `raft-0.1.0`, and the API may still change. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and a member keeps its log in memory (`Memstore`: **not durable**, a member that stops loses its log) or in a directory of files (`Disk`, see Disk storage), which a restart of the program finds again.
+`raft` runs a state machine that you write on three to five members, so that a command it acknowledges is not lost while a majority of the members is alive. It is built in phases (packages#362); this is the second release, `raft-0.2.0`, and the API may still change. The members of a group can be in one program (a memory network) or on the nodes of a `cluster`, and a member keeps its log in memory (`Memstore`: **not durable**, a member that stops loses its log) or in a directory of files (`Disk`, see Disk storage), which a restart of the program finds again.
 
 
 This version needs Agentica 0.42.2 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add raft https://github.com/agentica-lang/packages --tag raft-0.1.0 --subdir raft
+agentica add raft https://github.com/agentica-lang/packages --tag raft-0.2.0 --subdir raft
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-raft = { git = "https://github.com/agentica-lang/packages", tag = "raft-0.1.0", subdir = "raft" }
+raft = { git = "https://github.com/agentica-lang/packages", tag = "raft-0.2.0", subdir = "raft" }
 ```
 
 ## A group in one program
