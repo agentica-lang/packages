@@ -306,9 +306,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      whole list of `Types.Member` (name, membership, target, uid), as ra's cluster change does, and takes
                      effect when it is appended, not when it commits; `at` is the list after an index: the last `Config`
                      entry of the log, else the snapshot (empty in a snapshot of 0.2.0: the options), else the options;
-                     `permitted` is one change of one member at a time, never before an entry of the term is committed,
-                     never one that takes a voter out of a group of fewer than three (the leader may be the voter: it
-                     leads until the entry commits, counts no vote of its own and steps down in the step that commits it,
+                     `permitted` is one change of one member at a time, never before an entry of the term is committed;
+                     the leader may be the voter: it leads until the entry commits, counts no vote of its own and steps
+                     down in the step that commits it, as does a member that the entry removes and that campaigns before
+                     it commits (`removal_pending?`: one that a committed entry removed never does; `reach` is the entry up to which a
+                     member that left gets the log, and `farewelled` drops it after it answered the commit),
                      `Deposed` after that `Apply`, and the leader keeps the progress of a member that the entry removes,
                      `leaving`, so that it gets the entry, until it commits: `settled`); `Core.Input.Change` is the
                      input, and `filled` gives a member added as `Promotable` the index of its entry as `target`;

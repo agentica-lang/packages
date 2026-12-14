@@ -133,6 +133,9 @@ end
 ## The members that caught up and are not made voters because their machine is older than the group's version.
 def outdated(node: Node) -> List[String] = Members.outdated(node)
 
+## The members that have the log up to their target and are not made voters, and why (`Types.Blocker`).
+def blocked(node: Node) -> List[Types.Blocked] = Replication.blocked(node)
+
 ## The name of the node in its group.
 def me(node: Node) -> String = node.config.me
 
@@ -282,8 +285,8 @@ end
 def tick(node: Node) -> Stepped
   if not due?(node)
     idle(node)
-  elsif node.role != Role.Leader and not voting?(node)
-    # A node that is not a member asks for no votes: it waits for a `Config` entry that has it, or for its leader.
+  elsif node.role != Role.Leader and not voting?(node) and not Members.removal_pending?(node)
+    # A node that is not a voter asks for no votes: it waits for a `Config` entry that has it, or for its leader.
     idle(arm(node))
   else
     case node.role

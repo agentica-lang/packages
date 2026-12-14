@@ -499,3 +499,77 @@ def test_a_change_that_the_next_leader_cuts_leaves_the_node_with_the_members_bef
   played = try Sim.play(plan)
   Test.eq(played.changes, 2)
 end
+
+def removal_entry(index: Int, term: Int, names: List[String]) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: Types.EntryKind.Config, data: Members.data(Types.voters(names)).unwrap!)
+end
+
+def first_command() -> Types.Entry
+  Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Command, data: Cluster.command(1))
+end
+
+# Ticks the nodes of `ticking`, each with its network quiet but for the node `dead` (none: -1), until nothing is
+# left on
+# its way.
+def settle(c: Cluster.Cluster, ticking: List[Int], dead: Int) -> Result[Cluster.Cluster]
+  current = c
+  for _ in 0...40
+    for i in ticking
+      current = try drained(try Cluster.apply(current, Cluster.Op.Tick(i, 1)), dead)
+    end
+  end
+
+  ok(current)
+end
+
+def drained(c: Cluster.Cluster, dead: Int) -> Result[Cluster.Cluster]
+  current = c
+  for _ in 0...2000
+    current = current.with(wire: current.wire.select(->(f) { f.to != dead and f.from != dead }))
+    if current.wire.empty?
+      idx = current.writes.find_index(->(w) { not w.empty? })
+      return ok(current) if idx.none?
+
+      current = try Cluster.flush(current, idx.unwrap!)
+    else
+      current = try Cluster.deliver(current, 0)
+    end
+  end
+
+  ok(current)
+end
+
+def logs_with_removal_on(last: Int, size: Int, names: List[String]) -> List[Core.Saved]
+  base = Log.append(Log.empty(), [first_command()])
+  held = Log.append(base, [removal_entry(2, 1, names)])
+  (0...size).map(->(i) { Core.Saved(term: 1, voted_for: none, log: log_of(i == last, held, base)) })
+end
+
+def log_of(removed: Bool, held: Log.Log, base: Log.Log) -> Log.Log
+  if removed
+    held
+  else
+    base
+  end
+end
+
+# The leader n0 is down for good, and the entry that removes n3 reached n3 only: the group needs n3 to lead until the
+# entry commits (thesis 4.2.2), and then n1 and n2 elect one of them.
+def test_a_removed_member_that_holds_the_only_copy_of_its_removal_leads_it_to_a_commit_and_steps_down() -> Result[Void]
+  saved = logs_with_removal_on(3, 4, ["n0", "n1", "n2"])
+  c = try settle(Cluster.build(5, 64, saved), [1, 2, 3], 0)
+  leaders = Cluster.leaders_now(c)
+  try Test.eq(leaders.size, 1)
+  try Test.eq(leaders.include?("n3"), false)
+  Test.eq(c.nodes[3].commit_index >= 2, true)
+end
+
+# Three voters lose n2 and the entry is on n2 only: the two that stay are all the new list has, and one of them is
+# down, so no one can lead until it is back, and then someone does.
+def test_a_group_whose_new_list_has_lost_a_voter_waits_for_it_and_then_elects() -> Result[Void]
+  saved = logs_with_removal_on(2, 3, ["n0", "n1"])
+  c = try settle(Cluster.build(5, 64, saved), [1, 2], 0)
+  try Test.eq(Cluster.leaders_now(c), [])
+  back = try settle(c, [0, 1, 2], -1)
+  Test.eq(Cluster.leaders_now(back).size, 1)
+end

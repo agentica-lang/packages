@@ -9,23 +9,24 @@ import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
 import {
-  Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, peers, quorum, relinquished, voter_peers,
+  Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, own_votes, peers, quorum, relinquished, voter_peers,
 } from "node"
 
-## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
-## and `catch_up` is the only way out of leading, so there is none to clear.
+## A new term in which the node asks for the votes of its peers, after voting for itself when it is a voter: a node
+## that its own latest list leaves out asks them as well and counts only theirs (thesis 4.2.2). Only a leader has a
+## progress, and `catch_up` is the only way out of leading, so there is none to clear.
 def campaign(node: Node) -> Stepped
   candidate = arm(
     node.with(
       term: node.term + 1,
       voted_for: some(node.config.me),
-      role: Role.Candidate([node.config.me]),
+      role: Role.Candidate([node.config.me].take(own_votes(node))),
       ack: none,
       incoming: none,
     ),
   )
 
-  if quorum(candidate) <= 1
+  if own_votes(candidate) >= quorum(candidate)
     lead(candidate)
   else
     request = Rpc.RequestVote(
@@ -98,8 +99,12 @@ private
 def lead(node: Node) -> Stepped
   start = Log.last_index(node.log) + 1
   progress: Map[String, Progress] = {}
-  for peer in peers(node) + Members.leaving(node)
+  for peer in peers(node)
     progress = progress.put(peer, Progress(next_index: start, match_index: 0))
+  end
+
+  for peer in Members.leaving(node)
+    progress = progress.put(peer, Progress(next_index: start, match_index: 0, leaves_at: Members.open_change(node)))
   end
 
   leader = node.with(role: Role.Leader, progress: progress, logged_version: Versions.logged(node.log, node.snapshot))

@@ -167,7 +167,7 @@ end
 
 ## A message that leaves a node after a step: a reply that vouches for entries is not sent before they are on the disk,
 ## nor for entries that the leader did not send it in this term, a granted vote is a vote that the node holds in its
-## term, and an AppendEntries is not over the batch.
+## term, and an AppendEntries is not over the batch and goes from a leader of its term.
 def message(
   h: History,
   disk: Core.Saved,
@@ -194,8 +194,29 @@ def message(
         "#{node.config.me} granted #{to} a vote that it does not hold",
       )
 
-    Rpc.Message.Append(append) -> must(append.entries.size <= batch, "a message with #{append.entries.size} entries")
+    Rpc.Message.Append(append) ->
+      try must(append.entries.size <= batch, "a message with #{append.entries.size} entries")
+      sent_by_leader(node, append.term)
+
+    Rpc.Message.Install(install) -> sent_by_leader(node, install.term)
     _ -> ok()
+  end
+end
+
+## The log goes out only from a node that leads in the term of the message.
+def sent_by_leader(node: Core.Node, term: Int) -> Result[Void]
+  must(
+    node.role == Core.Role.Leader and node.term == term,
+    "#{node.config.me} sent the log of term #{term} as #{node.role} of term #{node.term}",
+  )
+end
+
+# What a leader knows of the commits of the run: all of them when the run last committed in its term, else its own.
+def known_commits(h: History, leader: Core.Node) -> Int
+  if h.committed.empty? or h.committed[h.committed.size - 1].term != leader.term
+    leader.commit_index
+  else
+    h.committed.size
   end
 end
 
@@ -255,7 +276,7 @@ def commits(
   for k in (h.committed.size + 1)..(base + prefix.size)
     # A leader that its own removal stops commits the change in the step that it steps down in.
     try must(
-      node.role == Core.Role.Leader or before.role == Core.Role.Leader,
+      node.role == Core.Role.Leader or (before.role == Core.Role.Leader and node.term == before.term),
       "#{name} committed #{k} before any leader of the run did",
     )
 
@@ -307,8 +328,10 @@ def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   if after.role == Core.Role.Leader
     # A leader that came back does not know yet what was committed, so the run is asked.
     open = Log.from(after.log, h.committed.size + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
-    # A leader that was cut off may lead on after the run has committed its removal, as it has not learned it.
-    unlearned = Log.from(after.log, after.commit_index + 1).any?(->(entry) { entry.kind == Types.EntryKind.Config })
+    # A leader that was cut off may lead on after the run has committed its removal, as it has not learned it: the one
+    # that the run has committed with in its term has, and is held to what the run committed.
+    learned = known_commits(h, after)
+    unlearned = Log.from(after.log, learned + 1).any?(->(entry) { entry.kind == Types.EntryKind.Config })
     try must(
       leads_as_voter?(after) or unlearned,
       "#{name} leads a group of #{after.members}, which it is not a voter of, and the change that left it out is " +

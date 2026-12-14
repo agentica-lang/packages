@@ -68,6 +68,7 @@ struct Progress
   acked_round: Int = 0
   offset: Int = 0
   version: Optional[Int] = none
+  leaves_at: Int = 0
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the

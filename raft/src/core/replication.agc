@@ -42,7 +42,7 @@ end
 
 ## The heartbeat is the retry: it goes to every peer, whether it answered the last message or not.
 def heartbeat(node: Node) -> Stepped
-  beat = node.with(heartbeat_at: node.now + node.config.heartbeat)
+  beat = Members.farewelled(node.with(heartbeat_at: node.now + node.config.heartbeat))
   broadcast(beat, true)
 end
 
@@ -52,7 +52,7 @@ end
 def send_to(node: Node, peer: String) -> Stepped
   before = progress_of(node, peer)
   case node.snapshot
-    some(snapshot) if before.next_index <= Log.base_index(node.log) -> send_chunk(node, peer, snapshot)
+    some(snapshot) if before.next_index <= Log.base_index(node.log) -> snapshot_to(node, peer, snapshot)
     _ -> send_entries(node, peer)
   end
 end
@@ -156,6 +156,14 @@ def chunk_acked(node: Node, from: String, reply: Rpc.SnapshotReply) -> Stepped
   end
 end
 
+## The members that have the log up to their target and are not made voters, and why: the machine of one is older than
+## the group's version, or the change that makes it a voter does not fit.
+def blocked(node: Node) -> List[Types.Blocked]
+  old = Members.outdated(node).map(->(name) { Types.Blocked(name: name, why: Types.Blocker.OlderMachine) })
+  big = Members.ready(node).select(->(name) { too_large?(node, Members.promoted(node, name)) })
+  old + big.map(->(name) { Types.Blocked(name: name, why: Types.Blocker.TooLarge) })
+end
+
 ### What the reads of a leader do after a step, put in the order of the contract: the heartbeats of a round that they
 ## start, the effects of the step (which end with `Apply`), and then `ReadReady`.
 def serve(stepped: Stepped) -> Stepped
@@ -233,6 +241,13 @@ def appending(node: Node, members: List[Types.Member]) -> Result[Stepped]
   end
 end
 
+def too_large?(node: Node, members: List[Types.Member]) -> Bool
+  case appending(node, members)
+    error(e) -> e.kind == Types.TOO_LARGE
+    ok(_) -> false
+  end
+end
+
 def sized(node: Node, members: List[Types.Member], entry: Types.Entry) -> Result[Stepped]
   case Rpc.entry_size(entry)
     ok(size) if size <= node.config.max_bytes ->
@@ -245,9 +260,9 @@ def sized(node: Node, members: List[Types.Member], entry: Types.Entry) -> Result
   end
 end
 
-# A member that has caught up is made a voter, as one more change (thesis 4.2.1). One that cannot be now, because
-# a change
-# is not committed yet, waits for the next commit, which tries again.
+# A member that has caught up is made a voter, as one more change (thesis 4.2.1). One that cannot be now, because a
+# change is not committed yet, waits for the next commit, which tries again. One whose change is over the limits is
+# never made one, and `blocked` says so.
 def promoting(node: Node) -> Stepped
   case Members.promotion(node)
     some(members) ->
@@ -260,6 +275,14 @@ def promoting(node: Node) -> Stepped
   end
 end
 
+def snapshot_to(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
+  if snapshot.index <= Members.reach(node, peer)
+    send_chunk(node, peer, snapshot)
+  else
+    idle(node)
+  end
+end
+
 def send_entries(node: Node, peer: String) -> Stepped
   before = progress_of(node, peer)
   prev = before.next_index - 1
@@ -268,7 +291,7 @@ def send_entries(node: Node, peer: String) -> Stepped
     leader: node.config.me,
     prev_index: prev,
     prev_term: Log.term_at(node.log, prev).unwrap_or(0),
-    entries: batch(node, before.next_index),
+    entries: batch(node, before.next_index, Members.reach(node, peer)),
     leader_commit: node.commit_index,
     round: node.round,
   )
@@ -395,10 +418,10 @@ end
 # Encoding an entry of the log cannot fail unless the log is corrupt: `propose` refuses a command that would, and
 # `recover` a saved log that holds one. If it happens, the entry counts as over the limit and goes alone, and
 # `Rpc.append_frames` fails the send.
-def batch(node: Node, start: Int) -> List[Types.Entry]
+def batch(node: Node, start: Int, upto: Int) -> List[Types.Entry]
   taken: List[Types.Entry] = []
   used = 0
-  for entry in Log.from(node.log, start).take(node.config.max_entries)
+  for entry in Log.from(node.log, start).take(node.config.max_entries).select(->(held) { held.index <= upto })
     used = used + Rpc.entry_size(entry).unwrap_or(node.config.max_bytes + 1)
     break if used > node.config.max_bytes and not taken.empty?
 
@@ -527,6 +550,8 @@ def matched(node: Node, peer: String, index: Int) -> Stepped
   progress = before.with(next_index: max(before.next_index, match + 1), match_index: match, inflight: false, offset: 0)
   leader = node.with(progress: node.progress.put(peer, progress))
   counted = committing(leader)
+  return counted if counted.node.role != Role.Leader
+
   # A peer that moved and is still behind gets the next entries at once; a repeated reply is not an answer to resend.
   behind = match > before.match_index and match < Log.last_index(leader.log)
   # A round of heartbeats that the commit started has sent the entries to the peer already.
@@ -575,7 +600,7 @@ def advanced(node: Node) -> Stepped
   agreed = held.sort[held.size - quorum(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
     Stepped(
-      node: Members.settled(node.with(commit_index: agreed)),
+      node: Members.settled(node, node.with(commit_index: agreed)),
       effects: applies(node.log, node.commit_index, agreed),
     )
   else

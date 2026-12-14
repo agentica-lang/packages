@@ -542,7 +542,9 @@ def test_a_reply_is_not_sent_before_the_disk_or_for_entries_not_sent_nor_a_vote_
     leader_commit: 0,
   )
 
-  refused(Invariants.message(sent, empty, node, "n1", Rpc.Message.Append(one), 1), "a message with 2 entries")
+  try refused(Invariants.message(sent, empty, node, "n1", Rpc.Message.Append(one), 1), "a message with 2 entries")
+  beat = Rpc.AppendEntries(term: 3, leader: "n0", prev_index: 0, prev_term: 0, entries: [], leader_commit: 0)
+  refused(Invariants.message(sent, empty, node, "n1", Rpc.Message.Append(beat), 64), "sent the log of term 3")
 end
 
 def test_logs_that_agree_on_a_term_agree_on_what_comes_before_it_and_a_leader_keeps_its_log() -> Result[Void]

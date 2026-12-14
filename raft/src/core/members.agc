@@ -72,29 +72,58 @@ def resized(node: Node, members: List[Types.Member]) -> Node
   held = node.with(members: members)
   return held if node.role != Role.Leader
 
+  at = Log.last_index(node.log) + 1
   progress = node.progress
+  for peer in peers(node)
+    progress = progress.put(peer, progress_of(node, peer).with(leaves_at: at))
+  end
+
   for peer in peers(held)
-    progress = progress.put(peer, progress_of(node, peer))
+    progress = progress.put(peer, progress_of(node, peer).with(leaves_at: 0))
   end
 
   held.with(progress: progress)
 end
 
-## The leader without what it knew of the members that a committed change removed.
-def settled(node: Node) -> Node
-  kept = peers(node)
-  left = node.progress.keys.select(->(name) { not kept.include?(name) })
-  if left.empty? or pending?(node)
+## The leader after a commit, from the node `before` it. When the commit is of the change that removed members, a new
+## round of heartbeats starts, so that each member that left says whether it heard the commit (`farewelled`).
+def settled(before: Node, node: Node) -> Node
+  if left(node).empty? or pending?(node) or not pending?(before)
     node
   else
-    node.with(progress: left.reduce(node.progress, ->(held, name) { held.delete(name) }))
+    node.with(round: node.round + 1)
   end
 end
+
+## The leader without the members that a committed change removed and that have answered since it committed with the
+## entry that removes them: they know, and campaign no more (thesis 4.2.2). One that never answers is sent the
+## heartbeat until this node stops leading.
+def farewelled(node: Node) -> Node
+  told = left(node).select(->(name) { heard?(node, name) })
+  if told.empty? or pending?(node)
+    node
+  else
+    node.with(progress: told.reduce(node.progress, ->(held, name) { held.delete(name) }))
+  end
+end
+
+## The index up to which a member that left gets the log: the `Config` entry that removed it, as what comes after it is
+## for the members, and a member that applied a `Version` entry that its machine does not support would end.
+def reach(node: Node, peer: String) -> Int
+  if peers(node).include?(peer)
+    Log.last_index(node.log)
+  else
+    progress_of(node, peer).leaves_at
+  end
+end
+
+## The index of the first `Config` entry of the log that is not committed, 0 when there is none.
+def open_change(node: Node) -> Int = open_configs(node).map(->(entry) { entry.index }).min.unwrap_or(0)
 
 ## The members that the uncommitted `Config` entry of the log removes: a new leader sends them the log until it
 ## commits, as the leader that made the entry does.
 def leaving(node: Node) -> List[String]
-  open = Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
+  open = open_configs(node)
   if open.empty?
     []
   else
@@ -104,13 +133,12 @@ def leaving(node: Node) -> List[String]
   end
 end
 
-## The members of a change that adds a member as `Promotable` with no `target`: the leader gives it the index of the
-## entry of the change, which the member reaches by catching up whatever else the group does (ra:
+## The members of a change that has a `Promotable` with no `target`, one added or one altered to be it: the leader gives
+## it the index of the entry of the change, which the member reaches by catching up whatever else the group does (ra:
 ## `ensure_promotion_target`).
 def filled(node: Node, members: List[Types.Member]) -> List[Types.Member]
-  held = Types.names(node.members)
   next = Log.last_index(node.log) + 1
-  members.map(->(member) { targeted(member, not held.include?(member.name), next) })
+  members.map(->(member) { targeted(member, next) })
 end
 
 ## The members after the promotion of the first `Promotable` that has caught up, none when no one has (thesis 4.2.1;
@@ -119,30 +147,34 @@ end
 ## must not count in a majority.
 def promotion(node: Node) -> Optional[List[Types.Member]]
   case node.members.find(->(member) { caught_up?(node, member) })
-    ok(ready) -> some(node.members.map(->(member) { voting_if(member, member.name == ready.name) }))
+    ok(ready) -> some(promoted(node, ready.name))
     error(_) -> none
   end
 end
 
+## The members with the one of that name a voter.
+def promoted(node: Node, name: String) -> List[Types.Member]
+  node.members.map(->(member) { voting_if(member, member.name == name) })
+end
+
+## The members that have the log up to their `target` and say that their machine supports the version of the group.
+def ready(node: Node) -> List[String]
+  node.members.select(->(member) { caught_up?(node, member) }).map(->(member) { member.name })
+end
+
 ## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list
 ## that a group can have, when they are not the members it has with one added, removed or altered (the others as they
-## are), or when they take a voter out of a group of fewer than three voters (the one that leaves may be the only one
-## that has the entry, and the other cannot win its vote against that log, and the one with the entry does not
-## campaign: with three voters the two that stay are a majority of the old list without it). The leader may be the one
-## that leaves; it leads until the change commits (thesis 4.2.2). A `raft.too_large` error when a frame of the
-## transport would leave a chunk of a snapshot with them less than an eighth of `max_bytes`. A
+## are, and a `target` is 1 or more). The leader may be the one that leaves; it leads until the change commits (thesis
+## 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot with them less than an eighth of `max_bytes`. A
 ## `raft.change_not_permitted` error while an entry of a change is not committed or while none of its term is.
 def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   if not valid?(members)
     error("raft: the members need a voter and each name once, not #{Types.names(members)}", kind: Types.ARGUMENT)
+  elsif members.any?(->(member) { member.target.map(->(target) { target < 1 }).unwrap_or(false) })
+    error("raft: the target of a member is an index, 1 or more", kind: Types.ARGUMENT)
   elsif differing(node.members, members) != 1
     error(
       "raft: a change adds, removes or alters one member, not #{Types.names(node.members)} to #{Types.names(members)}",
-      kind: Types.ARGUMENT,
-    )
-  elsif loses_a_voter_too_few?(node.members, members)
-    error(
-      "raft: a group of #{Types.voter_count(node.members)} voters cannot lose one: add a member first",
       kind: Types.ARGUMENT,
     )
   elsif not room?(node, members)
@@ -160,8 +192,13 @@ def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
 end
 
 ## Whether the log holds a `Config` entry that is not committed.
-def pending?(node: Node) -> Bool
-  Log.from(node.log, node.commit_index + 1).any?(->(entry) { entry.kind == Types.EntryKind.Config })
+def pending?(node: Node) -> Bool = not open_configs(node).empty?
+
+## Whether the node is out of its own list by a `Config` entry that is not committed: it still campaigns, as the group
+## may need it until that entry commits (thesis 4.2.2). A node out of the list by a committed entry never does, and
+## neither does one that holds no list yet.
+def removal_pending?(node: Node) -> Bool
+  not node.members.empty? and not Types.names(node.members).include?(node.config.me) and pending?(node)
 end
 
 ## The members that have the log up to their `target` and are not made voters because their machine supports less than
@@ -173,15 +210,22 @@ end
 
 private
 
-# A group that loses a voter keeps a majority of its old voters without it only from three voters on.
-MIN_VOTERS_TO_LOSE_ONE = 3
-
-def loses_a_voter_too_few?(before: List[Types.Member], after: List[Types.Member]) -> Bool
-  Types.voter_count(after) < Types.voter_count(before) and Types.voter_count(before) < MIN_VOTERS_TO_LOSE_ONE
+def open_configs(node: Node) -> List[Types.Entry]
+  Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
 end
 
-def targeted(member: Types.Member, joining: Bool, target: Int) -> Types.Member
-  if joining and member.membership == Types.Membership.Promotable and member.target.none?
+def left(node: Node) -> List[String]
+  kept = peers(node)
+  node.progress.keys.select(->(name) { not kept.include?(name) })
+end
+
+def heard?(node: Node, name: String) -> Bool
+  known = progress_of(node, name)
+  known.acked_round >= node.round and known.match_index >= reach(node, name)
+end
+
+def targeted(member: Types.Member, target: Int) -> Types.Member
+  if member.membership == Types.Membership.Promotable and member.target.none?
     member.with(target: some(target))
   else
     member

@@ -57,6 +57,19 @@ struct Member
   uid: String = ""
 end
 
+## Why a member that has the log up to its `target` is not made a voter: its machine supports less than the version of
+## the group, or the change that makes it a voter is over `max_bytes` or leaves no room for a chunk of a snapshot.
+enum Blocker
+  OlderMachine
+  TooLarge
+end
+
+## A member that cannot be made a voter, and why.
+struct Blocked
+  name: String
+  why: Blocker
+end
+
 ## The state machine of the user at `index`, as its own bytes: what a snapshot replaces the log up to and including
 ## `index` with. `term` is the term of the entry at `index`, and `members` the members of the group then, or empty when
 ## the snapshot is of a version that did not write them (0.2.0): the options say.
