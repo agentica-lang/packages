@@ -7,7 +7,7 @@
 ## round is out share the next.
 
 import Log from "log"
-import {Effect, Node, Read, Role, Stepped, idle, progress_of, quorum, voter_peers} from "node"
+import {Effect, Node, Read, Role, Stepped, idle, own_votes, progress_of, quorum, voter_peers} from "node"
 
 ## What the reads of a leader asked for: the node, the effects that go ahead of the `ready` ones (`ReadReady`), and
 ## whether a round of heartbeats must start, whose sends go before both. `node.round` already holds its number.
@@ -80,10 +80,10 @@ def release(node: Node) -> Stepped
   )
 end
 
-# A majority of the members, the leader among them, has acked a round of this number or a later one.
+# A majority of the voters, the leader among them when it is one, has acked a round of this number or a later one.
 def confirmed?(node: Node, round: Int) -> Bool
   acked = voter_peers(node).select(->(peer) { progress_of(node, peer).acked_round >= round }).size
-  acked + 1 >= quorum(node)
+  acked + own_votes(node) >= quorum(node)
 end
 
 # A round starts only when none is out, so the reads that come meanwhile share the next one.

@@ -13,7 +13,11 @@ import Snapshots from "snapshots"
 ##
 ## `members` lists every member of the group once, as the node knows it at the start, all voters: a log or a snapshot
 ## that holds a `Config` entry gives the members that the group has then (`Node.members`). A `me` that is not a voter
-## there is a node that is not one yet or any more: it never starts an election. `seed` starts the random numbers of the
+## there is a node that is not one yet or any more: it never starts an election. A node that is `joining` a group
+## starts with no members at all, whatever `members` says (the join path lists the group, or only itself, there): a
+## group of one made from its own options would elect it, and it would lead a group that is not the one it joins. It
+## learns the members from the `Config` entry or the snapshot that its leader sends, which has it as a `Promotable`
+## and then as a voter. `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
@@ -41,6 +45,7 @@ struct Config
   version: Int = 0
   group: String = ""
   frame_bytes: Int = 0
+  joining: Bool = false
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -63,6 +68,8 @@ struct Progress
   acked_round: Int = 0
   offset: Int = 0
   version: Optional[Int] = none
+  leaves_at: Int = 0
+  farewell: Int = 0
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
@@ -138,7 +145,9 @@ end
 ## the caller may ask again. `Deposed` comes right after `SaveVote`, before the entries of the node that replaces it
 ## are applied, so that a command that it took is never answered with the reply of another. The order of the effects
 ## of a step is `SaveVote`, `Deposed`, `Persist` or `SaveSnapshot`, `Send`, `Apply` or `Restore`, then the reads, and
-## `Snapshot` after all, as it needs what `Apply` did.
+## `Snapshot` after all, as it needs what `Apply` did. The one exception is a leader that its own removal took out of
+## the voters: it leads until the `Config` entry is committed and says `Deposed` after the `Apply` of that commit, so
+## that the commands it applies are answered and the others (and the reads) are not.
 ##
 ## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
@@ -162,6 +171,15 @@ end
 struct Stepped
   node: Node
   effects: List[Effect]
+end
+
+## The names that the members are before any `Config` entry or snapshot: the options, none for a node that is joining.
+def starting(config: Config) -> List[String]
+  if config.joining
+    []
+  else
+    config.members
+  end
 end
 
 ## The node after an input that changes nothing.
@@ -204,7 +222,25 @@ def non_voting?(node: Node) -> Bool
 end
 
 ## How many voters make a majority: the one rule for elections, commits and reads.
-def quorum(node: Node) -> Int = node.members.select(&Types.voter?).size / 2 + 1
+def quorum(node: Node) -> Int = Types.voter_count(node.members) / 2 + 1
+
+## The ballots that the node casts for itself: its own name when it is a voter, none for a leader that a change took
+## out of the voters and that leads until the change commits (thesis 4.2.2) or a node that campaigns for it.
+def own_ballots(node: Node) -> List[String]
+  if voting?(node)
+    [node.config.me]
+  else
+    []
+  end
+end
+
+## What the node adds to a majority of its own.
+def own_votes(node: Node) -> Int = own_ballots(node).size
+
+## A follower that keeps nothing of what it held as a leader or a candidate, in the term it is in.
+def relinquished(node: Node) -> Node
+  arm(node.with(role: Role.Follower(none), progress: {}, ack: none, incoming: none, round: 0, queued: [], reads: []))
+end
 
 def progress_of(node: Node, peer: String) -> Progress
   node.progress.get(peer, Progress(next_index: 1, match_index: 0))

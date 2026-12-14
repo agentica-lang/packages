@@ -1,5 +1,6 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Invariants from "invariants"
 import Log from "../src/core/log"
 import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
@@ -180,11 +181,12 @@ def test_the_votes_and_replies_of_a_node_that_is_not_a_member_are_not_heard_but_
   Test.eq(Core.leader(heard.node), some("z"))
 end
 
-def test_a_leader_takes_no_change_that_leaves_it_out() -> Result[Void]
-  stepped = Core.step(committed(), change(["b", "c"]))
-  try Test.eq(rejected(stepped), [Types.ARGUMENT])
-  try Test.eq(Types.names(stepped.node.members), names())
-  Test.eq(Log.last_index(stepped.node.log), 1)
+def test_a_group_of_two_voters_may_lose_one() -> Result[Void]
+  small = committed_under(Cluster.config(two(), "a", 3))
+  try Test.eq(rejected(Core.step(small, change(["b"]))), [])
+  stepped = Core.step(small, change(["a"]))
+  try Test.eq(rejected(stepped), [])
+  Test.eq(Types.names(stepped.node.members), ["a"])
 end
 
 def test_a_member_that_a_change_removes_is_left_out_of_the_commit() -> Result[Void]
@@ -193,10 +195,20 @@ def test_a_member_that_a_change_removes_is_left_out_of_the_commit() -> Result[Vo
   written = Core.step(leader, Core.Input.Persisted(2, 1)).node
   try Test.eq(written.commit_index, 1)
   try Test.eq(hear(written, "b", reply(1, 2)).commit_index, 2)
-  # It gets no more messages from the leader, and what it says is not heard.
+  # It gets the log up to the change until the change commits, and then until it has said that it heard the commit, so
+  # that it learns that it left and campaigns no more; after that nothing more is sent to it.
   beat = Core.step(leader, Core.Input.Tick(leader.heartbeat_at))
-  try Test.eq(appends_to(beat), ["b"])
-  Test.eq(hear(leader, "c", reply(1, 2)).progress.has_key?("c"), false)
+  try Test.eq(appends_to(beat).sort, ["b", "c"])
+  committed_change = hear(written, "b", reply(1, 2))
+  # Reads start rounds of their own, which the member need not answer: it answers the round of the commit.
+  reading = Core.step(committed_change, Core.Input.Read(7)).node
+  told = Core.step(reading, Core.Input.Tick(reading.heartbeat_at))
+  try Test.eq(appends_to(told).sort, ["b", "c"])
+  stale = hear(told.node, "c", reply(1, 2))
+  try Test.eq(appends_to(Core.step(stale, Core.Input.Tick(stale.heartbeat_at))).sort, ["b", "c"])
+  heard = Rpc.AppendReply(term: 1, success: true, match_index: 2, round: committed_change.round)
+  answered = hear(told.node, "c", Rpc.Message.Appended(heard))
+  Test.eq(appends_to(Core.step(answered, Core.Input.Tick(answered.heartbeat_at))), ["b"])
 end
 
 def test_a_node_comes_back_with_the_members_of_its_log_and_of_its_snapshot() -> Result[Void]
@@ -457,8 +469,6 @@ def test_a_refused_change_says_what_is_wrong_with_it() -> Result[Void]
   try Test.eq(none_voting.message.include?("a voter"), true)
   two_at_once = Members.permitted(leader, Types.voters(["a", "b"]) + Types.voters(["d", "e"]))
   try Test.eq(two_at_once.message.include?("one member"), true)
-  without_me = Members.permitted(leader, Types.voters(["b", "c"]))
-  try Test.eq(without_me.message.include?("the leader a"), true)
   Test.eq(Members.permitted(leader, Types.voters(four())).ok?, true)
 end
 
@@ -546,7 +556,10 @@ def test_a_member_that_does_not_vote_grants_no_vote() -> Result[Void]
   asked = Core.step(learner, Core.Input.Received("a", Cluster.request(2, "a", 1, 1)))
   try Test.eq(asked.node.term, 2)
   try Test.eq(asked.node.voted_for, none)
-  Test.eq(sent_to(asked, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: false))])
+  try Test.eq(sent_to(asked, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: false))])
+  # A candidate whose log is ahead may have the entry that makes the member a voter, and needs its vote.
+  ahead = Core.step(learner, Core.Input.Received("a", Cluster.request(2, "a", 2, 1)))
+  Test.eq(sent_to(ahead, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true))])
 end
 
 # A node that no list has yet may be a voter by an entry that it has not got: the leader that wrote the entry and
@@ -556,4 +569,390 @@ def test_a_node_that_is_in_no_list_yet_still_grants_its_vote() -> Result[Void]
   asked = Core.step(joining, Core.Input.Received("a", Cluster.request(1, "a", 0, 0)))
   try Test.eq(asked.node.voted_for, some("a"))
   Test.eq(sent_to(asked, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 1, granted: true))])
+end
+
+def joining() -> Types.Member = Types.Member(name: "d", membership: Types.Membership.Promotable)
+
+def with_joining() -> List[Types.Member] = Types.voters(names()) + [joining()]
+
+def reply_with(match: Int, version: Int) -> Rpc.Message
+  Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: match, round: 0, version: version))
+end
+
+# `a` led term 1 with the no-op committed, and `d` is added as a member that is to catch up: its entry is at 2.
+def adding() -> Core.Stepped = Core.step(committed(), Core.Input.Change(with_joining()))
+
+def config_entries(node: Core.Node) -> Int = Log.of_kind(node.log, Types.EntryKind.Config).size
+
+def test_a_member_added_as_promotable_gets_the_index_of_its_entry_as_target_and_counts_in_no_majority() -> Result[Void]
+  added = adding()
+  try Test.eq(rejected(added), [])
+  try Test.eq(added.node.members[3], Types.Member(name: "d", membership: Types.Membership.Promotable, target: some(2)))
+  # It has the entry and is not a voter: the leader and `b` commit it, the leader and `d` do not.
+  written = Core.step(added.node, Core.Input.Persisted(2, 1)).node
+  try Test.eq(hear(written, "d", reply_with(2, 0)).commit_index, 1)
+  Test.eq(hear(written, "b", reply(1, 2)).commit_index, 2)
+end
+
+def test_a_member_altered_to_promotable_gets_a_target_too_and_a_target_below_one_is_refused() -> Result[Void]
+  leader = committed()
+  slow = Types.Member(name: "c", membership: Types.Membership.Promotable)
+  altered = Core.step(leader, Core.Input.Change([Types.Member(name: "a"), Types.Member(name: "b"), slow]))
+  try Test.eq(rejected(altered), [])
+  try Test.eq(altered.node.members[2].target, some(2))
+  refused = Core.step(
+    leader,
+    Core.Input.Change([Types.Member(name: "a"), Types.Member(name: "b"), slow.with(target: some(0))]),
+  )
+
+  Test.eq(rejected(refused), [Types.ARGUMENT])
+end
+
+def test_a_promotable_becomes_a_voter_when_its_match_reaches_the_target_and_not_before() -> Result[Void]
+  written = Core.step(adding().node, Core.Input.Persisted(2, 1)).node
+  caught = hear(written, "b", reply(1, 2))
+  try Test.eq(caught.commit_index, 2)
+  behind = hear(caught, "d", reply_with(1, 0))
+  try Test.eq(config_entries(behind), 1)
+  try Test.eq(Invariants.voter_named?(behind.members, "d"), false)
+  stepped = listen(caught, "d", reply_with(2, 0))
+  try Test.eq(Invariants.voter_named?(stepped.node.members, "d"), true)
+  try Test.eq(Log.entry_at(stepped.node.log, 3).unwrap!.kind, Types.EntryKind.Config)
+  # The new entry is in force for the leader and goes to the members that wait for nothing (`c` has not answered yet).
+  try Test.eq(appends_to(stepped).sort, ["b", "d"])
+  try Test.eq(stepped.node.members[3].target, some(2))
+  # It is one change: with `d` a voter, a majority of the four is three.
+  held = hear(Core.step(stepped.node, Core.Input.Persisted(3, 1)).node, "b", reply(1, 3))
+  try Test.eq(held.commit_index, 2)
+  Test.eq(hear(held, "d", reply_with(3, 0)).commit_index, 3)
+end
+
+def test_a_promotion_waits_for_the_change_that_is_not_committed_and_the_next_commit_makes_it() -> Result[Void]
+  written = Core.step(adding().node, Core.Input.Persisted(2, 1)).node
+  early = hear(written, "d", reply_with(2, 0))
+  try Test.eq(config_entries(early), 1)
+  try Test.eq(Invariants.voter_named?(early.members, "d"), false)
+  Test.eq(Invariants.voter_named?(hear(early, "b", reply(1, 2)).members, "d"), true)
+end
+
+def test_a_promotable_whose_machine_is_older_than_the_group_is_never_promoted() -> Result[Void]
+  written = Core.step(adding().node, Core.Input.Persisted(2, 1)).node
+  caught = hear(written, "b", reply(1, 2)).with(logged_version: 2)
+  old = hear(caught, "d", reply_with(2, 1))
+  try Test.eq(Invariants.voter_named?(old.members, "d"), false)
+  try Test.eq(config_entries(old), 1)
+  try Test.eq(Core.outdated(old), ["d"])
+  try Test.eq(Core.blocked(old), [Types.Blocked(name: "d", why: Types.Blocker.OlderMachine)])
+  newer = hear(old, "d", reply_with(2, 2))
+  try Test.eq(Invariants.voter_named?(newer.members, "d"), true)
+  try Test.eq(Core.outdated(newer), [])
+  # A promotion that does not fit is named too: here the limit is lowered after the member caught up.
+  small = hear(caught.with(config: caught.config.with(max_bytes: 10)), "d", reply_with(2, 3))
+  Test.eq(Core.blocked(small), [Types.Blocked(name: "d", why: Types.Blocker.TooLarge)])
+end
+
+def versions_in(node: Core.Node) -> Int = Log.of_kind(node.log, Types.EntryKind.Version).size
+
+# A member that is not a voter yet applies the log all the same: the group does not raise its version until it has said
+# what its machine supports, as it would end on the first entry that it does not.
+def test_the_version_of_the_group_waits_for_a_member_that_is_not_a_voter_and_has_not_answered() -> Result[Void]
+  leader = Core.step(adding().node, Core.Input.Persisted(2, 1)).node
+  newer = leader.with(config: leader.config.with(version: 2))
+  heard = hear(hear(newer, "b", reply_with(2, 2)), "c", reply_with(2, 2))
+  try Test.eq(versions_in(heard), 0)
+  Test.eq(versions_in(hear(heard, "d", reply_with(2, 2))), 1)
+end
+
+def caught(target: Int) -> Core.Progress
+  Core.Progress(next_index: target + 1, match_index: target, version: some(Types.MACHINE_VERSION))
+end
+
+# Two members have the log up to their targets: the first goes in with the commit, the second with the next one, as one
+# change at a time. (The change of each has the same size, so a refusal by size is always for both: the loop that
+# skips a refused one is for a rule that would tell them apart.)
+def test_members_that_have_caught_up_are_promoted_one_change_at_a_time() -> Result[Void]
+  d = Types.Member(name: "d", membership: Types.Membership.Promotable, target: some(1))
+  e = Types.Member(name: "e", membership: Types.Membership.Promotable, target: some(1))
+  leader = Core.step(committed(), Core.Input.Propose(Cluster.command(2))).node
+  held = leader.with(
+    members: Types.voters(names()) + [d, e],
+    progress: leader.progress.put("d", caught(1)).put("e", caught(1)),
+  )
+
+  try Test.eq(Core.blocked(held), [])
+  written = Core.step(held, Core.Input.Persisted(2, 1)).node
+  first = hear(written, "b", reply(1, 2))
+  try Test.eq(Invariants.voter_named?(first.members, "d"), true)
+  try Test.eq(Invariants.voter_named?(first.members, "e"), false)
+  next_write = Core.step(first, Core.Input.Persisted(3, 1)).node
+  second = hear(hear(next_write, "b", reply(1, 3)), "c", reply(1, 3))
+  Test.eq(Invariants.voter_named?(second.members, "e"), true)
+end
+
+def test_a_leader_that_removes_itself_leads_until_the_change_commits_and_then_steps_down() -> Result[Void]
+  removing = Core.step(committed(), change(["b", "c"]))
+  try Test.eq(rejected(removing), [])
+  leader = removing.node
+  try Test.eq(leader.role, Core.Role.Leader)
+  beat = Core.step(leader, Core.Input.Tick(leader.heartbeat_at))
+  try Test.eq(appends_to(beat).sort, ["b", "c"])
+  # It is no voter of the new list, so its own disk is no part of the majority of `b` and `c`.
+  written = Core.step(leader, Core.Input.Persisted(2, 1)).node
+  held = hear(written, "b", reply(1, 2))
+  try Test.eq(held.commit_index, 1)
+  try Test.eq(held.role, Core.Role.Leader)
+  done = listen(held, "c", reply(1, 2))
+  try Test.eq(done.node.commit_index, 2)
+  try Test.eq(done.node.role, Core.Role.Follower(none))
+  # What the commit applies is answered before the leader says that it is deposed.
+  names = done.effects.map(
+    ->(effect) {
+      case effect
+        Core.Effect.Apply(_) -> "apply"
+        Core.Effect.Deposed -> "deposed"
+        _ -> "other"
+      end
+    },
+  )
+
+  try Test.eq(names, ["apply", "deposed"])
+  # It is no member any more and starts no election.
+  Test.eq(Core.step(done.node, Core.Input.Tick(done.node.deadline)).effects, [])
+end
+
+# An entry after the change is on its way to a member that has not got it: the leader that retires sends it nothing.
+def test_a_leader_that_retires_sends_no_more_entries_in_the_step_that_commits_its_removal() -> Result[Void]
+  removing = Core.step(committed(), change(["b", "c"])).node
+  proposed = Core.step(removing, Core.Input.Propose(Cluster.command(3))).node
+  held = hear(proposed, "b", reply(1, 2))
+  done = listen(held, "c", reply(1, 2))
+  try Test.eq(done.node.role, Core.Role.Follower(none))
+  try Test.eq(appends_to(done), [])
+  Test.eq(done.node.progress.keys, [])
+end
+
+def installs_to(stepped: Core.Stepped, name: String) -> Int
+  sent_to(stepped, name).select(
+    ->(message) {
+      case message
+        Rpc.Message.Install(_) -> true
+        _ -> false
+      end
+    },
+  ).size
+end
+
+# `c` left by the entry at 2 and needs entries that a snapshot at `index` replaced.
+def beat_after_snapshot(index: Int) -> Core.Stepped
+  removing = Core.step(committed(), change(["a", "b"])).node
+  proposed = Core.step(removing, Core.Input.Propose(Cluster.command(3))).node
+  snapshot = Types.Snapshot(index: index, term: 1, members: Types.voters(["a", "b"]), bytes: "".bytes)
+  behind = proposed.progress["c"].with(next_index: 1, inflight: false)
+  compacted = proposed.with(
+    snapshot: some(snapshot),
+    log: Log.compact(proposed.log, index, 1),
+    progress: proposed.progress.put("c", behind),
+  )
+
+  Core.step(compacted, Core.Input.Tick(compacted.heartbeat_at))
+end
+
+# What a snapshot holds after the entry that removes a member may be a version that its machine does not support.
+def test_a_member_that_left_gets_a_snapshot_of_the_state_up_to_its_removal_and_not_of_a_later_one() -> Result[Void]
+  try Test.eq(installs_to(beat_after_snapshot(2), "c"), 1)
+  try Test.eq(installs_to(beat_after_snapshot(3), "c"), 0)
+  Test.eq(appends_to(beat_after_snapshot(3)).include?("c"), false)
+end
+
+def test_a_leader_of_a_group_that_removes_its_leader_confirms_reads_with_the_new_voters() -> Result[Void]
+  leader = Core.step(committed(), change(["b", "c"])).node
+  asked = Core.step(leader, Core.Input.Read(1))
+  try Test.eq(sent_to(asked, "b").size, 1)
+  ready = listen(
+    asked.node,
+    "b",
+    Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 1, round: 1)),
+  )
+
+  try Test.eq(ready.effects.any?(->(effect) { effect == Core.Effect.ReadReady(1, 1) }), false)
+  more = listen(
+    ready.node,
+    "c",
+    Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 1, round: 1)),
+  )
+
+  Test.eq(more.effects.any?(->(effect) { effect == Core.Effect.ReadReady(1, 1) }), true)
+end
+
+# A leader that does not know a member that the uncommitted entry removes sends it the log all the same.
+def test_a_leader_that_inherits_an_uncommitted_removal_sends_the_log_to_the_member_it_removes() -> Result[Void]
+  log = Log.append(Log.empty(), [config_entry(1, 1, ["a", "b"])])
+  back = node_of("a", Core.Saved(term: 1, voted_for: none, log: log))
+  asking = Core.step(back, Core.Input.Tick(back.deadline))
+  led = listen(asking.node, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true)))
+  try Test.eq(led.node.role, Core.Role.Leader)
+  Test.eq(appends_to(led).sort, ["b", "c"])
+end
+
+def entries_to(stepped: Core.Stepped, name: String) -> List[Int]
+  sent_to(stepped, name).flat_map(
+    ->(message) {
+      case message
+        Rpc.Message.Append(append) -> append.entries.map(->(entry) { entry.index })
+        _ -> []
+      end
+    },
+  )
+end
+
+def leads_on(entries: List[Types.Entry]) -> Core.Stepped
+  back = node_of("a", Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), entries)))
+  asking = Core.step(back, Core.Input.Tick(back.deadline))
+  listen(asking.node, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true)))
+end
+
+# A leader that has not learned the commit of an older change (after a restart it knows none) holds two entries that
+# are not committed: the member that the second removes gets the log up to the second, not up to the first.
+def test_a_new_leader_sends_a_member_the_log_up_to_the_entry_that_removes_it_and_not_to_an_older_change() -> Result[Void]
+  led = leads_on([config_entry(1, 1, four()), command_entry(2, 1), config_entry(3, 1, ["a", "b", "d"])])
+  try Test.eq(led.node.role, Core.Role.Leader)
+  try Test.eq(led.node.progress["c"].leaves_at, 3)
+  try Test.eq(led.node.progress["d"].leaves_at, 0)
+  refusal = Rpc.Message.Appended(Rpc.AppendReply(term: 2, success: false, match_index: 0, round: 0))
+  try Test.eq(entries_to(listen(led.node, "c", refusal), "c"), [1, 2, 3])
+  # A member that an open entry removes and a later one adds back is not leaving.
+  back = leads_on([config_entry(1, 1, ["a", "b"]), config_entry(2, 1, names())])
+  Test.eq(back.node.progress["c"].leaves_at, 0)
+end
+
+# `c` had the log up to 1, was removed, and never answered since: the leader still holds what it knew of it. A node of
+# that name that is added again may be on an empty disk, so nothing of the old one is kept.
+def test_a_member_that_is_added_again_starts_from_nothing_whatever_was_known_of_the_one_that_left() -> Result[Void]
+  matched = hear(committed(), "c", reply(1, 1))
+  removing = Core.step(matched, change(["a", "b"])).node
+  removed = hear(Core.step(removing, Core.Input.Persisted(2, 1)).node, "b", reply(1, 2))
+  try Test.eq(removed.commit_index, 2)
+  try Test.eq(removed.progress["c"].match_index, 1)
+  try Test.assert(removed.progress["c"].farewell > 0, "the leader does not wait for the member that left")
+  added = Core.step(removed, change(names()))
+  try Test.eq(rejected(added), [])
+  known = added.node.progress["c"]
+  try Test.eq([known.match_index, known.next_index, known.farewell, known.acked_round], [0, 1, 0, 0])
+  try Test.eq(known.version, none)
+  Test.eq(entries_to(added, "c"), [1, 2, 3])
+end
+
+def removed_by(leader_commit: Int) -> Core.Node
+  follower = node_of("c", Cluster.fresh())
+  entry = config_entry(1, 1, ["a", "b"])
+  append = Rpc.AppendEntries(
+    term: 1,
+    leader: "a",
+    prev_index: 0,
+    prev_term: 0,
+    entries: [entry],
+    leader_commit: leader_commit,
+  )
+
+  heard = Core.step(follower, Core.Input.Received("a", Rpc.Message.Append(append))).node
+  Core.step(heard, Core.Input.Persisted(1, 1)).node
+end
+
+def test_a_member_that_a_committed_entry_removes_starts_no_election() -> Result[Void]
+  heard = removed_by(1)
+  try Test.eq(Types.names(heard.members), ["a", "b"])
+  Test.eq(requests_to(Core.step(heard, Core.Input.Tick(heard.deadline))), [])
+end
+
+# The leader may have crashed with the entry on this member only: the group needs it until the entry commits.
+def test_a_member_that_an_uncommitted_entry_removes_campaigns_with_the_votes_of_the_voters_that_stay() -> Result[Void]
+  heard = removed_by(0)
+  asked = Core.step(heard, Core.Input.Tick(heard.deadline))
+  try Test.eq(requests_to(asked).sort, ["a", "b"])
+  try Test.eq(asked.node.role, Core.Role.Candidate([]))
+  vote = Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true))
+  one = listen(asked.node, "a", vote)
+  try Test.eq(one.node.role, Core.Role.Candidate(["a"]))
+  two = listen(one.node, "b", vote)
+  try Test.eq(two.node.role, Core.Role.Leader)
+  # It leads until the entry commits, and then it steps down like a leader that removed itself.
+  written = Core.step(two.node, Core.Input.Persisted(2, 2)).node
+  try Test.eq(written.commit_index, 0)
+  held = hear(written, "a", reply(2, 2))
+  try Test.eq(held.commit_index, 0)
+  done = hear(held, "b", reply(2, 2))
+  try Test.eq(done.commit_index, 2)
+  Test.eq(done.role, Core.Role.Follower(none))
+end
+
+def hears_entries(entries: List[Types.Entry], leader_commit: Int) -> Core.Node
+  append = Rpc.AppendEntries(
+    term: 1,
+    leader: "a",
+    prev_index: 0,
+    prev_term: 0,
+    entries: entries,
+    leader_commit: leader_commit,
+  )
+
+  heard = Core.step(node_of("c", Cluster.fresh()), Core.Input.Received("a", Rpc.Message.Append(append))).node
+  Core.step(heard, Core.Input.Persisted(entries.size, 1)).node
+end
+
+# Only a voter may be needed for a majority: a member that was catching up when an entry removed it asks for no vote,
+# and a voter that an entry that is not committed makes a member that does not vote asks, as one that it removes.
+def test_a_node_campaigns_for_an_uncommitted_entry_only_when_the_entry_took_it_out_of_the_voters() -> Result[Void]
+  catching = Types.voters(["a", "b"]) + [Types.Member(name: "c", membership: Types.Membership.Promotable)]
+  never = hears_entries([config_entry_of(1, 1, catching), config_entry(2, 1, ["a", "b"])], 1)
+  try Test.eq(Types.names(never.members), ["a", "b"])
+  try Test.eq(requests_to(Core.step(never, Core.Input.Tick(never.deadline))), [])
+  learning = Types.voters(["a", "b"]) + [Types.Member(name: "c", membership: Types.Membership.NonVoter)]
+  demoted = hears_entries([config_entry_of(1, 1, learning)], 0)
+  asked = Core.step(demoted, Core.Input.Tick(demoted.deadline))
+  try Test.eq(requests_to(asked).sort, ["a", "b"])
+  Test.eq(asked.node.role, Core.Role.Candidate([]))
+end
+
+# The commit index is not kept on disk yet (P3.2b keeps the applied index, as ra does), so a node that restarts on
+# a log
+# whose last `Config` entry removes it takes the entry for one that is not committed. The group is not moved by it: a
+# node whose log is not ahead is not heard.
+def test_a_member_that_its_log_removes_campaigns_again_after_a_restart_and_the_group_does_not_hear_it() -> Result[Void]
+  removed = Log.append(Log.empty(), [command_entry(1, 1), config_entry(2, 1, ["a", "b"])])
+  back = node_of("c", Core.Saved(term: 1, voted_for: none, log: removed))
+  try Test.eq(Types.names(back.members), ["a", "b"])
+  asked = Core.step(back, Core.Input.Tick(back.deadline))
+  try Test.eq(requests_to(asked).sort, ["a", "b"])
+  request = Cluster.request(asked.node.term, "c", 2, 1)
+  same = node_of("a", Core.Saved(term: 1, voted_for: none, log: removed))
+  ignored = Core.step(same, Core.Input.Received("c", request))
+  try Test.eq(ignored.effects, [])
+  try Test.eq(ignored.node.term, 1)
+  shorter = node_of("a", Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), [command_entry(1, 1)])))
+  Test.eq(Core.step(shorter, Core.Input.Received("c", request)).node.term, asked.node.term)
+end
+
+def joining_config() -> Core.Config = Cluster.config(["d"], "d", 3).with(joining: true)
+
+def test_a_node_that_is_joining_does_not_elect_itself_from_its_own_options() -> Result[Void]
+  group_of_one = Core.recover(Cluster.config(["d"], "d", 3), 0, Cluster.fresh()).unwrap!
+  try Test.eq(Core.step(group_of_one, Core.Input.Tick(group_of_one.deadline)).node.role, Core.Role.Leader)
+  joining = Core.recover(joining_config(), 0, Cluster.fresh()).unwrap!
+  try Test.eq(joining.members, [])
+  asked = Core.step(joining, Core.Input.Tick(joining.deadline))
+  try Test.eq(asked.node.role, Core.Role.Follower(none))
+  try Test.eq(asked.effects, [])
+  # The group that it joins lists it, as a member that catches up and then as a voter, and it campaigns only as one.
+  entry = config_entry_of(
+    1,
+    1,
+    [Types.Member(name: "a"), Types.Member(name: "d", membership: Types.Membership.Promotable)],
+  )
+
+  append = Rpc.AppendEntries(term: 1, leader: "a", prev_index: 0, prev_term: 0, entries: [entry], leader_commit: 0)
+  held = Core.step(joining, Core.Input.Received("a", Rpc.Message.Append(append))).node
+  try Test.eq(Core.step(held, Core.Input.Tick(held.deadline)).effects, [])
+  voter = Log.append(Log.empty(), [config_entry(1, 1, ["a", "d"])])
+  back = Core.recover(joining_config(), 0, Core.Saved(term: 1, voted_for: none, log: voter)).unwrap!
+  Test.eq(requests_to(Core.step(back, Core.Input.Tick(back.deadline))), ["a"])
 end

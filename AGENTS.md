@@ -298,16 +298,33 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      of an entry, for the core and the frames), and the node, in parts that import each other in one
                      direction: node <- reads, versions and members <- replication <- election <- core. src/core/node.agc the
                      state (Config, Role, Progress, Ack, Read, Node, Effect, Stepped) and what every part shares
-                     (`idle`, `advance`, `arm`, `quorum`, `progress_of`; `Core` re-exports the types),
+                     (`idle`, `advance`, `arm`, `quorum`, `own_votes`, `relinquished`, `starting`, `progress_of`;
+                     `Core` re-exports the
+                     types),
                      src/core/reads.agc the read-index reads of the leader (a leaf: it never sends, it returns
                      `start_round` for a round of heartbeats),
                      src/core/members.agc the members of the group, one server at a time (pure: a `Config` entry holds the
                      whole list of `Types.Member` (name, membership, target, uid), as ra's cluster change does, and takes
                      effect when it is appended, not when it commits; `at` is the list after an index: the last `Config`
                      entry of the log, else the snapshot (empty in a snapshot of 0.2.0: the options), else the options;
-                     `permitted` is one change of one member at a time, never before an entry of the term is committed,
-                     never one that leaves the leader out; `Core.Input.Change` is the input; only voters count in a
-                     majority and are asked for votes, every member gets the log and holds the version back),
+                     `permitted` is one change of one member at a time, never before an entry of the term is committed;
+                     the leader may be the voter: it leads until the entry commits, counts no vote of its own and steps
+                     down in the step that commits it, as does a member that the entry takes out of the voters and that
+                     campaigns before it commits (`removal_pending?`: one that never was a voter does not, nor one that
+                     a committed entry removed, while it runs, as `recover` has no commit index yet: P3.2b keeps it;
+                     `reach` is the entry up to which a member that left gets the log, and `farewelled` drops it after it
+                     answered the commit), `Deposed` after that `Apply`, and the leader keeps the progress of a member
+                     that the entry removes (`leaving`: each name with the index of the entry that removes it, as a new
+                     leader may hold several entries that it has not seen committed), so that it gets the entry, until
+                     it commits: `settled`; a name that is added again starts from a fresh progress); `Core.Input.Change` is the
+                     input, and `filled` gives a member added as `Promotable` the index of its entry as `target`;
+                     `ready` names the `Promotable` members that hold the log up to their target and say that their
+                     machine supports the version of the group: `Replication.promoting` makes the first whose change is
+                     accepted a voter once no change is open (`outdated` and `Core.blocked` name the ones that wait and
+                     why); only
+                     voters count in a majority and are asked for votes (a member that does not vote grants one only to
+                     a candidate whose log is ahead), every member gets the log and holds the version back; a node that
+                     is `joining` (`Config.joining`) starts with no members and never elects itself from its options),
                      src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
                      log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
                      support, from the `Progress.version` that the replies of AppendEntries and of a chunk of a snapshot
@@ -348,18 +365,28 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
-                     are not members until a `Change` act adds them (a plan that `grow`s opens with no faults until
-                     its leader has added the first spare node and the change is committed, so every run of the
-                     changes property commits one; the group of a leader decides who has to be stable and converged)
-                     and a message is at most `Sim.CHUNK` bytes (128; `Sim.CHUNK_GROWN`, 336, with spare nodes: a
-                     `Config` entry of 7 nodes is 333), so a snapshot goes in chunks, the invariants check a snapshot
+                     are joining nodes until a `Change` act adds them as `Promotable` (a plan that `grow`s opens with no
+                     faults until its leader has added the first spare node and the change is committed, so every run of
+                     the changes property commits one; the group of a leader decides who has to be stable and
+                     converged, and its `Promotable` members must be made voters; `Gone` takes a node down for good
+                     when no group the run may go back to needs it) and a message is at most `Sim.CHUNK` bytes (128;
+                     `Sim.CHUNK_GROWN`, 352, with spare nodes: a `Config` entry of 7 nodes is 350), so a snapshot goes
+                     in chunks, the invariants check a snapshot
                      against what the run committed and `scenarios_test.agc` has a follower that is cut off and
-                     catches up with one. `Invariants.changing` checks the changes: a leader that is a voter of its members,
-                     one change not committed at a time, none before an entry of its term is committed or in the step
+                     catches up with one. `Invariants.changing` checks the changes: a leader that is a voter of its
+                     members
+                     (or leads with the entry that took it out of the voters not committed), `promoted` that a member
+                     is made a voter only when its disk holds the entry of its target, `outsider` that a node that left
+                     is sent the log up to the entry that removed it and no more, `farewell` that a leader stops sending
+                     to it only when its disk holds that entry, and `Sim.play` ends with `parted?`: a node that the
+                     leader in office removed holds the entry and asks for no more votes (a node that came back since,
+                     or that needs a snapshot of a later state, is not looked at until P3.2b and P3.3), one change not committed at a time, none before
+                     an entry of its term is committed or in the step
                      that elects it, each `Config` entry one name from the one before it, and a snapshot with the
                      members that the run had committed (the run's own fold over the entries, with its own decoding,
                      not `Members`). The `quorums` of `History` keep the voters that the leader had when it committed
-                     each entry, a leader must have the votes of a majority of its own voters, a change that a
+                     each entry (when the step began: that step may append a promotion), a leader must have the votes
+                     of a majority of its own voters, a change that a
                      leader took is committed with the members that it was asked for, and the `members` of a node,
                      which all of these read, are the ones of its own log, else its snapshot, else its options
                      (the same fold; `scenarios_test.agc` has the plan in which a log with a change is cut); the shell has

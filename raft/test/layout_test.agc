@@ -53,8 +53,11 @@ def agc_files(dir: String) -> Result[List[String]]
   ok(found)
 end
 
+# The path ends the import, on the line of `import` or on the `}` that closes a list of names that the
+# formatter wrapped.
 def import_specs(text: String) -> List[String]
-  text.split("\n").select { |line| line.start_with?("import ") }.map { |line| line.split("\"")[1] }
+  lines = text.split("\n").select { |line| line.start_with?("import ") or line.start_with?("} from ") }
+  lines.select { |line| line.include?("\"") }.map { |line| line.split("\"")[1] }
 end
 
 def external?(spec: String) -> Bool = spec.start_with?("std/") or spec.start_with?("pkg/")

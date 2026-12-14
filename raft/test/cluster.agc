@@ -37,7 +37,7 @@ end
 ## too).
 ##
 ## `initial` is how many of the nodes, the first ones, are members of the group at the start: the others know it but
-## are not in it, and wait for a `Config` entry that has them.
+## are not in it, and wait for a `Config` entry that has them: they start as nodes that are joining.
 ##
 ## `installs` counts the snapshots of a leader that a node restored. `versions` is the newest version of the state
 ## machine that each node supports, and a restart upgrades the node by one up to `newest`, as a rolling upgrade does.
@@ -79,6 +79,7 @@ def config(
   every: Int = 4_096,
   bytes: Int = 262_144,
   version: Int = 0,
+  joining: Bool = false,
 ) -> Core.Config
   Core.Config(
     me: me,
@@ -91,6 +92,7 @@ def config(
     max_bytes: bytes,
     snapshot_every: every,
     version: version,
+    joining: joining,
   )
 end
 
@@ -154,7 +156,9 @@ def shaped(
   named = names.take(initial)
   supported = (0...saved.size).map(->(k) { version_of(versions, k) })
   nodes = (0...saved.size).map(
-    ->(k) { Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap! },
+    ->(k) {
+      Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k], k >= initial), 0, saved[k]).unwrap!
+    },
   )
 
   Cluster(
@@ -175,7 +179,7 @@ def shaped(
     writes: saved.map(->(_) { [] }),
     enqueued: saved.map(->(_) { 0 }),
     wire: [],
-    history: Invariants.empty(saved.size),
+    history: Invariants.empty(saved.size).with(initial: named),
     shells: saved.map(->(_) { Shell.new(0) }),
     ledger: Shell.empty(),
   )
@@ -358,7 +362,7 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
   entropy = c.seed + 7919 * (c.starts + 1)
   version = upgraded(c.versions[i], c.newest)
   node = try Core.recover(
-    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version),
+    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial),
     before.now,
     c.saved[i],
   )
@@ -376,6 +380,12 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
 
   closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
   note_vote(try shelled(back, i, closed), i)
+end
+
+## The node goes for good: the calls and the reads that it held end, as they do when a node ends.
+def retire(c: Cluster, i: Int) -> Result[Cluster]
+  gone = c.with(history: Invariants.restarted(c.history, i, c.saved[i]))
+  shelled(gone, i, try Shell.closing(held_by(gone, i), i, gone.history, gone.starts, gone.nodes[i].commit_index))
 end
 
 ## A message comes to node `j` from node `from`. The calls that members forward are the shell's, as in `Inbound`; the
@@ -433,13 +443,19 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
 
   if stepped.node.log != before.log
     try Invariants.log_matching(nodes, i)
+    # Only an entry that a leader appends makes a voter.
+    try Invariants.promoted(history, c.names, before, stepped.node, disks)
   end
 
   if stepped.node.term != before.term or stepped.node.voted_for != before.voted_for
     moved = try note_vote(moved, i)
   end
 
-  if before.role != Core.Role.Leader and stepped.node.role == Core.Role.Leader
+  if before.role == Core.Role.Leader
+    if before.progress.size > stepped.node.progress.size
+      try Invariants.farewell(history, c.names, before, stepped.node, disks)
+    end
+  elsif stepped.node.role == Core.Role.Leader
     moved = moved.with(history: try Invariants.leading(moved.history, c.names, stepped.node))
   end
 
@@ -576,23 +592,42 @@ end
 def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   now = c.saved[i]
   writes = c.writes[i]
+  deposed = false
   for effect in stepped.effects
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
       Core.Effect.SaveSnapshot(_, _) -> writes = writes.push(effect)
+      Core.Effect.Deposed -> deposed = true
       Core.Effect.Send(to, message) ->
         try must(
           now.term == stepped.node.term and now.voted_for == stepped.node.voted_for,
           "a message left before the term and the vote were saved",
         )
 
-        try Invariants.message(c.history, now, stepped.node, to, message, c.batch)
+        kept = Invariants.message(c.history, now, stepped.node, to, message, c.batch)
+        if not kept.ok?
+          led = try retiring(c.nodes[i], stepped.node, deposed, kept)
+          try Invariants.message(c.history, now, led, to, message, c.batch)
+        end
+
       _ -> next
     end
   end
 
   ok(Replayed(saved: now, writes: writes))
+end
+
+# A message that goes out before the `Deposed` of a step that retires a leader is the leader's: it led when it sent it
+# (a leader may raise the version, send the entry and be taken out of the voters by a commit in one step). The node as
+# it led then, or the rule that the message broke when the step is no such step.
+def retiring(before: Core.Node, after: Core.Node, deposed: Bool, broken: Result[Void]) -> Result[Core.Node]
+  retires = before.role == Core.Role.Leader and after.role != before.role and after.term == before.term
+  if retires and not deposed
+    ok(after.with(role: Core.Role.Leader))
+  else
+    error(broken.message)
+  end
 end
 
 def flights(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[List[Flight]]

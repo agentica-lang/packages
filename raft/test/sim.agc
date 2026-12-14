@@ -33,15 +33,17 @@ import Versions from "../src/core/versions"
 ## timeout. A round elects a leader unless two nodes time out within a round trip of each other, and a node that ran
 ## ahead in the term while it was cut off costs a round or two before a node with the log that wins can be elected.
 ## Over 1500 runs of heavy faults the wait was never above 8 rounds, and a round that fails is a draw of timeouts that
-## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
-ELECT_ROUNDS = 30
+## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck. A group that nodes left
+## for good may need every node that is left to vote for one candidate (4 of 4, with the two that stayed and a log ahead
+## of the other two), which took 31 rounds once in 9000 runs, so the margin is 60.
+ELECT_ROUNDS = 60
 
 ## The most bytes of a message, which cuts a snapshot of some entries into chunks and a long log into messages.
 CHUNK = 128
 
 ## The same for a plan with spare nodes, so that a message holds a `Config` entry: one of the 7 nodes that a plan has
-## at most is 333 bytes.
-CHUNK_GROWN = 336
+## at most, one of them a member that is to catch up (with its target), is 350 bytes.
+CHUNK_GROWN = 352
 
 ## The ticks that the opening of a plan that grows has, for a leader and for its first change to commit with no faults.
 OPENING_TICKS = 2_000
@@ -68,6 +70,10 @@ end
 ## as many tries, 6 ticks apart, as the second number halved, modulo 8, says.
 ## A `Change(n)` asks the leader (or the node of that number when none leads) to add the node `n` of the group (modulo
 ## its size) if it is not a member, or to remove it if it is: a single-server change of the members.
+## A node that is added goes in as a `Promotable` that the leader makes a voter once it has caught up, and the leader
+## may be the node that is removed. `Gone(n)` is the node `n` (modulo the group) that goes down for good, which is done
+## only to a node that the group does not need: not a member that is catching up, and not one without which the voters
+## of the members that the leader holds, or of the ones that were committed, would be under a majority.
 ## `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
 ## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 enum Act
@@ -81,6 +87,7 @@ enum Act
   Mute(Int, Int, Int)
   Deafen(Int, Int)
   Change(Int)
+  Gone(Int)
 end
 
 ## An act, `gap` ticks after the one before it, and one more: two acts of a plan are never at the same tick.
@@ -123,10 +130,13 @@ enum Event
   Calm
 end
 
-## `up` says which nodes run, and `crashes` counts the crashes of each. `blocked` says, for the node of each row, which
-## nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue` has the events of each time in the
-## order they were made, and `events` counts what happened. `calm` is true when the faults have stopped, and `since`
-## is, for each node, the clock of the last time that its term changed or that the faults stopped.
+## `up` says which nodes run, `gone` which never will again, and `crashes` counts the crashes of each. `forgot` says
+## which nodes came back when the run had committed their removal: such a node knows no commit (the commit index is
+## not on the disk until P3.2b) and may ask for votes again. `blocked` says,
+## for the node of each row, which nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue`
+## has the events of each time in the order they were made, and `events` counts what happened. `calm` is true when the
+## faults have stopped, and `since` is, for each node, the clock of the last time that its term changed or that the
+## faults stopped.
 struct Sim
   cluster: Cluster.Cluster
   clock: Int
@@ -134,6 +144,8 @@ struct Sim
   rates: Rates
   calm: Bool
   up: List[Bool]
+  gone: List[Bool]
+  forgot: List[Bool]
   crashes: List[Int]
   blocked: List[List[Bool]]
   cuts: Int
@@ -173,6 +185,8 @@ def unscripted(plan: Plan) -> Sim
     rates: plan.rates,
     calm: false,
     up: List.repeat(true, plan.size),
+    gone: List.repeat(false, plan.size),
+    forgot: List.repeat(false, plan.size),
     crashes: List.repeat(0, plan.size),
     blocked: [],
     cuts: 0,
@@ -288,8 +302,16 @@ def play(plan: Plan) -> Result[Outcome]
     "#{Shell.pending(answered.cluster.ledger)}",
   )
 
-  changes = quiet.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
-  ok(Outcome(sim: quiet, elected: elected.clock - calm_at, settled: settled.clock - elected.clock, changes: changes))
+  # A node that the leader in office removed is told: it holds the entry, and asks for no more votes.
+  parted = try until(
+    quiet,
+    quiet.clock + part_bound(quiet),
+    ->(s) { parted?(s) },
+    "a node that the leader removed lacks its removal or asks for votes, #{part_bound(quiet)} ticks after the group settled",
+  )
+
+  changes = parted.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
+  ok(Outcome(sim: parted, elected: elected.clock - calm_at, settled: settled.clock - elected.clock, changes: changes))
 end
 
 ## Moves the clock to the next thing that happens and does it. An error is a rule that it broke.
@@ -333,6 +355,7 @@ def act(s: Sim, what: Act) -> Result[Sim]
     Act.Mute(from, to, ticks) -> ok(mute(s, from, to, ticks))
     Act.Deafen(which, ticks) -> ok(deafen(s, which, ticks))
     Act.Change(which) -> change(s, which)
+    Act.Gone(which) -> gone(s, which % s.cluster.names.size)
   end
 end
 
@@ -341,7 +364,8 @@ def leaders(s: Sim) -> List[Int]
   (0...s.cluster.nodes.size).select(->(i) { s.up[i] and s.cluster.nodes[i].role == Core.Role.Leader })
 end
 
-## A leader that every node of its group follows and that nothing can take the term from: all the nodes run and the
+## A leader that every node of its group follows and that nothing can take the term from (so not one that its own
+## removal took out of the voters, which steps down when the change commits): all the nodes run and the
 ## members are in its term, and no term of them has changed for as long as the longest election timeout and a heartbeat
 ## with its delivery (which is 3 ticks, under the shortest timeout). Every follower is then known to have heard the
 ## leader inside that time, or its timer would have run out and changed a term, and the heartbeats that follow come
@@ -354,9 +378,10 @@ def stable?(s: Sim) -> Bool
     none -> false
     some(leader) ->
       (
-        Invariants.members_of(s.cluster.names, leader).all?(->(i) { s.clock - s.since[i] >= quiet_time(s) }) and
-        s.up.all?(->(up) { up }) and
-        Invariants.members_of(s.cluster.names, leader).all?(->(i) { s.cluster.nodes[i].term == leader.term })
+        Invariants.voter_named?(leader.members, leader.config.me) and
+        present(s, leader).all?(->(i) { s.clock - s.since[i] >= quiet_time(s) }) and
+        (0...s.up.size).all?(->(i) { s.up[i] or s.gone[i] }) and
+        present(s, leader).all?(->(i) { s.cluster.nodes[i].term == leader.term })
       )
   end
 end
@@ -367,7 +392,29 @@ def converged?(s: Sim, term: Int) -> Bool
   case leader_of(s)
     none -> false
     some(leader) ->
-      leader.term == term and Invariants.members_of(s.cluster.names, leader).all?(->(i) { caught_up?(s, leader, i) })
+      leader.term == term and present(s, leader).all?(->(i) { caught_up?(s, leader, i) }) and not joining?(s, leader)
+  end
+end
+
+## Whether every node that the leader in office removed holds the entry that removed it and has stopped asking for
+## votes (thesis 4.2.2: the leader sends it the log up to that entry, and the heartbeat until it has answered the
+## commit). The leader in office is the one that made the change: the entry is of its term, and it has no snapshot of
+## a later state, as a node that needs one gets none. A node that came back since (`forgot`), or one that a leader
+## before this one removed, may ask for ever until the pre-vote of P3.3, and is not looked at; with no leader nothing
+## is.
+def parted?(s: Sim) -> Bool
+  case leader_of(s)
+    none -> true
+    some(leader) -> (0...s.up.size).all?(->(i) { told?(s, leader, i) })
+  end
+end
+
+## The longest for a node that left to be told and to be seen quiet: the log up to its removal, as for any node that
+## is behind, and the quiet time.
+def part_bound(s: Sim) -> Int
+  case leader_of(s)
+    none -> 0
+    some(_) -> settle_bound(s) + 2 * quiet_time(s)
   end
 end
 
@@ -421,6 +468,41 @@ def leader_of(s: Sim) -> Optional[Core.Node]
   end
 end
 
+# A node that runs and that an entry of the leader's term took out of what the run committed has that entry on its
+# disk and its term has stopped moving. Any other node is nothing to wait for.
+def told?(s: Sim, leader: Core.Node, i: Int) -> Bool
+  history = s.cluster.history
+  case Invariants.removal(Types.voters(history.initial), history.committed, s.cluster.names[i])
+    some(entry) if dismissed?(s, leader, i, entry) ->
+      Invariants.holds?(s.cluster.saved[i], entry) and s.clock - s.since[i] >= quiet_time(s)
+
+    _ -> true
+  end
+end
+
+# The leader made the change and can tell the node: it runs, has not come back since, and the leader has no snapshot
+# of a later state, which is all that it could send a node that lacks an entry that the snapshot replaced.
+def dismissed?(s: Sim, leader: Core.Node, i: Int, entry: Types.Entry) -> Bool
+  early = leader.snapshot.map(->(snapshot) { snapshot.index <= entry.index }).unwrap_or(true)
+  s.up[i] and not s.forgot[i] and entry.term == leader.term and early
+end
+
+# The members of the leader that are not gone for good.
+def present(s: Sim, leader: Core.Node) -> List[Int]
+  Invariants.members_of(s.cluster.names, leader).select(->(i) { not s.gone[i] })
+end
+
+# A member that is still to be made a voter, and that can be.
+def joining?(s: Sim, leader: Core.Node) -> Bool
+  present(s, leader).any?(
+    ->(i) {
+      leader.members.any?(
+        ->(member) { member.name == s.cluster.names[i] and member.membership == Types.Membership.Promotable },
+      )
+    },
+  )
+end
+
 def caught_up?(s: Sim, leader: Core.Node, i: Int) -> Bool
   node = s.cluster.nodes[i]
   (
@@ -443,6 +525,7 @@ def show_act(act: Act) -> String
     Act.Mute(from, to, ticks) -> "Sim.Act.Mute(#{from}, #{to}, #{ticks})"
     Act.Deafen(which, ticks) -> "Sim.Act.Deafen(#{which}, #{ticks})"
     Act.Change(which) -> "Sim.Act.Change(#{which})"
+    Act.Gone(which) -> "Sim.Act.Gone(#{which})"
   end
 end
 
@@ -684,7 +767,10 @@ def change(s: Sim, which: Int) -> Result[Sim]
   synced_to = synced(s, target)
   node = synced_to.cluster.nodes[target]
   at = which % s.cluster.names.size
-  members = if_member(node.members, s.cluster.names[at])
+  members = if_member(node.members, s.cluster.names[at], Log.last_index(node.log) + 1)
+  # A node that is gone is not added, and a group that the change leaves with no majority that is alive is not made.
+  return ok(s) if s.gone[at] and members.size > node.members.size
+  return ok(s) if not majority_left?(s, members, "")
   # A program that supports less than the version of the group cannot apply its entries: it must not be added. The core
   # learns the version of a new member from its first reply, so a member that checks it is for the catch-up of P3.2.
   if members.size > node.members.size and s.cluster.versions[at] < Versions.logged(node.log, node.snapshot)
@@ -694,13 +780,43 @@ def change(s: Sim, which: Int) -> Result[Sim]
   ok(after(synced_to, target, try Cluster.drive(synced_to.cluster, target, Core.Input.Change(members))))
 end
 
-# The member of that name removed from the members when it is one, else added.
-def if_member(members: List[Types.Member], name: String) -> List[Types.Member]
+# The member of that name removed from the members when it is one, else added as one that is to catch up to `target`.
+def if_member(members: List[Types.Member], name: String, target: Int) -> List[Types.Member]
   if Types.names(members).include?(name)
     members.select(->(other) { other.name != name })
   else
-    members.push(Types.Member(name: name))
+    members.push(Types.Member(name: name, membership: Types.Membership.Promotable, target: some(target)))
   end
+end
+
+# More than half of the voters of `members` are not gone for good, nor the node `except`.
+def majority_left?(s: Sim, members: List[Types.Member], except: String) -> Bool
+  voters = members.select(&Types.voter?)
+  voters.select(->(member) { member.name != except and not gone_named?(s, member.name) }).size * 2 > voters.size
+end
+
+def gone_named?(s: Sim, name: String) -> Bool = s.gone[s.cluster.names.index(name).unwrap!]
+
+# The node goes down for good when no group that the run may go back to needs it: not as a member that catches up, with
+# a majority of the voters of the members of every node left (a change that is not committed may be held by one node
+# only) and of the committed voters.
+def gone(s: Sim, i: Int) -> Result[Sim]
+  history = s.cluster.history
+  committed = Invariants.members_after(history.committed, history.committed.size, Cluster.initial_names(s.cluster))
+  lists = s.cluster.nodes.map(->(node) { node.members }).select(->(members) { not members.empty? })
+  if s.gone[i] or not lists.all?(->(members) { spared?(s, committed, members, i) })
+    ok(s)
+  else
+    down = crash(s, i, 0).with(gone: s.gone.set(i, true))
+    # Its callers are not told anything more: they get what a node that ends gives them.
+    ok(down.with(cluster: try Cluster.retire(down.cluster, i)))
+  end
+end
+
+def spared?(s: Sim, old: List[Types.Member], current: List[Types.Member], i: Int) -> Bool
+  name = s.cluster.names[i]
+  catching = (old + current).any?(->(m) { m.name == name and m.membership == Types.Membership.Promotable })
+  not catching and majority_left?(s, current, name) and majority_left?(s, old, name)
 end
 
 # A command goes to the leader that the number picks, or to the node of that number when no node leads.
@@ -747,11 +863,13 @@ def revive_after_crash(s: Sim, i: Int, incarnation: Int) -> Result[Sim]
 end
 
 def revive(s: Sim, i: Int) -> Result[Sim]
-  if s.up[i]
+  if s.up[i] or s.gone[i]
     ok(s)
   else
     waking = s.cluster.with(nodes: s.cluster.nodes.set(i, s.cluster.nodes[i].with(now: s.clock)))
-    ok(s.with(up: s.up.set(i, true), cluster: try Cluster.restart(waking, i)))
+    history = s.cluster.history
+    removed = Invariants.removal(Types.voters(history.initial), history.committed, s.cluster.names[i])
+    ok(s.with(up: s.up.set(i, true), forgot: s.forgot.set(i, removed.some?), cluster: try Cluster.restart(waking, i)))
   end
 end
 
