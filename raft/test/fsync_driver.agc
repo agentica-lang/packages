@@ -110,10 +110,9 @@ def snapshotted(disk: Ports.Storage, log: String, index: Int, term: Int, tail: T
   ok()
 end
 
-# What a process that is killed at a point of the shim leaves: four entries, a snapshot at 3 that keeps the one
-# after it,
-# and a fifth entry, each in a segment of its own. A mark `acked INDEX TERM` is the claim that the entry is on
-# the disk.
+# What a process that is killed at a point of the shim leaves: four entries, a snapshot at 3 that keeps the one after
+# it, and a fifth entry, each in a segment of its own. A mark `acked INDEX TERM` is the claim that the entry is on the
+# disk.
 def crash_keep(dir: String, log: String) -> Result[Void]
   disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
   for index in 1..4
@@ -128,9 +127,8 @@ def crash_keep(dir: String, log: String) -> Result[Void]
   ok()
 end
 
-# The same with a snapshot that replaces the log: the entry 4 of the first term is not counted on, as the
-# snapshot drops
-# it, and the entry 4 of the second term, written after the snapshot, is.
+# The same with a snapshot that replaces the log: the entry 4 of the first term is not counted on, as the snapshot
+# drops it, and the entry 4 of the second term, written after the snapshot, is.
 def crash_drop(dir: String, log: String) -> Result[Void]
   disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
   for index in 1..3

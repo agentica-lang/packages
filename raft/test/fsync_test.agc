@@ -4,16 +4,18 @@ import Places from "places"
 import Ports from "../src/ports"
 import Types from "../src/types"
 
-# The order of the fsyncs, which no functional test can see: test/fsync_driver.agc runs one scenario of the disk store
-# as a
-# separate process with an LD_PRELOAD shim (test/fixtures/fsync_shim.c, compiled here with `cc`) that logs every
-# fsync and
-# fdatasync of a file or a directory, and the driver adds a mark to the same log where the storage claims something:
-# a vote
-# that returned, a write that was reported. A claim must come after the syncs that make it true. The shim logs the
-# files that are deleted too, so a deletion is ordered against the syncs. It can also kill the process at one of those
-# calls (FSYNC_SHIM_CRASH),
-# and the crash tests reopen the directory and check that every claim of the dead process still holds. Linux only.
+# The order of the fsyncs, which no functional test can see: test/fsync_driver.agc runs one scenario of the disk
+# store as
+# a separate process with an LD_PRELOAD shim (test/fixtures/fsync_shim.c, compiled here with `cc`) that logs
+# every fsync
+# and fdatasync of a file or a directory, and the driver adds a mark to the same log where the storage
+# claims something:
+# a vote that returned, a write that was reported. A claim must come after the syncs that make it true. The shim logs
+# the files that are deleted too, so a deletion is ordered against the syncs. It can also kill the process at one of
+# those calls (FSYNC_SHIM_CRASH), and the crash tests reopen the directory and check that every claim of the dead
+# process still holds. That is a process crash, not a power loss: a SIGKILL keeps the page cache, so what the crash
+# tests prove is that recovery is right at each point of the sequence, and the order of the syncs is what the earlier
+# tests check. Linux only.
 private
 
 # What the dead process claimed: the last term of each entry that was reported, and the highest snapshot reported.
@@ -151,8 +153,9 @@ def entry(index: Int, term: Int) -> Types.Entry
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: "entry #{index} term #{term}".bytes)
 end
 
-# Runs the scenario until the shim kills it at `crash` ("before|after N call path", DIR for the directory).
-def crashed(scenario: String, crash: String, base: String, dir: String) -> Result[Claims]
+# Runs the scenario until the shim kills it at `crash` ("before|after N call path", DIR for the directory). `previous`
+# is the start of the log line before the call, which says that the count N is the call that the test means.
+def crashed(scenario: String, crash: String, previous: String, base: String, dir: String) -> Result[Claims]
   library = try shim(base)
   log = "#{base}/fsync.log"
   env = {"LD_PRELOAD": library, "FSYNC_SHIM_LOG": log, "FSYNC_SHIM_CRASH": crash.replace("DIR", dir)}
@@ -164,7 +167,14 @@ def crashed(scenario: String, crash: String, base: String, dir: String) -> Resul
 
   code = try Process.wait(process, 60_000)
   lines = (try File.read_text(log)).split("\n")
-  try Test.assert(code != 0 and lines.any?(->(line) { line == "crash" }), "#{scenario} #{crash}: it was not killed")
+  killed = lines.find_index(->(line) { line == "crash" })
+  try Test.assert(code != 0 and killed.some?, "#{scenario} #{crash}: it was not killed")
+  before = lines[killed.unwrap! - 2]
+  try Test.assert(
+    before.start_with?(previous.replace("DIR", dir)),
+    "#{scenario} #{crash}: killed after #{before}, not after #{previous}",
+  )
+
   ok(claims_of(lines))
 end
 
@@ -201,22 +211,21 @@ def kept(point: String, dir: String, claims: Claims) -> Result[Void]
     try Test.assert(index <= base or Log.entry_at(saved.log, index) == wanted, "#{point}: the entry #{index} is lost")
   end
 
-  try Test.assert(
-    not (try Dir.list(dir)).any?(->(name) { name.end_with?(".tmp") and name != ".sync.tmp" }),
-    "#{point}: a tmp is left",
-  )
+  try Test.assert(not (try Dir.list(dir)).any?(->(name) { name.end_with?(".tmp") }), "#{point}: a tmp is left")
 
   appended_after_recovery(dir, Log.last_index(saved.log))
 end
 
-def survives(scenario: String, crashes: List[String]) -> Result[Void]
+# Each point is "CRASH @ PREVIOUS": where the shim kills the process, and the line of the log just before that call.
+def survives(scenario: String, points: List[String]) -> Result[Void]
   return Test.skip("the fsync shim is for Linux") if System.os() != "linux"
 
-  for crash in crashes
+  for point in points
+    crash = point.split(" @ ")[0]
     base = Places.fresh_dir()
     try Dir.mkdir(base)
     dir = "#{base}/store"
-    claims = crashed(scenario, crash, base, dir)
+    claims = crashed(scenario, crash, point.split(" @ ")[1], base, dir)
     result = case claims
       ok(held) -> kept("#{scenario} #{crash}", dir, held)
       error(e) -> error(e)
@@ -237,14 +246,14 @@ def test_a_process_killed_around_a_write_or_a_snapshot_that_keeps_the_tail_loses
   survives(
     "crash_keep",
     [
-      "before 1 fdatasync #{seg(3)}",
-      "after 1 fdatasync #{seg(3)}",
-      "before 1 fsync DIR/snapshot.tmp",
-      "after 1 fsync DIR/snapshot.tmp",
-      "before 1 unlink #{seg(1)}",
-      "after 1 unlink #{seg(1)}",
-      "before 5 fsync DIR/.sync.tmp",
-      "before 1 fdatasync #{seg(5)}",
+      "before 1 fdatasync #{seg(3)} @ fsync DIR ",
+      "after 1 fdatasync #{seg(3)} @ fsync DIR ",
+      "before 1 fsync DIR/snapshot.tmp @ mark begin",
+      "after 1 fsync DIR/snapshot.tmp @ mark begin",
+      "before 1 unlink #{seg(1)} @ fsync DIR ",
+      "after 1 unlink #{seg(1)} @ fsync DIR ",
+      "before 5 fsync DIR/.sync.tmp @ unlink #{seg(3)}",
+      "before 1 fdatasync #{seg(5)} @ fsync DIR ",
     ],
   )
 end
@@ -255,11 +264,11 @@ def test_a_process_killed_in_a_snapshot_that_replaces_the_log_loses_nothing_repo
   survives(
     "crash_drop",
     [
-      "after 1 unlink #{seg(4)}",
-      "after 1 unlink #{seg(1)}",
-      "before 5 fsync DIR/.sync.tmp",
-      "before 6 fsync DIR/.sync.tmp",
-      "before 2 fdatasync #{seg(4)}",
+      "after 1 unlink #{seg(4)} @ fsync DIR ",
+      "after 1 unlink #{seg(1)} @ unlink #{seg(2)}",
+      "before 5 fsync DIR/.sync.tmp @ unlink #{seg(1)}",
+      "before 6 fsync DIR/.sync.tmp @ fsync DIR ",
+      "before 2 fdatasync #{seg(4)} @ mark snapshot 3",
     ],
   )
 end

@@ -1,9 +1,10 @@
 /* A counting fdatasync and fsync, loaded with LD_PRELOAD on Linux (test/fsync_test.agc). Each call on a regular file or a
    directory appends "<call> <path> <size>\n" to the file FSYNC_SHIM_LOG, so a test sees the order of the syncs against
    the marks that the program under test appends to the same file; then the real call runs. A file that is deleted with
-   unlink or unlinkat is logged too, as "unlink <path>", before the real call.
-   FSYNC_SHIM_CRASH kills the process at one of these calls (see crash_at). Based on tests/fixtures/fsync_shim.c of the
-   agentica repository, which logs regular files only. */
+   unlink or unlinkat is logged too, as "unlink <path>", before the real call. FSYNC_SHIM_CRASH kills the process at
+   one of these calls (see crash_at): a process crash, not a power loss, since SIGKILL keeps the page cache; the order
+   of the syncs is what the earlier tests of fsync_test.agc check. Based on tests/fixtures/fsync_shim.c of the agentica
+   repository, which logs regular files only. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -33,7 +34,7 @@ static void crash_at(const char *when, const char *line) {
   int nth, used = 0;
   static int seen = 0;
   if (!spec || sscanf(spec, "%15s %d %n", word, &nth, &used) != 2 || strcmp(word, when) != 0) return;
-  if (!strstr(line, spec + used) || ++seen < nth) return;
+  if (!strstr(line, spec + used) || __atomic_add_fetch(&seen, 1, __ATOMIC_SEQ_CST) < nth) return;
   append_line("crash\n", 6);
   kill(getpid(), SIGKILL);
 }
@@ -71,6 +72,7 @@ int fsync(int fd) {
 }
 
 static void note_path(const char *call, const char *path, char *line, size_t cap) {
+  line[0] = 0;
   int len = snprintf(line, cap, "%s %s\n", call, path);
   if (len < 0) return;
   if ((size_t)len > cap - 1) len = (int)(cap - 1);

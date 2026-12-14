@@ -59,7 +59,7 @@ end
 def numbers_of(count: Int) -> List[Int] = (1..count).map(->(n) { n * 1_000_003 })
 
 # A node that was away while the leader compacted its log gets the snapshot over the sockets, in chunks of frames of
-# 1 KiB.
+# 512 bytes.
 def test_a_node_that_missed_a_compacted_log_catches_up_by_the_snapshot_in_chunks_over_the_sockets() -> Result[Void]
   before = Task.pending_count()
   sites = try Sites.start(NAMES, 10, 512)
