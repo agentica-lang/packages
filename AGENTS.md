@@ -356,13 +356,13 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      memory store and on the disk store (two segment sizes), disk_test.agc the disk across a restart (a torn
                      tail and a hole cut with a warning, a sealed segment, a gap or a vote that is damaged is corrupt, a cut
                      never comes back, a directory held once, a failed disk, a group of three on disk restarted),
-                     fsync_test.agc the order of the fsyncs (the snapshot before the deletes of the segments too) (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims; Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
+                     fsync_test.agc the order of the fsyncs (the snapshot before the deletes of the segments too) (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims, and with FSYNC_SHIM_CRASH kills the process at the Nth of them, before or after it: the crash tests then reopen the directory and check that nothing reported is lost, at a write, in a snapshot that keeps the tail and in one that replaces the log; Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
                      vectors written by hand and properties of round trip, truncation and flipped bytes); the transport
                      on `cluster` is tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the
                      outbox against a list,
                      net_test.agc the routing, the frame limit, `close`, the count of what is lost, the announce of a
                      link, and net_cluster_test.agc three nodes of `cluster` in one program (elect, write, forward,
-                     read, stop the leader and its node, bring it back, no task left), with test/sites.agc the nodes
+                     read, stop the leader and its node, bring it back, a node that missed a compacted log catches up by the chunks of a snapshot, no task left), with test/sites.agc the nodes
                      and `eventually`, which waits for a condition with a deadline where a message crosses a socket
                      examples/kv/ a replicated KV on `cluster` with an HTTP API (kv.agc, Dockerfile,
                      docker-compose.yml: three replicas that find each other by the service name) and smoke.sh, its

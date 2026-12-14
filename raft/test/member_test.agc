@@ -374,6 +374,18 @@ def test_a_transport_that_cannot_hold_a_frame_of_the_group_is_refused() -> Resul
   Test.eq(Task.pending_count(), before)
 end
 
+# A frame can hold an append of the group and still not a chunk of a snapshot, which carries the members: the smallest
+# frame that holds one byte of a chunk starts the group.
+def test_a_transport_that_holds_an_append_frame_but_not_an_install_frame_is_refused() -> Result[Void]
+  before = Task.pending_count()
+  append = try Rpc.append_overhead("raft", "n0")
+  install = try Rpc.install_overhead("raft", "n0", ["n0", "n1", "n2"])
+  try Test.assert(append < install, "an install frame is not wider than an append frame")
+  try Test.eq(kind_of(Group.start(3, install)), Raft.ARGUMENT)
+  group = try Group.start(3, install + 1)
+  leaves_no_tasks(before, group)
+end
+
 def test_ticks_that_come_from_a_timer_elect_a_leader_and_a_command_goes_through() -> Result[Void]
   before = Task.pending_count()
   net = Memnet.new()
