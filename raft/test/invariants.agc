@@ -18,7 +18,8 @@ import Versions from "../src/core/versions"
 ## run has committed: a node that commits another entry at an index of it breaks State Machine Safety. `accepted` has
 ## the commands that a leader took, by "index/term", and `applied` the entries that each node has handed to its state
 ## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
-## vouched for, by "node/term/leader".
+## vouched for, by "node/term/leader". `quorums` has the voters that a leader had when it committed an entry, as the
+## indexes of the nodes, by the index of the entry: a majority of them holds it for ever, whatever the group became.
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -28,6 +29,7 @@ struct History
   applied: List[List[Types.Entry]]
   heard: Map[String, Int]
   reads: Map[String, Mark]
+  quorums: Map[Int, List[Int]]
 end
 
 ## What a read of a node needs from the moment it was asked: the term of the node, and how many entries the run had
@@ -42,6 +44,12 @@ struct State
   entries: List[Types.Entry]
 end
 
+## What a `Config` entry holds, shaped as the package writes it and decoded here, so that what the checks below expect
+## of the members does not come from the code that they check (`Members`).
+struct Listed
+  members: List[Types.Member]
+end
+
 def empty(size: Int) -> History
   History(
     leaders: {},
@@ -52,6 +60,7 @@ def empty(size: Int) -> History
     applied: List.repeat([], size),
     heard: {},
     reads: {},
+    quorums: {},
   )
 end
 
@@ -240,46 +249,126 @@ def commits(
     "#{name} has committed #{prefix.take(shared)} and the run had committed #{seen.take(shared)}",
   )
 
+  # A leader counts a majority of its own voters when it commits, so the quorum of an entry is the voters of the leader
+  # of the step that committed it first, and no other node can be the first.
+  kept = h.quorums
+  for k in (h.committed.size + 1)..(base + prefix.size)
+    try must(node.role == Core.Role.Leader, "#{name} committed #{k} before any leader of the run did")
+    kept = kept.put(k, voters_of(names, node))
+  end
+
   for k in (max(before.commit_index, base) + 1)..node.commit_index
-    held = disks.select(->(disk) { holds?(disk, prefix[k - base - 1]) }).size
-    try must(held * 2 > names.size, "#{name} committed #{k} with it on the disk of #{held} of #{names.size}")
+    try must(kept.has_key?(k), "the run has no members for the commit of #{k}")
+    quorum = kept[k]
+    held = quorum.select(->(j) { holds?(disks[j], prefix[k - base - 1]) }).size
+    try must(held * 2 > quorum.size, "#{name} committed #{k} with it on the disk of #{held} of #{quorum.size}")
     try given(h, prefix[k - base - 1])
   end
 
   if base + prefix.size > h.committed.size
-    ok(h.with(committed: h.committed.take(base) + prefix))
+    ok(h.with(committed: h.committed.take(base) + prefix, quorums: kept))
   else
     ok(h)
   end
 end
 
 ## The commit of a majority holds on the disks for ever: when a disk has cut its log, every committed entry is still on
-## the disks of a majority, in its log or in the snapshot that replaced it.
+## the disks of a majority of the members that the leader that committed it had, in its log or in the snapshot that
+## replaced it.
 def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
   for entry in h.committed
-    held = disks.select(->(disk) { holds?(disk, entry) }).size
+    try must(h.quorums.has_key?(entry.index), "the run has no members for the commit of #{entry.index}")
+    quorum = h.quorums[entry.index]
+    held = quorum.select(->(j) { holds?(disks[j], entry) }).size
     try must(
-      held * 2 > disks.size,
-      "the committed entry #{entry.index} of term #{entry.term} is on the disk of #{held} of #{disks.size}",
+      held * 2 > quorum.size,
+      "the committed entry #{entry.index} of term #{entry.term} is on the disk of #{held} of #{quorum.size}",
     )
   end
 
   ok()
 end
 
-## The command that a leader took at `index` of `term` is what was committed there.
-def accepting(h: History, data: Bytes, stepped: Core.Stepped) -> History
-  taken = h.accepted
-  for effect in stepped.effects
-    case effect
-      Core.Effect.Accepted(index, term) ->
-        entry = Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: data)
-        taken = taken.put(key(index, term), entry)
-      _ -> next
+## Single-server changes (thesis 4.1): a leader is a voter of its members, has at most one `Config` entry that is not
+## committed, and starts a change only after it has committed an entry of its own term (without it, two leaders could be
+## elected in one term by different majorities), and never in the step that elects it; in any log, each `Config` entry
+## differs by one member from the one before it; a snapshot holds the members that the run had committed at its
+## index; and the members of a node are those of its own log, else of its snapshot, else of its options. It reads what the run has committed, so it goes after `commits` in the step of a node (`Cluster.drive`).
+def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
+  name = after.config.me
+  if after.role == Core.Role.Leader
+    try must(
+      after.members.any?(->(member) { member.name == name and Types.voter?(member) }),
+      "#{name} leads a group of #{after.members}, which it is not a voter of",
+    )
+
+    # A leader that came back does not know yet what was committed, so the run is asked.
+    open = Log.from(after.log, h.committed.size + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
+    try must(open.size <= 1, "#{name} leads with #{open.size} changes of the members that are not committed")
+    appended = Log.from(after.log, Log.last_index(before.log) + 1)
+    started = appended.any?(->(entry) { entry.kind == Types.EntryKind.Config })
+    if before.role != Core.Role.Leader
+      try must(not started, "#{name} appended a change of the members in the step that made it leader")
+    elsif before.term == after.term
+      try must(
+        not started or Log.term_at(before.log, before.commit_index) == some(before.term),
+        "#{name} started a change in term #{after.term} before it committed an entry of the term",
+      )
     end
   end
 
-  h.with(accepted: taken)
+  # What is read below is a log, a snapshot or a list of members that a step changes.
+  return ok() if after.log == before.log and after.snapshot == before.snapshot and after.members == before.members
+
+  try steps(name, after)
+  try snapshot_held(h, name, after)
+  # Every rule that counts voters reads the members of the node, so they must be what its own log says: a log that
+  # is cut goes back to the list before.
+  own = folded(started_from(after), Log.of_kind(after.log, Types.EntryKind.Config))
+  must(after.members == own, "#{name} has the members #{after.members}, and its log and snapshot say #{own}")
+end
+
+## The members that a run has committed after `index` entries, from the `initial` ones: the last `Config` entry at or
+## below `index` wins, as a fold over the entries and with its own decoding. An entry that does not decode is nobody's.
+def members_after(committed: List[Types.Entry], index: Int, initial: List[String]) -> List[Types.Member]
+  folded(Types.voters(initial), committed.take(index))
+end
+
+## The members that a `Config` entry holds, read with `Term` and not with `Members`: none when it is not a list with a
+## voter and each name once.
+def decoded(entry: Types.Entry) -> Result[List[Types.Member]]
+  case Term.decode(entry.data, Listed)
+    ok(listed) if listed.members.any?(&Types.voter?) and Types.names(listed.members).uniq.size == listed.members.size ->
+      ok(listed.members)
+    _ -> error("the config entry at #{entry.index} does not hold members")
+  end
+end
+
+## The nodes of `names` that are members of `node`, by their index.
+def members_of(names: List[String], node: Core.Node) -> List[Int]
+  held = Types.names(node.members)
+  (0...names.size).select(->(j) { held.include?(names[j]) })
+end
+
+## The nodes of `names` that are voters of `node`, by their index: who counts in its elections and its commits.
+def voters_of(names: List[String], node: Core.Node) -> List[Int]
+  held = Types.names(node.members.select(&Types.voter?))
+  (0...names.size).select(->(j) { held.include?(names[j]) })
+end
+
+## The command that a leader took at `index` of `term` is what was committed there.
+def accepting(h: History, data: Bytes, stepped: Core.Stepped) -> History
+  taking(h, Types.EntryKind.Command, data, stepped)
+end
+
+## The change that a leader took at `index` of `term` is the `Config` entry that was committed there, with the members
+## that it was asked for, which the run encodes itself.
+def accepting_change(h: History, members: List[Types.Member], stepped: Core.Stepped) -> History
+  case Term.encode(Listed(members: members))
+    ok(data) -> taking(h, Types.EntryKind.Config, data, stepped)
+    # A list that does not encode is not accepted by the core either, and `commits` has nothing to compare.
+    error(_) -> h
+  end
 end
 
 ## What the state machine of node `i` has been handed: the entries of `Apply` are those of the log of the node of the
@@ -453,10 +542,11 @@ def voting(h: History, i: Int, node: Core.Node) -> Result[History]
 end
 
 ## Election Safety, and at the moment of the win the election restriction: the log of the leader is at least as up to
-## date as the log that each member that voted for it had when it voted. A new leader also has Leader Completeness.
+## date as the log that each member that voted for it had when it voted, and it has the votes of a majority of the
+## voters of its own members. A new leader also has Leader Completeness.
 ## A command that a client was told of is an entry that was accepted and committed: `commits` makes the committed one
 ## the command that was given, so that completeness covers the acknowledged commands too.
-def leading(h: History, size: Int, node: Core.Node) -> Result[History]
+def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
   case node.role
     Core.Role.Leader ->
       try must(
@@ -467,8 +557,9 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
       if h.leaders.key?(node.term)
         ok(h)
       else
-        try voters_older(h, size, node)
+        try voters_older(h, names.size, node)
         try complete(h, node)
+        try majority(h, names, node)
         ok(h.with(leaders: h.leaders.put(node.term, node.config.me)))
       end
 
@@ -478,6 +569,94 @@ def leading(h: History, size: Int, node: Core.Node) -> Result[History]
 end
 
 private
+
+# The `Config` entries of a log hold lists of members that follow one another by one change: the first one from the
+# members that the log starts from (the snapshot's, else the options'; none when the log keeps entries from before its
+# snapshot), the others from the one before. A `Config` entry that does not hold members fails with its own message.
+def steps(name: String, node: Core.Node) -> Result[Void]
+  entries = Log.of_kind(node.log, Types.EntryKind.Config)
+  lists: List[List[Types.Member]] = []
+  for entry in entries
+    case decoded(entry)
+      ok(members) -> lists = lists.push(members)
+      error(e) -> return error("#{name} has a config entry at #{entry.index} that does not hold members: #{e.message}")
+    end
+  end
+
+  covered = node.snapshot.map(->(snapshot) { snapshot.index }).unwrap_or(0)
+  chain = with_base(started_from(node), lists, entries.empty? or entries[0].index > covered)
+  for k in 1...chain.size
+    try must(
+      differing(chain[k - 1], chain[k]) == 1,
+      "#{name} has a change of the members from #{chain[k - 1]} to #{chain[k]}, which is not one member",
+    )
+  end
+
+  ok()
+end
+
+# A snapshot holds the members that the run had committed at its index.
+def snapshot_held(h: History, name: String, after: Core.Node) -> Result[Void]
+  case after.snapshot
+    some(snapshot) ->
+      try must(
+        snapshot.index <= h.committed.size,
+        "#{name} holds a snapshot at #{snapshot.index}, and the run had committed #{h.committed.size}",
+      )
+
+      expected = members_after(h.committed, snapshot.index, after.config.members)
+      must(
+        snapshot.members == expected,
+        "#{name} holds a snapshot at #{snapshot.index} with the members #{snapshot.members}, not #{expected}",
+      )
+
+    none -> ok()
+  end
+end
+
+# The last list of members of the `Config` entries, in their order, or `from` when none holds one.
+def folded(from: List[Types.Member], entries: List[Types.Entry]) -> List[Types.Member]
+  current = from
+  for entry in entries
+    if entry.kind == Types.EntryKind.Config
+      current = decoded(entry).unwrap_or(current)
+    end
+  end
+
+  current
+end
+
+# The members that the log of a node starts from: those of its snapshot, else the ones of its options.
+def started_from(node: Core.Node) -> List[Types.Member]
+  held = node.snapshot.map(->(snapshot) { snapshot.members }).unwrap_or([])
+  if held.empty?
+    Types.voters(node.config.members)
+  else
+    held
+  end
+end
+
+def with_base(from: List[Types.Member], lists: List[List[Types.Member]], known: Bool) -> List[List[Types.Member]]
+  if known
+    [from] + lists
+  else
+    lists
+  end
+end
+
+# How many changes make `before` into `after`: the names that are in one only, and those in both with another record.
+# Written on purpose in another way than `Members.differing` (a sum of three sets), so that the rule of the core and
+# the one that checks it do not share a mistake.
+def differing(before: List[Types.Member], after: List[Types.Member]) -> Int
+  was = Types.names(before)
+  now = Types.names(after)
+  added = now.select(->(name) { not was.include?(name) })
+  removed = was.select(->(name) { not now.include?(name) })
+  altered = now.select(->(name) { was.include?(name) and record(before, name) != record(after, name) })
+  added.size + removed.size + altered.size
+end
+
+def record(members: List[Types.Member], name: String) -> Types.Member = members.select(->(m) { m.name == name })[0]
 
 def read_key(i: Int, id: Int) -> String = "#{i}/#{id}"
 
@@ -569,9 +748,23 @@ end
 def given(h: History, entry: Types.Entry) -> Result[Void]
   taken = h.accepted.get(key(entry.index, entry.term), entry)
   must(
-    taken.data == entry.data,
-    "the command accepted at #{entry.index} of term #{entry.term} was committed as another",
+    taken.kind == entry.kind and taken.data == entry.data,
+    "the #{taken.kind.name} accepted at #{entry.index} of term #{entry.term} was committed as another",
   )
+end
+
+def taking(h: History, kind: Types.EntryKind, data: Bytes, stepped: Core.Stepped) -> History
+  taken = h.accepted
+  for effect in stepped.effects
+    case effect
+      Core.Effect.Accepted(index, term) ->
+        taken = taken.put(key(index, term), Types.Entry(index: index, term: term, kind: kind, data: data))
+
+      _ -> next
+    end
+  end
+
+  h.with(accepted: taken)
 end
 
 # A leader has what was committed in the terms before its own, and not what a later term committed while the votes that
@@ -598,6 +791,16 @@ def voters_older(h: History, size: Int, leader: Core.Node) -> Result[Void]
   end
 
   ok()
+end
+
+# The leader won the votes of a majority of the voters of its own list of members, itself counted.
+def majority(h: History, names: List[String], leader: Core.Node) -> Result[Void]
+  voters = voters_of(names, leader)
+  won = voters.select(->(j) { h.votes.get("#{j}/#{leader.term}", "") == leader.config.me })
+  must(
+    won.size * 2 > voters.size,
+    "#{leader.config.me} leads term #{leader.term} with the votes of #{won.size} of the #{voters.size} voters",
+  )
 end
 
 # The log `a` is more up to date than `b`: a later last term, or the same one and more entries.

@@ -1,6 +1,8 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Invariants from "invariants"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
 import Shell from "shell"
 import Sim from "sim"
 import Types from "../src/types"
@@ -13,7 +15,7 @@ import Types from "../src/types"
 private
 
 # Three or five nodes, no faults and no script: the faults never stop, and the test moves the run.
-def quiet(size: Int, seed: Int, every: Int = 1_000_000) -> Sim.Plan
+def quiet(size: Int, seed: Int, every: Int = 1_000_000, spare: Int = 0) -> Sim.Plan
   Sim.Plan(
     size: size,
     sim_seed: seed,
@@ -22,11 +24,12 @@ def quiet(size: Int, seed: Int, every: Int = 1_000_000) -> Sim.Plan
     rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
     moves: [],
     tail: 100_000,
+    spare: spare,
   )
 end
 
-def stable(size: Int, seed: Int) -> Result[Sim.Sim]
-  Sim.until(Sim.start(quiet(size, seed)), 300, ->(s) { Sim.stable?(s) }, "no stable leader")
+def stable(size: Int, seed: Int, spare: Int = 0) -> Result[Sim.Sim]
+  Sim.until(Sim.start(quiet(size, seed, 1_000_000, spare)), 300, ->(s) { Sim.stable?(s) }, "no stable leader")
 end
 
 # The group has one leader and every node has its log, all committed.
@@ -323,7 +326,7 @@ def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
     Sim.show(plan),
     "Sim.Plan(size: 3, sim_seed: 9, batch: 2, snapshot_every: 4, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
     "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5, " +
-    "versions: [1, 2], newest: 2)",
+    "versions: [1, 2], newest: 2, spare: 0, grow: false)",
   )
 end
 
@@ -353,4 +356,104 @@ def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chun
   try Test.assert(healed.cluster.installs > 0, "the follower did not install a snapshot")
   try Test.eq(node.commit_index, Log.last_index(healed.cluster.nodes[leader_of(healed)].log))
   Test.assert(Log.base_index(node.log) > 0, "the follower has no snapshot")
+end
+
+def configs(node: Core.Node) -> Int
+  Log.to_list(node.log).select(->(entry) { entry.kind == Types.EntryKind.Config }).size
+end
+
+def names_of(s: Sim.Sim, indexes: List[Int]) -> List[String] = indexes.map(->(i) { s.cluster.names[i] })
+
+# Three nodes and a spare one: the leader adds it, and takes no second change while the first is not committed. Once it
+# is committed the group is of four and the new node has the log. Then a member is removed, the group of three commits
+# without it, and the node that was removed keeps what it had.
+def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group_commits_in_each_list() -> Result[Void]
+  s = try stable(4, 31, 1)
+  old = leader_of(s)
+  try Test.eq(Types.names(s.cluster.nodes[3].members), ["n0", "n1", "n2"])
+  added = try Sim.act(s, Sim.Act.Change(3))
+  # The leader holds the list of four from the moment it appends the entry, committed or not.
+  try Test.eq(Types.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
+  leader = added.cluster.nodes[old]
+  try Test.assert(
+    added.cluster.history.accepted.values.any?(->(taken) { taken.kind == Types.EntryKind.Config }),
+    "the run did not note the change that the leader took",
+  )
+
+  try Test.assert(
+    leader.commit_index < Log.last_index(leader.log),
+    "the change is committed in the step that appends it",
+  )
+
+  # A second change, of a member that is not the leader, is refused while the first is not committed: the leader is in
+  # the list that it would make, and the reason is the entry that is pending.
+  other = (old + 1) % 3
+  without = leader.members.select(->(member) { member.name != added.cluster.names[other] })
+  try Test.eq(Members.permitted(leader, without).message.include?("not committed yet"), true)
+  second = try Sim.act(added, Sim.Act.Change(other))
+  try Test.eq(configs(second.cluster.nodes[old]), 1)
+  four = try Sim.until(second, second.clock + 200, ->(x) { whole?(x) }, "the group of four did not settle")
+  try Test.eq(four.cluster.nodes.map(->(node) { Types.names(node.members) }), List.repeat(["n0", "n1", "n2", "n3"], 4))
+
+  try Test.eq(Invariants.members_of(four.cluster.names, four.cluster.nodes[leader_of(four)]), [0, 1, 2, 3])
+  gone = try Sim.act(four, Sim.Act.Change(other))
+  three = try Sim.until(
+    gone,
+    gone.clock + 200,
+    ->(x) { whole?(x) and Invariants.members_of(x.cluster.names, leader_of_node(x)).size == 3 },
+    "no group of three",
+  )
+
+  try Test.eq(Types.names(leader_of_node(three).members), four_names().select(->(name) { name != "n#{other}" }))
+  # The group of three commits a command that the node that was removed never hears of.
+  given = three.cluster.proposals
+  more = try Sim.act(three, Sim.Act.Propose(0))
+  done = try Sim.until(more, more.clock + 100, ->(x) { whole?(x) and has(leader_of_node(x), given) }, "no commit")
+  try Test.assert(not has(done.cluster.nodes[other], given), "the node that was removed has the command")
+  Test.eq(done.cluster.history.committed.size, Log.last_index(leader_of_node(done).log))
+end
+
+def four_names() -> List[String] = ["n0", "n1", "n2", "n3"]
+
+def leader_of_node(s: Sim.Sim) -> Core.Node = s.cluster.nodes[leader_of(s)]
+
+# What the property of the changes is for: a plan with no faults, in which the group commits a change and a command
+# after it, so that the run proves the rules on a group that grew, and its `Outcome` says how many changes committed.
+def test_a_plan_with_a_change_commits_it_and_the_run_counts_it() -> Result[Void]
+  moves = [Sim.Move(gap: 30, act: Sim.Act.Change(3)), Sim.Move(gap: 60, act: Sim.Act.Propose(0))]
+  plan = Sim.Plan(
+    size: 4,
+    sim_seed: 5,
+    batch: 4,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: moves,
+    tail: 5,
+    spare: 1,
+  )
+
+  played = try Sim.play(plan)
+  Test.eq(played.changes, 1)
+end
+
+# A change that is taken while the leader is cut off, and that the next leader cuts from a log: the node goes back to
+# the members before it, which `Invariants.changing` checks at the step that cuts. The plan is the one that a core that
+# kept the members of a cut log shrank to.
+def test_a_change_that_the_next_leader_cuts_leaves_the_node_with_the_members_before_it() -> Result[Void]
+  moves = [Sim.Move(gap: 1, act: Sim.Act.Isolate(0, 8)), Sim.Move(gap: 1, act: Sim.Act.Change(8))]
+  plan = Sim.Plan(
+    size: 3,
+    sim_seed: 1,
+    batch: 64,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: moves,
+    tail: 0,
+    versions: [0, 0, 3],
+    spare: 1,
+    grow: true,
+  )
+
+  played = try Sim.play(plan)
+  Test.eq(played.changes, 1)
 end

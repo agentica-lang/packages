@@ -347,10 +347,23 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a time, calls_test.agc the rules of the pure `Calls` (forwarding,
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
-                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6) and a message is at
-                     most `Sim.CHUNK` bytes, so a snapshot goes in chunks, the invariants check a snapshot against
-                     what the run committed and `scenarios_test.agc` has a follower that is cut off and catches up
-                     with one; the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
+                     its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
+                     are not members until a `Change` act adds them (a plan that `grow`s opens with no faults until
+                     its leader has added the first spare node and the change is committed, so every run of the
+                     changes property commits one; the group of a leader decides who has to be stable and converged)
+                     and a message is at most `Sim.CHUNK` bytes (128; `Sim.CHUNK_GROWN`, 336, with spare nodes: a
+                     `Config` entry of 7 nodes is 333), so a snapshot goes in chunks, the invariants check a snapshot
+                     against what the run committed and `scenarios_test.agc` has a follower that is cut off and
+                     catches up with one. `Invariants.changing` checks the changes: a leader that is a voter of its members,
+                     one change not committed at a time, none before an entry of its term is committed or in the step
+                     that elects it, each `Config` entry one name from the one before it, and a snapshot with the
+                     members that the run had committed (the run's own fold over the entries, with its own decoding,
+                     not `Members`). The `quorums` of `History` keep the voters that the leader had when it committed
+                     each entry, a leader must have the votes of a majority of its own voters, a change that a
+                     leader took is committed with the members that it was asked for, and the `members` of a node,
+                     which all of these read, are the ones of its own log, else its snapshot, else its options
+                     (the same fold; `scenarios_test.agc` has the plan in which a log with a change is cut); the shell has
+                     the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has
                      applied what the run had committed when it was made and the index that the leader gave it, and
@@ -359,10 +372,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      repeat messages; what the simulator does not model: the reply handles, the state machine of the
                      user, the transport that refuses a message, the storage of the shell). A test file has a budget of
                      a million steps per test and a million more, pooled for the file: the run of a test file may use
-                     up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3 million of it (0.8 at most).
-                     sim_test.agc at 4 runs a property passed 50 runs of the file in a row at the default, and 80 in a
-                     row at 800 thousand steps a test: size the `prop` runs for the file (4 a property, 2 for the
-                     calls; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
+                     up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3 to 0.7 million of it on
+                     average (1.7 at most: 0.7 and 1.6 for a run of the changes property).
+                     sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default:
+                     size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
+                     once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
                      `--max-steps 2000000` runs one test alone with `--only`). `prop` cannot be imported by a module
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every

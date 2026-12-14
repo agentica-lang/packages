@@ -36,6 +36,9 @@ end
 ## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a snapshot
 ## too).
 ##
+## `initial` is how many of the nodes, the first ones, are members of the group at the start: the others know it but
+## are not in it, and wait for a `Config` entry that has them.
+##
 ## `installs` counts the snapshots of a leader that a node restored. `versions` is the newest version of the state
 ## machine that each node supports, and a restart upgrades the node by one up to `newest`, as a rolling upgrade does.
 ##
@@ -47,6 +50,7 @@ end
 ## node does for the callers that wait (see `shell.agc`) and `ledger` the calls that clients made to them.
 struct Cluster
   names: List[String]
+  initial: Int
   seed: Int
   batch: Int
   every: Int
@@ -143,15 +147,19 @@ def shaped(
   bytes: Int,
   versions: List[Int] = [],
   newest: Int = 0,
+  spare: Int = 0,
 ) -> Cluster
   names = (0...saved.size).map(->(k) { "n#{k}" })
+  initial = saved.size - spare
+  named = names.take(initial)
   supported = (0...saved.size).map(->(k) { version_of(versions, k) })
   nodes = (0...saved.size).map(
-    ->(k) { Core.recover(config(names, names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap! },
+    ->(k) { Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap! },
   )
 
   Cluster(
     names: names,
+    initial: initial,
     seed: seed,
     batch: batch,
     every: every,
@@ -340,6 +348,9 @@ def elected(start: Cluster, rounds: Int) -> Result[Cluster]
   error("no leader after #{rounds} rounds")
 end
 
+## The names of the nodes that are members at the start.
+def initial_names(c: Cluster) -> List[String] = c.names.take(c.initial)
+
 ## The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that were
 ## waiting are lost, and its state machine starts over.
 def restart(c: Cluster, i: Int) -> Result[Cluster]
@@ -347,7 +358,7 @@ def restart(c: Cluster, i: Int) -> Result[Cluster]
   entropy = c.seed + 7919 * (c.starts + 1)
   version = upgraded(c.versions[i], c.newest)
   node = try Core.recover(
-    config(c.names, c.names[i], entropy, c.batch, c.every, c.bytes, version),
+    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version),
     before.now,
     c.saved[i],
   )
@@ -408,6 +419,8 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
+  # `changing` reads what `commits` has just recorded, so it goes after it.
+  try Invariants.changing(history, before, stepped.node)
   moved = c.with(
     nodes: nodes,
     saved: disks,
@@ -427,7 +440,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   end
 
   if before.role != Core.Role.Leader and stepped.node.role == Core.Role.Leader
-    moved = moved.with(history: try Invariants.leading(moved.history, c.names.size, stepped.node))
+    moved = moved.with(history: try Invariants.leading(moved.history, c.names, stepped.node))
   end
 
   shelled_up = try shelled(
@@ -471,8 +484,8 @@ def snapshotted(c: Cluster, i: Int, effects: List[Core.Effect]) -> Result[Cluste
 
         members = Core.members_at(current.nodes[i], index)
         try must(
-          members == Types.voters(current.names),
-          "#{current.names[i]} would snapshot with the members #{members}",
+          members == Invariants.members_after(current.history.committed, index, initial_names(current)),
+          "#{current.names[i]} would snapshot at #{index} with the members #{members}",
         )
 
         snapshot = Invariants.snapshot_of(entries, term, members)
@@ -548,6 +561,7 @@ end
 def accepted(h: Invariants.History, input: Core.Input, stepped: Core.Stepped) -> Invariants.History
   case input
     Core.Input.Propose(data) -> Invariants.accepting(h, data, stepped)
+    Core.Input.Change(members) -> Invariants.accepting_change(h, members, stepped)
     _ -> h
   end
 end
