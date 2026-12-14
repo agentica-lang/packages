@@ -20,9 +20,12 @@ struct Site
   member: Raft.Ref[List[Int]]
 end
 
-## The sites that run, the log of each node by name (which outlives it) and the one clock that gives the ticks.
+## The sites that run, the log of each node by name (which outlives it) and the one clock that gives the ticks. Every
+## member asks for a snapshot after `every` commands, and every node has frames of `frame_bytes`.
 struct Sites
   names: List[String]
+  every: Int
+  frame_bytes: Int
   clock: Raft.Manual
   stores: Map[String, Memstore.Store]
   running: Map[String, Site]
@@ -62,21 +65,21 @@ def link(from: Cluster.Node, to: Cluster.Node) -> Result[Void]
 end
 
 ## Sites for the members `names`, none running.
-def new(names: List[String]) -> Sites
+def new(names: List[String], every: Int = 4_096, frame_bytes: Int = Cluster.MAX_FRAME_BYTES) -> Sites
   stores: Map[String, Memstore.Store] = {}
   for name in names
     stores = stores.put(name, Memstore.new())
   end
 
-  Sites(names: names, clock: Raft.manual(), stores: stores, running: {})
+  Sites(names: names, every: every, frame_bytes: frame_bytes, clock: Raft.manual(), stores: stores, running: {})
 end
 
 ## Starts the node and the member `name`, on the log it had, and links its node to the nodes that run.
 def boot(sites: Sites, name: String) -> Result[Sites]
-  node = try node(name)
+  node = try node(name, sites.frame_bytes)
   net = try Net.start(node, sites.names)
   member = try Raft.start(
-    Raft.Config(members: sites.names),
+    Raft.Config(members: sites.names, snapshot_every: sites.every),
     Group.machine(),
     Net.transport(net, "raft"),
     Memstore.storage(sites.stores[name]),
@@ -91,8 +94,8 @@ def boot(sites: Sites, name: String) -> Result[Sites]
 end
 
 ## The sites of all the members, running.
-def start(names: List[String]) -> Result[Sites]
-  sites = new(names)
+def start(names: List[String], every: Int = 4_096, frame_bytes: Int = Cluster.MAX_FRAME_BYTES) -> Result[Sites]
+  sites = new(names, every, frame_bytes)
   for name in names
     sites = try boot(sites, name)
   end

@@ -218,7 +218,7 @@ def audit(group: Group, name: String, to: String, bytes: Bytes) -> Void
       broke(group, reply.term > held.term or (reply.success and reply.match_index > Log.last_index(held.log)))
 
     Rpc.Message.Install(install) ->
-      broke(group, install.term > held.term)
+      broke(group, install.term > held.term or bytes.size > group.net.max_bytes)
       _ = group.faults.add("chunk:#{name}", 1)
       if install.offset > 0
         _ = group.faults.add("later_chunk:#{name}", 1)
