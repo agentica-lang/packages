@@ -22,7 +22,7 @@ def snapshot(index: Int, term: Int, size: Int) -> Types.Snapshot
   Types.Snapshot(
     index: index,
     term: term,
-    members: MEMBERS,
+    members: Types.voters(MEMBERS),
     bytes: bytes_of(size).slice(0, size),
     machine_version: VERSION,
   )
@@ -119,7 +119,7 @@ end
 # The shell gives the core a `max_bytes` of the frame less `Rpc.install_overhead`: every chunk but the last is that
 # long, the last is not longer, and each one's frame, with the widest numbers a message can carry, fits the frame.
 def test_every_chunk_but_the_last_fills_the_frame_and_no_frame_is_over_it() -> Result[Void]
-  overhead = try Rpc.install_overhead("g", "b", MEMBERS)
+  overhead = try Rpc.install_overhead("g", "b", Types.voters(MEMBERS))
   Prop.check(Prop.pair(Prop.int(1, 400), Prop.int(1, 60)), Prop.Config(runs: 200)) do |p|
     limit = p.second
     widest = snapshot(Rpc.WIDEST_INT, Rpc.WIDEST_INT, p.first).with(machine_version: Rpc.WIDEST_INT)

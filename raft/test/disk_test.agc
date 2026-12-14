@@ -1,4 +1,6 @@
+import Cluster from "cluster"
 import Group from "group"
+import Core from "../src/core/core"
 import Disk from "../src/adapters/disk"
 import Log from "../src/core/log"
 import Memnet from "../src/adapters/memnet"
@@ -13,6 +15,13 @@ import Logger from "std/logger"
 # The disk store across a restart of the program: what a reopened directory holds, and what it does with the files
 # that a crash or a bad disk leaves. Each test has a directory of its own, which `within` removes.
 private
+
+# The file of a snapshot that raft 0.2.0 wrote (recorded once with the code of the tag: index 5, term 2, the members
+# a, b and c as names, the bytes "state at 5", machine version 3, `Tail.Keep`). It has no members as records: it is
+# read with none, and a member that starts on it takes those of its options.
+OLD_SNAPSHOT = (
+  "0ea1d722a268736e617073686f74a565696e64657805647465726d02676d656d62657273836161616261636562797465734a737461746520617420356f6d616368696e655f76657273696f6e03647461696c82644b65657080"
+)
 
 TERM = Types.EntryKind.Command
 
@@ -247,7 +256,7 @@ end
 def test_a_batch_in_which_a_write_fails_reports_none_of_its_writes() -> Result[Void] = within(&batch_with_a_failure)
 
 def snapshot_at(index: Int, term: Int) -> Types.Snapshot
-  Types.Snapshot(index: index, term: term, members: ["a", "b", "c"], bytes: "state at #{index}".bytes)
+  Types.Snapshot(index: index, term: term, members: Types.voters(["a", "b", "c"]), bytes: "state at #{index}".bytes)
 end
 
 def loaded_saved(dir: String) -> Result[Ports.Saved]
@@ -477,4 +486,21 @@ end
 
 def test_a_leader_whose_disk_fails_while_it_is_idle_ends_and_its_callers_get_closed() -> Result[Void]
   within(&idle_leader_on_a_failing_disk)
+end
+
+def test_a_snapshot_file_of_raft_0_2_0_is_read_with_the_members_of_the_options() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try Dir.mkdir(dir)
+      bytes = try OpenSSL.Digest.hexdecode(OLD_SNAPSHOT)
+      try File.open("#{dir}/snapshot", "write") do |file| File.write_bytes(file, bytes) end
+
+      saved = try loaded_saved(dir)
+      held = saved.snapshot.unwrap!
+      try Test.eq(held, Types.Snapshot(index: 5, term: 2, members: [], bytes: "state at 5".bytes, machine_version: 3))
+      try Test.eq(Log.base_index(saved.log), 5)
+      node = try Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved.with(term: 2))
+      Test.eq(node.members, Types.voters(["a", "b", "c"]))
+    },
+  )
 end

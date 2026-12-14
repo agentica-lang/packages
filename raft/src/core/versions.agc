@@ -8,7 +8,7 @@
 
 import Types from "../types"
 import Log from "log"
-import {Node, Role, progress_of} from "node"
+import {Node, Role, peers, progress_of} from "node"
 
 ## What a `Version` entry holds.
 struct Change
@@ -76,7 +76,7 @@ end
 ## The version that a leader may raise the group to now: the newest that it and every peer support, when it is above
 ## the version of its log.
 def raised(node: Node) -> Optional[Int]
-  versions = node.peers.map(->(peer) { progress_of(node, peer).version })
+  versions = peers(node).map(->(peer) { progress_of(node, peer).version })
   return none if node.role != Role.Leader or versions.any?(->(version) { version.none? })
 
   everyone = [node.config.version] + versions.map(->(version) { version.unwrap_or(node.config.version) })

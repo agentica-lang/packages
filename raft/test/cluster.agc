@@ -469,7 +469,13 @@ def snapshotted(c: Cluster, i: Int, effects: List[Core.Effect]) -> Result[Cluste
           "#{current.names[i]} would snapshot what the run did not commit",
         )
 
-        snapshot = Invariants.snapshot_of(entries, term, current.names)
+        members = Core.members_at(current.nodes[i], index)
+        try must(
+          members == Types.voters(current.names),
+          "#{current.names[i]} would snapshot with the members #{members}",
+        )
+
+        snapshot = Invariants.snapshot_of(entries, term, members)
         current = try drive(current, i, Core.Input.Snapshotted(snapshot))
 
       _ -> next

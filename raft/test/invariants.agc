@@ -345,7 +345,7 @@ def restarted(h: History, i: Int, saved: Core.Saved) -> History
 end
 
 ## The state machine of the simulator is the entries that it was handed, and its snapshot their `Term` bytes.
-def snapshot_of(entries: List[Types.Entry], term: Int, members: List[String]) -> Types.Snapshot
+def snapshot_of(entries: List[Types.Entry], term: Int, members: List[Types.Member]) -> Types.Snapshot
   Types.Snapshot(
     index: entries.size,
     term: term,

@@ -6,11 +6,12 @@
 
 import Types from "../types"
 import Log from "log"
+import Members from "members"
 import Reads from "reads"
 import Rpc from "rpc"
 import Snapshots from "snapshots"
 import Versions from "versions"
-import {Ack, Effect, Node, Role, Stepped, arm, idle, progress_of, quorum} from "node"
+import {Ack, Effect, Node, Role, Stepped, arm, idle, peers, progress_of, quorum, voter_peers} from "node"
 
 ## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
 ## the disk.
@@ -65,6 +66,16 @@ def propose(node: Node, data: Bytes) -> Stepped
         _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
       end
 
+    Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
+    Role.Candidate(_) -> Stepped(node: node, effects: [Effect.NotLeader(none)])
+  end
+end
+
+## A change of the members that a caller asks for (see `Core.Input`): the leader appends the `Config` entry, which is
+## in force for it from then on, and sends it to the members of the new list.
+def change(node: Node, members: List[Types.Member]) -> Stepped
+  case node.role
+    Role.Leader -> changed(node, members)
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
     Role.Candidate(_) -> Stepped(node: node, effects: [Effect.NotLeader(none)])
   end
@@ -200,6 +211,29 @@ def chunk_answered(node: Node, from: String, reply: Rpc.SnapshotReply) -> Steppe
   end
 end
 
+def changed(node: Node, members: List[Types.Member]) -> Stepped
+  case Members.permitted(node, members)
+    error(e) -> Stepped(node: node, effects: [Effect.Rejected(e.kind)])
+    ok(_) ->
+      case Members.data(members)
+        ok(bytes) -> appending(node, members, next_entry(node, Types.EntryKind.Config, bytes))
+        error(_) -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
+      end
+  end
+end
+
+def appending(node: Node, members: List[Types.Member], entry: Types.Entry) -> Stepped
+  case Rpc.entry_size(entry)
+    ok(size) if size <= node.config.max_bytes ->
+      own = own_entry(Members.resized(node, members), entry)
+      # A member that left no longer holds the version back (ra does the same after a change).
+      raised = raising(own.node)
+      Stepped(node: raised.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects + raised.effects)
+
+    _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
+  end
+end
+
 def send_entries(node: Node, peer: String) -> Stepped
   before = progress_of(node, peer)
   prev = before.next_index - 1
@@ -277,12 +311,14 @@ def replace(node: Node, leader: String, snapshot: Types.Snapshot, round: Int) ->
   log = replaced_log(node.log, snapshot, keeps)
   durable = replaced_persisted(node, keeps)
   tail = tail_of(keeps)
-  follower = node.with(
-    log: log,
-    snapshot: some(snapshot),
-    commit_index: snapshot.index,
-    persisted: durable,
-    ack: waiting(node, leader, snapshot.index, durable, round),
+  follower = Members.refreshed(
+    node.with(
+      log: log,
+      snapshot: some(snapshot),
+      commit_index: snapshot.index,
+      persisted: durable,
+      ack: waiting(node, leader, snapshot.index, durable, round),
+    ),
   )
 
   Stepped(
@@ -298,7 +334,7 @@ end
 def broadcast(node: Node, all: Bool) -> Stepped
   current = node
   effects: List[Effect] = []
-  for peer in node.peers
+  for peer in peers(node)
     if all or not progress_of(current, peer).inflight
       sent = send_to(current, peer)
       current = sent.node
@@ -361,11 +397,14 @@ def accepted(node: Node, leader: String, append: Rpc.AppendEntries, merge: Log.M
   match = append.prev_index + append.entries.size
   committed = max(node.commit_index, min(append.leader_commit, match))
   durable = min(node.persisted, merge.truncated_after.unwrap_or(node.persisted))
-  follower = node.with(
-    log: merge.log,
-    commit_index: committed,
-    persisted: durable,
-    ack: waiting(node, leader, match, durable, append.round),
+  follower = refreshed(
+    node.with(
+      log: merge.log,
+      commit_index: committed,
+      persisted: durable,
+      ack: waiting(node, leader, match, durable, append.round),
+    ),
+    merge,
   )
 
   Stepped(
@@ -376,6 +415,16 @@ def accepted(node: Node, leader: String, append: Rpc.AppendEntries, merge: Log.M
       applies(follower.log, node.commit_index, committed)
     ),
   )
+end
+
+# The members follow the log when it is cut, or when a `Config` entry comes: the last one in it, held from the moment
+# it is appended.
+def refreshed(node: Node, merge: Log.Merge) -> Node
+  if merge.truncated_after.some? or merge.added.any?(->(entry) { entry.kind == Types.EntryKind.Config })
+    Members.refreshed(node)
+  else
+    node
+  end
 end
 
 def applies(log: Log.Log, before: Int, after: Int) -> List[Effect]
@@ -461,7 +510,7 @@ end
 def committing(node: Node) -> Stepped
   return idle(node) if node.role != Role.Leader
 
-  held = node.peers.map(->(peer) { progress_of(node, peer).match_index }) + [node.persisted]
+  held = voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) + [node.persisted]
   agreed = held.sort[held.size - quorum(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
     applied = applies(node.log, node.commit_index, agreed)

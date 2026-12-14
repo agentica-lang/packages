@@ -80,9 +80,9 @@ end
 
 def test_a_member_that_was_cut_off_for_long_gets_the_snapshot_in_chunks_and_ends_with_the_same_state() -> Result[Void]
   before = Task.pending_count()
-  # A frame that holds a few hundred bytes, so that the snapshot of the state, which grows with each command, needs
+  # A frame that holds some hundred bytes, so that the snapshot of the state, which grows with each command, needs
   # more than one chunk.
-  group = try Group.start(3, 350, every: EVERY)
+  group = try Group.start(3, 480, every: EVERY)
   leader = try Group.elect(group)
   follower = group.names.find(->(name) { name != leader }).unwrap!
   try given(group, leader, numbers_of(3))

@@ -69,7 +69,7 @@ def snapshot(dir: String, log: String) -> Result[Void]
 
   try disk.load.call()
   mark(log, "begin")
-  made = Types.Snapshot(index: 3, term: 1, members: ["a"], bytes: "state".bytes)
+  made = Types.Snapshot(index: 3, term: 1, members: Types.voters(["a"]), bytes: "state".bytes)
   try disk.save_snapshot.call(made, Types.Tail.Keep, reported(log, "done_snapshot"))
   disk.close.call()
   ok()
@@ -96,7 +96,7 @@ end
 
 def snapshotted(disk: Ports.Storage, log: String, index: Int, term: Int, tail: Types.Tail) -> Result[Void]
   reported: Channel[Bool] = Channel.new(1)
-  made = Types.Snapshot(index: index, term: term, members: ["a"], bytes: "state".bytes)
+  made = Types.Snapshot(index: index, term: term, members: Types.voters(["a"]), bytes: "state".bytes)
   try disk.save_snapshot.call(
     made,
     tail,

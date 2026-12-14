@@ -11,7 +11,9 @@ import Snapshots from "snapshots"
 ## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the
 ## paper's rule that the heartbeat is much shorter than the timeout, `heartbeat` must be below `election_min`.
 ##
-## `me` is one of `members`, which lists every member of the group once. `seed` starts the random numbers of the
+## `members` lists every member of the group once, as the node knows it at the start, all voters: a log or a snapshot
+## that holds a `Config` entry gives the members that the group has then (`Node.members`). A `me` that is not a voter
+## there is a node that is not one yet or any more: it never starts an election. `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
@@ -75,7 +77,9 @@ struct Read
   round: Int
 end
 
-## `peers` are the members but `me`. `deadline` is the tick at which a follower or a candidate starts an election and
+## `members` are the members of the group, as the last `Config` entry of the log says (thesis 4.1: it takes
+## effect when it is appended, not when it commits, and a log that is cut goes back to the one before it), else the
+## snapshot, else the options. `deadline` is the tick at which a follower or a candidate starts an election and
 ## `heartbeat_at` the tick of the next heartbeat of a leader. `commit_index` is the last entry known to be committed
 ## and `persisted` the last index such that the disk has the log up to it. A leader has a `progress` for each peer, and
 ## a follower may have an `ack` to send; both go when the term changes. `round` is the last round of heartbeats that a
@@ -87,7 +91,7 @@ end
 ## kept up to date while the node leads.
 struct Node
   config: Config
-  peers: List[String]
+  members: List[Types.Member]
   term: Int
   voted_for: Optional[String]
   role: Role
@@ -174,8 +178,28 @@ def arm(node: Node) -> Node
   node.with(deadline: node.now + draw.value, rng: draw.state)
 end
 
-## How many members, the node included, make a majority: the one rule for elections, commits and reads.
-def quorum(node: Node) -> Int = (node.peers.size + 1) / 2 + 1
+## The members but the node itself, whatever their `membership`: the ones that a leader sends the log to and that
+## apply it, so the ones that the version of the group waits for.
+def peers(node: Node) -> List[String]
+  node.members.map(->(member) { member.name }).select(->(name) { name != node.config.me })
+end
+
+## The peers that vote: the ones that are asked for votes and counted in a commit and a read.
+def voter_peers(node: Node) -> List[String]
+  node.members
+    .select(->(member) { member.membership == Types.Membership.Voter and member.name != node.config.me })
+    .map(->(member) { member.name })
+end
+
+## Whether the node is a voter of its members: it starts no election if not.
+def voting?(node: Node) -> Bool
+  node.members.any?(->(member) { member.name == node.config.me and member.membership == Types.Membership.Voter })
+end
+
+## How many voters make a majority: the one rule for elections, commits and reads.
+def quorum(node: Node) -> Int
+  node.members.select(->(member) { member.membership == Types.Membership.Voter }).size / 2 + 1
+end
 
 def progress_of(node: Node, peer: String) -> Progress
   node.progress.get(peer, Progress(next_index: 1, match_index: 0))

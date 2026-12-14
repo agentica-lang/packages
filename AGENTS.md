@@ -296,11 +296,18 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      the messages of Figure 2 and the forwarded calls and their answers, their `Term` bytes and the
                      frames of an AppendEntries cut under `max_bytes` (`Rpc.entry_size`, the one measure of the bytes
                      of an entry, for the core and the frames), and the node, in parts that import each other in one
-                     direction: node <- reads and versions <- replication <- election <- core. src/core/node.agc the
+                     direction: node <- reads, versions and members <- replication <- election <- core. src/core/node.agc the
                      state (Config, Role, Progress, Ack, Read, Node, Effect, Stepped) and what every part shares
                      (`idle`, `advance`, `arm`, `quorum`, `progress_of`; `Core` re-exports the types),
                      src/core/reads.agc the read-index reads of the leader (a leaf: it never sends, it returns
                      `start_round` for a round of heartbeats),
+                     src/core/members.agc the members of the group, one server at a time (pure: a `Config` entry holds the
+                     whole list of `Types.Member` (name, membership, target, uid), as ra's cluster change does, and takes
+                     effect when it is appended, not when it commits; `at` is the list after an index: the last `Config`
+                     entry of the log, else the snapshot (empty in a snapshot of 0.2.0: the options), else the options;
+                     `permitted` is one change of one member at a time, never before an entry of the term is committed,
+                     never one that leaves the leader out; `Core.Input.Change` is the input; only voters count in a
+                     majority and are asked for votes, every member gets the log and holds the version back),
                      src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
                      log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
                      support, from the `Progress.version` that the replies of AppendEntries and of a chunk of a snapshot
@@ -337,7 +344,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      overwritten, a leader that hears no answer, a crash during replication), reads_test.agc the rules
                      of the reads in the core (the simulator's `Read` act asks every leader, and `Invariants.reading`
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
-                     says `Deposed` once and answers none), calls_test.agc the rules of the pure `Calls` (forwarding,
+                     says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a time, calls_test.agc the rules of the pure `Calls` (forwarding,
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6) and a message is at

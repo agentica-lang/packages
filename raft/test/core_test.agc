@@ -384,13 +384,7 @@ end
 
 def test_options_that_cannot_run_are_refused_with_the_argument_kind() -> Result[Void]
   base = Cluster.config(["a", "b"], "a", 1)
-  bad = [
-    base.with(me: "z"),
-    base.with(members: ["a", "a"]),
-    base.with(heartbeat: 0),
-    base.with(heartbeat: 5),
-    base.with(election_min: 11),
-  ]
+  bad = [base.with(members: ["a", "a"]), base.with(heartbeat: 0), base.with(heartbeat: 5), base.with(election_min: 11)]
 
   for options in bad
     case Core.start(options, 0)

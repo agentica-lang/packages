@@ -17,7 +17,8 @@ struct Stored
   tail: Types.Tail
 end
 
-## The snapshot that the directory holds, or none. A file that cannot be read, is not whole (its crc) or is not a
+## The snapshot that the directory holds, or none. A file of raft 0.2.0, whose members were names, is read with no
+## members: the options of the member say which they are. A file that cannot be read, is not whole (its crc) or is not a
 ## snapshot is `raft.corrupt`: a member that read it as none would start from an empty state with a log that begins
 ## after it.
 def load(dir: String) -> Result[Optional[Stored]]
@@ -35,7 +36,11 @@ def load(dir: String) -> Result[Optional[Stored]]
 
   case Term.decode(bytes.drop(CRC), Stored)
     ok(stored) -> ok(some(stored))
-    error(e) -> error("raft: the snapshot file #{path} is not a snapshot: #{e.message}", kind: Types.CORRUPT)
+    error(e) ->
+      case Term.decode(bytes.drop(CRC), Old)
+        ok(old) -> ok(some(upgraded(old)))
+        error(_) -> error("raft: the snapshot file #{path} is not a snapshot: #{e.message}", kind: Types.CORRUPT)
+      end
   end
 end
 
@@ -58,6 +63,33 @@ private
 
 CRC = 4
 IO_MS = 30_000
+
+# The shape of raft 0.2.0: the members of the group were names.
+struct OldSnapshot
+  index: Int
+  term: Int
+  members: List[String]
+  bytes: Bytes
+  machine_version: Int
+end
+
+struct Old
+  snapshot: OldSnapshot
+  tail: Types.Tail
+end
+
+def upgraded(old: Old) -> Stored
+  held = old.snapshot
+  made = Types.Snapshot(
+    index: held.index,
+    term: held.term,
+    members: [],
+    bytes: held.bytes,
+    machine_version: held.machine_version,
+  )
+
+  Stored(snapshot: made, tail: old.tail)
+end
 
 def file_of(dir: String) -> String = "#{dir}/#{FILE}"
 

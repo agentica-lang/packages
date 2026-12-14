@@ -7,7 +7,7 @@ import Log from "log"
 import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
-import {Effect, Node, Progress, Role, Stepped, arm, idle, quorum} from "node"
+import {Effect, Node, Progress, Role, Stepped, arm, idle, peers, quorum, voter_peers} from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
 ## and `catch_up` is the only way out of leading, so there is none to clear.
@@ -34,7 +34,7 @@ def campaign(node: Node) -> Stepped
 
     Stepped(
       node: candidate,
-      effects: candidate.peers.map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
+      effects: voter_peers(candidate).map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
     )
   end
 end
@@ -95,7 +95,7 @@ private
 def lead(node: Node) -> Stepped
   start = Log.last_index(node.log) + 1
   progress: Map[String, Progress] = {}
-  for peer in node.peers
+  for peer in peers(node)
     progress = progress.put(peer, Progress(next_index: start, match_index: 0))
   end
 

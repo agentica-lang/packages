@@ -160,7 +160,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             leader: n.second.second.first,
             last_index: n.first.second,
             last_term: n.second.first,
-            members: [n.second.second.first, "b"],
+            members: Types.voters([n.second.second.first, "b"]),
             offset: n.first.second,
             data: p.second.second.second.first,
             done: n.second.second.second,

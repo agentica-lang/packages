@@ -6,6 +6,7 @@ import Actor from "std/actor"
 import Logger from "std/logger"
 import Calls from "../core/calls"
 import Core from "../core/core"
+import Members from "../core/members"
 import Rpc from "../core/rpc"
 import Versions from "../core/versions"
 import Types from "../types"
@@ -209,7 +210,7 @@ def snapshot_at[S](held: Held[S], index: Int, term: Int) -> Result[Held[S]]
   snapshot = Types.Snapshot(
     index: index,
     term: term,
-    members: Core.members(held.node),
+    members: Core.members_at(held.node, index),
     bytes: held.machine.snapshot.call(held.state, held.version),
     machine_version: held.version,
   )
@@ -323,6 +324,8 @@ def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
       ok(held.with(version: version))
 
     Types.EntryKind.Noop -> ok(held)
-    Types.EntryKind.Config -> ok(held)
+    Types.EntryKind.Config ->
+      _ = try Members.read(entry)
+      ok(held)
   end
 end
