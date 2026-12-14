@@ -18,8 +18,8 @@
 # folder `/data/NODE_NAME` of the volume `kv-data`: Compose gives one volume to all the replicas of a service, so each
 # node keeps its own folder in it, by its name, which is the id of its container. `docker compose restart`, `stop` and
 # `start`, or a kill, bring a node back with its vote and its log. Recreating a container (`up --force-recreate`, or
-# `down` and `up`) gives it a new name, so it is a member that nobody knows and whose old folder is of no use: recreate
-# the three together with `down -v`. Without TLS (it is planned) the frames are not encrypted, so `INSECURE` is only for
+# `down` and `up`) gives it a new name, so it is a member that nobody knows and whose old folder is of no use. A plain
+# `down` and `up` starts an empty group under new names and leaves the old folders unused: `down -v` clears them. Without TLS (it is planned) the frames are not encrypted, so `INSECURE` is only for
 # a network that you trust, such as this one. Change the cookie: it is an example value.
 name: raft-kv
 services:

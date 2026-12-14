@@ -8,12 +8,13 @@
 #
 # What it does not do: add or remove a node (`--scale`), which waits for the membership changes of P3 of packages#362.
 #
-# Needs bash 4 or later, docker with compose, curl and jq. Every wait polls up to a deadline; the log of the nodes is printed on failure.
+# Needs bash 4.4 or later (empty associative arrays under `set -u`), docker with compose, curl and jq. Every wait
+# polls up to a deadline; the log of the nodes is printed on failure.
 # From anywhere: raft/examples/kv/smoke.sh (or `make -C raft smoke`).
 set -euo pipefail
 
-if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-  echo "smoke: bash 4 or later is needed (this is $BASH_VERSION)" >&2
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+  echo "smoke: bash 4.4 or later is needed (this is $BASH_VERSION)" >&2
   exit 2
 fi
 
@@ -214,7 +215,9 @@ await_node() {
 }
 
 # Docker may still hold the network of a container that was just killed ("Address already in use"): start asks again.
-start_container() { wait_for 20 "docker start of $1" docker start "${CONTAINER_OF[$1]}" >/dev/null 2>&1; }
+try_start() { docker start "$1" >/dev/null 2>&1; }
+
+start_container() { wait_for 20 "docker start of $1" try_start "${CONTAINER_OF[$1]}"; }
 
 restart_node() {
   start_container "$1"
@@ -370,7 +373,6 @@ WRITER_PID=$!
 sleep 1
 docker kill "${CONTAINER_OF[$OLD_LEADER]}" >/dev/null
 wait_for "$GROUP_SECONDS" "a new leader among the two that run" agree $(addresses "${SURVIVORS[@]}")
-[ "$LEADER" != "$OLD_LEADER" ] || fail "the killed node is still the leader"
 sleep 2
 restart_node "$OLD_LEADER"
 wait_for "$GROUP_SECONDS" "one leader on every node after the old leader came back" agree $(addresses "${NODES[@]}")

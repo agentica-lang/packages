@@ -174,6 +174,9 @@ end
 
 def serve(settings: Settings) -> Result[Void]
   signals = try System.subscribe([System.Signal.Term, System.Signal.Int])
+  # Opened first, so a folder that is locked or that cannot be written fails before the node touches its peers. The
+  # folder is made with no fsync of its parent: enough for a kill and a start, not for a power loss.
+  disk = try Disk.storage("#{settings.data_dir}/#{settings.name}")
   node = try Cluster.start(
     Cluster.Options(
       name: settings.name,
@@ -189,7 +192,6 @@ def serve(settings: Settings) -> Result[Void]
   peers = try meet(node, settings)
   names = [settings.name].concat(peers).sort
   net = try Net.start(node, peers)
-  disk = try Disk.storage("#{settings.data_dir}/#{settings.name}")
   member = try Raft.start(
     Raft.Config(members: names, snapshot_every: settings.snapshot_every),
     Raft.Machine(init: &empty, apply: &apply, snapshot: &snapshot, restore: &restore),
