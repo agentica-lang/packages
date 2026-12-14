@@ -302,12 +302,12 @@ def play(plan: Plan) -> Result[Outcome]
     "#{Shell.pending(answered.cluster.ledger)}",
   )
 
-  # A node that the leader in office removed is told, and asks for no more votes.
+  # A node that the leader in office removed is told: it holds the entry, and asks for no more votes.
   parted = try until(
     quiet,
     quiet.clock + part_bound(quiet),
     ->(s) { parted?(s) },
-    "a node that the leader removed still asks for votes, #{part_bound(quiet)} ticks after the group settled",
+    "a node that the leader removed lacks its removal or asks for votes, #{part_bound(quiet)} ticks after the group settled",
   )
 
   changes = parted.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
