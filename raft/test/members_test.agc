@@ -512,12 +512,39 @@ def test_a_snapshot_below_an_uncommitted_change_keeps_the_old_members_and_the_no
   Test.eq(Types.names(Core.members_at(taken, 3)), four())
 end
 
-# A frame that could not hold a chunk of a snapshot with the members of a change would leave a member without its
-# snapshot for ever: the leader does not start the change.
-def test_a_leader_takes_no_change_whose_members_leave_no_room_for_a_chunk_in_a_frame() -> Result[Void]
+# A frame that leaves a chunk of a snapshot less than an eighth of `max_bytes` would make a member's snapshot take
+# eight times the round trips or never end: the leader does not start the change.
+def test_a_leader_takes_no_change_whose_members_leave_less_than_an_eighth_of_max_bytes_for_a_chunk() -> Result[Void]
   fits = try Rpc.install_overhead("g", "a", Types.voters(four()))
-  tight = Cluster.config(names(), "a", 3).with(group: "g", frame_bytes: fits)
+  base = Cluster.config(names(), "a", 3).with(group: "g", max_bytes: 800)
+  tight = base.with(frame_bytes: fits + 99)
   try Test.eq(rejected(Core.step(committed_under(tight), change(four()))), [Types.TOO_LARGE])
-  roomy = tight.with(frame_bytes: fits + 1)
+  roomy = base.with(frame_bytes: fits + 100)
   Test.eq(rejected(Core.step(committed_under(roomy), change(four()))), [])
+end
+
+# A vote outlives the member it was for: the entries that held it are gone with the snapshot.
+def test_a_node_comes_back_with_a_vote_for_a_member_that_left() -> Result[Void]
+  held = Types.Snapshot(index: 3, term: 1, members: Types.voters(names()), bytes: "".bytes)
+  saved = Core.Saved(term: 2, voted_for: some("d"), log: Log.based(3, 1), snapshot: some(held))
+  back = try Core.recover(Cluster.config(names(), "a", 3), 0, saved)
+  Test.eq(back.voted_for, some("d"))
+end
+
+def test_a_leader_ignores_a_candidate_that_it_does_not_know_even_when_its_log_is_ahead() -> Result[Void]
+  leader = committed()
+  heard = Core.step(leader, Core.Input.Received("z", Cluster.request(9, "z", 9, 1)))
+  try Test.eq(heard.effects, [])
+  try Test.eq(heard.node.term, 1)
+  # A voter that it knows is heard, as always.
+  Test.eq(Core.step(leader, Core.Input.Received("b", Cluster.request(9, "b", 9, 1))).node.term, 9)
+end
+
+def test_a_member_that_does_not_vote_grants_no_vote() -> Result[Void]
+  log = Log.append(Log.empty(), [config_entry_of(1, 1, Types.voters(names()) + [learner()])])
+  learner = node_of("d", Core.Saved(term: 1, voted_for: none, log: log))
+  asked = Core.step(learner, Core.Input.Received("a", Cluster.request(2, "a", 1, 1)))
+  try Test.eq(asked.node.term, 2)
+  try Test.eq(asked.node.voted_for, none)
+  Test.eq(sent_to(asked, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: false))])
 end

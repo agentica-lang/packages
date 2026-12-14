@@ -33,7 +33,11 @@ end
 ## messages and the saved logs that hold one are refused before (`sound?`).
 def at(log: Log.Log, index: Int, snapshot: Optional[Types.Snapshot], initial: List[String]) -> List[Types.Member]
   held = snapshot.map(->(taken) { taken.members }).unwrap_or([])
-  base = if_none(held, Types.voters(initial))
+  base = case held.empty?
+    true -> Types.voters(initial)
+    _ -> held
+  end
+
   entries = Log.of_kind(log, Types.EntryKind.Config).select(->(entry) { entry.index <= index })
   entries.reduce(base, ->(members, entry) { read(entry).unwrap_or(members) })
 end
@@ -79,9 +83,9 @@ end
 ## a group can have, when they are not the members it has with one added, removed or altered (the others as they are),
 ## or when they leave the leader out of the voters (a leader that leads a group it is not in, and that crashes with the
 ## entry only on its disk, leaves the others unable to elect a leader that has the entry and unable to count its vote;
-## it steps down with the change of P3.2). A `raft.too_large` error when a frame of the transport could not hold a
-## chunk of a snapshot with them. A `raft.change_not_permitted` error while an entry of a change is not committed or
-## while none of its term is.
+## it steps down with the change of P3.2). A `raft.too_large` error when a frame of the transport would leave a chunk of
+## a snapshot with them less than an eighth of `max_bytes`. A `raft.change_not_permitted` error while an entry of a
+## change is not committed or while none of its term is.
 def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   if not valid?(members)
     error("raft: the members need a voter and each name once, not #{Types.names(members)}", kind: Types.ARGUMENT)
@@ -123,22 +127,16 @@ def named(members: List[Types.Member], name: String) -> List[Types.Member]
   members.select(->(member) { member.name == name })
 end
 
-# A chunk of a snapshot of `members` has room in a frame: with no frame known (a core with no transport) it has.
+# A chunk of a snapshot of `members` has room in a frame, at least an eighth of `max_bytes`: a smaller one would take
+# eight times the round trips of a normal one, and one of a byte would never end. With no frame known (a core with no
+# transport) it has.
 def room?(node: Node, members: List[Types.Member]) -> Bool
   if node.config.frame_bytes == 0
     true
   else
     case Rpc.install_overhead(node.config.group, node.config.me, members)
-      ok(overhead) -> overhead < node.config.frame_bytes
+      ok(overhead) -> node.config.frame_bytes - overhead >= [node.config.max_bytes / 8, 1].max.unwrap!
       error(_) -> false
     end
-  end
-end
-
-def if_none(held: List[Types.Member], fallback: List[Types.Member]) -> List[Types.Member]
-  if held.empty?
-    fallback
-  else
-    held
   end
 end

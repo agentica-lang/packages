@@ -7,7 +7,7 @@ import Log from "log"
 import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
-import {Effect, Node, Progress, Role, Stepped, arm, idle, peers, quorum, voter_peers} from "node"
+import {Effect, Node, Progress, Role, Stepped, arm, idle, peers, quorum, voter_peers, voting?} from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
 ## and `catch_up` is the only way out of leading, so there is none to clear.
@@ -64,7 +64,7 @@ end
 ## RequestVote receiver (Figure 2, with the election restriction of 5.4.1).
 def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   free = node.voted_for == none or node.voted_for == some(candidate)
-  granted = request.term == node.term and free and up_to_date?(node.log, request)
+  granted = voting?(node) and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
   voter = grant(node, candidate, granted)
 
