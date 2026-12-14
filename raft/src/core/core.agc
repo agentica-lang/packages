@@ -60,8 +60,8 @@ enum Input
 end
 
 ## A node that starts at tick `now` with an empty log, as a follower in term 0. A `me` that is not one of the voters of
-## its members (a node that is to join a group) never campaigns and does not vote; `Member.start` is what refuses a `me`
-## that is not in the options. An error of kind `raft.argument` when the options do not hold: a member is twice in
+## its members (a node that is to join a group) never campaigns, and does not vote when it is a member that does not
+## vote; `Member.start` is what refuses a `me` that is not in the options. An error of kind `raft.argument` when the options do not hold: a member is twice in
 ## `members`, or the times are not `0 < heartbeat < election_min <= election_max`.
 def start(config: Config, now: Int) -> Result[Node]
   recover(config, now, Ports.Saved(term: 0, voted_for: none, log: Log.empty()))
