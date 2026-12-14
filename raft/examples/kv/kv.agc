@@ -9,16 +9,18 @@
 ## `NODE_NAME` (default `node-` and the host name, so the replicas of a service have a name each), `CLUSTER_COOKIE`,
 ## `NODE_HOST` (0.0.0.0), `NODE_PORT` (7000), `HTTP_PORT` (8080), `DISCOVER` (a `host:port` whose host answers with the
 ## address of each node, as a service name does), `DISCOVER_MS` (1000), `INSECURE` (`1`: plain TCP between hosts that
-## are not this machine, for a network that you trust; there is no TLS yet) and `MEMBERS` (3, how many nodes the group
-## has).
+## are not this machine, for a network that you trust; there is no TLS yet), `MEMBERS` (3, how many nodes the group
+## has), `DATA_DIR` (`data`: the log, the vote and the snapshot of this node are in the folder `DATA_DIR/NODE_NAME`) and
+## `SNAPSHOT_EVERY` (1000: how many commands pass between two snapshots of the state).
 ##
-## A demo: the data is not durable, there is no TLS between the nodes and the HTTP API has no authentication.
+## A demo: there is no TLS between the nodes and the HTTP API has no authentication.
 ##
 ## The members of a group are fixed in this version, so each node waits until it has linked with the other `MEMBERS - 1`
 ## and starts the group with the sorted names of all of them: every node gets the same list. Start exactly `MEMBERS`
 ## nodes: a node that finds another number, or whose peers change while it forms the group, does not start, but an
-## extra node that comes later can still break the nodes that are running. The log is in memory, so do not restart a
-## node: it would come back empty, a member that forgot what it promised.
+## extra node that comes later can still break the nodes that are running. The log is on disk, so a node that stops and
+## starts again, with the same name and the same `DATA_DIR`, comes back with its vote and its log; a node that comes
+## back with a new name or an empty folder is a member that forgot what it promised, which the group cannot take.
 ##
 ## `docker-compose.yml` runs three of them, and `smoke.sh` tries the group on that stack.
 
@@ -26,7 +28,7 @@ import Cluster from "pkg/cluster/cluster"
 import HTTP from "std/http"
 import Logger from "std/logger"
 import URI from "std/uri"
-import Memstore from "../../src/memstore"
+import Disk from "../../src/disk"
 import Net from "../../src/net"
 import Raft from "../../src/raft"
 
@@ -49,6 +51,7 @@ MEET_MS = 60_000
 POLL_MS = 100
 MAX_KEY_BYTES = 256
 CLUSTER_PORT_DEFAULT = 7000
+SNAPSHOT_EVERY_DEFAULT = 1_000
 HTTP_PORT_DEFAULT = 8080
 STOP_MS = 5_000
 
@@ -85,6 +88,8 @@ struct Settings
   discover_ms: Int
   insecure: Bool
   members: Int
+  data_dir: String
+  snapshot_every: Int
 end
 
 struct Node
@@ -126,6 +131,8 @@ def read_settings() -> Result[Settings]
     discover_ms: try env_int("DISCOVER_MS", 1000),
     insecure: env("INSECURE", "") == "1",
     members: try env_int("MEMBERS", 3),
+    data_dir: env("DATA_DIR", "data"),
+    snapshot_every: try env_int("SNAPSHOT_EVERY", SNAPSHOT_EVERY_DEFAULT),
   )
 
   return error("MEMBERS is #{settings.members}, and a group has at least 1 member") if settings.members < 1
@@ -150,6 +157,7 @@ def snapshot(data: Data) -> Bytes = Term.encode(Dump(data: data)).unwrap!
 
 def restore(bytes: Bytes, _version: Int) -> Result[Data]
   dump = try Term.decode(bytes, Dump)
+  Logger.info("restored a snapshot", {"keys": "#{dump.data.size}"})
   ok(dump.data)
 end
 
@@ -181,11 +189,12 @@ def serve(settings: Settings) -> Result[Void]
   peers = try meet(node, settings)
   names = [settings.name].concat(peers).sort
   net = try Net.start(node, peers)
+  disk = try Disk.storage("#{settings.data_dir}/#{settings.name}")
   member = try Raft.start(
-    Raft.Config(members: names),
+    Raft.Config(members: names, snapshot_every: settings.snapshot_every),
     Raft.Machine(init: &empty, apply: &apply, snapshot: &snapshot, restore: &restore),
     Net.transport(net, "raft"),
-    Memstore.storage(Memstore.new()),
+    disk,
     Raft.Ticks.Every(TICK_MS),
   )
 

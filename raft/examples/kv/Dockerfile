@@ -23,6 +23,9 @@ RUN agentica install
 COPY src src
 COPY examples/kv examples/kv
 RUN agentica compile examples/kv/kv.agc -o kv.agcb \
-    && useradd --system --create-home node
+    && useradd --system --create-home node \
+    && mkdir /data \
+    && chown node /data
+ENV DATA_DIR=/data
 USER node
 CMD ["agentica", "run", "--", "kv.agcb"]
