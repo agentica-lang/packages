@@ -277,16 +277,6 @@ def commits(
   end
 end
 
-# A leader counts the voters that it had when the step began: a step that commits may append the promotion of a member,
-# which counts from the next one.
-def committer(before: Core.Node, after: Core.Node) -> Core.Node
-  if before.role == Core.Role.Leader
-    before
-  else
-    after
-  end
-end
-
 ## The commit of a majority holds on the disks for ever: when a disk has cut its log, every committed entry is still on
 ## the disks of a majority of the members that the leader that committed it had, in its log or in the snapshot that
 ## replaced it.
@@ -624,6 +614,16 @@ def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
 end
 
 private
+
+# A leader counts the voters that it had when the step began: a step that commits may append the promotion of a member,
+# which counts from the next one.
+def committer(before: Core.Node, after: Core.Node) -> Core.Node
+  if before.role == Core.Role.Leader
+    before
+  else
+    after
+  end
+end
 
 # The entry that the target of a promotion names is on the disk of the member, as the run has it.
 def promotion(

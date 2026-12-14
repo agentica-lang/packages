@@ -1,5 +1,6 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Invariants from "invariants"
 import Log from "../src/core/log"
 import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
@@ -578,10 +579,6 @@ end
 # `a` led term 1 with the no-op committed, and `d` is added as a member that is to catch up: its entry is at 2.
 def adding() -> Core.Stepped = Core.step(committed(), Core.Input.Change(with_joining()))
 
-def voter_named?(node: Core.Node, name: String) -> Bool
-  node.members.any?(->(member) { member.name == name and member.membership == Types.Membership.Voter })
-end
-
 def config_entries(node: Core.Node) -> Int = Log.of_kind(node.log, Types.EntryKind.Config).size
 
 def test_a_member_added_as_promotable_gets_the_index_of_its_entry_as_target_and_counts_in_no_majority() -> Result[Void]
@@ -600,9 +597,9 @@ def test_a_promotable_becomes_a_voter_when_its_match_reaches_the_target_and_not_
   try Test.eq(caught.commit_index, 2)
   behind = hear(caught, "d", reply_with(1, 0))
   try Test.eq(config_entries(behind), 1)
-  try Test.eq(voter_named?(behind, "d"), false)
+  try Test.eq(Invariants.voter_named?(behind.members, "d"), false)
   stepped = listen(caught, "d", reply_with(2, 0))
-  try Test.eq(voter_named?(stepped.node, "d"), true)
+  try Test.eq(Invariants.voter_named?(stepped.node.members, "d"), true)
   try Test.eq(Log.entry_at(stepped.node.log, 3).unwrap!.kind, Types.EntryKind.Config)
   # The new entry is in force for the leader and goes to the members that wait for nothing (`c` has not answered yet).
   try Test.eq(appends_to(stepped).sort, ["b", "d"])
@@ -617,19 +614,19 @@ def test_a_promotion_waits_for_the_change_that_is_not_committed_and_the_next_com
   written = Core.step(adding().node, Core.Input.Persisted(2, 1)).node
   early = hear(written, "d", reply_with(2, 0))
   try Test.eq(config_entries(early), 1)
-  try Test.eq(voter_named?(early, "d"), false)
-  Test.eq(voter_named?(hear(early, "b", reply(1, 2)), "d"), true)
+  try Test.eq(Invariants.voter_named?(early.members, "d"), false)
+  Test.eq(Invariants.voter_named?(hear(early, "b", reply(1, 2)).members, "d"), true)
 end
 
 def test_a_promotable_whose_machine_is_older_than_the_group_is_never_promoted() -> Result[Void]
   written = Core.step(adding().node, Core.Input.Persisted(2, 1)).node
   caught = hear(written, "b", reply(1, 2)).with(logged_version: 2)
   old = hear(caught, "d", reply_with(2, 1))
-  try Test.eq(voter_named?(old, "d"), false)
+  try Test.eq(Invariants.voter_named?(old.members, "d"), false)
   try Test.eq(config_entries(old), 1)
   try Test.eq(Core.outdated(old), ["d"])
   newer = hear(old, "d", reply_with(2, 2))
-  try Test.eq(voter_named?(newer, "d"), true)
+  try Test.eq(Invariants.voter_named?(newer.members, "d"), true)
   Test.eq(Core.outdated(newer), [])
 end
 
