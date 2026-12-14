@@ -12,16 +12,20 @@ TIMEOUT = "raft.timeout"
 CLOSED = "raft.closed"
 UNKNOWN = "raft.unknown"
 BUSY = "raft.busy"
-# The version of the state machine that the snapshots are made by, until the machine has versions of its own (they
-# come with a later phase): 0, the version that a machine has when it does not say.
+UNSUPPORTED_VERSION = "raft.unsupported_version"
+# The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
-# Every kind above, for the code that gets one from outside and keeps only the ones that it knows.
+# The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
+# only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
+# that sends it is wrong, and the caller gets `raft.unknown`.
 KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY])
 
+## A `Version` entry holds the version that the group applies its commands under from its index on (see `Versions`).
 enum EntryKind
   Command
   Noop
   Config
+  Version
 end
 
 ## One entry of the log. As in the paper, indexes start at 1 and an entry carries the term of the leader that made it.
@@ -34,8 +38,8 @@ end
 
 ## The state machine of the user at `index`, as its own bytes: what a snapshot replaces the log up to and including
 ## `index` with. `term` is the term of the entry at `index`, and `members` the members of the group then.
-## `machine_version` is the version of the machine that made the bytes, which `restore` gets, so that a machine of a
-## newer version reads the snapshot of an older one.
+## `machine_version` is the version that the group applied its commands under at `index`, which `restore` gets, so that
+## a machine of a newer version reads the snapshot of an older one.
 struct Snapshot
   index: Int
   term: Int
@@ -61,11 +65,13 @@ end
 
 ## A look at a member for an operator: its role and term, the leader it knows (itself when it leads, none during an
 ## election), the last index it knows to be committed and the last one its state machine applied (the same today: the member
-## applies what it learns is committed in the same step).
+## applies what it learns is committed in the same step), and the version of the group at that index, which an operator
+## reads to see that a rolling upgrade is done.
 struct Status
   role: Role
   term: Int
   leader: Optional[String]
   commit: Int
   applied: Int
+  version: Int
 end

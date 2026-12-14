@@ -26,8 +26,17 @@ end
 ## and one that crashes stops (see `Member`). Commands and replies are bytes, as the log and the wire hold them, so
 ## the user chooses the codec (`Term.encode` for a type of the user, for instance).
 ##
-## `snapshot` gives the bytes of a state and `restore(bytes, machine_version)` the state of those bytes (and of the
-## version of the machine that made them, which is 0 until machines have versions), so the log can be cut: `restore`
+## `version` is the newest version of the machine that this program supports (0 or more); it supports every version
+## from 0 up to it. The group applies its commands under one version: a leader writes it in the log once every member
+## supports it, it never goes down, and `apply` gets the one that the group has at the entry that it applies, so the
+## entries before a change follow the old rules and those after it the new ones, on every member, and a rolling upgrade
+## does not make them disagree. A member whose `version` is below the version of its snapshot or of the entry that it
+## applies ends with `raft.unsupported_version`, as it cannot read what it would apply: start a member again on a
+## program no older than the one that it ran.
+##
+## `snapshot(state, version)` gives the bytes of a state, in the layout of `version`, the one that the group has at the
+## entry that the snapshot ends with (the layout of a newer program is not read by a member that is still on the old
+## one), and `restore(bytes, machine_version)` the state of those bytes, with that same version, so the log can be cut: `restore`
 ## of `snapshot` of a state is a state that `apply` takes as it takes that one, on every member, whatever the order of a
 ## map or the version of the program that wrote it (a member of a newer version restores the snapshot of an older
 ## one). `snapshot` is called after `apply` of an entry, with the state at that entry, every `Config.snapshot_every`
@@ -39,9 +48,10 @@ end
 ## saw.
 struct Machine[S]
   init: Fn[S]
-  apply: Fn[S, Bytes, Applied[S]]
-  snapshot: Fn[S, Bytes]
+  apply: Fn[S, Bytes, Int, Applied[S]]
+  snapshot: Fn[S, Int, Bytes]
   restore: Fn[Bytes, Int, Result[S]]
+  version: Int
 end
 
 ## The way to the other members, as the address `me` of this one. `send` gives one message to a member, at most

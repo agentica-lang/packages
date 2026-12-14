@@ -9,6 +9,7 @@ import Log from "log"
 import Reads from "reads"
 import Rpc from "rpc"
 import Snapshots from "snapshots"
+import Versions from "versions"
 import {Ack, Effect, Node, Role, Stepped, arm, idle, progress_of, quorum} from "node"
 
 ## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
@@ -18,6 +19,17 @@ def own_entry(node: Node, entry: Types.Entry) -> Stepped
 
   sent = broadcast(leader, false)
   Stepped(node: sent.node, effects: [Effect.Persist(none, [entry])] + sent.effects)
+end
+
+## A leader that has heard a newer version from every member than its log holds appends the `Version` entry for it.
+def raising(node: Node) -> Stepped
+  case Versions.raised(node)
+    some(version) ->
+      entry = next_entry(node, Types.EntryKind.Version, Versions.data(version))
+      own_entry(node.with(logged_version: version), entry)
+
+    none -> idle(node)
+  end
 end
 
 def next_entry(node: Node, kind: Types.EntryKind, data: Bytes) -> Types.Entry
@@ -62,7 +74,7 @@ end
 ## sender steps down.
 def heard(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
   if append.term < node.term
-    reply = Rpc.AppendReply(term: node.term, success: false, match_index: 0)
+    reply = Rpc.AppendReply(term: node.term, success: false, match_index: 0, version: node.config.version)
     Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
   else
     case node.role
@@ -96,14 +108,7 @@ def acked(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
   if node.role != Role.Leader or reply.term != node.term
     idle(node)
   else
-    # Any reply in our term, a refusal too, shows that the peer took us for the leader when it got the round.
-    known = progress_of(node, from)
-    noted = node.with(progress: node.progress.put(from, known.with(acked_round: max(known.acked_round, reply.round))))
-    if reply.success
-      matched(noted, from, reply.match_index)
-    else
-      serve(backed_off(noted, from, reply.match_index))
-    end
+    noted_then(node, from, reply.round, reply.version, ->(held: Node) { appended(held, from, reply) })
   end
 end
 
@@ -111,7 +116,14 @@ end
 ## sender steps down.
 def installing(node: Node, leader: String, install: Rpc.InstallSnapshot) -> Stepped
   if install.term < node.term
-    reply = Rpc.SnapshotReply(term: node.term, last_index: install.last_index, received: 0, round: install.round)
+    reply = Rpc.SnapshotReply(
+      term: node.term,
+      last_index: install.last_index,
+      received: 0,
+      round: install.round,
+      version: node.config.version,
+    )
+
     Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Installed(reply))])
   else
     case node.role
@@ -126,23 +138,7 @@ def chunk_acked(node: Node, from: String, reply: Rpc.SnapshotReply) -> Stepped
   if node.role != Role.Leader or reply.term != node.term
     idle(node)
   else
-    known = progress_of(node, from)
-    noted = node.with(progress: node.progress.put(from, known.with(acked_round: max(known.acked_round, reply.round))))
-    case node.snapshot
-      some(snapshot) if snapshot.index == reply.last_index and known.next_index <= Log.base_index(node.log) ->
-        # A reply that does not move the offset is one more for a chunk that was answered (a duplicate, or the answer
-        # to a heartbeat's repeat): sending then would start a second chain of chunks, so the heartbeat stays
-        # the retry.
-        offset = min(reply.received, snapshot.bytes.size)
-        if offset == known.offset
-          serve(idle(noted))
-        else
-          held = noted.progress.put(from, known.with(acked_round: noted.progress[from].acked_round, offset: offset))
-          serve(send_chunk(noted.with(progress: held), from, snapshot))
-        end
-
-      _ -> serve(idle(noted))
-    end
+    noted_then(node, from, reply.round, reply.version, ->(held: Node) { chunk_answered(held, from, reply) })
   end
 end
 
@@ -159,6 +155,50 @@ def serve(stepped: Stepped) -> Stepped
 end
 
 private
+
+# What a reply in our term does: it is noted, the version that it says may be raised, and then the reply is
+# answered; the
+# `Version` entry goes out ahead of the answer, so it is never after an `Apply`.
+def noted_then(node: Node, peer: String, round: Int, version: Int, answer: Fn[Node, Stepped]) -> Stepped
+  raised = raising(noting(node, peer, round, version))
+  answered = answer.call(raised.node)
+  Stepped(node: answered.node, effects: raised.effects + answered.effects)
+end
+
+# Any reply in our term, a refusal too, shows that the peer took us for the leader when it got the round, and says
+# the version that it supports.
+def noting(node: Node, peer: String, round: Int, version: Int) -> Node
+  known = progress_of(node, peer)
+  noted = known.with(acked_round: max(known.acked_round, round), version: Versions.noted(known.version, version))
+  node.with(progress: node.progress.put(peer, noted))
+end
+
+def appended(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
+  if reply.success
+    matched(node, from, reply.match_index)
+  else
+    serve(backed_off(node, from, reply.match_index))
+  end
+end
+
+def chunk_answered(node: Node, from: String, reply: Rpc.SnapshotReply) -> Stepped
+  known = progress_of(node, from)
+  case node.snapshot
+    some(snapshot) if snapshot.index == reply.last_index and known.next_index <= Log.base_index(node.log) ->
+      # A reply that does not move the offset is one more for a chunk that was answered (a duplicate, or the answer
+      # to a heartbeat's repeat): sending then would start a second chain of chunks, so the heartbeat stays
+      # the retry.
+      offset = min(reply.received, snapshot.bytes.size)
+      if offset == known.offset
+        serve(idle(node))
+      else
+        held = node.progress.put(from, known.with(offset: offset))
+        serve(send_chunk(node.with(progress: held), from, snapshot))
+      end
+
+    _ -> serve(idle(node))
+  end
+end
 
 def send_entries(node: Node, peer: String) -> Stepped
   before = progress_of(node, peer)
@@ -218,6 +258,7 @@ def receive_chunk(node: Node, leader: String, install: Rpc.InstallSnapshot) -> S
           last_index: install.last_index,
           received: taken.received,
           round: install.round,
+          version: node.config.version,
         )
 
         Stepped(
@@ -297,7 +338,14 @@ def replicate(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
       # in the
       # reply (etcd's conflict term) would let it skip that term at once. Later, if a log is ever long and divergent.
       hint = max(0, min(Log.last_index(node.log), append.prev_index - 1))
-      reply = Rpc.AppendReply(term: node.term, success: false, match_index: hint, round: append.round)
+      reply = Rpc.AppendReply(
+        term: node.term,
+        success: false,
+        match_index: hint,
+        round: append.round,
+        version: node.config.version,
+      )
+
       Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
   end
 end
@@ -367,7 +415,14 @@ def waiting(node: Node, leader: String, match: Int, durable: Int, round: Int) ->
 end
 
 def success(node: Node, leader: String, match: Int, round: Int) -> Effect
-  reply = Rpc.AppendReply(term: node.term, success: true, match_index: match, round: round)
+  reply = Rpc.AppendReply(
+    term: node.term,
+    success: true,
+    match_index: match,
+    round: round,
+    version: node.config.version,
+  )
+
   Effect.Send(leader, Rpc.Message.Appended(reply))
 end
 

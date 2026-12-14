@@ -39,14 +39,15 @@ struct Total
 end
 
 # The state is a number. A command and a reply are bytes, so that the user decides how: `Term` here.
-def apply(total: Int, command: Bytes) -> Raft.Applied[Int]
+# `apply` also gets the version of the group (see Machine versions), which this machine does not need.
+def apply(total: Int, command: Bytes, _version: Int) -> Raft.Applied[Int]
   next = total + Term.decode(command, Add).unwrap!.amount
   Raft.Applied(state: next, reply: Term.encode(Total(value: next)).unwrap!)
 end
 
 # The snapshot of the state is its own bytes, and `restore` reads them back: the log is cut after a snapshot, so a
 # member that is behind, or that starts again, gets the state from it.
-def snapshot(total: Int) -> Bytes = Term.encode(Total(value: total)).unwrap!
+def snapshot(total: Int, _version: Int) -> Bytes = Term.encode(Total(value: total)).unwrap!
 
 def restore(bytes: Bytes, _version: Int) -> Result[Int]
   held = try Term.decode(bytes, Total)
@@ -54,7 +55,7 @@ def restore(bytes: Bytes, _version: Int) -> Result[Int]
 end
 
 def counter() -> Raft.Machine[Int]
-  Raft.Machine(init: -> { 0 }, apply: &apply, snapshot: &snapshot, restore: &restore)
+  Raft.Machine(init: -> { 0 }, apply: &apply, snapshot: &snapshot, restore: &restore, version: 1)
 end
 
 def add(member: Raft.Ref[Int], amount: Int) -> Result[Int]
@@ -136,16 +137,16 @@ A member is an actor. It owns a node of the core (`Core.step`: an input in, the 
 
 - `Raft.command(member, bytes, timeout_ms)` gives a command to the leader and waits until the group has committed it and your `apply` has run on the leader; the answer is the reply of `apply`. A follower that knows the leader forwards it (see Reads). A command whose caller gave up is still applied.
 - `Raft.query(member, read)` is a linearizable read, and `Raft.local_query(member, read)` reads the state of that member, which may be behind the group (see Reads).
-- `Raft.status(member)` is a look at a member: its role, term, the leader it knows, and the commit and applied indexes (the same today: a member applies what it learns is committed in the same step). It is for an operator or a health check, not a read of the state.
+- `Raft.status(member)` is a look at a member: its role, term, the leader it knows, the commit and applied indexes (the same today: a member applies what it learns is committed in the same step) and `version`, the version of the group at the applied index, so an operator sees that a rolling upgrade is done when every member says the new one. It is for an operator or a health check, not a read of the state.
 - `Raft.stop(member)` ends it and returns when its address, its ticks and its storage are free: the callers that wait get `raft.closed`, and a member can start again on the same address and storage at once. Stopping a member leaves no task behind. A task that watches each member frees them (and closes the storage) even when the member did not stop, as when `apply` crashes.
 - A command that a caller retries after `raft.timeout` or `raft.unknown` may be applied twice: the group has no client sessions. A command that must not repeat carries an id, and `apply` keeps the ids that it has seen.
 - A member that starts again on the same storage keeps its term, its vote, its snapshot and the log after it. It restores the snapshot with `restore`, if there is one, and applies the entries after it as it learns that they are committed, so `apply` sees every command that the snapshot does not cover again. It must give the same answers: no clock, no random numbers, nothing of the machine it runs on.
 
 ## Snapshots
 
-A log that only grows fills the disk and takes ever longer to read and to send to a member that is behind. A member that has applied `snapshot_every` commands since its last snapshot (`Raft.Config`, 4096 by default) asks your `Machine` for one: `snapshot(state)` gives the bytes of the state, which the storage keeps (`save_snapshot`) and then drops the entries up to it, so the log holds about `snapshot_every` entries plus what is not yet committed. A member keeps the last `snapshot_every` entries before its snapshot in memory, so a follower that is a little behind (a slow link, a restart) gets entries from a leader and not the whole state. Take a number that is small enough for the disk and large enough that the state is not written all the time: a snapshot is the whole state, so its cost is the size of the state for each `snapshot_every` commands.
+A log that only grows fills the disk and takes ever longer to read and to send to a member that is behind. A member that has applied `snapshot_every` commands since its last snapshot (`Raft.Config`, 4096 by default) asks your `Machine` for one: `snapshot(state, version)` gives the bytes of the state, in the layout of `version`, the one that the group has at the entry that the snapshot ends with (a program of version 2 that writes a new layout while the group is still on 1 writes the old one, which a member of version 1 can read), which the storage keeps (`save_snapshot`) and then drops the entries up to it, so the log holds about `snapshot_every` entries plus what is not yet committed. A member keeps the last `snapshot_every` entries before its snapshot in memory, so a follower that is a little behind (a slow link, a restart) gets entries from a leader and not the whole state. Take a number that is small enough for the disk and large enough that the state is not written all the time: a snapshot is the whole state, so its cost is the size of the state for each `snapshot_every` commands.
 
-- **The contract of the machine.** `snapshot` and `restore` are the codec of your state, as `apply` is the one of your commands: `Term.encode` and `Term.decode` of a struct that holds it do (a list or a map is not a type that `Term` takes at the top, so wrap it). `restore(snapshot(state))` must be a state that `apply` takes as it takes `state`, on every member and in every version of your program that can be in the group at once. `snapshot` is called after `apply` of the entry that it ends with; `restore` can give an error, which ends the member as a crash of `apply` does. `restore` also gets the `machine_version` of the snapshot, which is kept with it on the disk and sent with it to a follower; it is 0 in this version, until machines have versions of their own, so a machine reads it to tell an old layout of its bytes from a new one later. The bytes are kept in memory by the leader (the latest snapshot) as long as the member runs, and read whole at the start: **a state that is larger than the memory of a member is not supported**; the streamed and incremental snapshots of the thesis are for a user who has that need.
+- **The contract of the machine.** `snapshot` and `restore` are the codec of your state, as `apply` is the one of your commands: `Term.encode` and `Term.decode` of a struct that holds it do (a list or a map is not a type that `Term` takes at the top, so wrap it). `restore(snapshot(state))` must be a state that `apply` takes as it takes `state`, on every member and in every version of your program that can be in the group at once. `snapshot` is called after `apply` of the entry that it ends with; `restore` can give an error, which ends the member as a crash of `apply` does. `restore` also gets the `machine_version` of the snapshot, which is kept with it on the disk and sent with it to a follower; it is the version that the group had at the entry that the snapshot ends with (see Machine versions), so a machine reads it to tell an old layout of its bytes from a new one. The bytes are kept in memory by the leader (the latest snapshot) as long as the member runs, and read whole at the start: **a state that is larger than the memory of a member is not supported**; the streamed and incremental snapshots of the thesis are for a user who has that need.
 - **A member that is behind.** A leader does not have the entries that a snapshot replaced, so a follower whose next entry is one of them gets the snapshot instead (`InstallSnapshot`, section 7 and Figure 13 of the paper), in chunks of at most what a frame of the transport holds (`max_bytes`), one after the other: each reply says how many bytes the follower holds, the leader sends the next chunk from there, and a heartbeat repeats the chunk when a message was lost. A chunk that comes twice or out of order changes nothing, and a new snapshot starts again. When the last chunk is in, the follower makes the snapshot durable, drops the entries that it covers (and keeps the ones after it when its log has the entry that the snapshot ends with, else its whole log goes), restores its state machine from it, and only then tells the leader.
 - **On the disk.** See Disk storage. The memory store keeps the latest snapshot and the log after it, so a restart in the same program finds them.
 - **What to watch.** `Raft.status` gives the `applied` index of a member, which jumps to the index of the snapshot when a follower installs one. A follower that installs a snapshot again and again cannot keep up with `snapshot_every`: the leader replaces the entries before the follower reads them, so raise it. A storage that fails to save a snapshot ends the member, as any failed write does. A chunk of a snapshot is sent again with every heartbeat while it is unanswered, so a round trip longer than the heartbeat costs bandwidth: size `heartbeat` (or `max_bytes`) for the link. The latest snapshot is kept in memory as bytes by the leader and by the followers, besides the state of the machine, so a member holds about twice the size of the state. A `restore` that fails ends the member, and it does so again at every later start that finds that snapshot: fix the machine or remove the storage.
@@ -167,11 +168,122 @@ A **follower that knows the leader forwards** a `command` or a `query` to it, ov
 - A read is confirmed by the replies of a majority, and a follower replies once the entries that it has just been sent are on its disk: while a follower's disk is slow and entries are pending, a read can wait for it. This costs time and never correctness.
 - The group has no client sessions, so a call that is repeated can be done twice: a command that a caller sends again after `raft.timeout` or `raft.unknown` may be applied twice, forwarded or not, and a transport must give a message at most once, as a duplicate of a forwarded command would apply it twice. Reads can be repeated freely.
 
+## Machine versions
+
+A program changes: a new release of your machine may treat a command in another way. In a group that runs a rolling upgrade, members of the two releases live together for a while, and each must do the same with each entry, or they diverge. `Machine.version` is the newest version that your program supports (0 or more, and it supports every version below it), and the group applies its commands under one version, as in ra:
+
+- **The version is in the log.** Every reply of a follower (to an AppendEntries or to a chunk of a snapshot) says the newest version it supports. A leader that has heard from every member in its term, not from a majority of them, writes a `Version` entry with the lowest of those versions (its own included), if that is higher than the version in its log. The entry is like any other: it is replicated, committed, snapshotted and, before it is committed, can be cut by a new leader. A group of one writes it at once, and a machine of version 0 never writes one.
+- **`apply` gets the version of the entry.** The entries before a `Version` entry are applied under the version before it, and the ones after it under the new one, on every member, a member that starts again or catches up included: so `apply` keeps the old rules for the lower versions for as long as old entries can be replayed (until a snapshot has replaced them, and for a member that restores one, `restore` gets the version of the snapshot).
+- **The version never goes down.** A group raises the version once every member supports it: while a member is on an older program, or is down and has not told the leader, the group stays where it is, and its new rules wait. A member that is down for good, or that is never upgraded, blocks the raise until the changes of the members of a later phase can remove it from the group. A rolling upgrade is then to start the members one by one on the new program, which can be done while commands go on, with the old rules until the last one is on it.
+- **A program that is too old stops.** A member whose `version` is lower than the version of its snapshot, or of a `Version` entry that it applies, ends with `raft.unsupported_version`: its callers that wait get that kind, `Raft.start` gives it for a snapshot that it cannot read, and `Raft.stop` returns it. It never applies an entry that it cannot read, so it never diverges. Until it applies the `Version` entry it is a member like any other, and it may lead for a short time (its reply to the leader said that it supports the version that it does not yet have to apply); it ends when it gets to the entry or to a snapshot of the group.
+- **Rolling back.** Do not start a member again on a program older than the one it ran, and roll back only before the last member has been upgraded. The leader writes the version on what each member said in its term, so a member that is downgraded after its last reply, and before the entry is committed, gets the entry that it cannot apply and ends: a rollback is a stop of that member, never a different state.
+- **The version before this one.** Its replies have no `version` and do not decode, so they are dropped: a group of members of both does not run. Machine versions begin with this version, so the first upgrade is a restart of the whole group.
+
+A group of three that is upgraded from version 1 to 2, where a command adds twice its amount from version 2 on:
+
+```agentica
+import Memnet from "pkg/raft/memnet"
+import Memstore from "pkg/raft/memstore"
+import Raft from "pkg/raft/raft"
+
+struct Add
+  amount: Int
+end
+
+struct Total
+  value: Int
+end
+
+# What the same command does depends on the version of the group, which is the same on every member.
+def weight(version: Int) -> Int
+  if version >= 2
+    2
+  else
+    1
+  end
+end
+
+def apply(total: Int, command: Bytes, version: Int) -> Raft.Applied[Int]
+  next = total + Term.decode(command, Add).unwrap!.amount * weight(version)
+  Raft.Applied(state: next, reply: Term.encode(Total(value: next)).unwrap!)
+end
+
+def snapshot(total: Int, _version: Int) -> Bytes = Term.encode(Total(value: total)).unwrap!
+
+def restore(bytes: Bytes, _version: Int) -> Result[Int]
+  held = try Term.decode(bytes, Total)
+  ok(held.value)
+end
+
+def start(
+  name: String,
+  names: List[String],
+  net: Memnet.Net,
+  store: Memstore.Store,
+  clock: Raft.Manual,
+  version: Int,
+) -> Raft.Ref[Int]
+  Raft.start(
+    Raft.Config(members: names),
+    Raft.Machine(init: -> { 0 }, apply: &apply, snapshot: &snapshot, restore: &restore, version: version),
+    Memnet.transport(net, name),
+    Memstore.storage(store),
+    clock.ticks,
+  ).unwrap!
+end
+
+def ticks_until_led(member: Raft.Ref[Int], clock: Raft.Manual) -> Void
+  for _ in 1..200
+    break if Raft.leader(member).unwrap!.some?
+
+    clock.advance.call(1).unwrap!
+  end
+end
+
+def add(member: Raft.Ref[Int], amount: Int) -> Result[Int]
+  reply = try Raft.command(member, Term.encode(Add(amount: amount)).unwrap!)
+  ok((try Term.decode(reply, Total)).value)
+end
+
+def main() -> Void
+  net = Memnet.new()
+  clock = Raft.manual()
+  names = ["a", "b", "c"]
+  stores = names.map(->(_name: String) { Memstore.new() })
+  members = (0...3).map(->(k: Int) { start(names[k], names, net, stores[k], clock, 1) })
+  ticks_until_led(members[0], clock)
+  puts(add(members[0], 5))
+  # Each member stops and starts again on its storage, with the program of version 2. The group stays on version 1.
+  for k in 0...3
+    Raft.stop(members[k]).unwrap!
+    members = members.set(k, start(names[k], names, net, stores[k], clock, 2))
+    ticks_until_led(members[k], clock)
+    if k < 2
+      puts(add(members[k], 5))
+    end
+  end
+
+  # The leader has heard of all three members on version 2 after a few heartbeats, and writes the version.
+  clock.advance.call(10).unwrap!
+  puts(add(members[0], 5))
+  for member in members
+    _ = Raft.stop(member)
+  end
+end
+```
+
+```output
+ok(5)
+ok(10)
+ok(15)
+ok(25)
+```
+
 ## The ports
 
 A port is a record of functions, so that a test or another adapter takes its place.
 
-- `Machine`: `init`, `apply(state, command) -> Applied(state, reply)`, `snapshot(state) -> Bytes` and `restore(bytes, machine_version) -> Result[state]`. The package cannot encode a type of yours, so commands, replies and snapshots are bytes and you choose the codec (see Snapshots).
+- `Machine`: `init`, `apply(state, command, version) -> Applied(state, reply)` (`version` is the one of the group at that entry, see Machine versions), `snapshot(state, version) -> Bytes`, `restore(bytes, machine_version) -> Result[state]` and `version`, the newest version that this program supports. The package cannot encode a type of yours, so commands, replies and snapshots are bytes and you choose the codec (see Snapshots).
 - `Transport` (`Memnet.transport(net, address)` for members in one program, `Net.transport(net, group)` on a `cluster`): `send(to, bytes)` at most once, `listen(function)`, `watch(function)` (the function is called with the name of a member when the way to it comes up, so that a leader heartbeats at once), `close()` (it may be called again) and the largest message, `max_bytes`. A message that is lost, as when an inbox is full, is sent again by Raft itself. Members are known by their address, so two groups on one `Memnet` need different member names. `max_bytes` must hold a frame of the group (its name and the names of the members count), else `Raft.start` is `raft.argument`; a command that no frame could carry is `raft.too_large`.
 - `Storage` (`Memstore.storage(store)`: in memory, and what a restart in the same program finds; `Disk.storage(dir)`: on files, see Disk storage): `load()`, `save_vote(term, vote)` that is durable when it returns, and `write(after, entries, done)` that cuts the log after an index when there is one, appends, and calls `done` when it is durable, from `write` itself or from another task (a write with no entries calls it too, in its turn; entries that do not follow the log, or a cut past its end or below the snapshot, are `raft.argument`), and `save_snapshot(snapshot, tail, done)`, one more write in the same order: it makes the snapshot (`index`, `term`, `members`, `bytes`, `machine_version`) durable, drops the entries up to its index and calls `done`. `tail` is `Tail.Keep` (the log has the entry at `snapshot.index`, so the entries after it stay) or `Tail.Drop` (the snapshot replaces the log, which may be shorter than it): a `Keep` of a log that ends below its index is `raft.argument`. The storage looks at the index only: the member has checked the term of that entry, and the log after a `Keep` is based at the term of the snapshot. After it, `load()` gives the snapshot and a log that starts after it. A `done` that cannot reach the member because its inbox stayed full ends the member, as a follower would otherwise wait for it for ever. `failed()` is true once the disk broke after a `write` had returned: a member ends when it is. `close()` frees what the disk holds: the storage is yours until `Raft.start` returns ok (on an error you close it), and after that the member calls `close` once, when it is gone, and a `done` that comes after is ignored. `close` waits for the writes that the storage accepted, and calls their `done`, so they are durable when it returns; it may be called again, and a `write`, `save_vote` or `save_snapshot` after it is `raft.closed`. A storage of your own passes `Conformance.run_all` (`pkg/raft/conformance`), the cases that the memory store and the disk store pass: give it a function that makes a fresh `Place` (a function that opens a storage over it, as a restart does, and one that removes it), and fail the test with `Conformance.failures(outcomes)`.
 - Ticks: `Raft.Ticks.Every(ms)` is one tick each `ms` of real time. `Raft.manual()` gives a source that a test moves: `advance(n)` gives `n` ticks to every member, and returns when no message is left on its way, so a test never sleeps; `settle()` only waits for that. A write that a slow disk still holds is not a message: `advance` does not wait for it, and the group cannot go on until the disk reports. `seed` of `Raft.Config`, for tests, makes the election timeouts repeat; without it each start draws fresh entropy. Every time of the group is in ticks: a follower that hears nothing for `election_min` to `election_max` ticks starts an election and a leader sends a heartbeat every `heartbeat` ticks (`Raft.Config`).
@@ -253,13 +365,13 @@ struct Site
 end
 
 # The state is a number and a command is one byte to add to it.
-def apply(total: Int, command: Bytes) -> Raft.Applied[Int]
+def apply(total: Int, command: Bytes, _version: Int) -> Raft.Applied[Int]
   next = total + command[0]
   Raft.Applied(state: next, reply: Bytes.from_list([next]).unwrap!)
 end
 
 # A snapshot is the number in two bytes.
-def snapshot(total: Int) -> Bytes = Bytes.from_list([total / 256, total % 256]).unwrap!
+def snapshot(total: Int, _version: Int) -> Bytes = Bytes.from_list([total / 256, total % 256]).unwrap!
 
 def restore(bytes: Bytes, _version: Int) -> Result[Int] = ok(bytes[0] * 256 + bytes[1])
 
@@ -268,7 +380,7 @@ def start(name: String, names: List[String]) -> Site
   net = Net.start(node, names).unwrap!
   member = Raft.start(
     Raft.Config(members: names),
-    Raft.Machine(init: -> { 0 }, apply: &apply, snapshot: &snapshot, restore: &restore),
+    Raft.Machine(init: -> { 0 }, apply: &apply, snapshot: &snapshot, restore: &restore, version: 1),
     Net.transport(net, "raft"),
     Memstore.storage(Memstore.new()),
     Raft.Ticks.Every(20),
@@ -328,7 +440,7 @@ ok(12)
 
 **A demo only:** there is no TLS between the nodes and the HTTP API has no authentication, so run it on a network that you trust.
 
-`examples/kv/kv.agc` is a key-value store on a group over `cluster`, with a small HTTP API, and `examples/kv/docker-compose.yml` runs three nodes of it. The state is a `Map[String, String]` (its snapshot is a struct that holds it, in `Term`), a command is a `Put` or a `Delete` in `Term`, the log is on disk (`Disk.storage` on `DATA_DIR/NODE_NAME`, `SNAPSHOT_EVERY` commands between snapshots, 1000 by default), and every node answers every call: a follower forwards a write or a read to the leader. From the folder of the package:
+`examples/kv/kv.agc` is a key-value store on a group over `cluster`, with a small HTTP API, and `examples/kv/docker-compose.yml` runs three nodes of it. The state is a `Map[String, String]` (its snapshot is a struct that holds it, in `Term`), a command is a `Put` or a `Delete` in `Term`, the machine is of version 1 (a release that changes what a command does raises `VERSION` in `kv.agc` and keeps the old rules in `apply` for the lower versions, see Machine versions), the log is on disk (`Disk.storage` on `DATA_DIR/NODE_NAME`, `SNAPSHOT_EVERY` commands between snapshots, 1000 by default), and every node answers every call: a follower forwards a write or a read to the leader. From the folder of the package:
 
 ```sh
 docker compose -f examples/kv/docker-compose.yml up --build
@@ -378,6 +490,7 @@ The kind of an error is a constant of `Raft`; branch on it, never on the text.
 | `raft.unknown` | the leader was deposed, or replaced while the command was forwarded, before it was applied: it may or may not take effect |
 | `raft.closed` | the member ended |
 | `raft.argument` | the members, the times or the address are wrong |
+| `raft.unsupported_version` | the machine of this member supports a version lower than the one of the group, so the member ended instead of applying what it cannot read (see Machine versions) |
 | `raft.corrupt` | what the storage holds cannot be (a vote for a stranger, a term below the log, a snapshot that is not the base of the log) |
 
 An `apply` that crashes ends its member: a member cannot skip an entry that the others applied, and a machine that crashes does so on every member. Its callers get `raft.timeout`, later calls `raft.closed`, and `Raft.stop` gives the crash (kind `task.crashed`) once it has freed the address and the ticks. A member that ends by itself (its storage failed) loses the commands in its inbox in the same way.

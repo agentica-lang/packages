@@ -35,6 +35,7 @@ export Types.NOT_LEADER
 export Types.TIMEOUT
 export Types.TOO_LARGE
 export Types.UNKNOWN
+export Types.UNSUPPORTED_VERSION
 export Member.Ref
 export Member.command
 export Member.leader

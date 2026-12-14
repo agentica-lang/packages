@@ -9,6 +9,10 @@ import Raft from "../src/raft"
 import Rpc from "../src/core/rpc"
 import Slow from "slow"
 
+# What a command adds to the numbers under the rules of version 2 and later: a program that is upgraded changes what a
+# command does.
+UPGRADED = 1_000
+
 ## The members that run (by name), and the storage of each one, which outlives it. The disk of a member can be
 ## paused, to hold its writes until `flush`. Every message that a member sends is checked against its storage (see
 ## `audit`), and the breaks of the rules go to the count of `breaks`. `faults` holds what a test did to the network:
@@ -24,6 +28,7 @@ struct Group
   names: List[String]
   stores: Map[String, Memstore.Store]
   slow: Map[String, Slow.Slow]
+  versions: Map[String, Int]
   breaks: ATS[String, Int]
   clock: Raft.Manual
   members: Map[String, Raft.Ref[List[Int]]]
@@ -42,12 +47,13 @@ struct Numbers
   items: List[Int]
 end
 
-def machine() -> Raft.Machine[List[Int]]
+def machine(version: Int = 0) -> Raft.Machine[List[Int]]
   Raft.Machine(
     init: -> { [] },
-    apply: ->(state: List[Int], command: Bytes) { applied(state, command) },
-    snapshot: ->(state: List[Int]) { Term.encode(Numbers(items: state)).unwrap! },
+    apply: ->(state: List[Int], command: Bytes, at: Int) { applied(state, command, at) },
+    snapshot: ->(state: List[Int], _version: Int) { Term.encode(Numbers(items: state)).unwrap! },
     restore: &restore_numbers,
+    version: version,
   )
 end
 
@@ -55,9 +61,10 @@ end
 def numbered(apply: Fn[Int, Bytes, Raft.Applied[Int]]) -> Raft.Machine[Int]
   Raft.Machine(
     init: -> { 0 },
-    apply: apply,
-    snapshot: ->(state: Int) { Term.encode(Total(sum: state)).unwrap! },
+    apply: ->(state: Int, command: Bytes, _version: Int) { apply.call(state, command) },
+    snapshot: ->(state: Int, _version: Int) { Term.encode(Total(sum: state)).unwrap! },
     restore: &restore_total,
+    version: 0,
   )
 end
 
@@ -71,9 +78,18 @@ def restore_total(bytes: Bytes, _version: Int) -> Result[Int]
   ok(held.sum)
 end
 
-def applied(state: List[Int], command: Bytes) -> Raft.Applied[List[Int]]
-  next = state.push(Term.decode(command, Add).unwrap_or(Add(number: 0)).number)
+def applied(state: List[Int], command: Bytes, version: Int) -> Raft.Applied[List[Int]]
+  number = Term.decode(command, Add).unwrap_or(Add(number: 0)).number
+  next = state.push(number + bonus(version))
   Raft.Applied(state: next, reply: Term.encode(Total(sum: next.sum)).unwrap!)
+end
+
+def bonus(version: Int) -> Int
+  if version >= 2
+    UPGRADED
+  else
+    0
+  end
 end
 
 def command(number: Int) -> Bytes = Term.encode(Add(number: number)).unwrap!
@@ -88,6 +104,7 @@ def start(
   seed: Optional[Int] = none,
   pending: Int = 1_024,
   every: Int = 4_096,
+  version: Int = 0,
 ) -> Result[Group]
   names = (0...size).map(->(i) { "n#{i}" })
   stores: Map[String, Memstore.Store] = {}
@@ -108,6 +125,7 @@ def start(
     names: names,
     stores: stores,
     slow: disks,
+    versions: names.reduce({}, ->(held, name) { held.put(name, version) }),
     breaks: ATS.new(),
     clock: Raft.manual(),
     members: empty,
@@ -146,13 +164,19 @@ def boot(group: Group, name: String) -> Result[Group]
       max_pending: group.pending,
       snapshot_every: group.every,
     ),
-    machine(),
+    machine(group.versions[name]),
     audited(group, name),
     storage_of(group, name),
     group.clock.ticks,
   )
 
   ok(group.with(members: group.members.put(name, member)))
+end
+
+## The member `name` stops and starts again on its storage, on a program that supports `version`.
+def restart(group: Group, name: String, version: Int) -> Result[Group]
+  stopped = try kill(group, name)
+  boot(stopped.with(versions: stopped.versions.put(name, version)), name)
 end
 
 def storage_of(group: Group, name: String) -> Raft.Storage = Slow.storage(group.slow[name])

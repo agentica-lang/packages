@@ -36,7 +36,8 @@ end
 ## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a snapshot
 ## too).
 ##
-## `installs` counts the snapshots of a leader that a node restored.
+## `installs` counts the snapshots of a leader that a node restored. `versions` is the newest version of the state
+## machine that each node supports, and a restart upgrades the node by one up to `newest`, as a rolling upgrade does.
 ##
 ## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` or
 ## `SaveSnapshot` effect waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits;
@@ -50,6 +51,8 @@ struct Cluster
   batch: Int
   every: Int
   bytes: Int
+  versions: List[Int]
+  newest: Int
   starts: Int
   installs: Int
   proposals: Int
@@ -71,6 +74,7 @@ def config(
   batch: Int = 64,
   every: Int = 4_096,
   bytes: Int = 262_144,
+  version: Int = 0,
 ) -> Core.Config
   Core.Config(
     me: me,
@@ -82,6 +86,7 @@ def config(
     max_entries: batch,
     max_bytes: bytes,
     snapshot_every: every,
+    version: version,
   )
 end
 
@@ -130,10 +135,19 @@ def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster = shaped(se
 
 ## The same, with a node that asks for a snapshot every `every` entries and sends at most `bytes` of a snapshot or of the
 ## entries of a message.
-def shaped(seed: Int, batch: Int, saved: List[Core.Saved], every: Int, bytes: Int) -> Cluster
+def shaped(
+  seed: Int,
+  batch: Int,
+  saved: List[Core.Saved],
+  every: Int,
+  bytes: Int,
+  versions: List[Int] = [],
+  newest: Int = 0,
+) -> Cluster
   names = (0...saved.size).map(->(k) { "n#{k}" })
+  supported = (0...saved.size).map(->(k) { version_of(versions, k) })
   nodes = (0...saved.size).map(
-    ->(k) { Core.recover(config(names, names[k], seed, batch, every, bytes), 0, saved[k]).unwrap! },
+    ->(k) { Core.recover(config(names, names[k], seed, batch, every, bytes, supported[k]), 0, saved[k]).unwrap! },
   )
 
   Cluster(
@@ -142,6 +156,8 @@ def shaped(seed: Int, batch: Int, saved: List[Core.Saved], every: Int, bytes: In
     batch: batch,
     every: every,
     bytes: bytes,
+    versions: supported,
+    newest: newest,
     starts: 0,
     installs: 0,
     proposals: 0,
@@ -329,12 +345,19 @@ end
 def restart(c: Cluster, i: Int) -> Result[Cluster]
   before = c.nodes[i]
   entropy = c.seed + 7919 * (c.starts + 1)
-  node = try Core.recover(config(c.names, c.names[i], entropy, c.batch, c.every, c.bytes), before.now, c.saved[i])
+  version = upgraded(c.versions[i], c.newest)
+  node = try Core.recover(
+    config(c.names, c.names[i], entropy, c.batch, c.every, c.bytes, version),
+    before.now,
+    c.saved[i],
+  )
+
   try must(node.term >= before.term, "#{c.names[i]} came back in term #{node.term} from term #{before.term}")
   nodes = c.nodes.set(i, node)
   try Invariants.log_matching(nodes, i)
   back = c.with(
     nodes: nodes,
+    versions: c.versions.set(i, version),
     writes: c.writes.set(i, []),
     starts: c.starts + 1,
     history: Invariants.restarted(c.history, i, c.saved[i]),
@@ -382,7 +405,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   disks = c.saved.set(i, replayed.saved)
   nodes = c.nodes.set(i, stepped.node)
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
-  history = try Invariants.applying(history, c.names, i, stepped)
+  history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   moved = c.with(
@@ -465,6 +488,22 @@ def restores(effects: List[Core.Effect]) -> Int
       end
     },
   ).size
+end
+
+def version_of(versions: List[Int], i: Int) -> Int
+  if i < versions.size
+    versions[i]
+  else
+    0
+  end
+end
+
+def upgraded(version: Int, newest: Int) -> Int
+  if version < newest
+    version + 1
+  else
+    version
+  end
 end
 
 def held_by(c: Cluster, i: Int) -> Shell.Carried = Shell.carried(c.shells[i], c.ledger)

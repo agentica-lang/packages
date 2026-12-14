@@ -7,8 +7,9 @@ import Logger from "std/logger"
 import Calls from "../core/calls"
 import Core from "../core/core"
 import Rpc from "../core/rpc"
+import Versions from "../core/versions"
 import Types from "../types"
-import {Held, LOST} from "held"
+import {ENDED, Held, LOST} from "held"
 import {GONE, Mailbox, Msg, tell} from "mailbox"
 
 ## One input to the core, and its effects carried out in order. `client` is the caller of the command that is the
@@ -33,9 +34,30 @@ def enact[S](held: Held[S], step: Calls.Step) -> Result[Held[S]]
   ok(current)
 end
 
-## The callers that still wait get `raft.closed`.
+## The callers that still wait get `raft.closed`, or the error that ended the member (see `Held.ended`).
 def close[S](held: Held[S]) -> Void
-  _ = enact(held, Calls.Step(calls: held.calls, actions: Calls.closed(held.calls)))
+  actions = case held.ended.get(ENDED)
+    ok(text) -> Calls.closed(held.calls, Types.UNSUPPORTED_VERSION, text)
+    error(_) -> Calls.closed(held.calls)
+  end
+
+  _ = enact(held, Calls.Step(calls: held.calls, actions: actions))
+end
+
+## A machine that supports versions up to `supported` cannot read a snapshot or a `Version` entry above it: it logs
+## that and gives the error that ends the member, instead of applying what the others apply under rules that it does
+## not have.
+def ensure_supported(supported: Int, member: String, version: Int) -> Result[Void]
+  case Versions.supports(supported, version)
+    ok(_) -> ok()
+    error(e) ->
+      Logger.err(
+        "raft: the machine does not support the version of the group",
+        {"member": member, "supported": supported.to_s, "group": version.to_s},
+      )
+
+      error(e.message, kind: e.kind)
+  end
 end
 
 private
@@ -188,8 +210,8 @@ def snapshot_at[S](held: Held[S], index: Int, term: Int) -> Result[Held[S]]
     index: index,
     term: term,
     members: Core.members(held.node),
-    bytes: held.machine.snapshot.call(held.state),
-    machine_version: Types.MACHINE_VERSION,
+    bytes: held.machine.snapshot.call(held.state, held.version),
+    machine_version: held.version,
   )
 
   run(held, Core.Input.Snapshotted(snapshot), none)
@@ -207,8 +229,9 @@ end
 
 # A snapshot of the leader replaces the state machine and what it applied.
 def restore[S](held: Held[S], snapshot: Types.Snapshot) -> Result[Held[S]]
+  try ensure_supported(held.machine.version, Core.me(held.node), snapshot.machine_version)
   state = try held.machine.restore.call(snapshot.bytes, snapshot.machine_version)
-  ok(held.with(state: state, applied: snapshot.index))
+  ok(held.with(state: state, applied: snapshot.index, version: snapshot.machine_version))
 end
 
 # The write is handed to the storage, which calls `done` when it is durable.
@@ -277,16 +300,29 @@ def apply_all[S](held: Held[S], entries: List[Types.Entry]) -> Result[Held[S]]
   ok(current)
 end
 
-# A command goes to the state machine; the other entries only move the index. The caller that waits for an entry
-# gets its reply: a leader keeps its log and `Deposed`, which comes before the entries of its successor are applied,
-# drops the callers of a member that stopped leading, so the entry at an index that someone waits for is the command
-# that it gave.
+# A command goes to the state machine under the version of the group at its index, and a `Version` entry changes it
+# for the entries after it; the others only move the index. The caller that waits for an entry gets its reply: a leader
+# keeps its log and `Deposed`, which comes before the entries of its successor are applied, drops the callers of a
+# member that stopped leading, so the entry at an index that someone waits for is the command that it gave.
 def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
   case entry.kind
     Types.EntryKind.Command ->
-      applied = held.machine.apply.call(held.state, entry.data)
+      applied = held.machine.apply.call(held.state, entry.data, held.version)
       enact(held.with(state: applied.state), Calls.applied(held.calls, entry.index, applied.reply))
 
-    _ -> ok(held)
+    Types.EntryKind.Version ->
+      version = try Versions.read(entry)
+      try ensure_supported(held.machine.version, Core.me(held.node), version)
+      if version < held.version
+        return error(
+          "raft: the version entry at #{entry.index} lowers the version #{held.version}",
+          kind: Types.CORRUPT,
+        )
+      end
+
+      ok(held.with(version: version))
+
+    Types.EntryKind.Noop -> ok(held)
+    Types.EntryKind.Config -> ok(held)
   end
 end

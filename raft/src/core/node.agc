@@ -21,6 +21,9 @@ import Snapshots from "snapshots"
 ##
 ## When the commit index is `snapshot_every` entries or more past the snapshot (the log base), the node asks for a new
 ## snapshot (the `Snapshot` effect), which replaces the entries up to it.
+##
+## `version` is the newest version of the state machine that this node supports (0, the one before any `Version` entry,
+## is supported by all). A leader raises the version of the group only to the newest that every member supports.
 struct Config
   me: String
   members: List[String]
@@ -31,6 +34,7 @@ struct Config
   max_entries: Int = 64
   max_bytes: Int = 262_144
   snapshot_every: Int = 4_096
+  version: Int = 0
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -44,13 +48,15 @@ end
 ## What a leader knows of a peer: the next index to send it, the last index known to be the same in its log and in the
 ## leader's, and whether a message of it is out without a reply: a new entry is sent only to a peer that has none, and
 ## the heartbeat sends again whatever the reply. A peer whose next index is at or below the base of the log gets the
-## snapshot, and `offset` is how many bytes of it the peer holds.
+## snapshot, and `offset` is how many bytes of it the peer holds. `version` is the newest version of the machine that
+## the peer said it supports in this term, once it has.
 struct Progress
   next_index: Int
   match_index: Int
   inflight: Bool = false
   acked_round: Int = 0
   offset: Int = 0
+  version: Optional[Int] = none
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
@@ -76,7 +82,9 @@ end
 ## leader started for its reads, `queued` are the reads that wait for an entry of its term to be committed and `reads`
 ## those that wait for a majority; they are failed, and the round starts over, when it steps down. `snapshot` is the
 ## latest snapshot (the log starts after it, so it is there whenever the log has a base) and `incoming` the chunks of one
-## that a leader is sending; the term changing drops them.
+## that a leader is sending; the term changing drops them. `logged_version` is the version of the last `Version` entry
+## of the log, or of the snapshot when it has none, that a leader keeps to raise it and never lower it: it is only
+## kept up to date while the node leads.
 struct Node
   config: Config
   peers: List[String]
@@ -93,6 +101,7 @@ struct Node
   reads: List[Read]
   snapshot: Optional[Types.Snapshot]
   incoming: Optional[Snapshots.Incoming]
+  logged_version: Int
   now: Int
   deadline: Int
   heartbeat_at: Int

@@ -10,6 +10,42 @@ struct Cut
   max_bytes: Int
 end
 
+# What a member of the version before this one sends: an AppendReply with no `version`.
+struct OldReply
+  term: Int
+  success: Bool
+  match_index: Int
+  round: Int
+end
+
+enum OldMessage
+  Appended(OldReply)
+end
+
+struct NewReply
+  term: Int
+  success: Bool
+  match_index: Int
+  round: Int
+  version: Int
+end
+
+enum NewMessage
+  Appended(NewReply)
+end
+
+struct NewEnvelope
+  group: String
+  from: String
+  message: NewMessage
+end
+
+struct OldEnvelope
+  group: String
+  from: String
+  message: OldMessage
+end
+
 def must(condition: Bool, text: String) -> Result[Void]
   return ok() if condition
 
@@ -17,7 +53,7 @@ def must(condition: Bool, text: String) -> Result[Void]
 end
 
 def kinds() -> Prop.Gen[Types.EntryKind]
-  Prop.one_of([Types.EntryKind.Command, Types.EntryKind.Noop, Types.EntryKind.Config])
+  Prop.one_of([Types.EntryKind.Command, Types.EntryKind.Noop, Types.EntryKind.Config, Types.EntryKind.Version])
 end
 
 # Entries with consecutive indexes from `first`, and data of up to 40 bytes.
@@ -111,6 +147,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             success: n.second.second.second,
             match_index: n.second.first,
             round: n.first.second,
+            version: term,
           ),
         )
       3 -> Rpc.Message.Append(p.second.second.first)
@@ -138,6 +175,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             last_index: n.first.second,
             received: n.second.first,
             round: p.second.second.second.second,
+            version: n.first.second,
           ),
         )
       _ ->
@@ -171,6 +209,8 @@ def test_a_failed_answer_keeps_the_kinds_of_the_package_and_any_other_kind_is_un
   try Test.eq(try failure_of(Types.BUSY), Rpc.Answer.Failed(Types.BUSY))
   try Test.eq(try failure_of(Types.NOT_LEADER), Rpc.Answer.Failed(Types.NOT_LEADER))
   try Test.eq(try failure_of("raft.invented"), Rpc.Answer.Failed(Types.UNKNOWN))
+  # A member that ends with it answers nothing: a peer that sends it is wrong.
+  try Test.eq(try failure_of(Types.UNSUPPORTED_VERSION), Rpc.Answer.Failed(Types.UNKNOWN))
   try Test.eq(try failure_of("db.constraint"), Rpc.Answer.Failed(Types.UNKNOWN))
   Test.eq(try failure_of(""), Rpc.Answer.Failed(Types.UNKNOWN))
 end
@@ -377,4 +417,22 @@ def test_hostile_bytes_are_corrupt_and_never_halt() -> Result[Void]
   end
 
   ok()
+end
+
+def test_a_reply_of_the_version_before_machine_versions_does_not_decode() -> Result[Void]
+  old = OldEnvelope(
+    group: "raft",
+    from: "b",
+    message: OldMessage.Appended(OldReply(term: 1, success: true, match_index: 2, round: 0)),
+  )
+
+  try Test.eq(Rpc.decode(Term.encode(old).unwrap!).ok?, false)
+  # The same stand-in with the field decodes, so it is the missing field that fails.
+  fresh = NewEnvelope(
+    group: "raft",
+    from: "b",
+    message: NewMessage.Appended(NewReply(term: 1, success: true, match_index: 2, round: 0, version: 1)),
+  )
+
+  Test.eq(Rpc.decode(Term.encode(fresh).unwrap!).ok?, true)
 end

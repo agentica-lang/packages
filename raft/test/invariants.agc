@@ -10,6 +10,7 @@ import Core from "../src/core/core"
 import Log from "../src/core/log"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
+import Versions from "../src/core/versions"
 
 ## The history of a run, not of a node. `leaders` maps a term to its leader, `votes` maps "node/term" to the member
 ## voted for and `vote_logs` to the log of the voter when it voted. `reads` are the reads that nodes were asked for and
@@ -52,6 +53,26 @@ def empty(size: Int) -> History
     heard: {},
     reads: {},
   )
+end
+
+# The entries that a machine of `supported` is handed, from the version `version` of the group: none under a version
+# above what it supports, and no `Version` entry that goes down.
+def versioned(name: String, supported: Int, version: Int, entries: List[Types.Entry]) -> Result[Void]
+  current = version
+  for entry in entries
+    if entry.kind == Types.EntryKind.Version
+      raised = try Versions.read(entry)
+      try must(raised >= current, "#{name} was handed Version(#{raised}) after version #{current}")
+      current = raised
+    end
+
+    try must(
+      current <= supported,
+      "#{name} applied entry #{entry.index} under version #{current}, supports #{supported}",
+    )
+  end
+
+  ok()
 end
 
 def must(condition: Bool, text: String) -> Result[Void]
@@ -263,7 +284,10 @@ end
 
 ## What the state machine of node `i` has been handed: the entries of `Apply` are those of the log of the node of the
 ## same step, in order from where the machine was, and the sequences of two nodes are always one a prefix of the other.
-def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> Result[History]
+## The version of the group at an entry is that of the last `Version` entry up to it, so two nodes that are handed the
+## same entries apply each under the same version; a node whose machine supports versions up to `supported` is never
+## handed an entry under a higher one, and the version never goes down.
+def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped, supported: Int) -> Result[History]
   mine = h.applied[i]
   for effect in stepped.effects
     case effect
@@ -273,6 +297,7 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
           "#{names[i]} was handed #{entries.map(->(entry) { entry.index })} after #{mine.size} entries",
         )
 
+        try versioned(names[i], supported, version_after(mine), entries)
         mine = mine + entries
 
       Core.Effect.Restore(snapshot) ->
@@ -280,6 +305,12 @@ def applying(h: History, names: List[String], i: Int, stepped: Core.Stepped) -> 
         try must(
           held.size == snapshot.index and (held.empty? or held[held.size - 1].term == snapshot.term),
           "#{names[i]} restored a snapshot at #{snapshot.index} that holds #{held.size} entries",
+        )
+
+        try must(
+          snapshot.machine_version == version_after(held) and snapshot.machine_version <= supported,
+          "#{names[i]} restored a snapshot of version #{snapshot.machine_version} that holds version " +
+          "#{version_after(held)}, and supports #{supported}",
         )
 
         mine = held
@@ -320,8 +351,12 @@ def snapshot_of(entries: List[Types.Entry], term: Int, members: List[String]) ->
     term: term,
     members: members,
     bytes: Term.encode(State(entries: entries)).unwrap!,
+    machine_version: version_after(entries),
   )
 end
+
+## The version of the group after `entries`, which are the first ones of a log.
+def version_after(entries: List[Types.Entry]) -> Int = Versions.logged(Log.append(Log.empty(), entries), none)
 
 def restored(snapshot: Types.Snapshot) -> Result[List[Types.Entry]]
   state = try Term.decode(snapshot.bytes, State)

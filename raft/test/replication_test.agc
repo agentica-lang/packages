@@ -469,7 +469,7 @@ def test_a_leader_does_not_believe_a_follower_that_matches_past_its_log() -> Res
   stepped = Core.step(leader, Core.Input.Received("b", success(1, 99)))
   try Test.eq(
     stepped.node.progress.get("b", Core.Progress(next_index: 0, match_index: 0)),
-    Core.Progress(next_index: 2, match_index: 1),
+    Core.Progress(next_index: 2, match_index: 1, version: some(0)),
   )
 
   try Test.eq(Core.step(stepped.node, Core.Input.Received("c", success(1, 99))).node.commit_index, 1)

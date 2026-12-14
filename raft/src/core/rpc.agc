@@ -41,11 +41,14 @@ end
 
 ## AppendEntries RPC, results. `match_index` is `prev_index` plus the entries that the message carried, when it
 ## succeeded: the last index known to match the leader, which is not always the last index of the follower's log.
+## `version` is the newest version of the machine that the sender supports, which a leader needs from every member
+## before it raises the version of the group.
 struct AppendReply
   term: Int
   success: Bool
   match_index: Int
   round: Int = 0
+  version: Int = 0
 end
 
 ## InstallSnapshot RPC, arguments (Figure 13): one chunk of the snapshot of the leader that holds the entries up to
@@ -74,6 +77,7 @@ struct SnapshotReply
   last_index: Int
   received: Int
   round: Int = 0
+  version: Int = 0
 end
 
 ## What a follower asks of the leader for a caller of its own: to take a command, or to say how far the log must be
