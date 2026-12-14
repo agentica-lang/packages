@@ -298,9 +298,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      of an entry, for the core and the frames), and the node, in parts that import each other in one
                      direction: node <- reads and versions <- replication <- election <- core. src/core/node.agc the
                      state (Config, Role, Progress, Ack, Read, Node, Effect, Stepped) and what every part shares
-                     (`idle`, `advance`,
-                     `arm`, `quorum`, `progress_of`; `Core` re-exports the types), src/core/reads.agc the read-index
-                     reads of the leader (a leaf: it never sends, it returns `start_round` for a round of heartbeats),
+                     (`idle`, `advance`, `arm`, `quorum`, `progress_of`; `Core` re-exports the types),
+                     src/core/reads.agc the read-index reads of the leader (a leaf: it never sends, it returns
+                     `start_round` for a round of heartbeats),
                      src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
                      log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
                      support, from the `Progress.version` that the replies of AppendEntries and of a chunk of a snapshot

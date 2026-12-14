@@ -10,6 +10,42 @@ struct Cut
   max_bytes: Int
 end
 
+# What a member of the version before this one sends: an AppendReply with no `version`.
+struct OldReply
+  term: Int
+  success: Bool
+  match_index: Int
+  round: Int
+end
+
+enum OldMessage
+  Appended(OldReply)
+end
+
+struct NewReply
+  term: Int
+  success: Bool
+  match_index: Int
+  round: Int
+  version: Int
+end
+
+enum NewMessage
+  Appended(NewReply)
+end
+
+struct NewEnvelope
+  group: String
+  from: String
+  message: NewMessage
+end
+
+struct OldEnvelope
+  group: String
+  from: String
+  message: OldMessage
+end
+
 def must(condition: Bool, text: String) -> Result[Void]
   return ok() if condition
 
@@ -381,4 +417,22 @@ def test_hostile_bytes_are_corrupt_and_never_halt() -> Result[Void]
   end
 
   ok()
+end
+
+def test_a_reply_of_the_version_before_machine_versions_does_not_decode() -> Result[Void]
+  old = OldEnvelope(
+    group: "raft",
+    from: "b",
+    message: OldMessage.Appended(OldReply(term: 1, success: true, match_index: 2, round: 0)),
+  )
+
+  try Test.eq(Rpc.decode(Term.encode(old).unwrap!).ok?, false)
+  # The same stand-in with the field decodes, so it is the missing field that fails.
+  fresh = NewEnvelope(
+    group: "raft",
+    from: "b",
+    message: NewMessage.Appended(NewReply(term: 1, success: true, match_index: 2, round: 0, version: 1)),
+  )
+
+  Test.eq(Rpc.decode(Term.encode(fresh).unwrap!).ok?, true)
 end

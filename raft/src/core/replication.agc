@@ -108,9 +108,7 @@ def acked(node: Node, from: String, reply: Rpc.AppendReply) -> Stepped
   if node.role != Role.Leader or reply.term != node.term
     idle(node)
   else
-    raised = raising(noting(node, from, reply.round, reply.version))
-    answered = appended(raised.node, from, reply)
-    Stepped(node: answered.node, effects: raised.effects + answered.effects)
+    noted_then(node, from, reply.round, reply.version, ->(held: Node) { appended(held, from, reply) })
   end
 end
 
@@ -140,9 +138,7 @@ def chunk_acked(node: Node, from: String, reply: Rpc.SnapshotReply) -> Stepped
   if node.role != Role.Leader or reply.term != node.term
     idle(node)
   else
-    raised = raising(noting(node, from, reply.round, reply.version))
-    answered = chunk_answered(raised.node, from, reply)
-    Stepped(node: answered.node, effects: raised.effects + answered.effects)
+    noted_then(node, from, reply.round, reply.version, ->(held: Node) { chunk_answered(held, from, reply) })
   end
 end
 
@@ -159,6 +155,15 @@ def serve(stepped: Stepped) -> Stepped
 end
 
 private
+
+# What a reply in our term does: it is noted, the version that it says may be raised, and then the reply is
+# answered; the
+# `Version` entry goes out ahead of the answer, so it is never after an `Apply`.
+def noted_then(node: Node, peer: String, round: Int, version: Int, answer: Fn[Node, Stepped]) -> Stepped
+  raised = raising(noting(node, peer, round, version))
+  answered = answer.call(raised.node)
+  Stepped(node: answered.node, effects: raised.effects + answered.effects)
+end
 
 # Any reply in our term, a refusal too, shows that the peer took us for the leader when it got the round, and says
 # the version that it supports.
