@@ -263,7 +263,7 @@ def test_a_state_machine_is_not_handed_a_version_that_it_does_not_support_and_th
 
   try refused(Invariants.applying(held, names, 0, down, 2), "Version(1) after version 2")
   # A snapshot says the version that the state machine had, and a node that cannot support it must not restore it.
-  snapshot = Invariants.snapshot_of([two], 1, names)
+  snapshot = Invariants.snapshot_of([two], 1, Types.voters(names))
   try Test.eq(snapshot.machine_version, 2)
   restoring = Core.Stepped(
     node: snapshot_node([two], 1).with(commit_index: 1),
@@ -316,7 +316,7 @@ def test_logs_that_agree_on_a_term_agree_on_what_comes_before_it_and_a_leader_ke
 end
 
 def snapshot_node(entries: List[Types.Entry], term: Int) -> Core.Node
-  held = Invariants.snapshot_of(entries, term, ["n0", "n1", "n2"])
+  held = Invariants.snapshot_of(entries, term, Types.voters(["n0", "n1", "n2"]))
   saved = Core.Saved(term: 3, voted_for: none, log: Log.based(held.index, term), snapshot: some(held))
   Core.recover(Cluster.config(["n0", "n1", "n2"], "n0", 1), 0, saved).unwrap!
 end
@@ -329,7 +329,7 @@ def test_a_snapshot_must_hold_what_the_run_committed_and_what_the_other_state_ma
   held = [disk_with([]), disk_with([]), disk_with([])]
   restoring = Core.Stepped(
     node: snapshot_node([seven], 1).with(commit_index: 1),
-    effects: [Core.Effect.Restore(Invariants.snapshot_of([seven], 1, names))],
+    effects: [Core.Effect.Restore(Invariants.snapshot_of([seven], 1, Types.voters(names)))],
   )
 
   # A snapshot whose last entry has the term of another entry than the one that the run committed at its index.

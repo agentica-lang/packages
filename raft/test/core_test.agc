@@ -374,7 +374,8 @@ end
 
 def test_a_node_does_not_come_back_with_a_vote_or_a_term_that_cannot_be() -> Result[Void]
   config = Cluster.config(["a", "b"], "a", 1)
-  try corrupt?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: some("z"), log: Log.empty())))
+  try corrupt?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: some(""), log: Log.empty())))
+  try Test.ok?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: some("z"), log: Log.empty())))
   try corrupt?(Core.recover(config, 0, Core.Saved(term: 1, voted_for: none, log: Cluster.log_of([1, 2]))))
   try Test.ok?(Core.recover(config, 0, Core.Saved(term: 2, voted_for: some("b"), log: Cluster.log_of([1, 2]))))
   try Test.ok?(Core.recover(config, 0, Core.Saved(term: 0, voted_for: none, log: Log.empty())))
@@ -384,13 +385,7 @@ end
 
 def test_options_that_cannot_run_are_refused_with_the_argument_kind() -> Result[Void]
   base = Cluster.config(["a", "b"], "a", 1)
-  bad = [
-    base.with(me: "z"),
-    base.with(members: ["a", "a"]),
-    base.with(heartbeat: 0),
-    base.with(heartbeat: 5),
-    base.with(election_min: 11),
-  ]
+  bad = [base.with(members: ["a", "a"]), base.with(heartbeat: 0), base.with(heartbeat: 5), base.with(election_min: 11)]
 
   for options in bad
     case Core.start(options, 0)

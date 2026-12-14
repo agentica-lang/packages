@@ -60,7 +60,7 @@ struct InstallSnapshot
   leader: String
   last_index: Int
   last_term: Int
-  members: List[String]
+  members: List[Types.Member]
   offset: Int
   data: Bytes
   done: Bool
@@ -228,7 +228,7 @@ end
 
 ## What a frame of an InstallSnapshot from `leader` holds besides the bytes of its chunk, whatever the numbers in it: a
 ## chunk of `max_bytes` less this fits a frame of `max_bytes`.
-def install_overhead(group: String, leader: String, members: List[String]) -> Result[Int]
+def install_overhead(group: String, leader: String, members: List[Types.Member]) -> Result[Int]
   widest = InstallSnapshot(
     term: WIDEST_INT,
     leader: leader,

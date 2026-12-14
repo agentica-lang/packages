@@ -12,13 +12,15 @@ TIMEOUT = "raft.timeout"
 CLOSED = "raft.closed"
 UNKNOWN = "raft.unknown"
 BUSY = "raft.busy"
+# A change of the members that the leader cannot start yet: another is not committed, or no entry of its term is.
+CHANGE_NOT_PERMITTED = "raft.change_not_permitted"
 UNSUPPORTED_VERSION = "raft.unsupported_version"
 # The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
 # only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
 # that sends it is wrong, and the caller gets `raft.unknown`.
-KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY])
+KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY, CHANGE_NOT_PERMITTED])
 
 ## A `Version` entry holds the version that the group applies its commands under from its index on (see `Versions`).
 enum EntryKind
@@ -36,14 +38,34 @@ struct Entry
   data: Bytes
 end
 
+## How a member takes part in the group, as in ra. A `Voter` counts in elections, commits and reads. A `NonVoter` gets
+## the log and applies it (so it holds the version of the group back) but is not counted. A `Promotable` is a `NonVoter`
+## that becomes a `Voter` once its match index reaches its `target` (a later change of the members does it).
+enum Membership
+  Voter
+  Promotable
+  NonVoter
+end
+
+## A member of a group in a `Config` entry and in a snapshot. `uid` names the data of the member, so that the same
+## `name` on a fresh storage is another member. `uid` and `target` are only kept and sent as they are for now (a later
+## change of the members reads them), and `uid` is empty until a change gives one.
+struct Member
+  name: String
+  membership: Membership = Membership.Voter
+  target: Optional[Int] = none
+  uid: String = ""
+end
+
 ## The state machine of the user at `index`, as its own bytes: what a snapshot replaces the log up to and including
-## `index` with. `term` is the term of the entry at `index`, and `members` the members of the group then.
+## `index` with. `term` is the term of the entry at `index`, and `members` the members of the group then, or empty when
+## the snapshot is of a version that did not write them (0.2.0): the options say.
 ## `machine_version` is the version that the group applied its commands under at `index`, which `restore` gets, so that
 ## a machine of a newer version reads the snapshot of an older one.
 struct Snapshot
   index: Int
   term: Int
-  members: List[String]
+  members: List[Member]
   bytes: Bytes
   machine_version: Int = MACHINE_VERSION
 end
@@ -75,3 +97,12 @@ struct Status
   applied: Int
   version: Int
 end
+
+## The members that are all voters, with no `uid`: the group of the options of a member.
+def voters(names: List[String]) -> List[Member] = names.map(->(name) { Member(name: name) })
+
+## The names of the members.
+def names(members: List[Member]) -> List[String] = members.map(->(member) { member.name })
+
+## Whether the member counts in quorums and elections.
+def voter?(member: Member) -> Bool = member.membership == Membership.Voter

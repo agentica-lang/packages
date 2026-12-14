@@ -11,13 +11,17 @@ import Snapshots from "snapshots"
 ## `election_max` (drawn again each time) starts an election, and a leader sends a heartbeat every `heartbeat`. For the
 ## paper's rule that the heartbeat is much shorter than the timeout, `heartbeat` must be below `election_min`.
 ##
-## `me` is one of `members`, which lists every member of the group once. `seed` starts the random numbers of the
+## `members` lists every member of the group once, as the node knows it at the start, all voters: a log or a snapshot
+## that holds a `Config` entry gives the members that the group has then (`Node.members`). A `me` that is not a voter
+## there is a node that is not one yet or any more: it never starts an election. `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
 ## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames` and `Rpc.install_overhead`), and a
-## leader refuses a command whose entry is over it, so that no entry is too large to send. A chunk of a snapshot is
-## `max_bytes` too.
+## leader refuses a command whose entry is over it, so that no entry is too large to send. With a `frame_bytes` (the
+## bytes of a frame of the transport, of the `group`) a chunk of a snapshot is what the frame leaves after the other
+## bytes of its message, whose members grow with the group (`Rpc.install_overhead`), and a leader refuses a change that
+## leaves no room; with none (0) a chunk is `max_bytes`.
 ##
 ## When the commit index is `snapshot_every` entries or more past the snapshot (the log base), the node asks for a new
 ## snapshot (the `Snapshot` effect), which replaces the entries up to it.
@@ -35,6 +39,8 @@ struct Config
   max_bytes: Int = 262_144
   snapshot_every: Int = 4_096
   version: Int = 0
+  group: String = ""
+  frame_bytes: Int = 0
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -75,7 +81,9 @@ struct Read
   round: Int
 end
 
-## `peers` are the members but `me`. `deadline` is the tick at which a follower or a candidate starts an election and
+## `members` are the members of the group, as the last `Config` entry of the log says (thesis 4.1: it takes
+## effect when it is appended, not when it commits, and a log that is cut goes back to the one before it), else the
+## snapshot, else the options. `deadline` is the tick at which a follower or a candidate starts an election and
 ## `heartbeat_at` the tick of the next heartbeat of a leader. `commit_index` is the last entry known to be committed
 ## and `persisted` the last index such that the disk has the log up to it. A leader has a `progress` for each peer, and
 ## a follower may have an `ack` to send; both go when the term changes. `round` is the last round of heartbeats that a
@@ -87,7 +95,7 @@ end
 ## kept up to date while the node leads.
 struct Node
   config: Config
-  peers: List[String]
+  members: List[Types.Member]
   term: Int
   voted_for: Optional[String]
   role: Role
@@ -174,8 +182,29 @@ def arm(node: Node) -> Node
   node.with(deadline: node.now + draw.value, rng: draw.state)
 end
 
-## How many members, the node included, make a majority: the one rule for elections, commits and reads.
-def quorum(node: Node) -> Int = (node.peers.size + 1) / 2 + 1
+## The members but the node itself, whatever their `membership`: the ones that a leader sends the log to and that
+## apply it, so the ones that the version of the group waits for.
+def peers(node: Node) -> List[String] = Types.names(node.members).select(->(name) { name != node.config.me })
+
+## The peers that vote: the ones that are asked for votes and counted in a commit and a read.
+def voter_peers(node: Node) -> List[String]
+  Types.names(node.members.select(&Types.voter?)).select(->(name) { name != node.config.me })
+end
+
+## Whether the node is a voter of its members: it starts no election if not.
+def voting?(node: Node) -> Bool
+  node.members.any?(->(member) { member.name == node.config.me and Types.voter?(member) })
+end
+
+## Whether the node is a member that does not vote (a `NonVoter` or a `Promotable`): it grants no vote. A node that is
+## in no list yet may be a voter by an entry that it has not got, and the group may need its vote to elect a leader that
+## has that entry, so it votes.
+def non_voting?(node: Node) -> Bool
+  node.members.any?(->(member) { member.name == node.config.me and not Types.voter?(member) })
+end
+
+## How many voters make a majority: the one rule for elections, commits and reads.
+def quorum(node: Node) -> Int = node.members.select(&Types.voter?).size / 2 + 1
 
 def progress_of(node: Node, peer: String) -> Progress
   node.progress.get(peer, Progress(next_index: 1, match_index: 0))

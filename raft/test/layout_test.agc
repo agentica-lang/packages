@@ -11,8 +11,8 @@ SRC = "src"
 # A new file of src/ is added to the list of its folder (or to ROOT_FILES, with the rule that its imports must follow).
 ROOT_FILES = ["types", "ports", "raft", "conformance", "disk", "memnet", "memstore", "net"]
 CORE_FILES = [
-  "calls", "compaction", "core", "election", "log", "node", "reads", "replication", "rng", "rpc", "snapshots",
-  "versions",
+  "calls", "compaction", "core", "election", "log", "members", "node", "reads", "replication", "rng", "rpc",
+  "snapshots", "versions",
 ]
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
 ADAPTER_FILES = [

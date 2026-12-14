@@ -14,7 +14,8 @@
 ## a `save_vote` or a `save_snapshot` after it is `raft.closed` and calls no `done`; a batch over 1 MiB is whole; and
 ## what was written is there after a close and a new storage over the same place.
 ##
-## A snapshot is what `load` gives with the log after it (`Log.based` at its index), its `machine_version` included,
+## A snapshot is what `load` gives with the log after it (`Log.based` at its index), its `machine_version` and its
+## `members` included,
 ## the entries below it are gone for good, a `write` after it carries the indexes that follow it and cannot cut below
 ## it, a `Tail.Drop` replaces the log whatever it held (a snapshot past the end of the log too), a `Tail.Keep` of a log
 ## that ends below its index is `raft.argument` (the index alone says what is kept: the term is the caller's business,
@@ -105,6 +106,7 @@ def cases() -> List[Case]
     Case(name: "a kept tail is told by the index, and the snapshot gives the term", body: &keeps_by_index),
     Case(name: "a snapshot over 1 MiB is whole", body: &holds_a_big_snapshot),
     Case(name: "a snapshot keeps the version of the machine that made it", body: &keeps_the_machine_version),
+    Case(name: "a snapshot keeps its members and a config entry its data", body: &keeps_the_members),
   ]
 end
 
@@ -408,7 +410,7 @@ end
 def snapshot(index: Int, term: Int, size: Int) -> Types.Snapshot
   block = Bytes.from_list(List.repeat(index % 256, min(size, 1_000))).unwrap!
   bytes = Bytes.concat(List.repeat(block, size / 1_000 + 1))
-  Types.Snapshot(index: index, term: term, members: ["a", "b", "c"], bytes: bytes)
+  Types.Snapshot(index: index, term: term, members: Types.voters(["a", "b", "c"]), bytes: bytes)
 end
 
 def min(a: Int, b: Int) -> Int
@@ -520,6 +522,28 @@ def keeps_the_machine_version(place: Place) -> Result[Void]
   using(
     place,
     ->(disk: Ports.Storage) { expect(try snapshot_of(disk) == some(versioned), "the machine version after a reopen") },
+  )
+end
+
+def keeps_the_members(place: Place) -> Result[Void]
+  held = snapshot(2, 1, 40).with(members: Types.voters(["x", "y"]))
+  config = Types.Entry(index: 3, term: 1, kind: Types.EntryKind.Config, data: "x,y,z".bytes)
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      try disk.write.call(none, entries(1, 2, 1) + [config], nothing())
+      try disk.save_snapshot.call(held, Types.Tail.Keep, nothing())
+      try expect(try snapshot_of(disk) == some(held), "the snapshot with its members")
+      expect(try log_of(disk) == [config], "the config entry after the snapshot")
+    },
+  )
+
+  using(
+    place,
+    ->(disk: Ports.Storage) {
+      try expect(try snapshot_of(disk) == some(held), "the members after a reopen")
+      expect(try log_of(disk) == [config], "the config entry after a reopen")
+    },
   )
 end
 

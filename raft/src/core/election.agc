@@ -7,7 +7,7 @@ import Log from "log"
 import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
-import {Effect, Node, Progress, Role, Stepped, arm, idle, quorum} from "node"
+import {Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, peers, quorum, voter_peers} from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
 ## and `catch_up` is the only way out of leading, so there is none to clear.
@@ -34,7 +34,7 @@ def campaign(node: Node) -> Stepped
 
     Stepped(
       node: candidate,
-      effects: candidate.peers.map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
+      effects: voter_peers(candidate).map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
     )
   end
 end
@@ -64,12 +64,20 @@ end
 ## RequestVote receiver (Figure 2, with the election restriction of 5.4.1).
 def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   free = node.voted_for == none or node.voted_for == some(candidate)
-  granted = request.term == node.term and free and up_to_date?(node.log, request)
+  granted = not non_voting?(node) and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
   voter = grant(node, candidate, granted)
 
   reply = Rpc.VoteReply(term: voter.term, granted: granted)
   Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
+end
+
+## The candidate's log is more up to date than ours: the later last term wins, and with the same one the longer log
+## (5.4.1).
+def ahead?(log: Log.Log, request: Rpc.RequestVote) -> Bool
+  later = request.last_log_term > Log.last_term(log)
+  longer = request.last_log_term == Log.last_term(log) and request.last_log_index > Log.last_index(log)
+  later or longer
 end
 
 def counted(node: Node, voter: String, reply: Rpc.VoteReply) -> Stepped
@@ -95,7 +103,7 @@ private
 def lead(node: Node) -> Stepped
   start = Log.last_index(node.log) + 1
   progress: Map[String, Progress] = {}
-  for peer in node.peers
+  for peer in peers(node)
     progress = progress.put(peer, Progress(next_index: start, match_index: 0))
   end
 
@@ -118,10 +126,8 @@ def grant(node: Node, candidate: String, granted: Bool) -> Node
   end
 end
 
-# The candidate's log is at least as up to date as ours: the later last term wins, and with the same one the
-# longer log.
+# The candidate's log is at least as up to date as ours.
 def up_to_date?(log: Log.Log, request: Rpc.RequestVote) -> Bool
-  later = request.last_log_term > Log.last_term(log)
-  longer = request.last_log_term == Log.last_term(log) and request.last_log_index >= Log.last_index(log)
-  later or longer
+  same = request.last_log_term == Log.last_term(log) and request.last_log_index == Log.last_index(log)
+  same or ahead?(log, request)
 end

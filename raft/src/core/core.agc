@@ -16,13 +16,14 @@ import Types from "../types"
 import Compaction from "compaction"
 import Election from "election"
 import Log from "log"
+import Members from "members"
 import Nodes from "node"
 import Reads from "reads"
 import Replication from "replication"
 import Rng from "rng"
 import Rpc from "rpc"
 import Versions from "versions"
-import {Config, Effect, Node, Role, Stepped, advance, arm, idle} from "node"
+import {Config, Effect, Node, Role, Stepped, advance, arm, idle, peers, voter_peers, voting?} from "node"
 
 export Ports.Saved
 export Nodes.Ack
@@ -42,6 +43,10 @@ export Nodes.Stepped
 ## `Read(id)` is a read that a caller asks for, whose `id` the shell chooses and keeps apart from the others, and
 ## `Abandon(ids)` drops the reads that nobody waits for any more, without an effect. `Reached(peer)` says that the way
 ## to a member came up: a leader sends it what it lacks at once, to it alone, and does not move the next heartbeat.
+## `Change(members)` is a change of the group that a caller asks for: the members that it has with one added or one
+## removed or altered (a `Types.Member` each, all as they are but the one). A leader that may start it (see
+## `Members.permitted`) appends a `Config` entry and says `Accepted` with its place, else says `Rejected` with the error
+## kind; any other node says `NotLeader`.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
@@ -51,11 +56,13 @@ enum Input
   Abandon(List[Int])
   Reached(String)
   Snapshotted(Types.Snapshot)
+  Change(List[Types.Member])
 end
 
-## A node that starts at tick `now` with an empty log, as a follower in term 0. An error of kind `raft.argument` when
-## the options do not hold: `me` is not one of the `members`, a member is twice in them, or the times are not
-## `0 < heartbeat < election_min <= election_max`.
+## A node that starts at tick `now` with an empty log, as a follower in term 0. A `me` that is not one of the voters of
+## its members (a node that is to join a group) never campaigns, and does not vote when it is a member that does not
+## vote; `Member.start` is what refuses a `me` that is not in the options. An error of kind `raft.argument` when the options do not hold: a member is twice in
+## `members`, or the times are not `0 < heartbeat < election_min <= election_max`.
 def start(config: Config, now: Int) -> Result[Node]
   recover(config, now, Ports.Saved(term: 0, voted_for: none, log: Log.empty()))
 end
@@ -72,10 +79,11 @@ end
 ## timeouts as before the crash, and members that restart together would then tie again.
 def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
   try check(config)
-  try verify(config, saved)
+  members = Members.at(saved.log, Log.last_index(saved.log), saved.snapshot, config.members)
+  try verify(saved)
   node = Node(
     config: config,
-    peers: config.members.select(->(member) { member != config.me }),
+    members: members,
     term: saved.term,
     voted_for: saved.voted_for,
     role: Role.Follower(none),
@@ -110,8 +118,14 @@ def saved(node: Node) -> Ports.Saved
   Ports.Saved(term: node.term, voted_for: node.voted_for, log: log, snapshot: node.snapshot)
 end
 
-## The members of the group.
-def members(node: Node) -> List[String] = node.config.members
+## The members of the group, as the node knows them.
+def members(node: Node) -> List[Types.Member] = node.members
+
+## The members that the group had at `index`, which the node has in its log or in its snapshot: what a snapshot of the
+## state at `index` holds.
+def members_at(node: Node, index: Int) -> List[Types.Member]
+  Members.at(node.log, index, node.snapshot, node.config.members)
+end
 
 ## The name of the node in its group.
 def me(node: Node) -> String = node.config.me
@@ -122,7 +136,7 @@ def term(node: Node) -> Int = node.term
 def now(node: Node) -> Int = node.now
 
 ## Whether `peer` is a member of the group other than the node itself.
-def knows?(node: Node, peer: String) -> Bool = node.peers.include?(peer)
+def knows?(node: Node, peer: String) -> Bool = peers(node).include?(peer)
 
 ## The tick at which `timeouts` election timeouts (the longest) have passed since now.
 def expiry(node: Node, timeouts: Int) -> Int = node.now + timeouts * node.config.election_max
@@ -177,6 +191,7 @@ def step(node: Node, input: Input) -> Stepped
     Input.Abandon(ids) -> Reads.abandoned(node, ids)
     Input.Reached(peer) -> reached(node, peer)
     Input.Snapshotted(snapshot) -> Compaction.taken(node, snapshot)
+    Input.Change(members) -> Replication.change(node, members)
   end
 
   Stepped(
@@ -188,9 +203,7 @@ end
 private
 
 def check(config: Config) -> Result[Void]
-  if not config.members.include?(config.me)
-    error("raft: #{config.me} is not one of the members #{config.members}", kind: Types.ARGUMENT)
-  elsif config.members.uniq.size != config.members.size
+  if config.members.uniq.size != config.members.size
     error("raft: a member is twice in #{config.members}", kind: Types.ARGUMENT)
   elsif config.max_entries < 1 or config.max_bytes < 1 or config.snapshot_every < 1
     error("raft: max_entries, max_bytes and snapshot_every must be at least 1", kind: Types.ARGUMENT)
@@ -207,9 +220,12 @@ def check(config: Config) -> Result[Void]
   end
 end
 
-def verify(config: Config, saved: Ports.Saved) -> Result[Void]
-  if saved.voted_for.some? and not config.members.include?(saved.voted_for.unwrap!)
-    error("raft: the saved vote #{saved.voted_for} is not a member of #{config.members}", kind: Types.CORRUPT)
+# A vote is for any name: the member it was for may have left since, and the `Config` entries that had it are gone.
+def verify(saved: Ports.Saved) -> Result[Void]
+  if saved.voted_for.some? and saved.voted_for.unwrap!.empty?
+    error("raft: the saved vote is for no name", kind: Types.CORRUPT)
+  elsif not snapshot_listed?(saved)
+    error("raft: the saved snapshot holds members that no group has", kind: Types.CORRUPT)
   elsif not snapshot_fits?(saved)
     error("raft: the saved snapshot is not the base of the saved log", kind: Types.CORRUPT)
   elsif saved.term < Log.last_term(saved.log)
@@ -218,11 +234,17 @@ def verify(config: Config, saved: Ports.Saved) -> Result[Void]
     error("raft: the saved log has an entry that cannot be encoded", kind: Types.CORRUPT)
   elsif Versions.corrupt?(saved.log)
     error("raft: the saved log has a version entry that does not hold a version", kind: Types.CORRUPT)
+  elsif Members.corrupt?(saved.log)
+    error("raft: the saved log has a config entry that does not hold members", kind: Types.CORRUPT)
   elsif Versions.of_snapshot(saved.snapshot) < 0
     error("raft: the saved snapshot has a version below 0", kind: Types.CORRUPT)
   else
     ok()
   end
+end
+
+def snapshot_listed?(saved: Ports.Saved) -> Bool
+  saved.snapshot.map(->(snapshot) { Members.listed?(snapshot.members) }).unwrap_or(true)
 end
 
 # The snapshot is the base of the log, whose entries start after it.
@@ -254,6 +276,9 @@ end
 def tick(node: Node) -> Stepped
   if not due?(node)
     idle(node)
+  elsif node.role != Role.Leader and not voting?(node)
+    # A node that is not a member asks for no votes: it waits for a `Config` entry that has it, or for its leader.
+    idle(arm(node))
   else
     case node.role
       Role.Leader -> Replication.heartbeat(node)
@@ -266,7 +291,7 @@ end
 # What a leader sends a peer whose link is new is what it sends at a heartbeat, to that peer only.
 def reached(node: Node, peer: String) -> Stepped
   case node.role
-    Role.Leader if node.peers.include?(peer) -> Replication.send_to(node, peer)
+    Role.Leader if knows?(node, peer) -> Replication.send_to(node, peer)
     _ -> idle(node)
   end
 end
@@ -280,11 +305,35 @@ def due?(node: Node) -> Bool
 end
 
 def received(node: Node, from: String, message: Rpc.Message) -> Stepped
-  return idle(node) if not node.peers.include?(from)
+  return idle(node) if not heard_from?(node, from, message)
 
   current = Election.catch_up(node, message_term(message))
   stepped = dispatch(current, from, message)
   Stepped(node: stepped.node, effects: deposition(node, current) + stepped.effects)
+end
+
+# What a node listens to. Hearing an AppendEntries or a chunk from a name that it does not know is on purpose, a wider
+# trust than a vote: a node that is behind may not know yet that its leader is a member, and the transport is what says
+# who a sender is. A message that holds members that no group has is dropped whole, as one of a peer that does not
+# follow the protocol. A RequestVote counts from a voter that the node knows and, for the liveness of a group
+# that grew,
+# from a candidate whose log is more up to date than ours, which a member of the group of the latest `Config` entry may
+# be before this node has the entry (thesis 4.1: without it, the new voters could not be elected by the old ones that
+# lack the entry). A leader hears only the voters that it knows, as ra's does: a claim that nobody checks must not
+# depose it. A node that was removed and does not know it has a log that is not ahead, so its votes and their replies
+# move no term (the disruption of 4.2.3).
+def heard_from?(node: Node, from: String, message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Append(append) -> Members.sound?(append.entries)
+    Rpc.Message.Install(install) -> Members.listed?(install.members)
+    Rpc.Message.Request(request) -> voter_peers(node).include?(from) or unknown_ahead?(node, request)
+    Rpc.Message.Voted(_) -> voter_peers(node).include?(from)
+    _ -> knows?(node, from)
+  end
+end
+
+def unknown_ahead?(node: Node, request: Rpc.RequestVote) -> Bool
+  node.role != Role.Leader and Election.ahead?(node.log, request)
 end
 
 def dispatch(node: Node, from: String, message: Rpc.Message) -> Stepped

@@ -4,6 +4,7 @@ import Memnet from "../src/adapters/memnet"
 import Memstore from "../src/adapters/memstore"
 import Raft from "../src/raft"
 import Rpc from "../src/core/rpc"
+import Types from "../src/types"
 
 # The member on real actors: a group on a memory network with a manual clock, so that a test gives the ticks and no
 # test waits for time. Each test ends with the members stopped and checks that no task is left.
@@ -346,7 +347,7 @@ def test_a_command_at_the_limit_of_a_frame_is_sent_and_one_over_is_refused_for_a
   group = try Group.start(3, max, name)
   leader = try Group.elect(group)
   # One limit serves the entries and the chunks of a snapshot, so the wider of the two messages sets it.
-  overhead = try Rpc.install_overhead(name, leader, group.names)
+  overhead = try Rpc.install_overhead(name, leader, Types.voters(group.names))
   try Test.assert(overhead > try Rpc.append_overhead(name, leader), "a chunk carries more than an append")
   room = max - overhead
   # The largest command that the group takes: it is near what a frame holds, and the followers get it.
@@ -379,7 +380,7 @@ end
 def test_a_transport_that_holds_an_append_frame_but_not_an_install_frame_is_refused() -> Result[Void]
   before = Task.pending_count()
   append = try Rpc.append_overhead("raft", "n0")
-  install = try Rpc.install_overhead("raft", "n0", ["n0", "n1", "n2"])
+  install = try Rpc.install_overhead("raft", "n0", Types.voters(["n0", "n1", "n2"]))
   try Test.assert(append < install, "an install frame is not wider than an append frame")
   try Test.eq(kind_of(Group.start(3, install)), Raft.ARGUMENT)
   group = try Group.start(3, install + 1)

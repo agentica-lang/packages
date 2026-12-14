@@ -160,7 +160,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             leader: n.second.second.first,
             last_index: n.first.second,
             last_term: n.second.first,
-            members: [n.second.second.first, "b"],
+            members: Types.voters([n.second.second.first, "b"]),
             offset: n.first.second,
             data: p.second.second.second.first,
             done: n.second.second.second,
@@ -208,6 +208,7 @@ end
 def test_a_failed_answer_keeps_the_kinds_of_the_package_and_any_other_kind_is_unknown() -> Result[Void]
   try Test.eq(try failure_of(Types.BUSY), Rpc.Answer.Failed(Types.BUSY))
   try Test.eq(try failure_of(Types.NOT_LEADER), Rpc.Answer.Failed(Types.NOT_LEADER))
+  try Test.eq(try failure_of(Types.CHANGE_NOT_PERMITTED), Rpc.Answer.Failed(Types.CHANGE_NOT_PERMITTED))
   try Test.eq(try failure_of("raft.invented"), Rpc.Answer.Failed(Types.UNKNOWN))
   # A member that ends with it answers nothing: a peer that sends it is wrong.
   try Test.eq(try failure_of(Types.UNSUPPORTED_VERSION), Rpc.Answer.Failed(Types.UNKNOWN))

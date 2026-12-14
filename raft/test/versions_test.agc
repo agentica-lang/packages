@@ -55,7 +55,7 @@ def test_a_new_leader_keeps_the_version_that_its_log_holds_and_does_not_write_it
 end
 
 def test_the_version_of_a_snapshot_counts_as_the_version_of_the_log() -> Result[Void]
-  held = Types.Snapshot(index: 5, term: 1, members: ["n0"], bytes: "".bytes, machine_version: 4)
+  held = Types.Snapshot(index: 5, term: 1, members: Types.voters(["n0"]), bytes: "".bytes, machine_version: 4)
   try Test.eq(Versions.logged(Log.based(5, 1), some(held)), 4)
   try Test.eq(Versions.logged(Log.empty(), none), 0)
   entry = Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Version, data: Versions.data(6))
@@ -95,7 +95,7 @@ def test_a_node_does_not_come_back_on_a_log_with_a_version_entry_that_holds_none
   bad = Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Version, data: "no".bytes)
   saved = Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), [bad]))
   try Test.eq(Sites.kind_of(Core.recover(config, 0, saved)), Types.CORRUPT)
-  held = Types.Snapshot(index: 1, term: 1, members: ["a"], bytes: "".bytes, machine_version: -1)
+  held = Types.Snapshot(index: 1, term: 1, members: Types.voters(["a"]), bytes: "".bytes, machine_version: -1)
   negative = Core.Saved(term: 1, voted_for: none, log: Log.based(1, 1), snapshot: some(held))
   try Test.eq(Sites.kind_of(Core.recover(config, 0, negative)), Types.CORRUPT)
   Test.eq(Sites.kind_of(Core.recover(config.with(version: -1), 0, Cluster.fresh())), Types.ARGUMENT)

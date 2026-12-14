@@ -8,7 +8,7 @@
 
 import Types from "../types"
 import Log from "log"
-import {Node, Role, progress_of} from "node"
+import {Node, Role, peers, progress_of} from "node"
 
 ## What a `Version` entry holds.
 struct Change
@@ -39,14 +39,12 @@ end
 ## fails `apply` of every member that gets to it, so no member goes on past it under a version of its own.
 def logged(log: Log.Log, snapshot: Optional[Types.Snapshot]) -> Int
   held = of_snapshot(snapshot)
-  entries = Log.to_list(log).select(->(entry) { entry.kind == Types.EntryKind.Version })
+  entries = Log.of_kind(log, Types.EntryKind.Version)
   ([held] + entries.map(->(entry) { read(entry).unwrap_or(held) })).max.unwrap_or(held)
 end
 
 ## Whether the log holds a `Version` entry that does not decode.
-def corrupt?(log: Log.Log) -> Bool
-  Log.to_list(log).any?(->(entry) { entry.kind == Types.EntryKind.Version and not read(entry).ok? })
-end
+def corrupt?(log: Log.Log) -> Bool = Log.of_kind(log, Types.EntryKind.Version).any?(->(entry) { not read(entry).ok? })
 
 ## Whether a machine that supports versions up to `supported` can apply under `version`: a `raft.unsupported_version`
 ## error when it cannot, and `raft.corrupt` for a version below 0.
@@ -76,7 +74,7 @@ end
 ## The version that a leader may raise the group to now: the newest that it and every peer support, when it is above
 ## the version of its log.
 def raised(node: Node) -> Optional[Int]
-  versions = node.peers.map(->(peer) { progress_of(node, peer).version })
+  versions = peers(node).map(->(peer) { progress_of(node, peer).version })
   return none if node.role != Role.Leader or versions.any?(->(version) { version.none? })
 
   everyone = [node.config.version] + versions.map(->(version) { version.unwrap_or(node.config.version) })

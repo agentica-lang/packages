@@ -69,10 +69,14 @@ def start[S](
   storage: Ports.Storage,
   clock: Ports.Clock,
 ) -> Result[Ref[S]]
+  if not config.members.include?(transport.me)
+    return error("raft: #{transport.me} is not one of the members #{config.members}", kind: Types.ARGUMENT)
+  end
+
   saved = try storage.load.call()
   overhead = max(
     try Rpc.append_overhead(config.group, transport.me),
-    try Rpc.install_overhead(config.group, transport.me, config.members),
+    try Rpc.install_overhead(config.group, transport.me, Types.voters(config.members)),
   )
 
   if overhead >= transport.max_bytes
@@ -93,6 +97,8 @@ def start[S](
     max_bytes: transport.max_bytes - overhead,
     snapshot_every: config.snapshot_every,
     version: machine.version,
+    group: config.group,
+    frame_bytes: transport.max_bytes,
   )
 
   node = try Core.recover(core, 0, saved)

@@ -11,7 +11,7 @@ struct Incoming
   term: Int
   last_index: Int
   last_term: Int
-  members: List[String]
+  members: List[Types.Member]
   machine_version: Int
   parts: List[Bytes]
   received: Int

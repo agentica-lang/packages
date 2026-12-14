@@ -29,6 +29,7 @@ export Types.Role
 export Types.Status
 export Types.ARGUMENT
 export Types.BUSY
+export Types.CHANGE_NOT_PERMITTED
 export Types.CLOSED
 export Types.CORRUPT
 export Types.NOT_LEADER
