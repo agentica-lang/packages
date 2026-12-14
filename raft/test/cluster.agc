@@ -179,7 +179,7 @@ def shaped(
     writes: saved.map(->(_) { [] }),
     enqueued: saved.map(->(_) { 0 }),
     wire: [],
-    history: Invariants.empty(saved.size),
+    history: Invariants.empty(saved.size).with(initial: named),
     shells: saved.map(->(_) { Shell.new(0) }),
     ledger: Shell.empty(),
   )
@@ -431,7 +431,6 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
   try Invariants.changing(history, before, stepped.node)
-  try Invariants.promoted(history, c.names, before, stepped.node, disks)
   moved = c.with(
     nodes: nodes,
     saved: disks,
@@ -444,13 +443,19 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
 
   if stepped.node.log != before.log
     try Invariants.log_matching(nodes, i)
+    # Only an entry that a leader appends makes a voter.
+    try Invariants.promoted(history, c.names, before, stepped.node, disks)
   end
 
   if stepped.node.term != before.term or stepped.node.voted_for != before.voted_for
     moved = try note_vote(moved, i)
   end
 
-  if before.role != Core.Role.Leader and stepped.node.role == Core.Role.Leader
+  if before.role == Core.Role.Leader
+    if before.progress.size > stepped.node.progress.size
+      try Invariants.farewell(history, c.names, before, stepped.node, disks)
+    end
+  elsif stepped.node.role == Core.Role.Leader
     moved = moved.with(history: try Invariants.leading(moved.history, c.names, stepped.node))
   end
 
@@ -587,19 +592,25 @@ end
 def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   now = c.saved[i]
   writes = c.writes[i]
-  for k in 0...stepped.effects.size
-    effect = stepped.effects[k]
+  deposed = false
+  for effect in stepped.effects
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
       Core.Effect.SaveSnapshot(_, _) -> writes = writes.push(effect)
+      Core.Effect.Deposed -> deposed = true
       Core.Effect.Send(to, message) ->
         try must(
           now.term == stepped.node.term and now.voted_for == stepped.node.voted_for,
           "a message left before the term and the vote were saved",
         )
 
-        try Invariants.message(c.history, now, sender(stepped, k), to, message, c.batch)
+        kept = Invariants.message(c.history, now, stepped.node, to, message, c.batch)
+        if not kept.ok?
+          led = try retiring(c.nodes[i], stepped.node, deposed, kept)
+          try Invariants.message(c.history, now, led, to, message, c.batch)
+        end
+
       _ -> next
     end
   end
@@ -607,13 +618,15 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   ok(Replayed(saved: now, writes: writes))
 end
 
-# A message that goes out before the `Deposed` of its step is the leader's: it led when it sent it (a leader may raise
-# the version, send the entry and be taken out of the voters by a commit in one step).
-def sender(stepped: Core.Stepped, k: Int) -> Core.Node
-  if stepped.effects.drop(k + 1).any?(->(effect) { effect == Core.Effect.Deposed })
-    stepped.node.with(role: Core.Role.Leader)
+# A message that goes out before the `Deposed` of a step that retires a leader is the leader's: it led when it sent it
+# (a leader may raise the version, send the entry and be taken out of the voters by a commit in one step). The node as
+# it led then, or the rule that the message broke when the step is no such step.
+def retiring(before: Core.Node, after: Core.Node, deposed: Bool, broken: Result[Void]) -> Result[Core.Node]
+  retires = before.role == Core.Role.Leader and after.role != before.role and after.term == before.term
+  if retires and not deposed
+    ok(after.with(role: Core.Role.Leader))
   else
-    stepped.node
+    error(broken.message)
   end
 end
 

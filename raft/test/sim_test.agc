@@ -389,6 +389,71 @@ def test_a_commit_that_the_step_of_a_promotion_makes_counts_the_voters_that_the_
   Test.eq(Invariants.commits(Invariants.empty(3), names(), 0, before, stepped, disks).unwrap!.quorums, {1: [0]})
 end
 
+# A leader that never was a voter is not excused by a change of another member that is not committed.
+def test_a_leader_that_is_no_voter_was_one_before_the_change_that_is_not_committed() -> Result[Void]
+  learning = Types.voters(["n1", "n2"]) + [Types.Member(name: "n0", membership: Types.Membership.NonVoter)]
+  first = config_entry(1, learning, 3)
+  leader = leader_with([first, config_entry(2, learning + [Types.Member(name: "n3")], 3)]).with(commit_index: 1)
+  try refused(Invariants.changing(Invariants.empty(3).with(committed: [first]), leader, leader), "not a voter of")
+  # The same log on a leader that the second entry takes out.
+  out = leader_with([entry(1, 3, 7), config_entry(2, Types.voters(["n1", "n2"]), 3)]).with(commit_index: 1)
+  Invariants.changing(Invariants.empty(3).with(committed: [entry(1, 3, 7)]), out, out)
+end
+
+def append_of(entries: List[Types.Entry]) -> Rpc.Message
+  Rpc.Message.Append(
+    Rpc.AppendEntries(term: 3, leader: "n0", prev_index: 0, prev_term: 0, entries: entries, leader_commit: 0),
+  )
+end
+
+def test_a_node_that_left_is_sent_the_log_up_to_the_entry_that_removed_it_and_no_more() -> Result[Void]
+  log = [entry(1, 3, 7), config_entry(2, Types.voters(["n0", "n1"]), 3), entry(3, 3, 8)]
+  leader = leader_with(log)
+  h = Invariants.empty(3).with(initial: names())
+  try Invariants.outsider(h, leader, "n2", append_of(log.take(2)))
+  try refused(Invariants.outsider(h, leader, "n2", append_of(log)), "which the entry 2 removed")
+  try Invariants.outsider(h, leader, "n1", append_of(log))
+  try refused(Invariants.outsider(h, leader, "n9", append_of(log.take(1))), "which no entry removed")
+  later = Rpc.InstallSnapshot(
+    term: 3,
+    leader: "n0",
+    last_index: 3,
+    last_term: 3,
+    members: Types.voters(["n0", "n1"]),
+    offset: 0,
+    data: "".bytes,
+    done: true,
+  )
+
+  try refused(Invariants.outsider(h, leader, "n2", Rpc.Message.Install(later)), "which the entry 2 removed")
+
+  try Invariants.outsider(h, leader, "n2", Rpc.Message.Install(later.with(last_index: 2)))
+  # An entry that a snapshot replaced in the log of the leader is read from what the run committed.
+  compacted = leader.with(log: Log.compact(leader.log, 2, 3))
+  refused(
+    Invariants.outsider(h.with(committed: log.take(2)), compacted, "n2", append_of(log)),
+    "which the entry 2 removed",
+  )
+end
+
+def test_a_leader_stops_sending_to_a_node_that_left_only_when_its_disk_holds_its_removal() -> Result[Void]
+  removing = config_entry(2, Types.voters(["n0", "n1"]), 3)
+  log = [entry(1, 3, 7), removing]
+  known = Core.Progress(next_index: 3, match_index: 2)
+  before = leader_with(log).with(commit_index: 2, progress: {"n1": known, "n2": known.with(leaves_at: 2)})
+  after = before.with(progress: {"n1": known})
+  h = Invariants.empty(3).with(committed: log, initial: names())
+  behind = [disk_with(log), disk_with(log), disk_with(log.take(1))]
+  try refused(Invariants.farewell(h, names(), before, after, behind), "before its disk held the entry 2")
+  try Invariants.farewell(h, names(), before, after, [disk_with(log), disk_with(log), disk_with(log)])
+  # A leader that stops leading drops what it knew of every node.
+  try Invariants.farewell(h, names(), before, after.with(role: Core.Role.Follower(none)), behind)
+  refused(
+    Invariants.farewell(h.with(committed: log.take(1)), names(), before, after, behind),
+    "which no committed entry removed",
+  )
+end
+
 def test_the_members_of_a_node_are_the_ones_that_its_own_log_and_snapshot_say() -> Result[Void]
   h = Invariants.empty(3)
   four = Types.voters(["n0", "n1", "n2", "n3"])

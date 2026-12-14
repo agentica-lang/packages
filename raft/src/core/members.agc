@@ -65,21 +65,23 @@ def refreshed(node: Node) -> Node
   node.with(members: at(node.log, Log.last_index(node.log), node.snapshot, starting(node.config)))
 end
 
-## The leader with the members of a change it makes: a member that is new has nothing known of it. One that left keeps
-## what was known until the change commits (`settled`), as the leader goes on sending it the log so that it gets the
-## entry that removes it (thesis 4.2.2: else it never learns, and campaigns for ever).
+## The leader with the members of a change it makes: a member that is new has nothing known of it, whatever was known
+## of a member of that name that left before (another disk may be under the name now). One that leaves keeps what was
+## known until the change commits (`settled`), as the leader goes on sending it the log so that it gets the entry that
+## removes it (thesis 4.2.2: else it never learns, and campaigns for ever).
 def resized(node: Node, members: List[Types.Member]) -> Node
   held = node.with(members: members)
   return held if node.role != Role.Leader
 
   at = Log.last_index(node.log) + 1
+  before = peers(node)
   progress = node.progress
-  for peer in peers(node)
+  for peer in before
     progress = progress.put(peer, progress_of(node, peer).with(leaves_at: at))
   end
 
   for peer in peers(held)
-    progress = progress.put(peer, progress_of(node, peer).with(leaves_at: 0))
+    progress = progress.put(peer, staying(node, peer, before.include?(peer)))
   end
 
   held.with(progress: progress)
@@ -113,13 +115,14 @@ def farewelled(node: Node) -> Node
   end
 end
 
-## The index up to which a member that left gets the log: the `Config` entry that removed it, as what comes after it is
-## for the members, and a member that applied a `Version` entry that its machine does not support would end.
-def reach(node: Node, peer: String) -> Int
-  if peers(node).include?(peer)
+## The index up to which a peer of which the leader knows `known` gets the log: all of it for a member, and for one
+## that left the `Config` entry that removed it, as what comes after it is for the members, and a member that applied a
+## `Version` entry that its machine does not support would end.
+def reach(node: Node, known: Progress) -> Int
+  if known.leaves_at == 0
     Log.last_index(node.log)
   else
-    progress_of(node, peer).leaves_at
+    known.leaves_at
   end
 end
 
@@ -129,20 +132,27 @@ def left(node: Node) -> List[String]
   node.progress.keys.select(->(name) { not kept.include?(name) })
 end
 
-## The index of the first `Config` entry of the log that is not committed, 0 when there is none.
-def open_change(node: Node) -> Int = open_configs(node).map(->(entry) { entry.index }).min.unwrap_or(0)
-
-## The members that the uncommitted `Config` entry of the log removes: a new leader sends them the log until it
-## commits, as the leader that made the entry does.
-def leaving(node: Node) -> List[String]
+## The members that the uncommitted `Config` entries of the log remove, each with the index of the entry that removes
+## it: a new leader sends each the log up to there, as the leader that made the entry does. A leader that has not
+## learned a commit yet (or that restarted: `recover` knows none) holds more than one such entry, and a name that a
+## later one adds back is not leaving.
+def leaving(node: Node) -> Map[String, Int]
   open = open_configs(node)
-  if open.empty?
-    []
-  else
-    before = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
-    kept = Types.names(node.members)
-    Types.names(before).select(->(name) { name != node.config.me and not kept.include?(name) })
+  return {} if open.empty?
+
+  listed = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
+  current = Types.names(listed)
+  gone: Map[String, Int] = {}
+  for entry in open
+    listed = read(entry).unwrap_or(listed)
+    kept = Types.names(listed)
+    removed = current.select(->(name) { not kept.include?(name) })
+    gone = removed.reduce(gone, ->(held, name) { held.put(name, entry.index) })
+    gone = kept.reduce(gone, ->(held, name) { held.delete(name) })
+    current = kept
   end
+
+  gone.delete(node.config.me)
 end
 
 ## The members of a change that has a `Promotable` with no `target`, one added or one altered to be it: the leader gives
@@ -196,12 +206,18 @@ end
 ## Whether the log holds a `Config` entry that is not committed.
 def pending?(node: Node) -> Bool = not open_configs(node).empty?
 
-## Whether the node is out of its own list by a `Config` entry that is not committed: it still campaigns, as the group
-## may need it until that entry commits (thesis 4.2.2). A node out of the list by an entry that it has
-## seen committed does not, nor one that holds no list yet; after a restart no entry is known as committed (`recover`
-## has no commit index until the storage keeps it, P3.2b), so one that is removed by its log campaigns again.
+## Whether a `Config` entry that is not committed took the node out of the voters of its list, by removing it or by
+## making it a member that does not vote: it still campaigns, as the group may need it until that entry commits (thesis
+## 4.2.2). A node that never was a voter does not (a member that was catching up when it was removed), nor one whose
+## removal it has seen committed; after a restart no entry is known as committed (`recover` has no commit index until
+## the storage keeps it, P3.2b), so one that is removed by its log campaigns again.
 def removal_pending?(node: Node) -> Bool
-  not node.members.empty? and not Types.names(node.members).include?(node.config.me) and pending?(node)
+  open = open_configs(node)
+  return false if open.empty? or voter_in?(node.members, node.config.me)
+
+  before = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
+  lists = [before] + open.map(->(entry) { read(entry).unwrap_or([]) })
+  lists.any?(->(members) { voter_in?(members, node.config.me) })
 end
 
 ## The members that have the log up to their `target` and are not made voters because their machine supports less than
@@ -231,9 +247,21 @@ def open_configs(node: Node) -> List[Types.Entry]
   Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
 end
 
+def voter_in?(members: List[Types.Member], name: String) -> Bool
+  members.any?(->(member) { member.name == name and Types.voter?(member) })
+end
+
+def staying(node: Node, peer: String, known: Bool) -> Progress
+  if known
+    progress_of(node, peer).with(leaves_at: 0)
+  else
+    Progress(next_index: 1, match_index: 0)
+  end
+end
+
 def heard?(node: Node, name: String) -> Bool
   known = progress_of(node, name)
-  known.farewell > 0 and known.acked_round >= known.farewell and known.match_index >= reach(node, name)
+  known.farewell > 0 and known.acked_round >= known.farewell and known.match_index >= reach(node, known)
 end
 
 def targeted(member: Types.Member, target: Int) -> Types.Member

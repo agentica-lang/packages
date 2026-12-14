@@ -130,7 +130,9 @@ enum Event
   Calm
 end
 
-## `up` says which nodes run, `gone` which never will again, and `crashes` counts the crashes of each. `blocked` says,
+## `up` says which nodes run, `gone` which never will again, and `crashes` counts the crashes of each. `forgot` says
+## which nodes came back when the run had committed their removal: such a node knows no commit (the commit index is
+## not on the disk until P3.2b) and may ask for votes again. `blocked` says,
 ## for the node of each row, which nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue`
 ## has the events of each time in the order they were made, and `events` counts what happened. `calm` is true when the
 ## faults have stopped, and `since` is, for each node, the clock of the last time that its term changed or that the
@@ -143,6 +145,7 @@ struct Sim
   calm: Bool
   up: List[Bool]
   gone: List[Bool]
+  forgot: List[Bool]
   crashes: List[Int]
   blocked: List[List[Bool]]
   cuts: Int
@@ -183,6 +186,7 @@ def unscripted(plan: Plan) -> Sim
     calm: false,
     up: List.repeat(true, plan.size),
     gone: List.repeat(false, plan.size),
+    forgot: List.repeat(false, plan.size),
     crashes: List.repeat(0, plan.size),
     blocked: [],
     cuts: 0,
@@ -298,8 +302,16 @@ def play(plan: Plan) -> Result[Outcome]
     "#{Shell.pending(answered.cluster.ledger)}",
   )
 
-  changes = quiet.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
-  ok(Outcome(sim: quiet, elected: elected.clock - calm_at, settled: settled.clock - elected.clock, changes: changes))
+  # A node that the leader in office removed is told, and asks for no more votes.
+  parted = try until(
+    quiet,
+    quiet.clock + part_bound(quiet),
+    ->(s) { parted?(s) },
+    "a node that the leader removed still asks for votes, #{part_bound(quiet)} ticks after the group settled",
+  )
+
+  changes = parted.cluster.history.committed.select(->(entry) { entry.kind == Types.EntryKind.Config }).size
+  ok(Outcome(sim: parted, elected: elected.clock - calm_at, settled: settled.clock - elected.clock, changes: changes))
 end
 
 ## Moves the clock to the next thing that happens and does it. An error is a rule that it broke.
@@ -384,6 +396,28 @@ def converged?(s: Sim, term: Int) -> Bool
   end
 end
 
+## Whether every node that the leader in office removed holds the entry that removed it and has stopped asking for
+## votes (thesis 4.2.2: the leader sends it the log up to that entry, and the heartbeat until it has answered the
+## commit). The leader in office is the one that made the change: the entry is of its term, and it has no snapshot of
+## a later state, as a node that needs one gets none. A node that came back since (`forgot`), or one that a leader
+## before this one removed, may ask for ever until the pre-vote of P3.3, and is not looked at; with no leader nothing
+## is.
+def parted?(s: Sim) -> Bool
+  case leader_of(s)
+    none -> true
+    some(leader) -> (0...s.up.size).all?(->(i) { told?(s, leader, i) })
+  end
+end
+
+## The longest for a node that left to be told and to be seen quiet: the log up to its removal, as for any node that
+## is behind, and the quiet time.
+def part_bound(s: Sim) -> Int
+  case leader_of(s)
+    none -> 0
+    some(_) -> settle_bound(s) + 2 * quiet_time(s)
+  end
+end
+
 ## The longest that a group needs to be stable after the faults stop: whole rounds of timeouts, the last messages and
 ## writes of the time of faults, which are still on their way, and the quiet time.
 def election_bound(s: Sim) -> Int
@@ -432,6 +466,25 @@ def leader_of(s: Sim) -> Optional[Core.Node]
   else
     some(s.cluster.nodes[at.max_by(->(i) { s.cluster.nodes[i].term }).unwrap!])
   end
+end
+
+# A node that runs and that an entry of the leader's term took out of what the run committed has that entry on its
+# disk and its term has stopped moving. Any other node is nothing to wait for.
+def told?(s: Sim, leader: Core.Node, i: Int) -> Bool
+  history = s.cluster.history
+  case Invariants.removal(Types.voters(history.initial), history.committed, s.cluster.names[i])
+    some(entry) if dismissed?(s, leader, i, entry) ->
+      Invariants.holds?(s.cluster.saved[i], entry) and s.clock - s.since[i] >= quiet_time(s)
+
+    _ -> true
+  end
+end
+
+# The leader made the change and can tell the node: it runs, has not come back since, and the leader has no snapshot
+# of a later state, which is all that it could send a node that lacks an entry that the snapshot replaced.
+def dismissed?(s: Sim, leader: Core.Node, i: Int, entry: Types.Entry) -> Bool
+  early = leader.snapshot.map(->(snapshot) { snapshot.index <= entry.index }).unwrap_or(true)
+  s.up[i] and not s.forgot[i] and entry.term == leader.term and early
 end
 
 # The members of the leader that are not gone for good.
@@ -814,7 +867,9 @@ def revive(s: Sim, i: Int) -> Result[Sim]
     ok(s)
   else
     waking = s.cluster.with(nodes: s.cluster.nodes.set(i, s.cluster.nodes[i].with(now: s.clock)))
-    ok(s.with(up: s.up.set(i, true), cluster: try Cluster.restart(waking, i)))
+    history = s.cluster.history
+    removed = Invariants.removal(Types.voters(history.initial), history.committed, s.cluster.names[i])
+    ok(s.with(up: s.up.set(i, true), forgot: s.forgot.set(i, removed.some?), cluster: try Cluster.restart(waking, i)))
   end
 end
 

@@ -454,6 +454,31 @@ def test_a_leader_that_removes_itself_steps_down_and_the_node_that_was_removed_s
   Test.eq(Invariants.members_of(done.cluster.names, done.cluster.nodes[leader_of(done)]).size, 2)
 end
 
+def removed?(s: Sim.Sim) -> Bool = s.cluster.history.committed.any?(->(entry) { entry.kind == Types.EntryKind.Config })
+
+# The leader removes a node and stays: the node is told and is quiet. One that is cut off when it is removed does not
+# hear of it and asks for votes, which the rule of the end of a run sees.
+def test_a_node_that_the_leader_removed_is_told_and_one_that_is_not_told_is_seen_asking_for_votes() -> Result[Void]
+  s = try stable(3, 31)
+  other = (leader_of(s) + 1) % 3
+  asked = try Sim.act(s, Sim.Act.Change(other))
+  told = try Sim.until(asked, asked.clock + 100, ->(x) { removed?(x) and Sim.parted?(x) }, "the node was not told")
+  try Test.eq(Types.names(told.cluster.nodes[other].members).include?("n#{other}"), false)
+  # The leader hears its answer to the commit and sends it nothing more.
+  _ = try Sim.until(
+    told,
+    told.clock + 20,
+    ->(x) { not x.cluster.nodes[leader_of(x)].progress.has_key?("n#{other}") },
+    "the leader still sends to the node that left",
+  )
+
+  cut = try Sim.act(s, Sim.Act.Cut(1.shift_left(other), 200))
+  alone = try Sim.act(cut, Sim.Act.Change(other))
+  left = try Sim.until(alone, alone.clock + 100, ->(x) { removed?(x) and x.clock >= alone.clock + 40 }, "no change")
+  try Test.eq(Sim.leaders(left), [leader_of(s)])
+  Test.eq(Sim.parted?(left), false)
+end
+
 def four_names() -> List[String] = ["n0", "n1", "n2", "n3"]
 
 def leader_of_node(s: Sim.Sim) -> Core.Node = s.cluster.nodes[leader_of(s)]

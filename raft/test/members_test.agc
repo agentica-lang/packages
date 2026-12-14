@@ -794,6 +794,54 @@ def test_a_leader_that_inherits_an_uncommitted_removal_sends_the_log_to_the_memb
   Test.eq(appends_to(led).sort, ["b", "c"])
 end
 
+def entries_to(stepped: Core.Stepped, name: String) -> List[Int]
+  sent_to(stepped, name).flat_map(
+    ->(message) {
+      case message
+        Rpc.Message.Append(append) -> append.entries.map(->(entry) { entry.index })
+        _ -> []
+      end
+    },
+  )
+end
+
+def leads_on(entries: List[Types.Entry]) -> Core.Stepped
+  back = node_of("a", Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), entries)))
+  asking = Core.step(back, Core.Input.Tick(back.deadline))
+  listen(asking.node, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true)))
+end
+
+# A leader that has not learned the commit of an older change (after a restart it knows none) holds two entries that
+# are not committed: the member that the second removes gets the log up to the second, not up to the first.
+def test_a_new_leader_sends_a_member_the_log_up_to_the_entry_that_removes_it_and_not_to_an_older_change() -> Result[Void]
+  led = leads_on([config_entry(1, 1, four()), command_entry(2, 1), config_entry(3, 1, ["a", "b", "d"])])
+  try Test.eq(led.node.role, Core.Role.Leader)
+  try Test.eq(led.node.progress["c"].leaves_at, 3)
+  try Test.eq(led.node.progress["d"].leaves_at, 0)
+  refusal = Rpc.Message.Appended(Rpc.AppendReply(term: 2, success: false, match_index: 0, round: 0))
+  try Test.eq(entries_to(listen(led.node, "c", refusal), "c"), [1, 2, 3])
+  # A member that an open entry removes and a later one adds back is not leaving.
+  back = leads_on([config_entry(1, 1, ["a", "b"]), config_entry(2, 1, names())])
+  Test.eq(back.node.progress["c"].leaves_at, 0)
+end
+
+# `c` had the log up to 1, was removed, and never answered since: the leader still holds what it knew of it. A node of
+# that name that is added again may be on an empty disk, so nothing of the old one is kept.
+def test_a_member_that_is_added_again_starts_from_nothing_whatever_was_known_of_the_one_that_left() -> Result[Void]
+  matched = hear(committed(), "c", reply(1, 1))
+  removing = Core.step(matched, change(["a", "b"])).node
+  removed = hear(Core.step(removing, Core.Input.Persisted(2, 1)).node, "b", reply(1, 2))
+  try Test.eq(removed.commit_index, 2)
+  try Test.eq(removed.progress["c"].match_index, 1)
+  try Test.assert(removed.progress["c"].farewell > 0, "the leader does not wait for the member that left")
+  added = Core.step(removed, change(names()))
+  try Test.eq(rejected(added), [])
+  known = added.node.progress["c"]
+  try Test.eq([known.match_index, known.next_index, known.farewell, known.acked_round], [0, 1, 0, 0])
+  try Test.eq(known.version, none)
+  Test.eq(entries_to(added, "c"), [1, 2, 3])
+end
+
 def removed_by(leader_commit: Int) -> Core.Node
   follower = node_of("c", Cluster.fresh())
   entry = config_entry(1, 1, ["a", "b"])
@@ -835,6 +883,34 @@ def test_a_member_that_an_uncommitted_entry_removes_campaigns_with_the_votes_of_
   done = hear(held, "b", reply(2, 2))
   try Test.eq(done.commit_index, 2)
   Test.eq(done.role, Core.Role.Follower(none))
+end
+
+def hears_entries(entries: List[Types.Entry], leader_commit: Int) -> Core.Node
+  append = Rpc.AppendEntries(
+    term: 1,
+    leader: "a",
+    prev_index: 0,
+    prev_term: 0,
+    entries: entries,
+    leader_commit: leader_commit,
+  )
+
+  heard = Core.step(node_of("c", Cluster.fresh()), Core.Input.Received("a", Rpc.Message.Append(append))).node
+  Core.step(heard, Core.Input.Persisted(entries.size, 1)).node
+end
+
+# Only a voter may be needed for a majority: a member that was catching up when an entry removed it asks for no vote,
+# and a voter that an entry that is not committed makes a member that does not vote asks, as one that it removes.
+def test_a_node_campaigns_for_an_uncommitted_entry_only_when_the_entry_took_it_out_of_the_voters() -> Result[Void]
+  catching = Types.voters(["a", "b"]) + [Types.Member(name: "c", membership: Types.Membership.Promotable)]
+  never = hears_entries([config_entry_of(1, 1, catching), config_entry(2, 1, ["a", "b"])], 1)
+  try Test.eq(Types.names(never.members), ["a", "b"])
+  try Test.eq(requests_to(Core.step(never, Core.Input.Tick(never.deadline))), [])
+  learning = Types.voters(["a", "b"]) + [Types.Member(name: "c", membership: Types.Membership.NonVoter)]
+  demoted = hears_entries([config_entry_of(1, 1, learning)], 0)
+  asked = Core.step(demoted, Core.Input.Tick(demoted.deadline))
+  try Test.eq(requests_to(asked).sort, ["a", "b"])
+  Test.eq(asked.node.role, Core.Role.Candidate([]))
 end
 
 # The commit index is not kept on disk yet (P3.2b keeps the applied index, as ra does), so a node that restarts on

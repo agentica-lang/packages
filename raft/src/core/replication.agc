@@ -280,7 +280,7 @@ def promoting(node: Node) -> Stepped
 end
 
 def snapshot_to(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
-  if snapshot.index <= Members.reach(node, peer)
+  if snapshot.index <= Members.reach(node, progress_of(node, peer))
     send_chunk(node, peer, snapshot)
   else
     idle(node)
@@ -295,7 +295,7 @@ def send_entries(node: Node, peer: String) -> Stepped
     leader: node.config.me,
     prev_index: prev,
     prev_term: Log.term_at(node.log, prev).unwrap_or(0),
-    entries: batch(node, before.next_index, Members.reach(node, peer)),
+    entries: batch(node, before.next_index, Members.reach(node, before)),
     leader_commit: node.commit_index,
     round: node.round,
   )
@@ -399,7 +399,14 @@ end
 
 # The members, and the ones that an uncommitted change removes: they get the log until it commits, so that they
 # learn it.
-def recipients(node: Node) -> List[String] = peers(node) + Members.left(node).sort
+def recipients(node: Node) -> List[String]
+  kept = peers(node)
+  if node.progress.size == kept.size
+    kept
+  else
+    kept + Members.left(node).sort
+  end
+end
 
 def broadcast(node: Node, all: Bool) -> Stepped
   current = node
@@ -422,7 +429,7 @@ end
 def batch(node: Node, start: Int, upto: Int) -> List[Types.Entry]
   taken: List[Types.Entry] = []
   used = 0
-  for entry in Log.from(node.log, start).take(node.config.max_entries).select(->(held) { held.index <= upto })
+  for entry in Log.from(node.log, start).take(max(0, min(node.config.max_entries, upto - start + 1)))
     used = used + Rpc.entry_size(entry).unwrap_or(node.config.max_bytes + 1)
     break if used > node.config.max_bytes and not taken.empty?
 
@@ -583,18 +590,22 @@ end
 def committing(node: Node) -> Stepped
   return idle(node) if node.role != Role.Leader
 
-  moved = advanced(node)
-  if retiring?(moved.node)
+  # A leader with nothing of its own to count is no voter: it retires when the change that took it out is committed.
+  own = own_matches(node)
+  held = voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) + own
+  moved = advanced(node, held)
+  if own.empty? and not Members.pending?(moved.node)
     serve(Stepped(node: relinquished(moved.node), effects: moved.effects + [Effect.Deposed]))
+  elsif held.size == node.members.size
+    # Every member is a voter: none to promote.
+    serve(moved)
   else
     promoted = promoting(moved.node)
     serve(Stepped(node: promoted.node, effects: promoted.effects + moved.effects))
   end
 end
 
-def advanced(node: Node) -> Stepped
-  held = voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) + own_matches(node)
-
+def advanced(node: Node, held: List[Int]) -> Stepped
   agreed = held.sort[held.size - quorum(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
     Stepped(
@@ -614,9 +625,6 @@ def own_matches(node: Node) -> List[Int]
     []
   end
 end
-
-# The leader is not a voter and the change that took it out is committed.
-def retiring?(node: Node) -> Bool = not voting?(node) and not Members.pending?(node)
 
 def max(a: Int, b: Int) -> Int
   if a > b

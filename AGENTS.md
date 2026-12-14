@@ -309,12 +309,14 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      entry of the log, else the snapshot (empty in a snapshot of 0.2.0: the options), else the options;
                      `permitted` is one change of one member at a time, never before an entry of the term is committed;
                      the leader may be the voter: it leads until the entry commits, counts no vote of its own and steps
-                     down in the step that commits it, as does a member that the entry removes and that campaigns before
-                     it commits (`removal_pending?`: one that a committed entry removed does not, while it runs, as
-                     `recover` has no commit index yet: P3.2b keeps it; `reach` is the entry up to which a
-                     member that left gets the log, and `farewelled` drops it after it answered the commit),
-                     `Deposed` after that `Apply`, and the leader keeps the progress of a member that the entry removes,
-                     `leaving`, so that it gets the entry, until it commits: `settled`); `Core.Input.Change` is the
+                     down in the step that commits it, as does a member that the entry takes out of the voters and that
+                     campaigns before it commits (`removal_pending?`: one that never was a voter does not, nor one that
+                     a committed entry removed, while it runs, as `recover` has no commit index yet: P3.2b keeps it;
+                     `reach` is the entry up to which a member that left gets the log, and `farewelled` drops it after it
+                     answered the commit), `Deposed` after that `Apply`, and the leader keeps the progress of a member
+                     that the entry removes (`leaving`: each name with the index of the entry that removes it, as a new
+                     leader may hold several entries that it has not seen committed), so that it gets the entry, until
+                     it commits: `settled`; a name that is added again starts from a fresh progress); `Core.Input.Change` is the
                      input, and `filled` gives a member added as `Promotable` the index of its entry as `target`;
                      `ready` names the `Promotable` members that hold the log up to their target and say that their
                      machine supports the version of the group: `Replication.promoting` makes the first whose change is
@@ -373,8 +375,12 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      against what the run committed and `scenarios_test.agc` has a follower that is cut off and
                      catches up with one. `Invariants.changing` checks the changes: a leader that is a voter of its
                      members
-                     (or leads with the entry that removes it not committed), `promoted` that a member is made a voter
-                     only when its disk holds the entry of its target, one change not committed at a time, none before
+                     (or leads with the entry that took it out of the voters not committed), `promoted` that a member
+                     is made a voter only when its disk holds the entry of its target, `outsider` that a node that left
+                     is sent the log up to the entry that removed it and no more, `farewell` that a leader stops sending
+                     to it only when its disk holds that entry, and `Sim.play` ends with `parted?`: a node that the
+                     leader in office removed holds the entry and asks for no more votes (a node that came back since,
+                     or that needs a snapshot of a later state, is not looked at until P3.2b and P3.3), one change not committed at a time, none before
                      an entry of its term is committed or in the step
                      that elects it, each `Config` entry one name from the one before it, and a snapshot with the
                      members that the run had committed (the run's own fold over the entries, with its own decoding,

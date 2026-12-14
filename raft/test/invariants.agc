@@ -20,6 +20,7 @@ import Versions from "../src/core/versions"
 ## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
 ## vouched for, by "node/term/leader". `quorums` has the voters that a leader had when it committed an entry, as the
 ## indexes of the nodes, by the index of the entry: a majority of them holds it for ever, whatever the group became.
+## `initial` are the names of the members that the run starts with.
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -30,6 +31,7 @@ struct History
   heard: Map[String, Int]
   reads: Map[String, Mark]
   quorums: Map[Int, List[Int]]
+  initial: List[String] = []
 end
 
 ## What a read of a node needs from the moment it was asked: the term of the node, and how many entries the run had
@@ -167,7 +169,8 @@ end
 
 ## A message that leaves a node after a step: a reply that vouches for entries is not sent before they are on the disk,
 ## nor for entries that the leader did not send it in this term, a granted vote is a vote that the node holds in its
-## term, and an AppendEntries is not over the batch and goes from a leader of its term.
+## term, and an AppendEntries is not over the batch and goes from a leader of its term, to a node that left only up to
+## its removal (`outsider`).
 def message(
   h: History,
   disk: Core.Saved,
@@ -196,19 +199,22 @@ def message(
 
     Rpc.Message.Append(append) ->
       try must(append.entries.size <= batch, "a message with #{append.entries.size} entries")
-      sent_by_leader(node, append.term)
+      try sent_by_leader(node, append.term)
+      outsider(h, node, to, message)
 
-    Rpc.Message.Install(install) -> sent_by_leader(node, install.term)
+    Rpc.Message.Install(install) ->
+      try sent_by_leader(node, install.term)
+      outsider(h, node, to, message)
+
     _ -> ok()
   end
 end
 
 ## The log goes out only from a node that leads in the term of the message.
 def sent_by_leader(node: Core.Node, term: Int) -> Result[Void]
-  must(
-    node.role == Core.Role.Leader and node.term == term,
-    "#{node.config.me} sent the log of term #{term} as #{node.role} of term #{node.term}",
-  )
+  return ok() if node.role == Core.Role.Leader and node.term == term
+
+  error("#{node.config.me} sent the log of term #{term} as #{node.role} of term #{node.term}")
 end
 
 # What a leader knows of the commits of the run: all of them when the run last committed in its term, else its own.
@@ -316,7 +322,8 @@ def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
 end
 
 ## Single-server changes (thesis 4.1): a leader is a voter of its members, unless the `Config` entry that took it out
-## is not committed (thesis 4.2.2: it leads on until it is, and steps down in the step that commits it), has at most
+## of the voters, and no other, is not committed (thesis 4.2.2: it leads on until it is, and steps down in the step
+## that commits it), has at most
 ## one `Config` entry that is not committed, and starts a change only after it has committed an entry of its own term
 ## (without it, two leaders could be elected in one term by different majorities; the step that commits it may start
 ## the promotion of a member), and never in the step that elects it; in any log, each `Config` entry differs by one
@@ -326,18 +333,14 @@ end
 def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   name = after.config.me
   if after.role == Core.Role.Leader
-    # A leader that came back does not know yet what was committed, so the run is asked.
-    open = Log.from(after.log, h.committed.size + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
-    # A leader that was cut off may lead on after the run has committed its removal, as it has not learned it: the one
-    # that the run has committed with in its term has, and is held to what the run committed.
-    learned = known_commits(h, after)
-    unlearned = Log.from(after.log, learned + 1).any?(->(entry) { entry.kind == Types.EntryKind.Config })
     try must(
-      leads_as_voter?(after) or unlearned,
+      leads_as_voter?(after) or led_out?(h, after),
       "#{name} leads a group of #{after.members}, which it is not a voter of, and the change that left it out is " +
       "committed",
     )
 
+    # A leader that came back does not know yet what was committed, so the run is asked.
+    open = Log.from(after.log, h.committed.size + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
     try must(open.size <= 1, "#{name} leads with #{open.size} changes of the members that are not committed")
     appended = Log.from(after.log, Log.last_index(before.log) + 1)
     started = appended.any?(->(entry) { entry.kind == Types.EntryKind.Config })
@@ -387,6 +390,64 @@ def promoted(
   end
 
   ok()
+end
+
+## A member that left (thesis 4.2.2): what a leader sends to a name that is not in its members ends at the entry that
+## removed that name, in the entries that the run committed below its log and then in its own. What comes after is
+## for the members: a `Version` entry that the machine of the one that left may not support.
+def outsider(h: History, node: Core.Node, to: String, message: Rpc.Message) -> Result[Void]
+  case message
+    Rpc.Message.Append(append) if not append.entries.empty? and not listed?(node.members, to) ->
+      capped(h, node, to, append.prev_index + append.entries.size)
+
+    Rpc.Message.Install(install) if not listed?(node.members, to) -> capped(h, node, to, install.last_index)
+    _ -> ok()
+  end
+end
+
+## A leader that goes on leading stops sending to a member that left only when the disk of that member holds the
+## entry that removed it, as the run committed it: else the member never learns that it left, and asks for votes for
+## ever.
+def farewell(
+  h: History,
+  names: List[String],
+  before: Core.Node,
+  after: Core.Node,
+  disks: List[Core.Saved],
+) -> Result[Void]
+  return ok() if after.role != Core.Role.Leader or after.term != before.term
+
+  for name in before.progress.keys
+    if not after.progress.has_key?(name) and not listed?(after.members, name)
+      entry = try removal(Types.voters(h.initial), h.committed, name).to_result(
+        "#{after.config.me} stopped sending to #{name}, which no committed entry removed",
+      )
+
+      at = try names.index(name).to_result("unknown member #{name}")
+      try must(
+        holds?(disks[at], entry),
+        "#{after.config.me} stopped sending to #{name} before its disk held the entry #{entry.index} that removed it",
+      )
+    end
+  end
+
+  ok()
+end
+
+## The last `Config` entry of `entries` that takes `name` out of the members, which start as `from`: none when no
+## entry does, or when a later one has the name again.
+def removal(from: List[Types.Member], entries: List[Types.Entry], name: String) -> Optional[Types.Entry]
+  current = from
+  found: Optional[Types.Entry] = none
+  for entry in entries
+    if entry.kind == Types.EntryKind.Config
+      following = decoded(entry).unwrap_or(current)
+      found = leaving(found, entry, listed?(current, name), listed?(following, name))
+      current = following
+    end
+  end
+
+  found
 end
 
 ## The members that a run has committed after `index` entries, from the `initial` ones: the last `Config` entry at or
@@ -637,6 +698,56 @@ def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
 end
 
 private
+
+# The entry of its log that took the leader out of the voters is above what it has learned of the commits. A leader
+# that was cut off may lead on after the run has committed its removal, as it has not learned it: the one that the run
+# has committed with in its term has, and is held to what the run committed. One that no entry took out (it never was
+# a voter, or its snapshot has it out) has no such entry.
+def led_out?(h: History, leader: Core.Node) -> Bool
+  me = leader.config.me
+  current = started_from(leader)
+  out = 0
+  for entry in Log.of_kind(leader.log, Types.EntryKind.Config)
+    following = decoded(entry).unwrap_or(current)
+    out = taken_out(out, entry.index, voter_named?(current, me), voter_named?(following, me))
+    current = following
+  end
+
+  out > known_commits(h, leader)
+end
+
+def taken_out(out: Int, index: Int, was: Bool, stays: Bool) -> Int
+  if stays
+    0
+  elsif was
+    index
+  else
+    out
+  end
+end
+
+def capped(h: History, node: Core.Node, to: String, last: Int) -> Result[Void]
+  name = node.config.me
+  entries = h.committed.take(Log.base_index(node.log)) + Log.to_list(node.log)
+  case removal(Types.voters(h.initial), entries, to)
+    some(entry) ->
+      must(last <= entry.index, "#{name} sent #{to}, which the entry #{entry.index} removed, the log up to #{last}")
+
+    none -> error("#{name} sent the log up to #{last} to #{to}, which is no member and which no entry removed")
+  end
+end
+
+def listed?(members: List[Types.Member], name: String) -> Bool = members.any?(->(member) { member.name == name })
+
+def leaving(found: Optional[Types.Entry], entry: Types.Entry, was: Bool, stays: Bool) -> Optional[Types.Entry]
+  if stays
+    none
+  elsif was
+    some(entry)
+  else
+    found
+  end
+end
 
 # The leader that this step stepped down from, in its own term, and that was no voter of its members: its removal.
 def retired_in_term(before: Core.Node, after: Core.Node) -> Bool
