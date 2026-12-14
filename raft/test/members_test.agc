@@ -548,3 +548,12 @@ def test_a_member_that_does_not_vote_grants_no_vote() -> Result[Void]
   try Test.eq(asked.node.voted_for, none)
   Test.eq(sent_to(asked, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: false))])
 end
+
+# A node that no list has yet may be a voter by an entry that it has not got: the leader that wrote the entry and
+# crashed needs its vote to be elected again.
+def test_a_node_that_is_in_no_list_yet_still_grants_its_vote() -> Result[Void]
+  joining = node_of("d", Cluster.fresh())
+  asked = Core.step(joining, Core.Input.Received("a", Cluster.request(1, "a", 0, 0)))
+  try Test.eq(asked.node.voted_for, some("a"))
+  Test.eq(sent_to(asked, "a"), [Rpc.Message.Voted(Rpc.VoteReply(term: 1, granted: true))])
+end

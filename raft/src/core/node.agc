@@ -196,6 +196,13 @@ def voting?(node: Node) -> Bool
   node.members.any?(->(member) { member.name == node.config.me and Types.voter?(member) })
 end
 
+## Whether the node is a member that does not vote (a `NonVoter` or a `Promotable`): it grants no vote. A node that is
+## in no list yet may be a voter by an entry that it has not got, and the group may need its vote to elect a leader that
+## has that entry, so it votes.
+def non_voting?(node: Node) -> Bool
+  node.members.any?(->(member) { member.name == node.config.me and not Types.voter?(member) })
+end
+
 ## How many voters make a majority: the one rule for elections, commits and reads.
 def quorum(node: Node) -> Int = node.members.select(&Types.voter?).size / 2 + 1
 
