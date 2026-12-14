@@ -72,6 +72,14 @@ def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
 end
 
+## The candidate's log is more up to date than ours: the later last term wins, and with the same one the longer log
+## (5.4.1).
+def ahead?(log: Log.Log, request: Rpc.RequestVote) -> Bool
+  later = request.last_log_term > Log.last_term(log)
+  longer = request.last_log_term == Log.last_term(log) and request.last_log_index > Log.last_index(log)
+  later or longer
+end
+
 def counted(node: Node, voter: String, reply: Rpc.VoteReply) -> Stepped
   case node.role
     Role.Candidate(votes) if reply.term == node.term and reply.granted and not votes.include?(voter) ->
@@ -118,10 +126,8 @@ def grant(node: Node, candidate: String, granted: Bool) -> Node
   end
 end
 
-# The candidate's log is at least as up to date as ours: the later last term wins, and with the same one the
-# longer log.
+# The candidate's log is at least as up to date as ours.
 def up_to_date?(log: Log.Log, request: Rpc.RequestVote) -> Bool
-  later = request.last_log_term > Log.last_term(log)
-  longer = request.last_log_term == Log.last_term(log) and request.last_log_index >= Log.last_index(log)
-  later or longer
+  same = request.last_log_term == Log.last_term(log) and request.last_log_index == Log.last_index(log)
+  same or ahead?(log, request)
 end

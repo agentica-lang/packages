@@ -44,8 +44,9 @@ export Nodes.Stepped
 ## `Abandon(ids)` drops the reads that nobody waits for any more, without an effect. `Reached(peer)` says that the way
 ## to a member came up: a leader sends it what it lacks at once, to it alone, and does not move the next heartbeat.
 ## `Change(members)` is a change of the group that a caller asks for: the members that it has with one added or one
-## removed (a `Types.Member` each, all as they are but the one). A leader that may start it (see `Members.permitted`) appends a `Config` entry and says `Accepted` with
-## its place, else says `Rejected` with the error kind; any other node says `NotLeader`.
+## removed or altered (a `Types.Member` each, all as they are but the one). A leader that may start it (see
+## `Members.permitted`) appends a `Config` entry and says `Accepted` with its place, else says `Rejected` with the error
+## kind; any other node says `NotLeader`.
 enum Input
   Tick(Int)
   Received(String, Rpc.Message)
@@ -77,10 +78,11 @@ end
 ## timeouts as before the crash, and members that restart together would then tie again.
 def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
   try check(config)
-  try verify(config, saved)
+  members = Members.at(saved.log, Log.last_index(saved.log), saved.snapshot, config.members)
+  try verify(config, saved, members)
   node = Node(
     config: config,
-    members: Members.at(saved.log, Log.last_index(saved.log), saved.snapshot, config.members),
+    members: members,
     term: saved.term,
     voted_for: saved.voted_for,
     role: Role.Follower(none),
@@ -217,9 +219,12 @@ def check(config: Config) -> Result[Void]
   end
 end
 
-def verify(config: Config, saved: Ports.Saved) -> Result[Void]
-  if saved.voted_for.some? and not known(config, saved).include?(saved.voted_for.unwrap!)
-    error("raft: the saved vote #{saved.voted_for} is not a member of #{known(config, saved)}", kind: Types.CORRUPT)
+def verify(config: Config, saved: Ports.Saved, members: List[Types.Member]) -> Result[Void]
+  named = known(config, saved, members)
+  if saved.voted_for.some? and not named.include?(saved.voted_for.unwrap!)
+    error("raft: the saved vote #{saved.voted_for} is not a member of #{named}", kind: Types.CORRUPT)
+  elsif not snapshot_listed?(saved)
+    error("raft: the saved snapshot holds members that no group has", kind: Types.CORRUPT)
   elsif not snapshot_fits?(saved)
     error("raft: the saved snapshot is not the base of the saved log", kind: Types.CORRUPT)
   elsif saved.term < Log.last_term(saved.log)
@@ -238,10 +243,13 @@ def verify(config: Config, saved: Ports.Saved) -> Result[Void]
 end
 
 # A vote is for a node that is a member now or was one in the options, the log or the snapshot: it outlives a change.
-def known(config: Config, saved: Ports.Saved) -> List[String]
+def known(config: Config, saved: Ports.Saved, members: List[Types.Member]) -> List[String]
   held = saved.snapshot.map(->(snapshot) { snapshot.members }).unwrap_or([])
-  named = Members.at(saved.log, Log.last_index(saved.log), saved.snapshot, config.members) + held
-  config.members + named.map(->(member) { member.name })
+  config.members + Types.names(members + held)
+end
+
+def snapshot_listed?(saved: Ports.Saved) -> Bool
+  saved.snapshot.map(->(snapshot) { Members.listed?(snapshot.members) }).unwrap_or(true)
 end
 
 # The snapshot is the base of the log, whose entries start after it.
@@ -309,14 +317,20 @@ def received(node: Node, from: String, message: Rpc.Message) -> Stepped
   Stepped(node: stepped.node, effects: deposition(node, current) + stepped.effects)
 end
 
-# The AppendEntries and the chunks of a leader count whoever sends them, as a node that is behind may not know yet that
-# the leader is a member. The votes and their replies count only from the members that the node knows: a node that was
-# removed and does not know it asks for votes for ever, and nothing that it says may move a term.
+# What a node listens to. Hearing an AppendEntries or a chunk from a name that it does not know is on purpose, a wider
+# trust than a vote: a node that is behind may not know yet that its leader is a member, and the transport is what says
+# who a sender is. A message that holds members that no group has is dropped whole, as one of a peer that does
+# not follow
+# the protocol. A RequestVote counts from a voter that the node knows and, for the liveness of a group that grew, from
+# a candidate whose log is more up to date than ours, which a member of the group of the latest `Config` entry may be
+# before this node has the entry (thesis 4.1: without it, the new voters could not be elected by the old ones that lack
+# the entry). A node that was removed and does not know it has a log that is not ahead, so its votes and their replies
+# move no term (the disruption of 4.2.3).
 def heard_from?(node: Node, from: String, message: Rpc.Message) -> Bool
   case message
-    Rpc.Message.Append(_) -> true
-    Rpc.Message.Install(_) -> true
-    Rpc.Message.Request(_) -> voter_peers(node).include?(from)
+    Rpc.Message.Append(append) -> Members.sound?(append.entries)
+    Rpc.Message.Install(install) -> Members.listed?(install.members)
+    Rpc.Message.Request(request) -> voter_peers(node).include?(from) or Election.ahead?(node.log, request)
     Rpc.Message.Voted(_) -> voter_peers(node).include?(from)
     _ -> knows?(node, from)
   end

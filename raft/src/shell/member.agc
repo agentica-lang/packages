@@ -97,6 +97,8 @@ def start[S](
     max_bytes: transport.max_bytes - overhead,
     snapshot_every: config.snapshot_every,
     version: machine.version,
+    group: config.group,
+    frame_bytes: transport.max_bytes,
   )
 
   node = try Core.recover(core, 0, saved)

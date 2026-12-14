@@ -36,6 +36,11 @@ def base_term(log: Log) -> Int = log.base_term
 ## The entries that the log holds, in order of index: those after the base.
 def to_list(log: Log) -> List[Types.Entry] = log.entries
 
+## The entries of one `kind`, in order of index.
+def of_kind(log: Log, kind: Types.EntryKind) -> List[Types.Entry]
+  log.entries.select(->(entry) { entry.kind == kind })
+end
+
 def last_index(log: Log) -> Int = log.base_index + log.entries.size
 
 def last_term(log: Log) -> Int = term_at(log, last_index(log)).unwrap_or(0)

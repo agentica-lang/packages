@@ -20,7 +20,7 @@ MACHINE_VERSION = 0
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
 # only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
 # that sends it is wrong, and the caller gets `raft.unknown`.
-KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY])
+KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY, CHANGE_NOT_PERMITTED])
 
 ## A `Version` entry holds the version that the group applies its commands under from its index on (see `Versions`).
 enum EntryKind
@@ -38,8 +38,8 @@ struct Entry
   data: Bytes
 end
 
-## How a member takes part in the group, as in ra. A `Voter` counts in elections, commits and reads. A `NonVoter` gets the
-## log and applies it (so it holds the version of the group back) but is not counted. A `Promotable` is a `NonVoter`
+## How a member takes part in the group, as in ra. A `Voter` counts in elections, commits and reads. A `NonVoter` gets
+## the log and applies it (so it holds the version of the group back) but is not counted. A `Promotable` is a `NonVoter`
 ## that becomes a `Voter` once its match index reaches its `target` (a later change of the members does it).
 enum Membership
   Voter
@@ -47,9 +47,9 @@ enum Membership
   NonVoter
 end
 
-## A member of a group in a `Config` entry and in a snapshot. `uid` names the data of the member, so that the same `name`
-## on a fresh storage is another member: it is kept and sent as it is, and is empty until a change of the members gives
-## one.
+## A member of a group in a `Config` entry and in a snapshot. `uid` names the data of the member, so that the same
+## `name` on a fresh storage is another member. `uid` and `target` are only kept and sent as they are for now (a later
+## change of the members reads them), and `uid` is empty until a change gives one.
 struct Member
   name: String
   membership: Membership = Membership.Voter
@@ -100,3 +100,9 @@ end
 
 ## The members that are all voters, with no `uid`: the group of the options of a member.
 def voters(names: List[String]) -> List[Member] = names.map(->(name) { Member(name: name) })
+
+## The names of the members.
+def names(members: List[Member]) -> List[String] = members.map(->(member) { member.name })
+
+## Whether the member counts in quorums and elections.
+def voter?(member: Member) -> Bool = member.membership == Membership.Voter
