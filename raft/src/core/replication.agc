@@ -395,10 +395,7 @@ end
 
 # The members, and the ones that an uncommitted change removes: they get the log until it commits, so that they
 # learn it.
-def recipients(node: Node) -> List[String]
-  kept = peers(node)
-  kept + node.progress.keys.select(->(name) { not kept.include?(name) }).sort
-end
+def recipients(node: Node) -> List[String] = peers(node) + Members.left(node).sort
 
 def broadcast(node: Node, all: Bool) -> Stepped
   current = node

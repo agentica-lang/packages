@@ -117,6 +117,12 @@ def reach(node: Node, peer: String) -> Int
   end
 end
 
+## The members that left and that the leader still keeps a progress of.
+def left(node: Node) -> List[String]
+  kept = peers(node)
+  node.progress.keys.select(->(name) { not kept.include?(name) })
+end
+
 ## The index of the first `Config` entry of the log that is not committed, 0 when there is none.
 def open_change(node: Node) -> Int = open_configs(node).map(->(entry) { entry.index }).min.unwrap_or(0)
 
@@ -212,11 +218,6 @@ private
 
 def open_configs(node: Node) -> List[Types.Entry]
   Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
-end
-
-def left(node: Node) -> List[String]
-  kept = peers(node)
-  node.progress.keys.select(->(name) { not kept.include?(name) })
 end
 
 def heard?(node: Node, name: String) -> Bool
