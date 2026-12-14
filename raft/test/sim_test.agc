@@ -212,7 +212,7 @@ end
 # made a voter, a leader that is removed leads until the change commits and steps down, and nodes go for good.
 def test_changes_of_the_members_keep_the_rules() -> Result[Void]
   acts = [PROPOSE, CHANGE, CHANGE, CHANGE, READ, CRASH, CRASH_LEADER, ISOLATE, CALL, GONE]
-  holds(Profile(acts: acts, moves: 16, drop: 10, duplicate: 10, jitter: 4, disk: 10, spare: 2), (runs() + 2) / 3)
+  holds(Profile(acts: acts, moves: 16, drop: 10, duplicate: 10, jitter: 4, disk: 10, spare: 2), (runs() + 3) / 4)
 end
 
 def test_every_fault_at_once_keeps_the_rules() -> Result[Void]

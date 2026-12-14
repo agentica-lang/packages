@@ -33,8 +33,10 @@ import Versions from "../src/core/versions"
 ## timeout. A round elects a leader unless two nodes time out within a round trip of each other, and a node that ran
 ## ahead in the term while it was cut off costs a round or two before a node with the log that wins can be elected.
 ## Over 1500 runs of heavy faults the wait was never above 8 rounds, and a round that fails is a draw of timeouts that
-## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
-ELECT_ROUNDS = 30
+## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck. A group that nodes left
+## for good may need every node that is left to vote for one candidate (4 of 4, with the two that stayed and a log ahead
+## of the other two), which took 31 rounds once in 9000 runs, so the margin is 60.
+ELECT_ROUNDS = 60
 
 ## The most bytes of a message, which cuts a snapshot of some entries into chunks and a long log into messages.
 CHUNK = 128
@@ -713,7 +715,7 @@ def change(s: Sim, which: Int) -> Result[Sim]
   members = if_member(node.members, s.cluster.names[at], Log.last_index(node.log) + 1)
   # A node that is gone is not added, and a group that the change leaves with no majority that is alive is not made.
   return ok(s) if s.gone[at] and members.size > node.members.size
-  return ok(s) if not alive_majority?(s, members)
+  return ok(s) if not alive_majority?(s, members) or not old_majority_stays?(s, node.members, members)
   # A program that supports less than the version of the group cannot apply its entries: it must not be added. The core
   # learns the version of a new member from its first reply, so a member that checks it is for the catch-up of P3.2.
   if members.size > node.members.size and s.cluster.versions[at] < Versions.logged(node.log, node.snapshot)
@@ -732,6 +734,15 @@ def if_member(members: List[Types.Member], name: String, target: Int) -> List[Ty
   end
 end
 
+# The voters that a change removes are not needed by the old list: more than half of its voters, they not counted, are
+# not gone for good. Else the one that holds the entry that removes it, which campaigns for no list but its own, is the
+# only one that can lead the group, and does not.
+def old_majority_stays?(s: Sim, before: List[Types.Member], after: List[Types.Member]) -> Bool
+  voters = before.select(&Types.voter?)
+  staying = voters.select(->(member) { Types.names(after).include?(member.name) })
+  staying.select(->(member) { not gone_named?(s, member.name) }).size * 2 > voters.size
+end
+
 # More than half of the voters of `members` are not gone for good.
 def alive_majority?(s: Sim, members: List[Types.Member]) -> Bool
   voters = members.select(&Types.voter?)
@@ -740,13 +751,15 @@ end
 
 def gone_named?(s: Sim, name: String) -> Bool = s.gone[s.cluster.names.index(name).unwrap!]
 
-# The node goes down for good when no group that the run may go back to needs it: not as a member that catches up, and
-# with a majority of the voters left in the members of the leader and in the committed ones.
+# The node goes down for good when no group that the run may go back to needs it: not as a member that catches up, with
+# a majority of the voters of the members of every node left (a change that is not committed may be held by one node
+# only), and with a majority of the committed voters left among those that both lists have (the one that an open
+# change removes is the only one that holds the entry, and does not lead).
 def gone(s: Sim, i: Int) -> Result[Sim]
   history = s.cluster.history
   committed = Invariants.members_after(history.committed, history.committed.size, Cluster.initial_names(s.cluster))
-  leader = leader_of(s)
-  if s.gone[i] or leader.none? or not [leader.unwrap!.members, committed].all?(->(members) { spared?(s, members, i) })
+  lists = s.cluster.nodes.map(->(node) { node.members }).select(->(members) { not members.empty? })
+  if s.gone[i] or not lists.all?(->(members) { spared?(s, committed, members, i) })
     ok(s)
   else
     down = crash(s, i, 0).with(gone: s.gone.set(i, true))
@@ -755,12 +768,14 @@ def gone(s: Sim, i: Int) -> Result[Sim]
   end
 end
 
-def spared?(s: Sim, members: List[Types.Member], i: Int) -> Bool
+def spared?(s: Sim, old: List[Types.Member], current: List[Types.Member], i: Int) -> Bool
   name = s.cluster.names[i]
-  voters = members.select(&Types.voter?)
-  alive = voters.select(->(member) { member.name != name and not gone_named?(s, member.name) })
-  catching = members.any?(->(member) { member.name == name and member.membership == Types.Membership.Promotable })
-  not catching and alive.size * 2 > voters.size
+  staying = ->(members: List[Types.Member]) { members.select(->(m) { m.name != name and not gone_named?(s, m.name) }) }
+  voters = current.select(&Types.voter?)
+  before = old.select(&Types.voter?)
+  shared = before.select(->(member) { Types.names(voters).include?(member.name) })
+  catching = (old + current).any?(->(m) { m.name == name and m.membership == Types.Membership.Promotable })
+  not catching and staying.call(voters).size * 2 > voters.size and staying.call(shared).size * 2 > before.size
 end
 
 # A command goes to the leader that the number picks, or to the node of that number when no node leads.
