@@ -236,7 +236,7 @@ def commits(
   name = names[i]
   try must(node.commit_index >= before.commit_index, "#{name} went back from commit #{before.commit_index}")
   try applied_as_committed(name, before, stepped)
-  if before.role == Core.Role.Leader and node.role == Core.Role.Leader and node.commit_index > before.commit_index
+  if before.role == Core.Role.Leader and node.term == before.term and node.commit_index > before.commit_index
     try must(
       Log.term_at(node.log, node.commit_index) == some(node.term),
       "#{name} committed #{node.commit_index} of term #{Log.term_at(node.log, node.commit_index)} in #{node.term}",
@@ -276,7 +276,7 @@ def commits(
   for k in (h.committed.size + 1)..(base + prefix.size)
     # A leader that its own removal stops commits the change in the step that it steps down in.
     try must(
-      node.role == Core.Role.Leader or (before.role == Core.Role.Leader and node.term == before.term),
+      node.role == Core.Role.Leader or retired_in_term(before, node),
       "#{name} committed #{k} before any leader of the run did",
     )
 
@@ -637,6 +637,11 @@ def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
 end
 
 private
+
+# The leader that this step stepped down from, in its own term, and that was no voter of its members: its removal.
+def retired_in_term(before: Core.Node, after: Core.Node) -> Bool
+  before.role == Core.Role.Leader and after.term == before.term and not leads_as_voter?(before)
+end
 
 # A leader counts the voters that it had when the step began: a step that commits may append the promotion of a member,
 # which counts from the next one.

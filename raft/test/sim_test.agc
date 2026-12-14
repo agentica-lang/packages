@@ -327,6 +327,32 @@ def test_a_leader_that_is_removed_leads_only_until_the_change_that_removes_it_is
   Invariants.changing(h, leader, leader.with(commit_index: 1, role: Core.Role.Follower(none)))
 end
 
+def test_a_leader_that_retires_commits_only_an_entry_of_its_term_and_only_when_it_was_no_voter() -> Result[Void]
+  rest = Types.voters(["n1", "n2"])
+  disks = [disk_with([]), disk_with([entry(1, 3, 7)]), disk_with([entry(1, 3, 7)])]
+  older = entry(1, 1, 7)
+  before = leader_with([older]).with(members: rest)
+  after = before.with(role: Core.Role.Follower(none), commit_index: 1)
+  stepped = Core.Stepped(node: after, effects: [Core.Effect.Apply([older])])
+  try refused(Invariants.commits(Invariants.empty(3), names(), 0, before, stepped, disks), "of term some(1) in 3")
+  own = entry(1, 3, 7)
+  own_before = leader_with([own]).with(members: rest)
+  own_after = own_before.with(role: Core.Role.Follower(none), commit_index: 1)
+  retired = Core.Stepped(node: own_after, effects: [Core.Effect.Apply([own])])
+  try Invariants.commits(Invariants.empty(3), names(), 0, own_before, retired, disks)
+  # A leader that is a voter does not stop leading by a commit: it is no exception.
+  voter = leader_with([own])
+  stopped = Core.Stepped(
+    node: voter.with(role: Core.Role.Follower(none), commit_index: 1),
+    effects: [Core.Effect.Apply([own])],
+  )
+
+  refused(
+    Invariants.commits(Invariants.empty(3), names(), 0, voter, stopped, disks),
+    "before any leader of the run did",
+  )
+end
+
 def test_a_member_is_made_a_voter_only_when_its_disk_holds_the_entry_of_its_target() -> Result[Void]
   catching = (
     Types.voters(["n0", "n1"]) +

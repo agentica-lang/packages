@@ -91,7 +91,13 @@ def settled(before: Node, node: Node) -> Node
   if left(node).empty? or pending?(node) or not pending?(before)
     node
   else
-    node.with(round: node.round + 1)
+    bumped = node.round + 1
+    told = left(node).reduce(
+      node.progress,
+      ->(held, name) { held.put(name, progress_of(node, name).with(farewell: bumped)) },
+    )
+
+    node.with(round: bumped, progress: told)
   end
 end
 
@@ -147,17 +153,6 @@ def filled(node: Node, members: List[Types.Member]) -> List[Types.Member]
   members.map(->(member) { targeted(member, next) })
 end
 
-## The members after the promotion of the first `Promotable` that has caught up, none when no one has (thesis 4.2.1;
-## ra: `maybe_promote_peer`). It has caught up when it holds the log up to its `target` and says that its machine
-## supports the version of the group: a member that does not would end on the first `Version` entry that it meets, and
-## must not count in a majority.
-def promotion(node: Node) -> Optional[List[Types.Member]]
-  case node.members.find(->(member) { caught_up?(node, member) })
-    ok(ready) -> some(promoted(node, ready.name))
-    error(_) -> none
-  end
-end
-
 ## The members with the one of that name a voter.
 def promoted(node: Node, name: String) -> List[Types.Member]
   node.members.map(->(member) { voting_if(member, member.name == name) })
@@ -171,7 +166,8 @@ end
 ## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list
 ## that a group can have, when they are not the members it has with one added, removed or altered (the others as they
 ## are, and a `target` is 1 or more). The leader may be the one that leaves; it leads until the change commits (thesis
-## 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot with them less than an eighth of `max_bytes`. A
+## 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot with them less than
+## an eighth of `max_bytes`. A
 ## `raft.change_not_permitted` error while an entry of a change is not committed or while none of its term is.
 def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   if not valid?(members)
@@ -201,8 +197,9 @@ end
 def pending?(node: Node) -> Bool = not open_configs(node).empty?
 
 ## Whether the node is out of its own list by a `Config` entry that is not committed: it still campaigns, as the group
-## may need it until that entry commits (thesis 4.2.2). A node out of the list by a committed entry never does, and
-## neither does one that holds no list yet.
+## may need it until that entry commits (thesis 4.2.2). A node out of the list by an entry that it has
+## seen committed does not, nor one that holds no list yet; after a restart no entry is known as committed (`recover`
+## has no commit index until the storage keeps it, P3.2b), so one that is removed by its log campaigns again.
 def removal_pending?(node: Node) -> Bool
   not node.members.empty? and not Types.names(node.members).include?(node.config.me) and pending?(node)
 end
@@ -214,6 +211,20 @@ def outdated(node: Node) -> List[String]
   waiting.select(->(member) { reached?(node, member) and not supports?(node, member) }).map(->(member) { member.name })
 end
 
+## A chunk of a snapshot of `members` has room in a frame, at least an eighth of `max_bytes`: a smaller one would take
+## eight times the round trips of a normal one, and one of a byte would never end. With no frame known (a core with no
+## transport) it has.
+def room?(node: Node, members: List[Types.Member]) -> Bool
+  if node.config.frame_bytes == 0
+    true
+  else
+    case Rpc.install_overhead(node.config.group, node.config.me, members)
+      ok(overhead) -> node.config.frame_bytes - overhead >= [node.config.max_bytes / 8, 1].max.unwrap!
+      error(_) -> false
+    end
+  end
+end
+
 private
 
 def open_configs(node: Node) -> List[Types.Entry]
@@ -222,7 +233,7 @@ end
 
 def heard?(node: Node, name: String) -> Bool
   known = progress_of(node, name)
-  known.acked_round >= node.round and known.match_index >= reach(node, name)
+  known.farewell > 0 and known.acked_round >= known.farewell and known.match_index >= reach(node, name)
 end
 
 def targeted(member: Types.Member, target: Int) -> Types.Member
@@ -262,18 +273,4 @@ end
 
 def named(members: List[Types.Member], name: String) -> List[Types.Member]
   members.select(->(member) { member.name == name })
-end
-
-# A chunk of a snapshot of `members` has room in a frame, at least an eighth of `max_bytes`: a smaller one would take
-# eight times the round trips of a normal one, and one of a byte would never end. With no frame known (a core with no
-# transport) it has.
-def room?(node: Node, members: List[Types.Member]) -> Bool
-  if node.config.frame_bytes == 0
-    true
-  else
-    case Rpc.install_overhead(node.config.group, node.config.me, members)
-      ok(overhead) -> node.config.frame_bytes - overhead >= [node.config.max_bytes / 8, 1].max.unwrap!
-      error(_) -> false
-    end
-  end
 end

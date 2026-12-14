@@ -69,6 +69,7 @@ struct Progress
   offset: Int = 0
   version: Optional[Int] = none
   leaves_at: Int = 0
+  farewell: Int = 0
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
@@ -223,15 +224,18 @@ end
 ## How many voters make a majority: the one rule for elections, commits and reads.
 def quorum(node: Node) -> Int = Types.voter_count(node.members) / 2 + 1
 
-## What the node adds to a majority of its own: 1 when it is a voter, 0 for a leader that a change took out of the
-## voters and that leads until the change commits (thesis 4.2.2).
-def own_votes(node: Node) -> Int
+## The ballots that the node casts for itself: its own name when it is a voter, none for a leader that a change took
+## out of the voters and that leads until the change commits (thesis 4.2.2) or a node that campaigns for it.
+def own_ballots(node: Node) -> List[String]
   if voting?(node)
-    1
+    [node.config.me]
   else
-    0
+    []
   end
 end
+
+## What the node adds to a majority of its own.
+def own_votes(node: Node) -> Int = own_ballots(node).size
 
 ## A follower that keeps nothing of what it held as a leader or a candidate, in the term it is in.
 def relinquished(node: Node) -> Node

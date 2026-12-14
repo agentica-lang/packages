@@ -587,7 +587,8 @@ end
 def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   now = c.saved[i]
   writes = c.writes[i]
-  for effect in stepped.effects
+  for k in 0...stepped.effects.size
+    effect = stepped.effects[k]
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
@@ -598,12 +599,22 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
           "a message left before the term and the vote were saved",
         )
 
-        try Invariants.message(c.history, now, stepped.node, to, message, c.batch)
+        try Invariants.message(c.history, now, sender(stepped, k), to, message, c.batch)
       _ -> next
     end
   end
 
   ok(Replayed(saved: now, writes: writes))
+end
+
+# A message that goes out before the `Deposed` of its step is the leader's: it led when it sent it (a leader may raise
+# the version, send the entry and be taken out of the voters by a commit in one step).
+def sender(stepped: Core.Stepped, k: Int) -> Core.Node
+  if stepped.effects.drop(k + 1).any?(->(effect) { effect == Core.Effect.Deposed })
+    stepped.node.with(role: Core.Role.Leader)
+  else
+    stepped.node
+  end
 end
 
 def flights(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[List[Flight]]

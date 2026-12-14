@@ -12,8 +12,7 @@ import Rpc from "rpc"
 import Snapshots from "snapshots"
 import Versions from "versions"
 import {
-  Ack, Effect, Node, Role, Stepped, arm, idle, own_votes, peers, progress_of, quorum, relinquished, voter_peers,
-  voting?,
+  Ack, Effect, Node, Role, Stepped, arm, idle, peers, progress_of, quorum, relinquished, voter_peers, voting?,
 } from "node"
 
 ## The leader's own entry goes in its log, to its disk and to every peer that has nothing in flight, without waiting for
@@ -242,21 +241,27 @@ def appending(node: Node, members: List[Types.Member]) -> Result[Stepped]
 end
 
 def too_large?(node: Node, members: List[Types.Member]) -> Bool
-  case appending(node, members)
-    error(e) -> e.kind == Types.TOO_LARGE
-    ok(_) -> false
+  case Members.data(members)
+    ok(data) -> not Members.room?(node, members) or not fits?(node, next_entry(node, Types.EntryKind.Config, data))
+    error(_) -> true
+  end
+end
+
+def fits?(node: Node, entry: Types.Entry) -> Bool
+  case Rpc.entry_size(entry)
+    ok(size) -> size <= node.config.max_bytes
+    error(_) -> false
   end
 end
 
 def sized(node: Node, members: List[Types.Member], entry: Types.Entry) -> Result[Stepped]
-  case Rpc.entry_size(entry)
-    ok(size) if size <= node.config.max_bytes ->
-      own = own_entry(Members.resized(node, members), entry)
-      # A member that left no longer holds the version back (ra does the same after a change).
-      raised = raising(own.node)
-      ok(Stepped(node: raised.node, effects: own.effects + raised.effects))
-
-    _ -> error("raft: the change of members is over #{node.config.max_bytes} bytes", kind: Types.TOO_LARGE)
+  if fits?(node, entry)
+    own = own_entry(Members.resized(node, members), entry)
+    # A member that left no longer holds the version back (ra does the same after a change).
+    raised = raising(own.node)
+    ok(Stepped(node: raised.node, effects: own.effects + raised.effects))
+  else
+    error("raft: the change of members is over #{node.config.max_bytes} bytes", kind: Types.TOO_LARGE)
   end
 end
 
@@ -264,15 +269,14 @@ end
 # change is not committed yet, waits for the next commit, which tries again. One whose change is over the limits is
 # never made one, and `blocked` says so.
 def promoting(node: Node) -> Stepped
-  case Members.promotion(node)
-    some(members) ->
-      case appending(node, members)
-        ok(done) -> done
-        error(_) -> idle(node)
-      end
-
-    none -> idle(node)
+  for name in Members.ready(node)
+    case appending(node, Members.promoted(node, name))
+      ok(done) -> return done
+      error(_) -> next
+    end
   end
+
+  idle(node)
 end
 
 def snapshot_to(node: Node, peer: String, snapshot: Types.Snapshot) -> Stepped
@@ -589,10 +593,7 @@ def committing(node: Node) -> Stepped
 end
 
 def advanced(node: Node) -> Stepped
-  held = (
-    voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) +
-    [node.persisted].take(own_votes(node))
-  )
+  held = voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) + own_matches(node)
 
   agreed = held.sort[held.size - quorum(node)]
   if agreed > node.commit_index and Log.term_at(node.log, agreed) == some(node.term)
@@ -602,6 +603,15 @@ def advanced(node: Node) -> Stepped
     )
   else
     idle(node)
+  end
+end
+
+# What the leader holds of its own log in a commit: its disk when it is a voter, nothing when its removal took it out.
+def own_matches(node: Node) -> List[Int]
+  if voting?(node)
+    [node.persisted]
+  else
+    []
   end
 end
 

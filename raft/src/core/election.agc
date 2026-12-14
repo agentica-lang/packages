@@ -9,7 +9,8 @@ import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
 import {
-  Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, own_votes, peers, quorum, relinquished, voter_peers,
+  Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, own_ballots, own_votes, peers, quorum, relinquished,
+  voter_peers,
 } from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself when it is a voter: a node
@@ -20,7 +21,7 @@ def campaign(node: Node) -> Stepped
     node.with(
       term: node.term + 1,
       voted_for: some(node.config.me),
-      role: Role.Candidate([node.config.me].take(own_votes(node))),
+      role: Role.Candidate(own_ballots(node)),
       ack: none,
       incoming: none,
     ),
