@@ -150,7 +150,7 @@ def test_a_long_tail_of_zeros_is_torn_and_the_search_for_a_whole_record_is_bound
 end
 
 def kinds() -> Prop.Gen[Types.EntryKind]
-  Prop.one_of([Types.EntryKind.Command, Types.EntryKind.Noop, Types.EntryKind.Config])
+  Prop.one_of([Types.EntryKind.Command, Types.EntryKind.Noop, Types.EntryKind.Config, Types.EntryKind.Version])
 end
 
 def shown(list: List[Types.Entry]) -> String

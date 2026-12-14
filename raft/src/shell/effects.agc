@@ -44,6 +44,22 @@ def close[S](held: Held[S]) -> Void
   _ = enact(held, Calls.Step(calls: held.calls, actions: actions))
 end
 
+## A machine that supports versions up to `supported` cannot read a snapshot or a `Version` entry above it: it logs
+## that and gives the error that ends the member, instead of applying what the others apply under rules that it does
+## not have.
+def ensure_supported(supported: Int, member: String, version: Int) -> Result[Void]
+  case Versions.supports(supported, version)
+    ok(_) -> ok()
+    error(e) ->
+      Logger.err(
+        "raft: the machine does not support the version of the group",
+        {"member": member, "supported": supported.to_s, "group": version.to_s},
+      )
+
+      error(e.message, kind: e.kind)
+  end
+end
+
 private
 
 # A report of the storage waits for room as long as REPORT_MS and is never dropped silently: when it cannot come in
@@ -194,7 +210,7 @@ def snapshot_at[S](held: Held[S], index: Int, term: Int) -> Result[Held[S]]
     index: index,
     term: term,
     members: Core.members(held.node),
-    bytes: held.machine.snapshot.call(held.state),
+    bytes: held.machine.snapshot.call(held.state, held.version),
     machine_version: held.version,
   )
 
@@ -213,7 +229,7 @@ end
 
 # A snapshot of the leader replaces the state machine and what it applied.
 def restore[S](held: Held[S], snapshot: Types.Snapshot) -> Result[Held[S]]
-  try supports(held, snapshot.machine_version)
+  try ensure_supported(held.machine.version, Core.me(held.node), snapshot.machine_version)
   state = try held.machine.restore.call(snapshot.bytes, snapshot.machine_version)
   ok(held.with(state: state, applied: snapshot.index, version: snapshot.machine_version))
 end
@@ -296,25 +312,17 @@ def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
 
     Types.EntryKind.Version ->
       version = try Versions.read(entry)
-      try supports(held, version)
+      try ensure_supported(held.machine.version, Core.me(held.node), version)
+      if version < held.version
+        return error(
+          "raft: the version entry at #{entry.index} lowers the version #{held.version}",
+          kind: Types.CORRUPT,
+        )
+      end
+
       ok(held.with(version: version))
 
     Types.EntryKind.Noop -> ok(held)
     Types.EntryKind.Config -> ok(held)
-  end
-end
-
-# A machine that cannot read the version of the group stops instead of applying what the others apply under rules
-# that it does not have.
-def supports[S](held: Held[S], version: Int) -> Result[Void]
-  case Versions.supports(held.machine.version, version)
-    ok(_) -> ok()
-    error(e) ->
-      Logger.err(
-        "raft: the machine does not support the version of the group",
-        {"member": Core.me(held.node), "supported": held.machine.version.to_s, "group": version.to_s},
-      )
-
-      error(e.message, kind: e.kind)
   end
 end

@@ -164,7 +164,7 @@ private
 # the version that it supports.
 def noting(node: Node, peer: String, round: Int, version: Int) -> Node
   known = progress_of(node, peer)
-  noted = known.with(acked_round: max(known.acked_round, round), version: some(version))
+  noted = known.with(acked_round: max(known.acked_round, round), version: Versions.noted(known.version, version))
   node.with(progress: node.progress.put(peer, noted))
 end
 

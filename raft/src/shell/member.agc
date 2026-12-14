@@ -69,10 +69,6 @@ def start[S](
   storage: Ports.Storage,
   clock: Ports.Clock,
 ) -> Result[Ref[S]]
-  if machine.version < 0
-    return error("raft: the version of the machine must not be negative, not #{machine.version}", kind: Types.ARGUMENT)
-  end
-
   saved = try storage.load.call()
   overhead = max(
     try Rpc.append_overhead(config.group, transport.me),
@@ -100,7 +96,7 @@ def start[S](
   )
 
   node = try Core.recover(core, 0, saved)
-  try Versions.supports(machine.version, snapshot_version(saved))
+  try Effects.ensure_supported(machine.version, transport.me, Versions.of_snapshot(saved.snapshot))
   state = try started_state(machine, saved)
   ended: ATS[String, String] = ATS.new()
   held = Held(
@@ -112,7 +108,7 @@ def start[S](
     node: node,
     state: state,
     applied: Log.base_index(saved.log),
-    version: snapshot_version(saved),
+    version: Versions.of_snapshot(saved.snapshot),
     calls: Calls.start(Random.int(0, ID_MAX), config.max_pending),
     commands: {},
     queries: {},
@@ -212,10 +208,6 @@ def timer[S](clock: Ports.Clock) -> Optional[Actor.Timeout[Held[S]]]
 
     none -> none
   end
-end
-
-def snapshot_version(saved: Ports.Saved) -> Int
-  saved.snapshot.map(->(snapshot) { snapshot.machine_version }).unwrap_or(Types.MACHINE_VERSION)
 end
 
 # The state machine starts from the snapshot that the storage holds, and the entries after it are applied as they are
@@ -337,4 +329,4 @@ def failed[S](held: Held[S], e: Error) -> Actor.Step[Held[S]]
   Actor.done(held)
 end
 
-def status_of[S](held: Held[S]) -> Types.Status = Core.status(held.node, held.applied)
+def status_of[S](held: Held[S]) -> Types.Status = Core.status(held.node, held.applied, held.version)

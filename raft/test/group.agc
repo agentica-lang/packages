@@ -51,7 +51,7 @@ def machine(version: Int = 0) -> Raft.Machine[List[Int]]
   Raft.Machine(
     init: -> { [] },
     apply: ->(state: List[Int], command: Bytes, at: Int) { applied(state, command, at) },
-    snapshot: ->(state: List[Int]) { Term.encode(Numbers(items: state)).unwrap! },
+    snapshot: ->(state: List[Int], _version: Int) { Term.encode(Numbers(items: state)).unwrap! },
     restore: &restore_numbers,
     version: version,
   )
@@ -62,7 +62,7 @@ def numbered(apply: Fn[Int, Bytes, Raft.Applied[Int]]) -> Raft.Machine[Int]
   Raft.Machine(
     init: -> { 0 },
     apply: ->(state: Int, command: Bytes, _version: Int) { apply.call(state, command) },
-    snapshot: ->(state: Int) { Term.encode(Total(sum: state)).unwrap! },
+    snapshot: ->(state: Int, _version: Int) { Term.encode(Total(sum: state)).unwrap! },
     restore: &restore_total,
     version: 0,
   )

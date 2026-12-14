@@ -15,8 +15,10 @@ BUSY = "raft.busy"
 UNSUPPORTED_VERSION = "raft.unsupported_version"
 # The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
-# Every kind above, for the code that gets one from outside and keeps only the ones that it knows.
-KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY, UNSUPPORTED_VERSION])
+# The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
+# only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
+# that sends it is wrong, and the caller gets `raft.unknown`.
+KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY])
 
 ## A `Version` entry holds the version that the group applies its commands under from its index on (see `Versions`).
 enum EntryKind
@@ -63,11 +65,13 @@ end
 
 ## A look at a member for an operator: its role and term, the leader it knows (itself when it leads, none during an
 ## election), the last index it knows to be committed and the last one its state machine applied (the same today: the member
-## applies what it learns is committed in the same step).
+## applies what it learns is committed in the same step), and the version of the group at that index, which an operator
+## reads to see that a rolling upgrade is done.
 struct Status
   role: Role
   term: Int
   leader: Optional[String]
   commit: Int
   applied: Int
+  version: Int
 end

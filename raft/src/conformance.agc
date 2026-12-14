@@ -214,9 +214,18 @@ def loads_what_was_written(place: Place) -> Result[Void]
       try expect(try log_of(disk) == entries(1, 3, 1), "the three entries")
       try disk.write.call(none, entries(4, 5, 2), nothing())
       try expect(try log_of(disk) == entries(1, 3, 1) + entries(4, 5, 2), "the five entries")
-      kinds = [kinded(6, Types.EntryKind.Noop), kinded(7, Types.EntryKind.Config), kinded(8, Types.EntryKind.Command)]
+      kinds = [
+        kinded(6, Types.EntryKind.Noop),
+        kinded(7, Types.EntryKind.Config),
+        kinded(8, Types.EntryKind.Command),
+        kinded(9, Types.EntryKind.Version),
+      ]
+
       try disk.write.call(none, kinds, nothing())
-      expect(try log_of(disk) == entries(1, 3, 1) + entries(4, 5, 2) + kinds, "a Noop, a Config and a Command")
+      expect(
+        try log_of(disk) == entries(1, 3, 1) + entries(4, 5, 2) + kinds,
+        "a Noop, a Config, a Command and a Version",
+      )
     },
   )
 end

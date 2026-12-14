@@ -17,7 +17,7 @@ def must(condition: Bool, text: String) -> Result[Void]
 end
 
 def kinds() -> Prop.Gen[Types.EntryKind]
-  Prop.one_of([Types.EntryKind.Command, Types.EntryKind.Noop, Types.EntryKind.Config])
+  Prop.one_of([Types.EntryKind.Command, Types.EntryKind.Noop, Types.EntryKind.Config, Types.EntryKind.Version])
 end
 
 # Entries with consecutive indexes from `first`, and data of up to 40 bytes.
@@ -111,6 +111,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             success: n.second.second.second,
             match_index: n.second.first,
             round: n.first.second,
+            version: term,
           ),
         )
       3 -> Rpc.Message.Append(p.second.second.first)
@@ -138,6 +139,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             last_index: n.first.second,
             received: n.second.first,
             round: p.second.second.second.second,
+            version: n.first.second,
           ),
         )
       _ ->
@@ -171,6 +173,8 @@ def test_a_failed_answer_keeps_the_kinds_of_the_package_and_any_other_kind_is_un
   try Test.eq(try failure_of(Types.BUSY), Rpc.Answer.Failed(Types.BUSY))
   try Test.eq(try failure_of(Types.NOT_LEADER), Rpc.Answer.Failed(Types.NOT_LEADER))
   try Test.eq(try failure_of("raft.invented"), Rpc.Answer.Failed(Types.UNKNOWN))
+  # A member that ends with it answers nothing: a peer that sends it is wrong.
+  try Test.eq(try failure_of(Types.UNSUPPORTED_VERSION), Rpc.Answer.Failed(Types.UNKNOWN))
   try Test.eq(try failure_of("db.constraint"), Rpc.Answer.Failed(Types.UNKNOWN))
   Test.eq(try failure_of(""), Rpc.Answer.Failed(Types.UNKNOWN))
 end

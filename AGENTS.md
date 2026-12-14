@@ -297,19 +297,18 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      frames of an AppendEntries cut under `max_bytes` (`Rpc.entry_size`, the one measure of the bytes
                      of an entry, for the core and the frames), and the node, in parts that import each other in one
                      direction: node <- reads and versions <- replication <- election <- core. src/core/node.agc the
-                     state (Config,
-                     Role, Progress, Ack, Read, Node, Effect, Stepped) and what every part shares (`idle`, `advance`,
+                     state (Config, Role, Progress, Ack, Read, Node, Effect, Stepped) and what every part shares
+                     (`idle`, `advance`,
                      `arm`, `quorum`, `progress_of`; `Core` re-exports the types), src/core/reads.agc the read-index
                      reads of the leader (a leaf: it never sends, it returns `start_round` for a round of heartbeats),
-                     src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the highest
-                     version that a
-                     log and a snapshot hold, `supports`, and `raised`: the lowest version that the leader and EVERY peer
+                     src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
+                     log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
                      support, from the `Progress.version` that the replies of AppendEntries and of a chunk of a snapshot
-                     fill, when it is above `Node.logged_version`, which `lead` reads from the log; `Replication.raising`
-                     appends the `Version` entry before the rest of the step, so it is never after an `Apply`; the shell
-                     keeps the version at the applied index in `Held.version`, gives it to `apply`, puts it in each
-                     snapshot, and a program that supports less ends the member with `raft.unsupported_version`, which the
-                     callers that wait, `stop` and `Raft.start` (for a snapshot) report; `Held.ended` carries it),
+                     fill, when it is above `Node.logged_version`, which `lead` reads from the log;
+                     `Replication.raising` appends the `Version` entry before the rest of the step, so it is never after
+                     an `Apply`; the shell keeps the version at the applied index in `Held.version`, gives it to `apply`
+                     and `snapshot`, puts it in each snapshot, and a program that supports less ends the member with
+                     `raft.unsupported_version`, which `Held.ended` carries to the callers that wait and to `stop`),
                      src/core/replication.agc the sending of a leader, the commit, the follower's AppendEntries with
                      the durability of its reply (its follower half may become a leaf, follower.agc, later), and
                      `serve`, which puts the sends of the round that the reads asked for, the effects of the step and
@@ -322,20 +321,17 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      delays a reply; the shell reads a node only through `Core.role`, `leader`, `status` and the other
                      accessors, never its fields; a follower replies after its disk, a leader counts itself up to its
                      disk; `recover` takes fresh entropy as the seed on each start), src/core/rng.agc its seeded random
-                     numbers; test/versions_test.agc the rules of the versions scripted (all members, not a majority; a
-                     new leader does not write the version again), member_versions_test.agc a rolling upgrade on actors
-                     and a member on an older program; test/ has the properties of the log against a model and of the
-                     messages, and the
+                     numbers; test/ has the properties of the log against a model and of the messages, and the
                      simulator (no `_test` in the names of its modules, which only tests import, so they are not in
                      src/): cluster.agc the nodes, a network and a disk for each node that takes its time, stepped by
                      hand (core_test.agc, elections, and replication_test.agc, replication, commit, Figure 8, run on
                      it), sim.agc the same under a manual clock that jumps to the next event, with seeded loss,
-                     duplication, delay, cuts, crashes and slow disks, (a plan has `versions` for the nodes and a
-                     restart upgrades one by `newest`: `Invariants.applying` checks that no node is handed an entry
-                     under a version that it does not support, that the version never goes down and that a snapshot has
-                     the version of its entries) and `Sim.play`, which also proves that a leader
+                     duplication, delay, cuts, crashes and slow disks, and `Sim.play`, which also proves that a leader
                      is elected and commands commit after the faults stop (a plan is a value that a seed replays),
-                     invariants.agc the rules of Figure 3 and of the disk, checked by both after every step;
+                     invariants.agc the rules of Figure 3 and of the disk, checked by both after every step, and those
+                     of the versions (a plan has `versions` for the nodes and a restart upgrades one by `newest`;
+                     `applying` checks that no node is handed an entry under a version that it does not support, that
+                     the version never goes down and that a snapshot has the version of its entries);
                      sim_test.agc has the properties (a `prop` plan, with a profile of faults for each test) and the
                      unit tests of the rules, scenarios_test.agc the named runs (a leader cut off, a minority leader
                      overwritten, a leader that hears no answer, a crash during replication), reads_test.agc the rules
@@ -366,6 +362,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
                      disk that holds its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
+                     versions_test.agc the rules of the versions scripted (every member, not a majority; a new leader
+                     does not write the version again; what a reply says), member_versions_test.agc a rolling upgrade on
+                     actors, a member that catches up by a snapshot of the group's version, and a member on an older
+                     program;
                      ports_test.agc the memory network, disk and ticks alone; snapshots_test.agc the chunks of a snapshot
                      (properties) and the rules of the core for a snapshot, snapshot_member_test.agc a log that stays
                      short, a restart from a snapshot and a lagging follower on actors; storage_test.agc the conformance suite on the

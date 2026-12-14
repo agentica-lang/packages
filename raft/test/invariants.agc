@@ -355,15 +355,8 @@ def snapshot_of(entries: List[Types.Entry], term: Int, members: List[String]) ->
   )
 end
 
-## The version of the group after `entries`: that of the last `Version` entry, 0 with none.
-def version_after(entries: List[Types.Entry]) -> Int
-  versions = entries.select(->(entry) { entry.kind == Types.EntryKind.Version })
-  if versions.empty?
-    Types.MACHINE_VERSION
-  else
-    Versions.read(versions[versions.size - 1]).unwrap_or(Types.MACHINE_VERSION)
-  end
-end
+## The version of the group after `entries`, which are the first ones of a log.
+def version_after(entries: List[Types.Entry]) -> Int = Versions.logged(Log.append(Log.empty(), entries), none)
 
 def restored(snapshot: Types.Snapshot) -> Result[List[Types.Entry]]
   state = try Term.decode(snapshot.bytes, State)

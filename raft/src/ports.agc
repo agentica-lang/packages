@@ -34,8 +34,9 @@ end
 ## applies ends with `raft.unsupported_version`, as it cannot read what it would apply: start a member again on a
 ## program no older than the one that it ran.
 ##
-## `snapshot` gives the bytes of a state and `restore(bytes, machine_version)` the state of those bytes (and of the
-## version that the group had at the entry that it ends with), so the log can be cut: `restore`
+## `snapshot(state, version)` gives the bytes of a state, in the layout of `version`, the one that the group has at the
+## entry that the snapshot ends with (the layout of a newer program is not read by a member that is still on the old
+## one), and `restore(bytes, machine_version)` the state of those bytes, with that same version, so the log can be cut: `restore`
 ## of `snapshot` of a state is a state that `apply` takes as it takes that one, on every member, whatever the order of a
 ## map or the version of the program that wrote it (a member of a newer version restores the snapshot of an older
 ## one). `snapshot` is called after `apply` of an entry, with the state at that entry, every `Config.snapshot_every`
@@ -48,7 +49,7 @@ end
 struct Machine[S]
   init: Fn[S]
   apply: Fn[S, Bytes, Int, Applied[S]]
-  snapshot: Fn[S, Bytes]
+  snapshot: Fn[S, Int, Bytes]
   restore: Fn[Bytes, Int, Result[S]]
   version: Int
 end

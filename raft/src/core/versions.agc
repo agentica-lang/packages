@@ -29,23 +29,47 @@ def read(entry: Types.Entry) -> Result[Int]
   end
 end
 
-## The version that the log and the snapshot give the group: the highest of their `Version` entries.
+## The version that a snapshot has: that of the state machine at its index, 0 with no snapshot.
+def of_snapshot(snapshot: Optional[Types.Snapshot]) -> Int
+  snapshot.map(->(taken) { taken.machine_version }).unwrap_or(Types.MACHINE_VERSION)
+end
+
+## The version that the log and the snapshot give the group: the highest of their `Version` entries. An entry that does
+## not decode counts for nothing here: `Core.recover` refuses a saved log that holds one, and one that a leader sent
+## fails `apply` of every member that gets to it, so no member goes on past it under a version of its own.
 def logged(log: Log.Log, snapshot: Optional[Types.Snapshot]) -> Int
-  held = snapshot.map(->(taken) { taken.machine_version }).unwrap_or(Types.MACHINE_VERSION)
+  held = of_snapshot(snapshot)
   entries = Log.to_list(log).select(->(entry) { entry.kind == Types.EntryKind.Version })
   ([held] + entries.map(->(entry) { read(entry).unwrap_or(held) })).max.unwrap_or(held)
 end
 
+## Whether the log holds a `Version` entry that does not decode.
+def corrupt?(log: Log.Log) -> Bool
+  Log.to_list(log).any?(->(entry) { entry.kind == Types.EntryKind.Version and not read(entry).ok? })
+end
+
 ## Whether a machine that supports versions up to `supported` can apply under `version`: a `raft.unsupported_version`
-## error when it cannot.
+## error when it cannot, and `raft.corrupt` for a version below 0.
 def supports(supported: Int, version: Int) -> Result[Void]
-  if version <= supported
+  if version < 0
+    error("raft: the version #{version} is not one", kind: Types.CORRUPT)
+  elsif version <= supported
     ok()
   else
     error(
       "raft: the machine supports version #{supported} and the group is at #{version}",
       kind: Types.UNSUPPORTED_VERSION,
     )
+  end
+end
+
+## What the leader knows of the version of a peer after a reply that says `reported`: a peer that says a version below 0
+## has said nothing, and the leader waits for one that does.
+def noted(known: Optional[Int], reported: Int) -> Optional[Int]
+  if reported < 0
+    known
+  else
+    some(reported)
   end
 end
 

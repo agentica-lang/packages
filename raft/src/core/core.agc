@@ -21,6 +21,7 @@ import Reads from "reads"
 import Replication from "replication"
 import Rng from "rng"
 import Rpc from "rpc"
+import Versions from "versions"
 import {Config, Effect, Node, Role, Stepped, advance, arm, idle} from "node"
 
 export Ports.Saved
@@ -152,9 +153,17 @@ def forward_to(node: Node) -> Optional[String]
   end
 end
 
-## A look at the node for an operator, with the last index that the state machine of the shell applied.
-def status(node: Node, applied: Int) -> Types.Status
-  Types.Status(role: role(node), term: node.term, leader: leader(node), commit: node.commit_index, applied: applied)
+## A look at the node for an operator, with the last index that the state machine of the shell applied and the version
+## of the group there.
+def status(node: Node, applied: Int, version: Int) -> Types.Status
+  Types.Status(
+    role: role(node),
+    term: node.term,
+    leader: leader(node),
+    commit: node.commit_index,
+    applied: applied,
+    version: version,
+  )
 end
 
 ## The next node and the effects of one input.
@@ -207,6 +216,10 @@ def verify(config: Config, saved: Ports.Saved) -> Result[Void]
     error("raft: the saved term #{saved.term} is below the last term of the log", kind: Types.CORRUPT)
   elsif Log.to_list(saved.log).any?(->(entry) { not Rpc.entry_size(entry).ok? })
     error("raft: the saved log has an entry that cannot be encoded", kind: Types.CORRUPT)
+  elsif Versions.corrupt?(saved.log)
+    error("raft: the saved log has a version entry that does not hold a version", kind: Types.CORRUPT)
+  elsif Versions.of_snapshot(saved.snapshot) < 0
+    error("raft: the saved snapshot has a version below 0", kind: Types.CORRUPT)
   else
     ok()
   end

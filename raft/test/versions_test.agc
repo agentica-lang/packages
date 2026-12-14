@@ -1,8 +1,10 @@
 import Cluster from "cluster"
+import Sites from "sites"
 import Core from "../src/core/core"
 import Log from "../src/core/log"
-import Types from "../src/types"
+import Rpc from "../src/core/rpc"
 import Versions from "../src/core/versions"
+import Types from "../src/types"
 
 # The machine versions in the core: when a leader raises the version of the group, scripted over the small cluster of
 # cluster.agc. The simulator checks the rules of the versions after every step of a random run (sim_test.agc).
@@ -69,5 +71,32 @@ def test_a_version_entry_that_does_not_decode_is_corrupt_and_a_machine_supports_
   )
 
   try Test.eq(Versions.supports(2, 2).ok?, true)
+  try Test.eq(Sites.kind_of(Versions.supports(2, -1)), Types.CORRUPT)
   Test.eq(Versions.supports(1, 2).message.include?("supports version 1 and the group is at 2"), true)
+end
+
+def test_the_version_that_a_peer_reports_is_noted_from_both_kinds_of_reply_and_below_zero_is_nothing() -> Result[Void]
+  led = try led_by_n0(group([0, 0, 0], 0))
+  term = led.nodes[0].term
+  appended = Rpc.Message.Appended(Rpc.AppendReply(term: term, success: false, match_index: 0, version: 3))
+  chunk = Rpc.Message.Installed(Rpc.SnapshotReply(term: term, last_index: 1, received: 0, version: 4))
+  below = Rpc.Message.Appended(Rpc.AppendReply(term: term, success: false, match_index: 0, version: -1))
+  leader = led.nodes[0]
+  after_append = Core.step(leader, Core.Input.Received("n1", appended)).node
+  try Test.eq(after_append.progress["n1"].version, some(3))
+  after_chunk = Core.step(after_append, Core.Input.Received("n1", chunk)).node
+  try Test.eq(after_chunk.progress["n1"].version, some(4))
+  try Test.eq(Core.step(after_chunk, Core.Input.Received("n1", below)).node.progress["n1"].version, some(4))
+  Test.eq(Versions.noted(none, -1), none)
+end
+
+def test_a_node_does_not_come_back_on_a_log_with_a_version_entry_that_holds_none_or_a_snapshot_below_zero() -> Result[Void]
+  config = Cluster.config(["a"], "a", 1)
+  bad = Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Version, data: "no".bytes)
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), [bad]))
+  try Test.eq(Sites.kind_of(Core.recover(config, 0, saved)), Types.CORRUPT)
+  held = Types.Snapshot(index: 1, term: 1, members: ["a"], bytes: "".bytes, machine_version: -1)
+  negative = Core.Saved(term: 1, voted_for: none, log: Log.based(1, 1), snapshot: some(held))
+  try Test.eq(Sites.kind_of(Core.recover(config, 0, negative)), Types.CORRUPT)
+  Test.eq(Sites.kind_of(Core.recover(config.with(version: -1), 0, Cluster.fresh())), Types.ARGUMENT)
 end
