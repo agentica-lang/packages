@@ -354,12 +354,13 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      and a message is at most `Sim.CHUNK` bytes (128; `Sim.CHUNK_GROWN`, 336, with spare nodes: a
                      `Config` entry of 7 nodes is 333), so a snapshot goes in chunks, the invariants check a snapshot
                      against what the run committed and `scenarios_test.agc` has a follower that is cut off and
-                     catches up with one. `Invariants.changing` checks the changes: a leader that is in its members,
+                     catches up with one. `Invariants.changing` checks the changes: a leader that is a voter of its members,
                      one change not committed at a time, none before an entry of its term is committed or in the step
                      that elects it, each `Config` entry one name from the one before it, and a snapshot with the
                      members that the run had committed (the run's own fold over the entries, with its own decoding,
                      not `Members`). The `quorums` of `History` keep the voters that the leader had when it committed
-                     each entry, and a leader must have the votes of a majority of its own voters; the shell has
+                     each entry, a leader must have the votes of a majority of its own voters, and a change that a
+                     leader took is committed with the members that it was asked for; the shell has
                      the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has

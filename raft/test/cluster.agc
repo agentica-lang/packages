@@ -348,11 +348,11 @@ def elected(start: Cluster, rounds: Int) -> Result[Cluster]
   error("no leader after #{rounds} rounds")
 end
 
-## The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that were
-## waiting are lost, and its state machine starts over.
 ## The names of the nodes that are members at the start.
 def initial_names(c: Cluster) -> List[String] = c.names.take(c.initial)
 
+## The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that were
+## waiting are lost, and its state machine starts over.
 def restart(c: Cluster, i: Int) -> Result[Cluster]
   before = c.nodes[i]
   entropy = c.seed + 7919 * (c.starts + 1)
@@ -561,6 +561,7 @@ end
 def accepted(h: Invariants.History, input: Core.Input, stepped: Core.Stepped) -> Invariants.History
   case input
     Core.Input.Propose(data) -> Invariants.accepting(h, data, stepped)
+    Core.Input.Change(members) -> Invariants.accepting_change(h, members, stepped)
     _ -> h
   end
 end

@@ -376,6 +376,11 @@ def test_a_node_is_added_and_a_member_removed_one_change_at_a_time_and_the_group
   try Test.eq(Types.names(added.cluster.nodes[old].members), ["n0", "n1", "n2", "n3"])
   leader = added.cluster.nodes[old]
   try Test.assert(
+    added.cluster.history.accepted.values.any?(->(taken) { taken.kind == Types.EntryKind.Config }),
+    "the run did not note the change that the leader took",
+  )
+
+  try Test.assert(
     leader.commit_index < Log.last_index(leader.log),
     "the change is committed in the step that appends it",
   )

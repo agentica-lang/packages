@@ -36,11 +36,11 @@ import Versions from "../src/core/versions"
 ## is not likely to repeat, so 30 is a margin that a failure of `play` is not a matter of luck.
 ELECT_ROUNDS = 30
 
-## The most bytes of a message, which cuts a snapshot of some entries into chunks and a long log into messages. A
-## `Config` entry of the 7 nodes that a plan has most is 333 bytes of it.
+## The most bytes of a message, which cuts a snapshot of some entries into chunks and a long log into messages.
 CHUNK = 128
 
-## The same for a plan with spare nodes, whose `Config` entries of 7 nodes are 333 bytes, so that a message holds one.
+## The same for a plan with spare nodes, so that a message holds a `Config` entry: one of the 7 nodes that a plan has
+## at most is 333 bytes.
 CHUNK_GROWN = 336
 
 ## The ticks that the opening of a plan that grows has, for a leader and for its first change to commit with no faults.
@@ -90,8 +90,8 @@ struct Move
 end
 
 ## A run: `size` nodes that send at most `batch` entries in a message and ask for a snapshot every `snapshot_every`
-## entries (and send at most `CHUNK` bytes of one in a message, `CHUNK_GROWN` with spare nodes), the faults, the script, and `tail` ticks of faults after
-## the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
+## entries (and send at most `CHUNK` bytes of one in a message, `CHUNK_GROWN` with spare nodes), the faults, the
+## script, and `tail` ticks of faults after the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
 ## the plan). `versions` are the newest versions of the machine that the nodes support at the start (0 for a node that
 ## has none in the list), and a node that restarts goes up by one, to `newest` at most: a rolling upgrade. The last
 ## `spare` nodes are not members at the start: they know the group, and are in it only after a `Change` adds them. A

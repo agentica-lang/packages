@@ -289,7 +289,7 @@ def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
   ok()
 end
 
-## Single-server changes (thesis 4.1): a leader is one of its members, has at most one `Config` entry that is not
+## Single-server changes (thesis 4.1): a leader is a voter of its members, has at most one `Config` entry that is not
 ## committed, and starts a change only after it has committed an entry of its own term (without it, two leaders could be
 ## elected in one term by different majorities), and never in the step that elects it; in any log, each `Config` entry
 ## differs by one member from the one before it; and a snapshot holds the members that the run had committed at its
@@ -298,8 +298,8 @@ def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   name = after.config.me
   if after.role == Core.Role.Leader
     try must(
-      Types.names(after.members).include?(name),
-      "#{name} leads a group of #{after.members}, which it is not in",
+      after.members.any?(->(member) { member.name == name and Types.voter?(member) }),
+      "#{name} leads a group of #{after.members}, which it is not a voter of",
     )
 
     # A leader that came back does not know yet what was committed, so the run is asked.
@@ -322,14 +322,19 @@ def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
 
   try steps(name, after)
   case after.snapshot
-    some(snapshot) if snapshot.index <= h.committed.size ->
+    some(snapshot) ->
+      try must(
+        snapshot.index <= h.committed.size,
+        "#{name} holds a snapshot at #{snapshot.index}, and the run had committed #{h.committed.size}",
+      )
+
       expected = members_after(h.committed, snapshot.index, after.config.members)
       must(
         snapshot.members == expected,
         "#{name} holds a snapshot at #{snapshot.index} with the members #{snapshot.members}, not #{expected}",
       )
 
-    _ -> ok()
+    none -> ok()
   end
 end
 
@@ -370,17 +375,17 @@ end
 
 ## The command that a leader took at `index` of `term` is what was committed there.
 def accepting(h: History, data: Bytes, stepped: Core.Stepped) -> History
-  taken = h.accepted
-  for effect in stepped.effects
-    case effect
-      Core.Effect.Accepted(index, term) ->
-        entry = Types.Entry(index: index, term: term, kind: Types.EntryKind.Command, data: data)
-        taken = taken.put(key(index, term), entry)
-      _ -> next
-    end
-  end
+  taking(h, Types.EntryKind.Command, data, stepped)
+end
 
-  h.with(accepted: taken)
+## The change that a leader took at `index` of `term` is the `Config` entry that was committed there, with the members
+## that it was asked for, which the run encodes itself.
+def accepting_change(h: History, members: List[Types.Member], stepped: Core.Stepped) -> History
+  case Term.encode(Listed(members: members))
+    ok(data) -> taking(h, Types.EntryKind.Config, data, stepped)
+    # A list that does not encode is not accepted by the core either, and `commits` has nothing to compare.
+    error(_) -> h
+  end
 end
 
 ## What the state machine of node `i` has been handed: the entries of `Apply` are those of the log of the node of the
@@ -626,9 +631,8 @@ def with_base(from: List[Types.Member], lists: List[List[Types.Member]], known: 
 end
 
 # How many changes make `before` into `after`: the names that are in one only, and those in both with another record.
-# Written on purpose in another way than `Members.differing` (a sum of three sets), so that the rule of the core
-# and the
-# one that checks it do not share a mistake.
+# Written on purpose in another way than `Members.differing` (a sum of three sets), so that the rule of the core and
+# the one that checks it do not share a mistake.
 def differing(before: List[Types.Member], after: List[Types.Member]) -> Int
   was = Types.names(before)
   now = Types.names(after)
@@ -730,9 +734,23 @@ end
 def given(h: History, entry: Types.Entry) -> Result[Void]
   taken = h.accepted.get(key(entry.index, entry.term), entry)
   must(
-    taken.data == entry.data,
-    "the command accepted at #{entry.index} of term #{entry.term} was committed as another",
+    taken.kind == entry.kind and taken.data == entry.data,
+    "the #{taken.kind.name} accepted at #{entry.index} of term #{entry.term} was committed as another",
   )
+end
+
+def taking(h: History, kind: Types.EntryKind, data: Bytes, stepped: Core.Stepped) -> History
+  taken = h.accepted
+  for effect in stepped.effects
+    case effect
+      Core.Effect.Accepted(index, term) ->
+        taken = taken.put(key(index, term), Types.Entry(index: index, term: term, kind: kind, data: data))
+
+      _ -> next
+    end
+  end
+
+  h.with(accepted: taken)
 end
 
 # A leader has what was committed in the terms before its own, and not what a later term committed while the votes that
@@ -763,14 +781,11 @@ end
 
 # The leader won the votes of a majority of the voters of its own list of members, itself counted.
 def majority(h: History, names: List[String], leader: Core.Node) -> Result[Void]
-  voters = Types.names(leader.members.select(&Types.voter?))
-  won = (0...names.size).select(
-    ->(j) { voters.include?(names[j]) and h.votes.get("#{j}/#{leader.term}", "") == leader.config.me },
-  )
-
+  voters = voters_of(names, leader)
+  won = voters.select(->(j) { h.votes.get("#{j}/#{leader.term}", "") == leader.config.me })
   must(
     won.size * 2 > voters.size,
-    "#{leader.config.me} leads term #{leader.term} with the votes of #{won.size} of the voters #{voters}",
+    "#{leader.config.me} leads term #{leader.term} with the votes of #{won.size} of the #{voters.size} voters",
   )
 end
 
