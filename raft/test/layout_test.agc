@@ -12,6 +12,7 @@ SRC = "src"
 ROOT_FILES = ["types", "ports", "raft", "conformance", "disk", "memnet", "memstore", "net"]
 CORE_FILES = [
   "calls", "compaction", "core", "election", "log", "node", "reads", "replication", "rng", "rpc", "snapshots",
+  "versions",
 ]
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
 ADAPTER_FILES = [

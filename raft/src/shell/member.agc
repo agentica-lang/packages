@@ -28,6 +28,10 @@
 ## the storage was lost) ends the same way: the commands still in its inbox are lost, and their callers get
 ## `raft.timeout`.
 ##
+## A member whose machine does not support the version of its group (`Machine.version`) ends too, with
+## `raft.unsupported_version`: its callers that wait get that kind and `stop` returns it, as it cannot apply what the
+## others apply.
+##
 ## However a member ends, a task that watches it frees its address, its ticks and its storage when it is gone, and
 ## `stop` waits for that, so a member can start again on the same address as soon as `stop` returns.
 ##
@@ -39,18 +43,20 @@ import Calls from "../core/calls"
 import Core from "../core/core"
 import Log from "../core/log"
 import Rpc from "../core/rpc"
+import Versions from "../core/versions"
 import Ports from "../ports"
 import Types from "../types"
 import Effects from "effects"
 import Inbound from "inbound"
 import Mailbox from "mailbox"
-import {Held, LOST} from "held"
+import {ENDED, Held, LOST} from "held"
 import {Msg, Watch} from "mailbox"
 
 ## A member: its actor, and the task that frees what the actor held when it ends.
 struct Ref[S]
   actor: Actor.Ref[Held[S], Msg[S]]
   watcher: Task[Void]
+  ended: ATS[String, String]
 end
 
 ## Starts a member with what the storage holds, as a follower. An error when the options do not hold
@@ -63,6 +69,10 @@ def start[S](
   storage: Ports.Storage,
   clock: Ports.Clock,
 ) -> Result[Ref[S]]
+  if machine.version < 0
+    return error("raft: the version of the machine must not be negative, not #{machine.version}", kind: Types.ARGUMENT)
+  end
+
   saved = try storage.load.call()
   overhead = max(
     try Rpc.append_overhead(config.group, transport.me),
@@ -86,10 +96,13 @@ def start[S](
     seed: config.seed.unwrap_or(Random.int(0, SEED_MAX)),
     max_bytes: transport.max_bytes - overhead,
     snapshot_every: config.snapshot_every,
+    version: machine.version,
   )
 
   node = try Core.recover(core, 0, saved)
+  try Versions.supports(machine.version, snapshot_version(saved))
   state = try started_state(machine, saved)
+  ended: ATS[String, String] = ATS.new()
   held = Held(
     machine: machine,
     transport: transport,
@@ -99,10 +112,12 @@ def start[S](
     node: node,
     state: state,
     applied: Log.base_index(saved.log),
+    version: snapshot_version(saved),
     calls: Calls.start(Random.int(0, ID_MAX), config.max_pending),
     commands: {},
     queries: {},
     lost: ATS.new(),
+    ended: ended,
   )
 
   behaviour: Actor.Behaviour[Held[S], Msg[S]] = Actor.Behaviour(
@@ -125,7 +140,7 @@ def start[S](
   down: Channel[TaskDown] = Channel.new(1)
   Task.monitor(actor.task, down) do |notice| notice end
   watcher = Task.spawn(&Mailbox.watch, Watch(down: down, transport: transport, storage: storage, clock: clock))
-  ok(Ref(actor: actor, watcher: watcher))
+  ok(Ref(actor: actor, watcher: watcher, ended: ended))
 end
 
 ## Gives a command, bytes that `apply` reads, to the group and waits until it is applied; the answer is what `apply`
@@ -171,11 +186,14 @@ end
 
 ## Ends the member after it handled what its inbox held, and waits until its address, its ticks and its storage are
 ## free. The callers that wait get `raft.closed`. An error is how the member ended if it did not stop (the crash of
-## `apply`, kind `task.crashed`), or `raft.timeout`.
+## `apply`, kind `task.crashed`; or `raft.unsupported_version`), or `raft.timeout`.
 def stop[S](member: Ref[S], timeout_ms: Int = 5_000) -> Result[Void]
   stopped = asked(Actor.stop(member.actor, timeout_ms))
   Task.await(member.watcher)
-  stopped
+  case member.ended.get(ENDED)
+    ok(text) -> error(text, kind: Types.UNSUPPORTED_VERSION)
+    error(_) -> stopped
+  end
 end
 
 private
@@ -194,6 +212,10 @@ def timer[S](clock: Ports.Clock) -> Optional[Actor.Timeout[Held[S]]]
 
     none -> none
   end
+end
+
+def snapshot_version(saved: Ports.Saved) -> Int
+  saved.snapshot.map(->(snapshot) { snapshot.machine_version }).unwrap_or(Types.MACHINE_VERSION)
 end
 
 # The state machine starts from the snapshot that the storage holds, and the entries after it are applied as they are
@@ -308,6 +330,10 @@ end
 # promised.
 def failed[S](held: Held[S], e: Error) -> Actor.Step[Held[S]]
   Logger.err("raft: the member ends", {"member": Core.me(held.node), "kind": e.kind})
+  if e.kind == Types.UNSUPPORTED_VERSION
+    held.ended.put(ENDED, e.message)
+  end
+
   Actor.done(held)
 end
 

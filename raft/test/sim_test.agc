@@ -6,6 +6,7 @@ import Log from "../src/core/log"
 import Rpc from "../src/core/rpc"
 import Sim from "sim"
 import Types from "../src/types"
+import Versions from "../src/core/versions"
 
 # The properties of the simulator: under a random plan, every rule of invariants.agc holds after every step of every
 # node, and `Sim.play` ends with the proof that, once the faults stop, a leader is elected and the commands that it is
@@ -83,7 +84,14 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
   script = Prop.pair(Prop.list(move, profile.moves), Prop.int(0, 12))
   # No snapshot in the runs that a plan shrinks to, then one every few entries, so that most runs have them.
   every = Prop.one_of([NEVER, 3, 6])
-  Prop.map_shown(Prop.pair(Prop.pair(Prop.pair(head, rates), script), every), &Sim.show) do |all|
+  # The newest version that each node supports to begin with, and how far a restart upgrades it, as a rolling upgrade
+  # does; the plans that it shrinks to have all nodes on version 0.
+  upgrades = Prop.pair(Prop.list(Prop.int(0, 3), 7), Prop.int(0, 3))
+  Prop.map_shown(
+    Prop.pair(Prop.pair(Prop.pair(Prop.pair(head, rates), script), every), upgrades),
+    &Sim.show,
+  ) do |whole|
+    all = whole.first
     p = all.first
     Sim.Plan(
       size: p.first.first.first.first,
@@ -98,6 +106,8 @@ def plans(profile: Profile) -> Prop.Gen[Sim.Plan]
       ),
       moves: p.second.first.map(->(m) { Sim.Move(gap: m.first, act: move_of(m.second.first, m.second.second)) }),
       tail: p.second.second,
+      versions: whole.second.first,
+      newest: whole.second.second,
     )
   end
 end
@@ -229,13 +239,40 @@ def test_the_state_machines_are_handed_the_same_commands_in_order() -> Result[Vo
   seven = entry(1, 1, 7)
   stepped = committing([seven], [Core.Effect.Apply([seven])])
   skipped = committing([seven], [Core.Effect.Apply([entry(2, 1, 8)])])
-  try refused(Invariants.applying(Invariants.empty(3), names, 0, skipped), "was handed")
+  try refused(Invariants.applying(Invariants.empty(3), names, 0, skipped, 0), "was handed")
   other = Invariants.empty(3).with(applied: [[], [entry(1, 1, 9)], []])
-  try refused(Invariants.applying(other, names, 0, stepped), "applied different commands")
-  handed = Invariants.applying(Invariants.empty(3), names, 0, stepped).unwrap!
+  try refused(Invariants.applying(other, names, 0, stepped, 0), "applied different commands")
+  handed = Invariants.applying(Invariants.empty(3), names, 0, stepped, 0).unwrap!
   try Test.eq(handed.applied[0], [seven])
   # A node that starts again is handed them from the first.
   Test.eq(Invariants.restarted(handed, 0, disk_with([])).applied[0], [])
+end
+
+def version_entry(index: Int, version: Int) -> Types.Entry
+  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Version, data: Versions.data(version))
+end
+
+def test_a_state_machine_is_not_handed_a_version_that_it_does_not_support_and_the_version_never_goes_down() -> Result[Void]
+  names = ["n0", "n1", "n2"]
+  two = version_entry(1, 2)
+  stepped = committing([two], [Core.Effect.Apply([two])])
+  try refused(Invariants.applying(Invariants.empty(3), names, 0, stepped, 1), "under version 2, supports 1")
+  held = Invariants.applying(Invariants.empty(3), names, 0, stepped, 2).unwrap!
+  one = version_entry(2, 1)
+  down = Core.Stepped(node: node_with([two, one]).with(commit_index: 2), effects: [Core.Effect.Apply([one])])
+
+  try refused(Invariants.applying(held, names, 0, down, 2), "Version(1) after version 2")
+  # A snapshot says the version that the state machine had, and a node that cannot support it must not restore it.
+  snapshot = Invariants.snapshot_of([two], 1, names)
+  try Test.eq(snapshot.machine_version, 2)
+  restoring = Core.Stepped(
+    node: snapshot_node([two], 1).with(commit_index: 1),
+    effects: [Core.Effect.Restore(snapshot)],
+  )
+
+  try refused(Invariants.applying(Invariants.empty(3), names, 0, restoring, 1), "supports 1")
+  try Invariants.applying(Invariants.empty(3), names, 0, restoring, 2)
+  ok()
 end
 
 def test_a_reply_is_not_sent_before_the_disk_or_for_entries_not_sent_nor_a_vote_not_held() -> Result[Void]
@@ -298,8 +335,8 @@ def test_a_snapshot_must_hold_what_the_run_committed_and_what_the_other_state_ma
   # A snapshot whose last entry has the term of another entry than the one that the run committed at its index.
   try refused(Invariants.commits(history, names, 0, before, restoring, held), "not the one that was committed")
   other = Invariants.empty(3).with(applied: [[], [entry(1, 1, 9)], []])
-  try refused(Invariants.applying(other, names, 0, restoring), "applied different commands")
-  restored = Invariants.applying(Invariants.empty(3), names, 0, restoring).unwrap!
+  try refused(Invariants.applying(other, names, 0, restoring, 0), "applied different commands")
+  restored = Invariants.applying(Invariants.empty(3), names, 0, restoring, 0).unwrap!
   try Test.eq(restored.applied[0], [seven])
   # A restart has the state of its snapshot, and its log is checked against what the others hold from there.
   Test.eq(Invariants.restarted(restored, 0, Core.saved(restoring.node)).applied[0], [seven])

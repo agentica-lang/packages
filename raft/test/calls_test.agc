@@ -301,5 +301,10 @@ def test_a_member_that_ends_closes_every_caller_of_its_own_and_none_of_the_other
   calls = Calls.hear(calls, lead, Core.Effect.ReadReady(100, 9), none).calls
   calls = arrive(calls, view(), local(3), command()).calls
   try Test.eq(shape(Calls.closed(calls)), ["fail 1 raft.closed", "fail 2 raft.closed", "fail 3 raft.closed"])
-  Test.eq(shape(Calls.closed(desk())), [])
+  try Test.eq(shape(Calls.closed(desk())), [])
+  ended = Calls.closed(calls, Types.UNSUPPORTED_VERSION, "no")
+  Test.eq(
+    shape(ended),
+    ["fail 1 raft.unsupported_version", "fail 2 raft.unsupported_version", "fail 3 raft.unsupported_version"],
+  )
 end

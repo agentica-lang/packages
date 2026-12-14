@@ -16,6 +16,7 @@ import Rpc from "rpc"
 # timeouts (in ticks) without an answer.
 FORWARD_TICKS = 5
 BUSY_TEXT = "raft: too many calls wait for an answer"
+ENDED_TEXT = "raft: the member ended"
 
 ## Who waits for an answer: a caller of this member, by its token, or a member that forwarded the call of its own
 ## caller, by its id.
@@ -216,12 +217,14 @@ def settle(calls: Calls, view: View) -> Step
   end
 end
 
-## The member ends: every caller of its own that still waits gets `raft.closed`.
-def closed(calls: Calls) -> List[Action]
-  commands = calls.waiting.values.flat_map(->(who) { local(who) }).map(->(token) { gone(Kind.Command, token) })
+## The member ends: every caller of its own that still waits gets `raft.closed`, or the error that ended the member
+## (`raft.unsupported_version`), which is its kind and its text.
+def closed(calls: Calls, kind: String = Types.CLOSED, text: String = ENDED_TEXT) -> List[Action]
+  gone = ->(call: Kind, token: Int) { Action.Fail(call, token, kind, text) }
+  commands = calls.waiting.values.flat_map(->(who) { local(who) }).map(->(token) { gone.call(Kind.Command, token) })
   reads = calls.reads.values.flat_map(->(asked) { local(asked.who) }) + calls.parked.map(->(read) { read.token })
-  forwarded = calls.outbound.values.map(->(out) { gone(out.kind, out.token) })
-  commands + reads.map(->(token) { gone(Kind.Read, token) }) + forwarded
+  forwarded = calls.outbound.values.map(->(out) { gone.call(out.kind, out.token) })
+  commands + reads.map(->(token) { gone.call(Kind.Read, token) }) + forwarded
 end
 
 private
@@ -257,8 +260,6 @@ def unsent_kind(kind: String) -> String
     Types.NOT_LEADER
   end
 end
-
-def gone(call: Kind, token: Int) -> Action = Action.Fail(call, token, Types.CLOSED, "raft: the member ended")
 
 def refuse(call: Kind, who: Who, kind: String, text: String) -> Action
   case who

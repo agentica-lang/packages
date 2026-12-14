@@ -43,6 +43,9 @@ end
 
 private
 
+# The version of the machine of this program: a program that changes what a command does raises it, and keeps the old
+# rules for the lower versions, which `apply` gets as its last argument (see the page on machine versions).
+VERSION = 1
 DEFAULT_COOKIE = "an-example-cookie-of-16-bytes-or-more"
 WARN_MS = 5_000
 SIGNAL_WAIT_MS = 3_600_000
@@ -144,7 +147,7 @@ def empty() -> Data = {}
 
 # The state machine is a map. It must be deterministic and never crash: a command that does not decode is the one
 # thing a client cannot make, so it changes nothing.
-def apply(data: Data, command: Bytes) -> Raft.Applied[Data]
+def apply(data: Data, command: Bytes, _version: Int) -> Raft.Applied[Data]
   case Term.decode(command, Op)
     ok(Op.Put(key, value)) -> Raft.Applied(state: data.put(key, value), reply: "".bytes)
     ok(Op.Delete(key)) -> Raft.Applied(state: data.delete(key), reply: "".bytes)
@@ -194,7 +197,7 @@ def serve(settings: Settings) -> Result[Void]
   net = try Net.start(node, peers)
   member = try Raft.start(
     Raft.Config(members: names, snapshot_every: settings.snapshot_every),
-    Raft.Machine(init: &empty, apply: &apply, snapshot: &snapshot, restore: &restore),
+    Raft.Machine(init: &empty, apply: &apply, snapshot: &snapshot, restore: &restore, version: VERSION),
     Net.transport(net, "raft"),
     disk,
     Raft.Ticks.Every(TICK_MS),

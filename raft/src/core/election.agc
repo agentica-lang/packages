@@ -6,6 +6,7 @@ import Types from "../types"
 import Log from "log"
 import Replication from "replication"
 import Rpc from "rpc"
+import Versions from "versions"
 import {Effect, Node, Progress, Role, Stepped, arm, idle, quorum} from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself. Only a leader has a progress,
@@ -89,7 +90,8 @@ end
 private
 
 # The leader starts with a no-op of its term (thesis 6.4): it cannot commit an entry of an earlier term by counting
-# (5.4.2), and this entry of its own, once committed, commits them all.
+# (5.4.2), and this entry of its own, once committed, commits them all. A group of one has heard every member already,
+# so it may raise the version at once; a leader of more waits for their replies.
 def lead(node: Node) -> Stepped
   start = Log.last_index(node.log) + 1
   progress: Map[String, Progress] = {}
@@ -97,8 +99,15 @@ def lead(node: Node) -> Stepped
     progress = progress.put(peer, Progress(next_index: start, match_index: 0))
   end
 
-  leader = node.with(role: Role.Leader, progress: progress)
-  Replication.own_entry(leader, Replication.next_entry(leader, Types.EntryKind.Noop, Bytes.from_list([]).unwrap!))
+  leader = node.with(role: Role.Leader, progress: progress, logged_version: Versions.logged(node.log, node.snapshot))
+
+  noop = Replication.own_entry(
+    leader,
+    Replication.next_entry(leader, Types.EntryKind.Noop, Bytes.from_list([]).unwrap!),
+  )
+
+  raised = Replication.raising(noop.node)
+  Stepped(node: raised.node, effects: noop.effects + raised.effects)
 end
 
 def grant(node: Node, candidate: String, granted: Bool) -> Node

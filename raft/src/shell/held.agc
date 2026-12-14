@@ -7,6 +7,9 @@ import Core from "../core/core"
 import Ports from "../ports"
 
 LOST = "lost"
+# The key of the table `Held.ended`, which holds the text of the error `raft.unsupported_version` that ended
+# the member.
+ENDED = "ended"
 
 struct Held[S]
   machine: Ports.Machine[S]
@@ -17,8 +20,10 @@ struct Held[S]
   node: Core.Node
   state: S
   applied: Int
+  version: Int
   calls: Calls.Calls
   commands: Map[Int, Actor.Reply[Result[Bytes]]]
   queries: Map[Int, Actor.Reply[Result[S]]]
   lost: ATS[String, Int]
+  ended: ATS[String, String]
 end

@@ -315,12 +315,15 @@ def test_a_failed_plan_is_shown_as_the_plan_that_replays_it() -> Result[Void]
     rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1),
     moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))],
     tail: 5,
+    versions: [1, 2],
+    newest: 2,
   )
 
   Test.eq(
     Sim.show(plan),
     "Sim.Plan(size: 3, sim_seed: 9, batch: 2, snapshot_every: 4, rates: Sim.Rates(drop: 10, duplicate: 0, jitter: 3, disk: 1), " +
-    "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5)",
+    "moves: [Sim.Move(gap: 0, act: Sim.Act.Propose(1)), Sim.Move(gap: 4, act: Sim.Act.Mute(3, 4, 12))], tail: 5, " +
+    "versions: [1, 2], newest: 2)",
   )
 end
 

@@ -80,7 +80,8 @@ end
 ## A run: `size` nodes that send at most `batch` entries in a message and ask for a snapshot every `snapshot_every`
 ## entries (and send at most `CHUNK` bytes of one in a message), the faults, the script, and `tail` ticks of faults after
 ## the last act. Its `sim_seed` makes every random choice of the run (not the seed of `prop`, which makes
-## the plan).
+## the plan). `versions` are the newest versions of the machine that the nodes support at the start (0 for a node that
+## has none in the list), and a node that restarts goes up by one, to `newest` at most: a rolling upgrade.
 struct Plan
   size: Int
   sim_seed: Int
@@ -89,6 +90,8 @@ struct Plan
   rates: Rates
   moves: List[Move]
   tail: Int
+  versions: List[Int] = []
+  newest: Int = 0
 end
 
 ## Something that happens at a time. `Write` is a disk that finishes its first write and `Revive` a node that comes
@@ -138,6 +141,8 @@ def start(plan: Plan) -> Sim
     List.repeat(Cluster.fresh(), plan.size),
     plan.snapshot_every,
     CHUNK,
+    plan.versions,
+    plan.newest,
   )
 
   base = Sim(
@@ -175,7 +180,8 @@ def show(plan: Plan) -> String
   moves = plan.moves.map(->(m) { "Sim.Move(gap: #{m.gap}, act: #{show_act(m.act)})" }).join(", ")
   (
     "Sim.Plan(size: #{plan.size}, sim_seed: #{plan.sim_seed}, batch: #{plan.batch}, " +
-    "snapshot_every: #{plan.snapshot_every}, rates: #{faults}, moves: [#{moves}], tail: #{plan.tail})"
+    "snapshot_every: #{plan.snapshot_every}, rates: #{faults}, moves: [#{moves}], tail: #{plan.tail}, " +
+    "versions: #{plan.versions}, newest: #{plan.newest})"
   )
 end
 

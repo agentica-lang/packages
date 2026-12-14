@@ -88,6 +88,7 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     reads: [],
     snapshot: saved.snapshot,
     incoming: none,
+    logged_version: Types.MACHINE_VERSION,
     now: now,
     deadline: now,
     heartbeat_at: now,
@@ -184,6 +185,8 @@ def check(config: Config) -> Result[Void]
     error("raft: a member is twice in #{config.members}", kind: Types.ARGUMENT)
   elsif config.max_entries < 1 or config.max_bytes < 1 or config.snapshot_every < 1
     error("raft: max_entries, max_bytes and snapshot_every must be at least 1", kind: Types.ARGUMENT)
+  elsif config.version < 0
+    error("raft: the version of the machine must not be negative, not #{config.version}", kind: Types.ARGUMENT)
   elsif config.heartbeat < 1 or config.heartbeat >= config.election_min or config.election_min > config.election_max
     error(
       "raft: the times must be 0 < heartbeat < election_min <= election_max, not " +
