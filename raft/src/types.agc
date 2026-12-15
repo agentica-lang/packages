@@ -17,8 +17,13 @@ CHANGE_NOT_PERMITTED = "raft.change_not_permitted"
 UNSUPPORTED_VERSION = "raft.unsupported_version"
 # A member whose storage says that the group removed it: it never starts again on that storage.
 REMOVED = "raft.removed"
+# A member that starts as one that the group lists under its name with other data: its storage is not the one of that
+# member.
+IDENTITY = "raft.identity"
 # The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
+# The most bytes of a uid of a storage; it has letters, digits, `-`, `_` and `.` (see `uid?`).
+UID_BYTES = 64
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
 # only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
 # that sends it is wrong, and the caller gets `raft.unknown`.
@@ -108,7 +113,8 @@ end
 ## members that have the log up to their target and are not made voters, and why. `refused` counts the messages dropped
 ## since this member started because their `uid` is not the one that the record of their sender holds (a member that
 ## lost its data, or a name that was replaced): a number that keeps growing says that a node talks as a member that it
-## is not.
+## is not. `joined` is whether the members that the node knows hold it: false for a member that started with `join`
+## and has not been added, which waits (it never campaigns), and for one that the group removed.
 struct Status
   role: Role
   term: Int
@@ -118,6 +124,22 @@ struct Status
   version: Int
   blocked: List[Blocked] = []
   refused: Int = 0
+  joined: Bool = true
+end
+
+## Whether `uid` is one that a storage may keep: none (a storage that keeps none), or up to `UID_BYTES` bytes of letters,
+## digits, `-`, `_` and `.`.
+def uid?(uid: String) -> Bool = uid.bytes.size <= UID_BYTES and uid.bytes.to_a.all?(->(byte) { uid_byte?(byte) })
+
+def uid_byte?(byte: Int) -> Bool
+  (
+    (byte >= 48 and byte <= 57) or
+    (byte >= 65 and byte <= 90) or
+    (byte >= 97 and byte <= 122) or
+    byte == 45 or
+    byte == 46 or
+    byte == 95
+  )
 end
 
 ## Whether the data of `uid` is the one that the record of `member` names: a record with no `uid` names any.

@@ -14,7 +14,7 @@ end
 
 def new() -> Store
   saved: ATS[String, Ports.Saved] = ATS.new()
-  saved.put(KEY, Ports.Saved(term: 0, voted_for: none, log: Log.empty()))
+  saved.put(KEY, Ports.Saved(term: 0, voted_for: none, log: Log.empty(), uid: OpenSSL.Random.hex(16)))
   Store(saved: saved)
 end
 

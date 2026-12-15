@@ -275,6 +275,109 @@ def test_what_a_node_saves_has_the_commit_index_that_it_gave_while_a_snapshot_re
   Test.eq(Core.saved(taken.node).commit, 3)
 end
 
+def own_record(membership: Types.Membership) -> Types.Member
+  Types.Member(name: "n0", membership: membership, uid: "U")
+end
+
+def lists(own: Types.Membership) -> List[Types.Member]
+  [Types.Member(name: "a"), Types.Member(name: "b"), own_record(own)]
+end
+
+def noop(index: Int, term: Int) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: "".bytes)
+end
+
+# A member that joins, on every start of its storage as `Raft.start` makes it: `join` for good.
+def joiner(entries: List[Types.Entry], commit: Int, removed: Bool = false) -> Result[Core.Node]
+  log = Log.append(Log.empty(), entries)
+  with_data("n0", Core.Saved(term: 1, voted_for: none, log: log, commit: commit, removed: removed), true, "U")
+end
+
+def asks?(stepped: Core.Stepped) -> Bool
+  stepped.effects.any?(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(_, Rpc.Message.Request(_)) -> true
+        _ -> false
+      end
+    },
+  )
+end
+
+# It asks nobody for a vote at its next timeout.
+def quiet?(node: Core.Node) -> Bool = not asks?(Core.step(node, Core.Input.Tick(node.deadline)))
+
+def joined?(node: Core.Node) -> Bool = Core.status(node, 0, 0).joined
+
+def added(commit: Int) -> Result[Core.Node]
+  joiner([noop(1, 1), listed_entry(2, lists(Types.Membership.Promotable))], commit)
+end
+
+# The restarts of a joiner, by what its storage holds: its Add not committed, committed, then the voter entry, the
+# removal; and a snapshot newer than the log, with the node or without it. It campaigns only as a voter, and it is
+# joined when the last committed list holds it.
+def test_a_member_that_joins_waits_or_campaigns_by_the_lists_that_its_storage_holds_on_every_restart() -> Result[Void]
+  open = try added(0)
+  try Test.eq(open.members.size, 3)
+  try Test.eq(joined?(open), false)
+  try Test.eq(quiet?(open), true)
+  committed = try added(2)
+  try Test.eq(joined?(committed), true)
+  try Test.eq(quiet?(committed), true)
+  voter_log = [
+    noop(1, 1),
+    listed_entry(2, lists(Types.Membership.Promotable)),
+    listed_entry(3, lists(Types.Membership.Voter)),
+  ]
+
+  promoted = try joiner(voter_log, 3)
+  try Test.eq(joined?(promoted), true)
+  try Test.eq(quiet?(promoted), false)
+  gone_log = [
+    noop(1, 1),
+    listed_entry(2, lists(Types.Membership.Promotable)),
+    listed_entry(3, [Types.Member(name: "a")]),
+  ]
+
+  gone = try joiner(gone_log, 3, true)
+  try Test.eq(Core.removed?(gone), true)
+  try Test.eq(joined?(gone), false)
+  taken = Types.Snapshot(index: 5, term: 1, members: lists(Types.Membership.Voter), bytes: "state".bytes)
+  with_it = Core.Saved(term: 1, voted_for: none, log: Log.based(5, 1), snapshot: some(taken), commit: 5)
+  held = try with_data("n0", with_it, true, "U")
+  try Test.eq(joined?(held), true)
+  try Test.eq(quiet?(held), false)
+  # A snapshot without it: a joiner whose commit pair was lost looks like one that was never added, and waits.
+  without = taken.with(members: [Types.Member(name: "a")])
+  lacking = Core.Saved(term: 1, voted_for: none, log: Log.based(5, 1), snapshot: some(without), commit: 0)
+  waiting = try with_data("n0", lacking, true, "U")
+  try Test.eq(Core.removed?(waiting), false)
+  try Test.eq(joined?(waiting), false)
+  try Test.eq(quiet?(waiting), true)
+  told = try with_data("n0", lacking.with(removed: true), true, "U")
+  Test.eq(Core.removed?(told), true)
+end
+
+# It restarted with its Add in the log and not committed, and the new leader cuts that entry: with its options for its
+# members it would be a voter that leads a group of its own, and with none it stays a follower that is not joined.
+def test_a_member_that_joins_stays_quiet_when_a_new_leader_cuts_its_add_after_a_restart() -> Result[Void]
+  node = try added(0)
+  append = Rpc.AppendEntries(
+    term: 2,
+    leader: "a",
+    prev_index: 1,
+    prev_term: 1,
+    entries: [noop(2, 2)],
+    leader_commit: 0,
+  )
+
+  cut = Core.step(node, Core.Input.Received("a", Rpc.Message.Append(append))).node
+  try Test.eq(cut.members, [])
+  try Test.eq(joined?(cut), false)
+  try Test.eq(quiet?(cut), true)
+  Test.eq(asks?(Core.step(cut, Core.Input.Tick(cut.deadline + 1000))), false)
+end
+
 def steps_of_commit(size: Int) -> Result[Int]
   log = Log.append(Log.empty(), (1..size).map(->(index) { command_entry(index) }))
   node = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: size - 10))

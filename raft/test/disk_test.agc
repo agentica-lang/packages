@@ -3,6 +3,7 @@ import Group from "group"
 import Core from "../src/core/core"
 import Commit from "../src/adapters/disk/commit"
 import Disk from "../src/adapters/disk"
+import Framed from "../src/adapters/disk/framed"
 import Log from "../src/core/log"
 import Memnet from "../src/adapters/memnet"
 import Places from "places"
@@ -12,6 +13,7 @@ import Record from "../src/adapters/record"
 import Sites from "sites"
 import Snapshot from "../src/adapters/disk/snapshot"
 import Types from "../src/types"
+import Vote from "../src/adapters/disk/vote"
 import Logger from "std/logger"
 
 # The disk store across a restart of the program: what a reopened directory holds, and what it does with the files
@@ -491,6 +493,112 @@ end
 
 def test_a_leader_whose_disk_fails_while_it_is_idle_ends_and_its_callers_get_closed() -> Result[Void]
   within(&idle_leader_on_a_failing_disk)
+end
+
+# The first open of an empty directory makes the uid, and it is the same one for ever: after a close, and after a crash
+# between its file and the first vote or entry (the file is all that the directory holds then).
+def test_the_first_open_of_an_empty_directory_makes_a_uid_that_every_reopen_gives_back() -> Result[Void]
+  within(
+    ->(dir: String) {
+      opened = try Disk.storage(dir)
+      opened.close.call()
+      try Test.eq(Dir.list(dir).unwrap!.select(->(name) { name != "lock" }), ["uid"])
+      first = try uid_of(dir)
+      try Test.eq(first.size, 32)
+      try Test.eq(try uid_of(dir), first)
+      disk = try Disk.storage(dir)
+      try disk.save_vote.call(2, some("a"))
+      try disk.write.call(none, [entry(1)], -> { nil })
+      disk.close.call()
+      try Test.eq(try uid_of(dir), first)
+      other = Places.fresh_dir()
+      second = try uid_of(other)
+      _ = Path.remove(other)
+      Test.assert(second != first, "two directories have one uid")
+    },
+  )
+end
+
+def uid_of(dir: String) -> Result[String]
+  disk = try Disk.storage(dir)
+  saved = disk.load.call()
+  disk.close.call()
+  ok((try saved).uid)
+end
+
+# A directory that holds data and no uid file is one of raft 0.2.0: it has none and keeps none. A uid file that is
+# damaged or is not a uid is `raft.corrupt`, and no new uid takes its place.
+def test_a_directory_with_data_and_no_uid_has_none_and_a_damaged_uid_file_is_corrupt_and_not_replaced() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try Dir.mkdir(dir)
+      try Vote.save(dir, Vote.Vote(term: 2, voted_for: none))
+      try Test.eq(try uid_of(dir), "")
+      try Test.eq(try uid_of(dir), "")
+      try Test.eq(Dir.list(dir).unwrap!.include?("uid"), false)
+      path = "#{dir}/uid"
+      try Framed.write(path, "not a uid".bytes)
+      try Test.eq(kind_of(Disk.storage(dir)), Types.CORRUPT)
+      try Framed.write(path, "0123456789abcdef0123456789abcdeg".bytes)
+      try Test.eq(kind_of(Disk.storage(dir)), Types.CORRUPT)
+      good = try Framed.read(path, "uid")
+      try File.open(path, "write", 1_000) do |handle|
+        File.write_bytes(handle, Bytes.from_list([1, 2, 3]).unwrap!, 1_000)
+      end
+
+      try Test.eq(kind_of(Disk.storage(dir)), Types.CORRUPT)
+      try Test.eq(try File.binread(path, 1_000), Bytes.from_list([1, 2, 3]).unwrap!)
+      Test.assert(good.some?, "the uid file was removed")
+    },
+  )
+end
+
+# What a directory holds decides whether it is one of raft 0.2.0 (data and no uid: no uid, with a warning) or empty (a
+# uid): the files that the storage writes count, the others do not.
+def test_only_the_files_that_a_storage_writes_make_a_directory_one_with_data() -> Result[Void]
+  for name in ["lost+found", "uid.tmp", "vote.tmp", "README"]
+    try within(
+      ->(dir: String) {
+        try Dir.mkdir(dir)
+        try File.write_text("#{dir}/#{name}", "x")
+        opened = try Disk.storage(dir)
+        opened.close.call()
+        Test.eq(Dir.list(dir).unwrap!.include?("uid"), true)
+      },
+    )
+  end
+
+  for name in ["00000000000000000001.log", ".sync", "vote", "commit", "snapshot"]
+    try within(
+      ->(dir: String) {
+        try Dir.mkdir(dir)
+        try File.write_text("#{dir}/#{name}", "")
+        said = try warned_of(
+          -> {
+            opened = try Disk.storage(dir)
+            opened.close.call()
+            ok()
+          },
+        )
+
+        try Test.eq(Dir.list(dir).unwrap!.include?("uid"), false)
+        Test.eq(said, "raft: the directory holds data and no uid, so its member has none")
+      },
+    )
+  end
+
+  ok()
+end
+
+# The text of the first warning that the store logs while `body` runs, or none.
+def warned_of(body: Fn[Result[Void]]) -> Result[String]
+  seen: ATS[String, String] = ATS.new()
+  try Logger.attach("raft-disk-uid-test", Logger.Level.Warning) do |event| seen.put("text", event.message) end
+
+  result = body.call()
+  _ = Logger.detach("raft-disk-uid-test")
+  try result
+  ok(seen.get("text").unwrap_or("none"))
 end
 
 def test_a_snapshot_file_of_raft_0_2_0_is_read_with_the_members_of_the_options() -> Result[Void]

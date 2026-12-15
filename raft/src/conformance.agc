@@ -25,6 +25,9 @@
 ## The pair that `save_commit` was given last (a commit index and the removed flag) is what `load` gives after a
 ## `close` and a new storage, never past the log that `load` gives, and a `save_commit` after `close` changes nothing.
 ## A storage that keeps none fails that case: the member then starts as one of raft 0.2.0 did.
+##
+## The `uid` that `load` gives is the same every time, after a close and a new storage too, and is "" always for a
+## storage that keeps none (the member is then held by its name, as in raft 0.2.0).
 
 import Log from "core/log"
 import Ports from "ports"
@@ -112,6 +115,10 @@ def cases() -> List[Case]
     Case(name: "a snapshot keeps the version of the machine that made it", body: &keeps_the_machine_version),
     Case(name: "a snapshot keeps its members and a config entry its data", body: &keeps_the_members),
     Case(name: "the commit index and the removed flag are what load gives after a close", body: &keeps_the_commit),
+    Case(
+      name: "the uid is the same after every write of the storage, and after a close and a new storage",
+      body: &keeps_the_uid,
+    ),
   ]
 end
 
@@ -590,6 +597,32 @@ def keeps_the_commit(place: Place) -> Result[Void]
     ->(again: Ports.Storage) {
       held = try again.load.call()
       expect(held.commit == 3 and held.removed, "a commit given after close changes nothing")
+    },
+  )
+end
+
+def keeps_the_uid(place: Place) -> Result[Void]
+  disk = try place.open.call()
+  first = (try disk.load.call()).uid
+  try expect(Types.uid?(first), "a uid of up to 64 bytes of letters, digits, - _ and .")
+  try disk.save_vote.call(1, some("a"))
+  voted = (try disk.load.call()).uid == first
+  try disk.write.call(none, entries(1, 3, 1), nothing())
+  written = (try disk.load.call()).uid == first
+  try disk.save_snapshot.call(snapshot(2, 1, 10), Types.Tail.Keep, nothing())
+  snapshotted = (try disk.load.call()).uid == first
+  disk.save_commit.call(3, false)
+  committed = (try disk.load.call()).uid == first
+  disk.close.call()
+  try expect(
+    voted and written and snapshotted and committed,
+    "the same uid after a vote, a write, a snapshot and a commit",
+  )
+
+  using(
+    place,
+    ->(again: Ports.Storage) {
+      expect((try again.load.call()).uid == first, "the same uid after a close and a new storage")
     },
   )
 end

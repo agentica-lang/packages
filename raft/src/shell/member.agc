@@ -57,11 +57,16 @@ struct Ref[S]
   actor: Actor.Ref[Held[S], Msg[S]]
   watcher: Task[Void]
   ended: ATS[String, String]
+  uid: String
 end
+
+## The uid of the data of this member: what its storage keeps, "" for one that keeps none.
+def uid[S](member: Ref[S]) -> String = member.uid
 
 ## Starts a member with what the storage holds, as a follower. An error when the options do not hold
 ## (`raft.argument`), what the storage holds cannot be (`raft.corrupt`), the group removed this member
-## (`raft.removed`) or the address is taken (`raft.argument`). The member is removed when the node that `Core.recover`
+## (`raft.removed`), the group lists its name as other data than its storage holds (`raft.identity`) or the address is
+## taken (`raft.argument`). The member is removed when the node that `Core.recover`
 ## makes of the storage says so: it kept the flag, or its snapshot is newer than its commit index and lacks it, unless
 ## that snapshot lists it again. Nothing of its own is written, as the storage made its folder and lock when it opened
 ## and cleaned its `.tmp` files, and it never starts on that storage, also when the group lists its name again: it
@@ -78,11 +83,22 @@ def start[S](
   storage: Ports.Storage,
   clock: Ports.Clock,
 ) -> Result[Ref[S]]
-  if not config.members.include?(transport.me)
+  if not config.join and not config.members.include?(transport.me)
     return error("raft: #{transport.me} is not one of the members #{config.members}", kind: Types.ARGUMENT)
   end
 
   saved = try storage.load.call()
+  if config.join and saved.uid.empty?
+    return error("raft: #{transport.me} is to join a group, and its storage keeps no uid", kind: Types.ARGUMENT)
+  end
+
+  if not Types.uid?(saved.uid)
+    return error(
+      "raft: the uid of the storage of #{transport.me} is over #{Types.UID_BYTES} bytes or has a character that is not a letter, a digit, - _ or .",
+      kind: Types.ARGUMENT,
+    )
+  end
+
   overhead = max(
     try Rpc.append_overhead(config.group, transport.me),
     try Rpc.install_overhead(config.group, transport.me, Types.voters(config.members)),
@@ -108,6 +124,8 @@ def start[S](
     version: machine.version,
     group: config.group,
     frame_bytes: transport.max_bytes,
+    joining: config.join,
+    uid: saved.uid,
   )
 
   node = try Core.recover(core, 0, saved)
@@ -115,6 +133,22 @@ def start[S](
     return error(
       "raft: #{transport.me} was removed from the group #{config.group}, and its storage says so",
       kind: Types.REMOVED,
+    )
+  end
+
+  if Core.foreign?(node) and not config.join
+    return error(
+      "raft: #{config.group} lists #{transport.me} with other data than its storage holds (uid #{saved.uid})",
+      kind: Types.IDENTITY,
+    )
+  end
+
+  # A first member that has `join` by mistake and a replacement under an old name look the same here.
+  unheld = config.members.include?(transport.me) and not Core.voting?(node) and not Core.non_voting?(node)
+  if config.join and (Core.foreign?(node) or unheld)
+    Logger.warning(
+      "raft: this member has `join` and no list of its storage holds it as its own data, so it never campaigns: a first member of a group starts without `join`, and one that is added waits to be added",
+      {"member": transport.me, "uid": saved.uid},
     )
   end
 
@@ -158,7 +192,7 @@ def start[S](
   down: Channel[TaskDown] = Channel.new(1)
   Task.monitor(actor.task, down) do |notice| notice end
   watcher = Task.spawn(&Mailbox.watch, Watch(down: down, transport: transport, storage: storage, clock: clock))
-  ok(Ref(actor: actor, watcher: watcher, ended: ended))
+  ok(Ref(actor: actor, watcher: watcher, ended: ended, uid: saved.uid))
 end
 
 ## Gives a command, bytes that `apply` reads, to the group and waits until it is applied; the answer is what `apply`
