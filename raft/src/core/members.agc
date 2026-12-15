@@ -241,18 +241,15 @@ end
 
 ## Whether a message that says it is from the data `uid` of `name` is from the member that the node holds under that
 ## name: its record has that `uid` or none. For a member that left, which the leader sends the log to until the change
-## commits, it is the record that it had before the change. A name that is not in any of them has nothing to check.
+## commits, it is the record that the leader kept of it (`Progress.record`). A name that is not in any of them has
+## nothing to check. It is a loop and not `record_of` because it runs for every message, and the step budget of the
+## properties of `core_test` is tight.
 def trusts?(node: Node, name: String, uid: String) -> Bool
   for member in node.members
     return Types.same_data?(member, uid) if member.name == name
   end
 
-  return true if not node.progress.has_key?(name)
-
-  case progress_of(node, name).record
-    some(member) -> Types.same_data?(member, uid)
-    none -> false
-  end
+  not node.progress.has_key?(name) or kept_data?(node, name, uid)
 end
 
 ## The members that have the log up to their `target` and are not made voters because their machine supports less than
@@ -288,9 +285,16 @@ end
 
 def staying(node: Node, peer: String, known: Bool) -> Progress
   if known
-    progress_of(node, peer).with(leaves_at: 0)
+    progress_of(node, peer).with(leaves_at: 0, record: none)
   else
     Progress(next_index: 1, match_index: 0)
+  end
+end
+
+def kept_data?(node: Node, name: String, uid: String) -> Bool
+  case progress_of(node, name).record
+    some(member) -> Types.same_data?(member, uid)
+    none -> false
   end
 end
 

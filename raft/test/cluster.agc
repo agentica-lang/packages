@@ -371,10 +371,7 @@ def restart(c: Cluster, i: Int) -> Result[Cluster] = come_back(c, i, true)
 ## The node comes back on an empty disk with another uid, having lost its votes and its entries. The simulator wipes
 ## only the nodes that the options do not list, whose records in a `Config` entry have a uid.
 def wipe(c: Cluster, i: Int) -> Result[Cluster]
-  lost = c.with(
-    saved: c.saved.set(i, fresh()),
-    history: Invariants.wiped(c.history, i, Log.last_index(c.saved[i].log)),
-  )
+  lost = c.with(saved: c.saved.set(i, fresh()), history: Invariants.wiped(c.history, i, c.saved[i]))
 
   come_back(lost, i, false)
 end
@@ -417,7 +414,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   before = c.nodes[i]
   stepped = Core.step(before, input)
   try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
-  try Invariants.stranger(before, stepped, input)
+  try Invariants.stranger(c.history, before, stepped, input)
   try Invariants.signed(uid(c, i), stepped)
   heard = try Invariants.counting(Invariants.hearing(c.history, stepped, input), before, stepped, input)
   replayed = try replay(c.with(history: heard), i, stepped)
@@ -430,6 +427,10 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
   try Invariants.changing(history, before, stepped.node)
+  if keeps_records?(before, stepped.node, input)
+    try Invariants.recorded(history, stepped.node)
+  end
+
   moved = c.with(
     nodes: nodes,
     saved: disks,
@@ -465,6 +466,15 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   )
 
   snapshotted(shelled_up, i, stepped.effects)
+end
+
+# The leader makes the record of a member that left when it takes a change or comes to lead, and the steps with the
+# progress of a leader are the ones that cost the property tests of the core their budget.
+def keeps_records?(before: Core.Node, after: Core.Node, input: Core.Input) -> Bool
+  case input
+    Core.Input.Change(_) -> after.role == Core.Role.Leader
+    _ -> before.role != Core.Role.Leader and after.role == Core.Role.Leader
+  end
 end
 
 private

@@ -83,7 +83,8 @@ end
 ## does not need: the other members of the quorum of each committed entry hold it by themselves, and more than half of
 ## the voters of every list that the run may go back to are neither gone nor wiped (as for `Gone`). A node that was
 ## wiped comes back into the group by a removal and an addition, two changes; until then it is no member that the
-## rules wait for.
+## rules wait for. It comes back as a node that is joining, so it never campaigns here: what a wiped node that
+## campaigns does to the others is covered by `uid_test` only.
 enum Act
   Propose(Int)
   Read(Int)
@@ -876,7 +877,7 @@ def wipeable?(s: Sim, i: Int) -> Bool
   emptied = s.cluster.saved.set(i, Cluster.fresh())
   name = s.cluster.names[i]
   (
-    Invariants.durable(history.with(wipes: List.repeat(0, s.cluster.names.size)), emptied).ok? and
+    Invariants.durable(history.with(lost: List.repeat([], s.cluster.names.size)), emptied).ok? and
     lists.all?(->(members) { kept?(s, as_voter(committed, name), as_voter(members, name), name) })
   )
 end

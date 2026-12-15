@@ -452,8 +452,19 @@ def test_a_leader_stops_sending_to_a_node_that_left_only_when_its_disk_holds_its
   try refused(Invariants.farewell(h, names(), before, after, behind), "before its disk held the entry 2")
   try Invariants.farewell(h, names(), before, after, [disk_with(log), disk_with(log), disk_with(log)])
   # What a wiped node acked covers the entries that its disk held when it was wiped, and no later one.
-  try refused(Invariants.farewell(Invariants.wiped(h, 2, 1), names(), before, after, behind), "before its disk held")
-  try Invariants.farewell(Invariants.wiped(h, 2, 2), names(), before, after, behind)
+  try refused(
+    Invariants.farewell(Invariants.wiped(h, 2, disk_with(log.take(1))), names(), before, after, behind),
+    "before its disk held",
+  )
+
+  try Invariants.farewell(Invariants.wiped(h, 2, disk_with(log)), names(), before, after, behind)
+  # An entry of the same index that the lost disk did not hold, a divergent one, is not excused.
+  divergent = disk_with([entry(1, 3, 7), entry(2, 2, 9)])
+  try refused(
+    Invariants.farewell(Invariants.wiped(h, 2, divergent), names(), before, after, behind),
+    "before its disk held",
+  )
+
   # A leader that stops leading drops what it knew of every node.
   try Invariants.farewell(h, names(), before, after.with(role: Core.Role.Follower(none)), behind)
   refused(
@@ -521,7 +532,15 @@ def test_a_leader_needs_the_votes_of_a_majority_of_the_voters_of_its_own_members
   # The vote of a node that is not one of its voters counts for nothing, and of a group of one its own is enough.
   strangers = Invariants.empty(4).with(votes: {"0/0/3": "n0", "3/0/3": "n0"})
   try refused(Invariants.leading(strangers, names + ["n3"], leader_with([])), "with the votes of 1 of the 3 voters")
-  Test.eq(Invariants.leading(alone, names, leader_with([]).with(members: [Types.Member(name: "n0")])).ok?, true)
+  try Test.eq(Invariants.leading(alone, names, leader_with([]).with(members: [Types.Member(name: "n0")])).ok?, true)
+  # The votes that count are those of the data that the record of the leader names: n1 was wiped once.
+  renewed = leader_with([]).with(
+    members: [Types.Member(name: "n0"), Types.Member(name: "n1", uid: "u1.1")] + Types.voters(["n2"]),
+  )
+
+  old = Invariants.empty(3).with(wipes: [0, 1, 0], votes: {"0/0/3": "n0", "1/0/3": "n0"})
+  try refused(Invariants.leading(old, names, renewed), "with the votes of 1 of the 3 voters")
+  Test.eq(Invariants.leading(old.with(votes: old.votes.put("1/1/3", "n0")), names, renewed).ok?, true)
 end
 
 def test_an_accepted_command_is_committed_as_given_and_a_leader_has_what_earlier_terms_committed() -> Result[Void]
@@ -694,21 +713,43 @@ def test_a_message_of_other_data_than_its_record_must_change_nothing_and_say_not
     Core.Input.Received("n1", Rpc.Message.Voted(Rpc.VoteReply(term: 5, granted: true, uid: uid)))
   }
 
+  h = Invariants.empty(4)
   moved = Core.Stepped(node: node.with(term: 5), effects: [])
   spoke = Core.Stepped(node: node, effects: [Core.Effect.Deposed])
-  try refused(Invariants.stranger(node, moved, voted.call("u1.1")), "of the data u1.1")
-  try refused(Invariants.stranger(node, spoke, voted.call("u1.1")), "of the data u1.1")
-  try Invariants.stranger(node, Core.Stepped(node: node, effects: []), voted.call("u1.1"))
+  try refused(Invariants.stranger(h, node, moved, voted.call("u1.1")), "of the data u1.1")
+  try refused(Invariants.stranger(h, node, spoke, voted.call("u1.1")), "of the data u1.1")
+  try Invariants.stranger(h, node, Core.Stepped(node: node, effects: []), voted.call("u1.1"))
   # The data that the record names may change it, and so may a message from a name that has no uid in its record.
-  try Invariants.stranger(node, moved, voted.call("u1.0"))
+  try Invariants.stranger(h, node, moved, voted.call("u1.0"))
   other = Core.Input.Received("n2", Rpc.Message.Voted(Rpc.VoteReply(term: 5, granted: true, uid: "u2.1")))
-  try Invariants.stranger(node, moved, other)
-  # A member that left is only in the progress of the leader, with the record that it had.
+  try Invariants.stranger(h, node, moved, other)
+  # A request that is ahead of the log of a node that does not lead is heard whoever sends it, one that is not is not.
+  asking = ->(last_term: Int, last_index: Int) {
+    Core.Input.Received(
+      "n1",
+      Rpc.Message.Request(
+        Rpc.RequestVote(term: 5, candidate: "n1", last_log_index: last_index, last_log_term: last_term, uid: "u1.1"),
+      ),
+    )
+  }
+
+  try Invariants.stranger(h, node, moved, asking.call(9, 9))
+  try refused(Invariants.stranger(h, node, moved, asking.call(0, 0)), "of the data u1.1")
+  held = node_with([entry(1, 2, 7)]).with(members: members)
+  try Invariants.stranger(h, held, moved, asking.call(2, 2))
+  try Invariants.stranger(h, held, moved, asking.call(3, 1))
+  try refused(Invariants.stranger(h, held, moved, asking.call(2, 1)), "of the data u1.1")
+  try refused(Invariants.stranger(h, held, moved, asking.call(1, 9)), "of the data u1.1")
+  leading = node.with(role: Core.Role.Leader)
+  try refused(Invariants.stranger(h, leading, moved, asking.call(9, 9)), "of the data u1.1")
+  # A member that left is only in the progress of the leader, and its record is the one that its list held before the
+  # entry that removed it.
+  listed = members + [Types.Member(name: "n3", uid: "u3.0")]
+  entries = [config_entry(1, listed), config_entry(2, members)]
   left = Types.Member(name: "n3", uid: "u3.0")
-  leading = node.with(
-    role: Core.Role.Leader,
-    progress: {"n3": Core.Progress(next_index: 1, match_index: 0, record: some(left))},
-  )
+  keeping = ->(record: Optional[Types.Member]) {
+    node.with(role: Core.Role.Leader, progress: {"n3": Core.Progress(next_index: 1, match_index: 0, record: record)})
+  }
 
   ack = ->(uid: String) {
     Core.Input.Received(
@@ -717,26 +758,54 @@ def test_a_message_of_other_data_than_its_record_must_change_nothing_and_say_not
     )
   }
 
+  leaver = keeping.call(some(left)).with(log: Log.append(Log.empty(), entries))
+  heard = Core.Stepped(node: leaver.with(term: 5), effects: [])
+  try refused(Invariants.stranger(h, leaver, heard, ack.call("u3.1")), "of the data u3.1")
+  try Invariants.stranger(h, leaver, heard, ack.call("u3.0"))
+  # The log of the leader is cut by a snapshot: what the run committed has the entries below it.
+  cut = leaver.with(log: Log.compact(leaver.log, 2, 1))
+  try refused(Invariants.stranger(h, cut, heard, ack.call("u3.1")), "of the data u3.1")
+  try Invariants.stranger(h.with(committed: entries), cut, heard, ack.call("u3.0"))
+  # A member that is not in any list of the node is trusted by nobody.
+  bare = keeping.call(some(left))
   try refused(
-    Invariants.stranger(leading, Core.Stepped(node: leading.with(term: 5), effects: []), ack.call("u3.1")),
-    "of the data u3.1",
-  )
-
-  try Invariants.stranger(leading, Core.Stepped(node: leading.with(term: 5), effects: []), ack.call("u3.0"))
-  nobody = leading.with(progress: {"n3": Core.Progress(next_index: 1, match_index: 0)})
-  try refused(
-    Invariants.stranger(nobody, Core.Stepped(node: nobody.with(term: 5), effects: []), ack.call("u3.0")),
+    Invariants.stranger(h, bare, Core.Stepped(node: bare.with(term: 5), effects: []), ack.call("u3.0")),
     "of the data u3.0",
   )
 
-  # A request that is ahead of the log of a node that does not lead is heard whoever sends it.
-  ahead = Core.Input.Received(
-    "n1",
-    Rpc.Message.Request(Rpc.RequestVote(term: 5, candidate: "n1", last_log_index: 9, last_log_term: 9, uid: "u1.1")),
-  )
+  Invariants.stranger(h, bare, Core.Stepped(node: bare, effects: []), ack.call("u3.0"))
+end
 
-  try Invariants.stranger(node, moved, ahead)
-  refused(Invariants.stranger(leading, moved, ahead), "of the data u1.1")
+def test_what_a_leader_keeps_of_a_member_that_left_is_the_record_that_its_list_held_before_its_removal() -> Result[Void]
+  base = [Types.Member(name: "n0"), Types.Member(name: "n1"), Types.Member(name: "n2")]
+  old = Types.Member(name: "n3", uid: "u3.0")
+  renewed = Types.Member(name: "n3", uid: "u3.1")
+  entries = [
+    config_entry(1, base + [old]),
+    config_entry(2, base),
+    config_entry(3, base + [renewed]),
+    config_entry(4, base),
+  ]
+
+  h = Invariants.empty(4).with(initial: names())
+  keeping = ->(record: Optional[Types.Member], held: List[Types.Entry]) {
+    leader_with(held).with(
+      members: base,
+      progress: {"n3": Core.Progress(next_index: 1, match_index: 0, record: record)},
+    )
+  }
+
+  try Invariants.recorded(h, keeping.call(some(renewed), entries))
+  # The one of the data that was added and removed before, none, and a record that is the one of the member that stays.
+  try refused(Invariants.recorded(h, keeping.call(some(old), entries)), "which left from")
+  try refused(Invariants.recorded(h, keeping.call(none, entries)), "which left from")
+  try refused(Invariants.recorded(h, keeping.call(some(base[1]), entries)), "which left from")
+  # A log that a snapshot cut is read with what the run committed below it, and one with the member added again
+  # and not removed has it as a member, with no record looked at.
+  cut = keeping.call(some(renewed), entries).with(log: Log.compact(Log.append(Log.empty(), entries), 3, 1))
+  try refused(Invariants.recorded(h, cut), "which left from")
+  try Invariants.recorded(h.with(committed: entries), cut)
+  Invariants.recorded(h, keeping.call(none, entries.take(3)).with(members: base + [renewed]))
 end
 
 def test_a_message_must_say_the_uid_of_the_data_of_its_sender() -> Result[Void]
@@ -753,7 +822,7 @@ def test_a_vote_is_counted_by_one_candidate_in_a_term() -> Result[Void]
   first = node_with([]).with(term: 3, role: Core.Role.Candidate(["n0"]))
   won = Core.Stepped(node: first.with(role: Core.Role.Candidate(["n0", "n2"])), effects: [])
   counted = try Invariants.counting(Invariants.empty(3), first, won, voted)
-  try Test.eq(counted.counted, {"n2/3": "n0"})
+  try Test.eq(counted.counted, {"n2//3": "n0"})
   # The same candidate counts nothing twice, and a vote that moved nothing is not counted.
   try Invariants.counting(counted, first, won, voted)
   try Test.eq(
@@ -767,7 +836,11 @@ def test_a_vote_is_counted_by_one_candidate_in_a_term() -> Result[Void]
   )
 
   lost = Core.Stepped(node: rival.with(role: Core.Role.Leader), effects: [])
-  refused(Invariants.counting(counted, rival, lost, voted), "n0 and n1 both counted the vote of n2 in term 3")
+  try refused(Invariants.counting(counted, rival, lost, voted), "n0 and n1 both counted the vote of n2 in term 3")
+  # The other data of a name that was removed and added again is another voter.
+  again = Core.Input.Received("n2", Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: true, uid: "u2.1")))
+  try Test.eq(Invariants.counting(counted, rival, lost, again).unwrap!.counted.size, 2)
+  Test.eq(Invariants.counting(counted, first, won, voted).ok?, true)
 end
 
 def test_a_node_that_lost_its_disk_has_voted_in_no_term_and_what_it_acked_counts_for_its_quorum() -> Result[Void]
@@ -776,10 +849,11 @@ def test_a_node_that_lost_its_disk_has_voted_in_no_term_and_what_it_acked_counts
   history = try Invariants.voting(Invariants.empty(3), 0, voter)
   again = voter.with(voted_for: some("n2"))
   try refused(Invariants.voting(history, 0, again), "voted for n1 and for n2 in term 3")
-  try Invariants.voting(Invariants.wiped(history, 0, 1), 0, again)
+  try Invariants.voting(Invariants.wiped(history, 0, disk_with([])), 0, again)
   held = Invariants.empty(3).with(committed: [seven], quorums: {1: [0, 1, 2]})
   disks = [disk_with([seven]), disk_with([]), disk_with([])]
   try refused(Invariants.durable(held, disks), "disk of 1 of 3")
-  try refused(Invariants.durable(Invariants.wiped(held, 1, 0), disks), "disk of 1 of 3")
-  Invariants.durable(Invariants.wiped(held, 1, 1), disks)
+  try refused(Invariants.durable(Invariants.wiped(held, 1, disk_with([])), disks), "disk of 1 of 3")
+  try refused(Invariants.durable(Invariants.wiped(held, 1, disk_with([entry(1, 2, 8)])), disks), "disk of 1 of 3")
+  Invariants.durable(Invariants.wiped(held, 1, disk_with([seven])), disks)
 end

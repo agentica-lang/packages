@@ -288,6 +288,20 @@ def test_a_member_that_left_is_still_checked_after_a_snapshot_past_its_removal()
   Test.eq(hear(nothing, "c", ack(3, "uc", term: 9, round: round)), nothing)
 end
 
+# A leader that restarts, or is elected, with the removal of a member not committed in its log makes the progress of
+# the leaver itself, from the entries.
+def test_a_new_leader_keeps_the_record_of_a_member_whose_removal_it_inherits() -> Result[Void]
+  log = Log.append(Log.empty(), [config_entry(1, group()), config_entry(2, [record("a", "ua"), record("b", "ub")])])
+  saved = Core.Saved(term: 1, voted_for: none, log: log)
+  node = Core.recover(Cluster.config(["a", "b", "c"], "a", 3, uid: "ua"), 0, saved).unwrap!
+  asking = Core.step(node, Core.Input.Tick(node.deadline)).node
+  leading = hear(asking, "b", vote("ub"))
+  try Test.eq(leading.role, Core.Role.Leader)
+  try Test.eq(leading.progress["c"].record, some(record("c", "uc")))
+  try Test.eq(hear(leading, "c", ack(2, "other", term: 9)), leading)
+  Test.eq(hear(leading, "c", ack(2, "uc", term: 9)).term, 9)
+end
+
 def test_every_message_that_a_node_sends_carries_its_uid() -> Result[Void]
   try Test.eq(sent_uids(Core.step(candidate(), Core.Input.Tick(candidate().deadline))), ["ua", "ua"])
   follower = node_of("b", "ub")

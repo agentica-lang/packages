@@ -328,10 +328,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
                      carry it; `trusts?` says whether a message is of the data that the record of its sender names (a
                      record with no uid, as the options give, names any; a member that left is checked against the
-                     `Progress.record` that the leader kept), `heard_from?` drops a vote or a reply that is not, whole, so it
-                     moves no term, and a request that is not unless its log is ahead and the node does not lead, and a
-                     node whose own record names other data (`foreign?`) neither campaigns nor votes; a change never alters the uid of a member that stays: the data of a
-                     name is replaced by removing it and adding it again),
+                     `Progress.record` that the leader kept), `heard_from?` drops a vote or a reply that is not, whole,
+                     so it moves no term, and a request that is not unless its log is ahead and the node does not lead,
+                     and a node whose own record names other data (`foreign?`) neither campaigns nor votes; a change
+                     never alters the uid of a member that stays: the data of a name is replaced by removing it and
+                     adding it again),
                      src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
                      log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
                      support, from the `Progress.version` that the replies of AppendEntries and of a chunk of a snapshot
@@ -370,20 +371,23 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a
                      time, uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of
-                     data), calls_test.agc the rules of the pure `Calls` (forwarding,
-                     term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
+                     data), calls_test.agc the rules of the pure `Calls` (forwarding, term moved, timeouts, parked
+                     reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
                      are joining nodes until a `Change` act adds them as `Promotable` (a plan that `grow`s opens with no
                      faults until its leader has added the first spare node and the change is committed, so every run of
                      the changes property commits one; the group of a leader decides who has to be stable and
                      converged, and its `Promotable` members must be made voters; `Gone` takes a node down for good
-                     when no group the run may go back to needs it; `Wipe` takes a node that the options do not list down and
-                     brings it back on an empty disk with another uid, only when the quorum of each committed entry holds
-                     it without that disk and a majority of the voters of every list is neither gone nor wiped:
-                     `Invariants.stranger` checks that a message of other data than its record changes nothing, `counting`
-                     that one vote is counted by one candidate in a term, and a wiped node counts as holding what it acked,
-                     as it may have acked before the leader counted) and a message is at most `Sim.CHUNK` bytes (128;
+                     when no group the run may go back to needs it; `Wipe` takes a node that the options do not list
+                     down and brings it back on an empty disk with another uid, only when the quorum of each committed
+                     entry holds it without that disk and a majority of the voters of every list is neither gone nor
+                     wiped: `Invariants.stranger` checks that a message of other data than its record changes nothing
+                     (the record of a member that left is read from the entries, and `recorded` checks that the leader
+                     keeps that one), `signed` that every message says the uid of its sender, `counting` that one vote
+                     of one data is counted by one candidate in a term, and a wiped node counts as holding the entries
+                     that its lost disk held, as it may have acked before the leader counted) and a message is at most
+                     `Sim.CHUNK` bytes (128;
                      `Sim.CHUNK_GROWN`, 352, with spare nodes: a `Config` entry of 7 nodes is 350), so a snapshot goes
                      in chunks, the invariants check a snapshot
                      against what the run committed and `scenarios_test.agc` has a follower that is cut off and
