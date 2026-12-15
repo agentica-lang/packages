@@ -19,6 +19,11 @@ def main() -> Void
     BDD.step("csv writes these records:", &writes_records),
     BDD.step("csv writes these records and reads them back:", &round_trips_records),
     BDD.step("csv writes these records and reads them back as these records:", &round_trips_records_as),
+    BDD.step("csv reads these texts with offsets:", &reads_offsets),
+    BDD.step("csv resumes these texts at the offset of each row:", &resumes),
+    BDD.step("csv refuses these reader starts:", &refuses_starts),
+    BDD.step("csv reads these rows after a header as records:", &reads_rows_as),
+    BDD.step("csv refuses these rows after a header as records naming a row:", &refuses_rows_as),
   ])
 end
 
@@ -38,6 +43,10 @@ MARKS = [
 
 struct Table
   rows: List[List[String]]
+end
+
+struct Ints
+  rows: List[Int]
 end
 
 struct Maps
@@ -237,3 +246,108 @@ end
 def round_trips_records(ctx: BDD.Context, args: List[String]) -> BDD.Context = round_trip_all(ctx, 0)
 
 def round_trips_records_as(ctx: BDD.Context, args: List[String]) -> BDD.Context = round_trip_all(ctx, 1)
+
+def ints_of(json: String) -> List[Int] = JSON.decode("{\"rows\": #{json}}", Ints).unwrap!.rows
+
+def reads_offsets(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    case Csv.parse_offsets(text)
+      ok(located) ->
+        offsets = located.map { |entry| entry.offset }
+        rows = located.map { |entry| entry.fields }
+        checked = BDD.assert(checked, offsets == ints_of(row[1]), "#{row[0]} starts rows at #{offsets}")
+        checked = BDD.assert(checked, Csv.parse(text) == ok(rows), "#{row[0]} read #{rows}")
+      error(e) -> checked = BDD.assert(checked, false, "#{row[0]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end
+
+def bytes_from(text: String, offset: Int) -> String
+  String.from_bytes(text.bytes.slice(offset, text.bytesize - offset)).unwrap!
+end
+
+# Reads the text again from the offset of row `index`, in one chunk: the rows and offsets are those of the whole
+# read from
+# that row on, and the resume offset after the chunk is where the first unfinished row starts.
+def resume_at(checked: BDD.Context, text: String, whole: List[Csv.Located], index: Int) -> Result[BDD.Context]
+  start = whole[index].offset
+  state = try Csv.reader(",", start)
+  fed = try Csv.feed(state, bytes_from(text, start))
+  last = try Csv.finish(fed.reader)
+  rest = whole.drop(index)
+  rows = rest.map { |entry| entry.fields }
+  offsets = rest.map { |entry| entry.offset }
+  resume = Csv.resume_offset(fed.reader)
+  expected = text.bytesize
+  if fed.rows.size < rest.size
+    expected = rest[fed.rows.size].offset
+  end
+
+  checked = BDD.assert(checked, fed.rows + last == rows, "from #{start} read #{fed.rows + last}")
+  checked = BDD.assert(checked, fed.offsets == offsets.take(fed.rows.size), "from #{start} offsets #{fed.offsets}")
+  ok(BDD.assert(checked, resume == expected, "from #{start} the resume offset is #{resume}, not #{expected}"))
+end
+
+def resumes(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    case Csv.parse_offsets(text)
+      ok(whole) ->
+        for index in 0...whole.size
+          case resume_at(checked, text, whole, index)
+            ok(next) -> checked = next
+            error(e) -> checked = BDD.assert(checked, false, "#{row[0]} from row #{index} gave #{e.message}")
+          end
+        end
+
+      error(e) -> checked = BDD.assert(checked, false, "#{row[0]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end
+
+def refuses_starts(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    case Csv.reader(",", row[0].to_i!, row[1].to_i!)
+      ok(_) -> checked = BDD.assert(checked, false, "the start #{row[0]} #{row[1]} was accepted")
+      error(e) -> checked = BDD.assert(checked, e.kind == INVALID, "gave #{e.kind}")
+    end
+  end
+
+  checked
+end
+
+def reads_rows_as(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    found: Result[List[Person]] = Csv.rows_as(row[0].split(","), rows_of(row[1]), row[2].to_i!)
+    case found
+      ok(people) -> checked = BDD.assert(checked, people == people_of(row[3]), "#{row[1]} read #{people}")
+      error(e) -> checked = BDD.assert(checked, false, "#{row[1]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end
+
+def refuses_rows_as(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    found: Result[List[Person]] = Csv.rows_as(row[0].split(","), rows_of(row[1]), row[2].to_i!)
+    case found
+      ok(_) -> checked = BDD.assert(checked, false, "#{row[1]} was read")
+      error(e) ->
+        named = e.message.include?("row #{row[3]}")
+        checked = BDD.assert(checked, e.kind == MALFORMED and named, "#{row[1]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end

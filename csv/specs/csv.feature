@@ -114,3 +114,43 @@ Feature: Reading and writing CSV
     And csv writes these records and reads them back as these records:
       | records                | back                             |
       | [{"name":"a","age":1}] | [{"name":"a","age":1,"nick":""}] |
+
+  Scenario: Each row has the offset where it starts
+    Then csv reads these texts with offsets:
+      | text                                      | offsets    |
+      | a,b{CRLF}c,d{CRLF}                        | [0,5]      |
+      | a,b{LF}c,d                                | [0,4]      |
+      | a,{Q}x{LF}y{Q}{CRLF}b,{Q}z{Q}{CRLF}last   | [0,9,16]   |
+      | {BOM}n,a{CRLF}x,é{CRLF}y,1                | [3,8,14]   |
+      | name,age{CRLF}ann,31{CRLF}bob,7           | [0,10,18]  |
+      | a{LF}{LF}b                                | [0,2,3]    |
+      | a{LF}{BOM}b                               | [0,2]      |
+      |                                           | []         |
+
+  Scenario: A read resumes at the offset of any row
+    Then csv resumes these texts at the offset of each row:
+      | text                                      |
+      | a,b{CRLF}c,d{CRLF}                        |
+      | a,{Q}x{LF}y{Q}{CRLF}b,{Q}z{Q}{CRLF}last   |
+      | {BOM}n,a{CRLF}x,é{CRLF}y,1                |
+      | a{LF}{BOM}b{LF}{LF}{Q}{Q}{Q}{Q}{LF}c     |
+      | name,age{CRLF}ann,31{CRLF}bob,7           |
+
+  Scenario: A reader starts at a row that is not the first
+    Then csv refuses these reader starts:
+      | offset | line |
+      | -1     | 1    |
+      | 0      | 0    |
+
+  Scenario: Rows read after a header are records
+    Then csv reads these rows after a header as records:
+      | header        | rows                        | first | records                                               |
+      | name,age,nick | [["ann","31","bo"]]         | 2     | [{"name":"ann","age":31,"nick":"bo"}]                 |
+      | age,name      | [["5","x"],[""],["6","y"]]  | 2     | [{"name":"x","age":5},{"name":"y","age":6}]           |
+      | name,age      | []                          | 2     | []                                                    |
+    And csv refuses these rows after a header as records naming a row:
+      | header   | rows                          | first | row |
+      | name,age | [["ann","31"],["bo","x"]]     | 2     | 3   |
+      | name,age | [["bo","x"]]                  | 40    | 40  |
+      | name,age | [["ann"]]                     | 2     | 2   |
+      | name,age | [["a","1"],[""],["b"]]        | 7     | 9   |

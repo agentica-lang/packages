@@ -232,3 +232,50 @@ def test_the_reader_gives_what_the_state_machine_gives_however_the_text_is_cut()
     must(chunked == expected, "cuts #{sizes}: #{chunked} against #{expected}")
   end
 end
+
+# The rows of a text read in chunks, from a reader that starts at `offset`, with where each starts; the last row starts
+# where the reader says it resumes.
+def located_chunks(offset: Int, chunks: List[String]) -> Result[List[Csv.Located]]
+  state = try Csv.reader(",", offset)
+  found: List[Csv.Located] = []
+  for chunk in chunks
+    fed = try Csv.feed(state, chunk)
+    for index in 0...fed.rows.size
+      found = found.push(Csv.Located(offset: fed.offsets[index], fields: fed.rows[index]))
+    end
+
+    state = fed.reader
+  end
+
+  last = try Csv.finish(state)
+  for row in last
+    found = found.push(Csv.Located(offset: Csv.resume_offset(state), fields: row))
+  end
+
+  ok(found)
+end
+
+# Cut anywhere, a text gives the same offsets as when it is read whole, and a read that starts at the offset of
+# any row,
+# with no byte order mark to drop, gives the rows from there on.
+def test_offsets_are_the_same_in_chunks_and_when_a_read_resumes_at_any_row() -> Result[Void]
+  texts = Prop.map(Prop.list(Prop.one_of(LINES), 24), ->(parts) { parts.join("") })
+  cuts = Prop.map(Prop.list(Prop.int(1, 7), 4), ->(sizes) { sizes + [3] })
+  Prop.check(Prop.pair(texts, cuts), Prop.Config(runs: 300)) do |drawn|
+    text = drawn.first
+    sizes = drawn.second
+    case Csv.parse_offsets(text)
+      error(_) -> ok()
+      ok(whole) ->
+        chunked = try located_chunks(0, chunks_of(text, sizes))
+        try must(chunked == whole, "cuts #{sizes}: #{chunked} against #{whole}")
+        for index in 0...whole.size
+          start = whole[index].offset
+          again = try located_chunks(start, chunks_of(tail(text, start), sizes))
+          try must(again == whole.drop(index), "from #{start}, cuts #{sizes}: #{again} against #{whole.drop(index)}")
+        end
+
+        ok()
+    end
+  end
+end

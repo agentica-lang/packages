@@ -30,7 +30,7 @@ The releases and their notes are in the [changelog](https://github.com/agentica-
 ## Errors
 
 - `csv.malformed`: the text is not CSV. The message names the line: a quote that is never closed (the line where it opened), text after a closing quote, and a quote inside a field that did not start with one. For maps, a row of another width than the header (the message names the row, the header being row 1) or a header that names a column twice.
-- `csv.invalid`: the separator is not one printable ASCII character or a tab, or it is a quote.
+- `csv.invalid`: the separator is not one printable ASCII character or a tab, or it is a quote; or the `offset` of a reader is negative, or its `line` is below 1.
 
 ## Example
 
@@ -188,7 +188,58 @@ name,age|ann,31|"bob, jr",7|
 name,age|
 ```
 
-### `Csv.reader(separator: String = ",") -> Result[Reader]`, `Csv.feed(reader: Reader, chunk: String) -> Result[Feed]`, `Csv.finish(reader: Reader) -> Result[List[List[String]]]`
+### `Csv.rows_as[T](header: List[String], rows: List[List[String]], first: Int = 2) -> Result[List[T]]`
+
+The rows that follow a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows after it, such as those a reader gave. The width, blank line and field rules are those of `parse_maps` and `parse_as`, and so are the limits of the fields. `first` is the number of the first of `rows` in an error, 2 when it follows the header; give the number of the row where a read resumed.
+
+```agentica
+import Csv from "pkg/csv/csv"
+
+struct Person
+  name: String
+  age: Int
+end
+
+def main() -> Void
+  header = ["name", "age"]
+  rows = [["ann", "31"], ["bob", "x"]]
+  people: Result[List[Person]] = Csv.rows_as(header, rows)
+  case people
+    ok(list) -> IO.puts("#{list.size} people")
+    error(e) -> IO.puts("#{e.kind}: #{e.message}")
+  end
+
+  resumed: Result[List[Person]] = Csv.rows_as(header, [["bob", "x"]], 40)
+  IO.puts("#{resumed.ok?}")
+end
+```
+
+```output
+csv.malformed: csv: row 3: the field age: cannot convert "x" to Int
+false
+```
+
+### `Csv.parse_offsets(text: String, separator: String = ",") -> Result[List[Located]]`
+
+The rows of `parse`, each a `Located` with its `fields` and the `offset` in bytes where the row starts. The offsets count from the start of the text, so a byte order mark makes the first one 3. A row that holds a quoted line break starts at its first byte, and a row that ends the text with no line break has an offset too. A text with no rows gives an empty list.
+
+```agentica
+import Csv from "pkg/csv/csv"
+
+def main() -> Void
+  rows = Csv.parse_offsets("a,\"x\r\ny\"\r\nb,c").unwrap!
+  for row in rows
+    IO.puts("#{row.offset}: #{row.fields}")
+  end
+end
+```
+
+```output
+0: ["a", "x\r\ny"]
+10: ["b", "c"]
+```
+
+### `Csv.reader(separator: String = ",", offset: Int = 0, line: Int = 1) -> Result[Reader]`, `Csv.feed(reader: Reader, chunk: String) -> Result[Feed]`, `Csv.finish(reader: Reader) -> Result[List[List[String]]]`, `Csv.resume_offset(reader: Reader) -> Int`
 
 A reader for a text that comes in pieces, such as the chunks of a large file, so that the whole file is never in memory. `feed` returns the rows that the chunk finishes and the reader to use for the next chunk (a row, or a quoted field, may stop in the middle of a chunk). `finish` returns the last row, which may have no line break. A chunk is a whole `String`, so cut the text where a character ends. A chunk costs time in what it adds: the reader keeps the unfinished field in pieces and does not scan a byte twice, though an open quote keeps every byte after it until the quote closes. The rows are the same as `parse` gives, and an error names the line counted from the start of the text.
 
@@ -208,4 +259,26 @@ end
 ```output
 1 then 1 then 1
 d,e
+```
+
+To resume after a failure, keep the offset of the row that failed. `feed` gives `offsets`, the offset in bytes where each row it finished starts, counted from the start of the input. `Csv.resume_offset(reader)` is where the first row that `feed` has not finished starts, and it is where the row that `finish` gives starts. Read again from that offset with `Csv.reader(separator, offset, line)`: its `offset` is where the first chunk you feed it starts in the input (a byte order mark is read as data past the start, and is skipped only at offset 0), so the offsets it gives are absolute. `line` is the line of that offset, 1 if you do not know it; the lines in an error then count from it. `feed` pays for the offsets with one byte count per plain line, which `parse` does not.
+
+```agentica
+import Csv from "pkg/csv/csv"
+
+def main() -> Void
+  text = "id,name\r\n1,ann\r\n2,bob\r\n3,cy\r\n"
+  failed = Csv.parse_offsets(text).unwrap![2]
+  rest = String.from_bytes(text.bytes.slice(failed.offset, text.bytesize - failed.offset)).unwrap!
+  fed = Csv.feed(Csv.reader(",", failed.offset).unwrap!, rest).unwrap!
+  IO.puts("#{failed.offset}")
+  IO.puts("#{fed.rows}")
+  IO.puts("#{fed.offsets}")
+end
+```
+
+```output
+16
+[["2", "bob"], ["3", "cy"]]
+[16, 23]
 ```
