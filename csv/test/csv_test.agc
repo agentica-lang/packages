@@ -237,9 +237,8 @@ def test_the_reader_gives_what_the_state_machine_gives_however_the_text_is_cut()
   end
 end
 
-# The rows of a text read in chunks from a reader that counts offsets and starts at `offset`, with where each
-# starts. The
-# last row, which `finish` gives, starts where the reader says it resumes.
+# The rows of a text read in chunks from a reader that counts offsets and starts at `offset`, with where each starts.
+# The last row, which `finish` gives, starts where the reader says it resumes.
 def located_chunks(offset: Int, chunks: List[String]) -> Result[List[Csv.Located]]
   state = try Csv.reader(",", offset, 1, true)
   found: List[Csv.Located] = []
@@ -261,9 +260,10 @@ def located_chunks(offset: Int, chunks: List[String]) -> Result[List[Csv.Located
   ok(found)
 end
 
-# Cut anywhere, empty chunks included, a text gives the same offsets as when it is read whole, and a read that
-# starts at
-# the offset of any row, which has no byte order mark to drop, gives the rows from there on.
+# Cut anywhere, empty chunks included, a text gives the same offsets as when it is read whole, and a read that starts
+# at the offset of any row, which has no byte order mark to drop, gives the rows from there on. As an oracle that does
+# not use a reader that resumes, `parse` of the text from that offset, with the mark that it drops put back, gives them
+# too.
 def test_offsets_are_the_same_in_chunks_and_when_a_read_resumes_at_any_row() -> Result[Void]
   texts = Prop.map(Prop.list(Prop.one_of(LINES), 24), ->(parts) { parts.join("") })
   cuts = Prop.map(Prop.list(Prop.int(0, 7), 4), ->(sizes) { sizes + [3] })
@@ -279,6 +279,9 @@ def test_offsets_are_the_same_in_chunks_and_when_a_read_resumes_at_any_row() -> 
           start = whole[index].offset
           again = try located_chunks(start, chunks_of(tail(text, start), sizes))
           try must(again == whole.drop(index), "from #{start}, cuts #{sizes}: #{again} against #{whole.drop(index)}")
+          rows = try Csv.parse(mark() + tail(text, start))
+          expected = whole.drop(index).map { |row| row.fields }
+          try must(rows == expected, "parse from #{start}: #{rows} against #{expected}")
         end
 
         ok()
@@ -326,11 +329,30 @@ def test_a_start_inside_a_row_is_read_as_a_row_start_and_one_past_2_to_the_53_is
   end
 end
 
-def test_the_first_row_number_of_rows_as_cannot_be_below_one() -> Result[Void]
-  found: Result[List[Named]] = Csv.rows_as(["name"], [["a"]], 0)
-  case found
-    ok(_) -> error("a first row below 1 was accepted")
-    error(e) -> must(e.kind == "csv.invalid", e.kind)
+def test_the_first_row_number_of_rows_as_must_be_from_one_to_two_to_the_fifty_three() -> Result[Void]
+  for first in [0, 9007199254740993, 9223372036854775807]
+    found: Result[List[Named]] = Csv.rows_as(["name"], [["a"]], first)
+    case found
+      ok(_) -> return error("a first row of #{first} was accepted")
+      error(e) -> try must(e.kind == "csv.invalid", e.kind)
+    end
+  end
+
+  ok()
+end
+
+def test_the_biggest_line_is_refused_and_the_one_at_the_limit_counts_without_overflow() -> Result[Void]
+  case Csv.reader(",", 0, 9223372036854775807)
+    ok(_) -> return error("the biggest Int was accepted as a line")
+    error(e) -> try must(e.kind == "csv.invalid", e.kind)
+  end
+
+  state = try Csv.reader(",", 0, 9007199254740992)
+  fed = try Csv.feed(state, "a\nb,\"c\nd\"\n")
+  try must(fed.rows.size == 2, "read #{fed.rows}")
+  case Csv.feed(fed.reader, "e\"f")
+    ok(_) -> error("a quote inside a field was read")
+    error(e) -> must(e.message.include?("line 9007199254740995"), e.message)
   end
 end
 

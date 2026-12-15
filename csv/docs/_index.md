@@ -30,7 +30,11 @@ The releases and their notes are in the [changelog](https://github.com/agentica-
 ## Errors
 
 - `csv.malformed`: the text is not CSV. The message names the line: a quote that is never closed (the line where it opened), text after a closing quote, and a quote inside a field that did not start with one. For maps, a row of another width than the header (the message names the row, the header being row 1) or a header that names a column twice.
-- `csv.invalid`: the separator is not one printable ASCII character or a tab, or it is a quote; or the `offset` of a reader is negative, or its `line` is below 1.
+- `csv.invalid`: a bad argument.
+  - The separator is not one printable ASCII character or a tab, or it is a quote.
+  - The `offset` of a reader is negative or above 2^53, or its `line` is below 1 or above 2^53.
+  - The `first` of `rows_as` is below 1 or above 2^53.
+  - `resume_offset` is called on a reader that does not count offsets (made with `offsets: false` and no `offset`).
 
 ## Example
 
@@ -190,7 +194,7 @@ name,age|
 
 ### `Csv.rows_as[T](header: List[String], rows: List[List[String]], first: Int = 2) -> Result[List[T]]`
 
-The rows that follow a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows after it, such as those a reader gave. The width, blank line and field rules are those of `parse_maps` and `parse_as`, and so are the limits of the fields. `first` is the number of the first of `rows` in an error, 2 when it follows the header; give the number of the row where a read resumed. A `first` below 1 is `csv.invalid`.
+The rows that follow a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows after it, such as those a reader gave. The width, blank line and field rules are those of `parse_maps` and `parse_as`, and so are the limits of the fields. `first` is the number of the first of `rows` in an error, 2 when it follows the header; give the number of the row where a read resumed. A `first` below 1 or above 2^53 is `csv.invalid`.
 
 ```agentica
 import Csv from "pkg/csv/csv"
@@ -261,7 +265,7 @@ end
 d,e
 ```
 
-To resume after a failure, keep the offset of the row that failed. A reader made with `offsets: true` gives, with the rows that `feed` finished, `offsets`: the offset in bytes where each of them starts, counted from the start of the input. Without it `offsets` is empty and nothing is counted, which is faster by the size of each plain line. `Csv.resume_offset(reader)` is where the first row that `feed` has not finished starts, and where the row that `finish` gives starts; it is `csv.invalid` for a reader that does not count offsets. Read again from an offset with `Csv.reader(separator, offset, line)`: take the `offset` from `feed`, `parse_offsets` or `resume_offset`, and the `line` of that row if you know it (1 if not; the lines in an error then count from it). A reader with an `offset` above 0 counts offsets, gives absolute offsets, and reads a byte order mark as data, since there is none past the start of the input. An offset that is not where a row starts reads the rest as if it were: it may read a wrong row or fail as malformed, and no check can tell the difference. An `offset` below 0 or above 2^53, or a `line` below 1, is `csv.invalid`.
+To resume after a failure, keep the offset of the row that failed. A reader made with `offsets: true` gives, with the rows that `feed` finished, `offsets`: the offset in bytes where each of them starts, counted from the start of the input. Without it `offsets` is empty and nothing is counted, which is faster by the size of each plain line. `Csv.resume_offset(reader)` is where the first row that `feed` has not finished starts, and where the row that `finish` gives starts; it is `csv.invalid` for a reader that does not count offsets. Read again from an offset with `Csv.reader(separator, offset, line)`: take the `offset` from `feed`, `parse_offsets` or `resume_offset`, and the `line` of that row if you know it (1 if not; the lines in an error then count from it). A reader with an `offset` above 0 counts offsets, gives absolute offsets, and reads a byte order mark as data, since there is none past the start of the input. An offset that is not where a row starts reads the rest as if it were: it may read a wrong row or fail as malformed, and no check can tell the difference. An `offset` below 0 or above 2^53, or a `line` below 1 or above 2^53, is `csv.invalid`.
 
 ```agentica
 import Csv from "pkg/csv/csv"

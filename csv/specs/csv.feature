@@ -138,10 +138,11 @@ Feature: Reading and writing CSV
 
   Scenario: A reader starts at a row that is not the first
     Then csv refuses these reader starts:
-      | offset           | line |
-      | -1               | 1    |
-      | 0                | 0    |
-      | 9007199254740993 | 1    |
+      | offset           | line             |
+      | -1               | 1                |
+      | 0                | 0                |
+      | 9007199254740993 | 1                |
+      | 0                | 9007199254740993 |
 
   Scenario: Rows read after a header are records
     Then csv reads these rows after a header as records:

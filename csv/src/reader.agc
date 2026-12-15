@@ -9,10 +9,17 @@ export Scan.Located
 
 def new(separator: String, offset: Int, line: Int, offsets: Bool) -> Result[Scan.Reader]
   byte = try Scan.separator_byte(separator)
-  return Errors.invalid("the offset must be from 0 to #{MAX_OFFSET}") if offset < 0 or offset > MAX_OFFSET
-  return Errors.invalid("the line must be 1 or more") if line < 1
-
+  try number("the offset", offset, 0)
+  try number("the line", line, 1)
   ok(Scan.start_at(byte, offset, line, offsets))
+end
+
+## Checks that `value`, an offset, a line or a row number, is from `lowest` to 2^53, so that counting rows from it cannot
+## overflow.
+def number(name: String, value: Int, lowest: Int) -> Result[Void]
+  return Errors.invalid("#{name} must be from #{lowest} to #{MAX_NUMBER}") if value < lowest or value > MAX_NUMBER
+
+  ok()
 end
 
 ## The rows that the chunk finishes, and where each starts. A row may stop in the middle of a chunk and go on in the next.
@@ -61,8 +68,8 @@ private
 MARK = 65279
 MARK_BYTES = 3
 
-# 2^53: past it the offsets of a file are not a size that a file has.
-MAX_OFFSET = 9007199254740992
+# 2^53: past it a number is not an offset, a line or a row of a file, and adding to it could overflow.
+MAX_NUMBER = 9007199254740992
 
 def marked?(text: String) -> Bool = text.start_with?(String.from_code(MARK))
 

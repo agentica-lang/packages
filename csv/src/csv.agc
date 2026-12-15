@@ -55,10 +55,9 @@ end
 ## The rows after a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows
 ## that follow it, such as those that a reader gave. The width, blank line and field rules are those of `parse_maps` and
 ## `parse_as`. The first of `rows` is row `first` in the messages, 2 when it follows the header; give the number of the
-## row where a read resumed.
+## row where a read resumed; a `first` below 1 or above 2^53 is `csv.invalid`.
 def rows_as[T](header: List[String], rows: List[List[String]], first: Int = 2) -> Result[List[T]]
-  return Errors.invalid("the number of the first row must be 1 or more") if first < 1
-
+  try Rows.number("the number of the first row", first, 1)
   read = try mapped(header, rows, 0, first)
   typed(read)
 end
@@ -85,14 +84,16 @@ end
 ## A reader for text that comes in pieces, such as the chunks of a large file. Build it with `reader`, give each piece to
 ## `feed`, which returns the rows it finished and the reader for the next piece, and call `finish` after the last one.
 ##
-## With `offsets: true`, `feed` also gives the offset in bytes, from the start of the input, where each of those rows
-## starts, and `resume_offset` says where the first unfinished row starts: that is what a read needs to resume after a
-## failure. Counting them costs the size of each plain line, so they are off by default, and then `Feed.offsets` is empty.
-## To resume, make the reader with the `offset` and the `line` of a row start that `feed`, `parse_offsets` or
+## To resume after a failure, make the reader with `offsets: true`: `feed` then also gives the offset in bytes, from the
+## start of the input, where each row it finished starts, and `resume_offset`, which returns a `Result`, says where the
+## first unfinished row starts. Without `offsets: true` nothing is counted, `Feed.offsets` is empty and `resume_offset`
+## is `csv.invalid`; counting costs the size of each plain line.
+##
+## To resume, make a new reader with the `offset` and the `line` of a row start that `feed`, `parse_offsets` or
 ## `resume_offset` gave (the line is 1 when it is not known). A reader with an `offset` above 0 counts offsets, gives
 ## offsets and lines that count from the start of the input, and reads a byte order mark as data. An offset that is not
-## at the start of a row reads the rest as if it were, so a row may come out wrong or be refused as malformed. An offset
-## above 2^53 is `csv.invalid`, as is a negative one or a `line` below 1.
+## at the start of a row reads the rest as if it were, so a row may come out wrong or be refused as malformed. An
+## `offset` or a `line` above 2^53, a negative `offset` and a `line` below 1 are `csv.invalid`.
 def reader(separator: String = ",", offset: Int = 0, line: Int = 1, offsets: Bool = false) -> Result[Rows.Reader]
   Rows.new(separator, offset, line, offsets)
 end

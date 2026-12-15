@@ -64,6 +64,11 @@ struct People
   rows: List[Person]
 end
 
+# Whether the message names exactly that row or line: "row 3" is not in "row 30".
+def names?(message: String, phrase: String) -> Bool
+  message.end_with?(phrase) or message.include?("#{phrase} ") or message.include?("#{phrase}:")
+end
+
 # A text or a separator as the feature writes it.
 def unescaped(cell: String) -> String
   text = cell.replace("{BOM}", String.from_code(65279))
@@ -115,7 +120,7 @@ def refuses(ctx: BDD.Context, args: List[String]) -> BDD.Context
     case Csv.parse(unescaped(row[0]))
       ok(rows) -> checked = BDD.assert(checked, false, "#{row[0]} was read as #{rows}")
       error(e) ->
-        named = e.message.include?("line #{row[1]}")
+        named = names?(e.message, "line #{row[1]}")
         checked = BDD.assert(checked, e.kind == args[0] and named, "#{row[0]} gave #{e.kind}: #{e.message}")
     end
   end
@@ -209,7 +214,7 @@ def refuses_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
     case found
       ok(_) -> checked = BDD.assert(checked, false, "#{row[0]} was read")
       error(e) ->
-        named = e.message.include?("row #{row[2]}:")
+        named = names?(e.message, "row #{row[2]}")
         checked = BDD.assert(checked, e.kind == row[1] and named, "#{row[0]} gave #{e.kind}: #{e.message}")
     end
   end
@@ -345,7 +350,7 @@ def refuses_rows_as(ctx: BDD.Context, args: List[String]) -> BDD.Context
     case found
       ok(_) -> checked = BDD.assert(checked, false, "#{row[1]} was read")
       error(e) ->
-        named = e.message.include?("row #{row[3]}")
+        named = names?(e.message, "row #{row[3]}")
         checked = BDD.assert(checked, e.kind == MALFORMED and named, "#{row[1]} gave #{e.kind}: #{e.message}")
     end
   end
@@ -374,7 +379,7 @@ def refuses_from_offset(ctx: BDD.Context, args: List[String]) -> BDD.Context
     case failed
       ok(rows) -> checked = BDD.assert(checked, false, "#{row[0]} from #{start} read #{rows}")
       error(e) ->
-        named = e.message.include?("line #{row[4]}")
+        named = names?(e.message, "line #{row[4]}")
         checked = BDD.assert(
           checked,
           e.kind == row[3] and named,
