@@ -302,7 +302,8 @@ def test_a_leader_is_a_voter_of_its_group_with_one_change_open_and_none_before_i
   leader = leader_with([])
   try refused(Invariants.changing(h, leader, leader.with(members: Types.voters(["n1", "n2"]))), "not a voter of")
   learner = [Types.Member(name: "n0", membership: Types.Membership.NonVoter), Types.Member(name: "n1")]
-  try refused(Invariants.changing(h, leader, leader.with(members: learner)), "not a voter of")
+  committed = leader_with([entry(1, 3, 7)]).with(commit_index: 1)
+  try refused(Invariants.changing(h, committed, committed.with(members: learner)), "not a voter of")
   # Two changes that the run has not committed, and one of them committed.
   two = leader_with([config_entry(1, four), config_entry(2, five)])
   try refused(Invariants.changing(h, two, two), "leads with 2 changes")
@@ -356,6 +357,87 @@ def test_a_leader_that_retires_commits_only_an_entry_of_its_term_and_only_when_i
     Invariants.commits(Invariants.empty(3), names(), 0, voter, stopped, disks),
     "before any leader of the run did",
   )
+end
+
+def test_a_leader_that_is_no_voter_and_no_leader_that_was_taken_out_has_committed_no_entry_of_its_term() -> Result[Void]
+  h = Invariants.empty(3)
+  learner = [Types.Member(name: "n0", membership: Types.Membership.NonVoter)] + Types.voters(["n1", "n2"])
+  own = entry(2, 3, 7)
+  leading = leader_with([config_entry(1, learner), own]).with(commit_index: 1)
+  try Invariants.changing(h, leading, leading)
+  try refused(Invariants.changing(h, leading, leading.with(commit_index: 2)), "committed an entry of its term")
+  try refused(Invariants.changing(h, leading, leading.with(members: Types.voters(["n1", "n2"]))), "not a voter of")
+  # A leader whose record names other data is not that member: it was elected by no rule.
+  strange = (
+    [Types.Member(name: "n0", membership: Types.Membership.NonVoter, uid: "other")] +
+    Types.voters(["n1", "n2"])
+  )
+
+  alien = leader_with([config_entry(1, strange), own]).with(commit_index: 1)
+  try refused(Invariants.changing(h, alien, alien), "not a voter of")
+  try Invariants.changing(h, leading, leading.with(commit_index: 2, role: Core.Role.Follower(none)))
+  # It does not retire before an entry of its term is committed, though the entry of its list is.
+  refused(
+    Invariants.changing(h, leading, leading.with(role: Core.Role.Follower(none))),
+    "no entry of the term committed",
+  )
+end
+
+def test_a_member_that_does_not_vote_asks_for_votes_only_after_it_refused_a_voter_behind_its_log() -> Result[Void]
+  h = Invariants.empty(3)
+  learner = [Types.Member(name: "n0", membership: Types.Membership.NonVoter)] + Types.voters(["n1", "n2"])
+  node = node_with([config_entry(1, learner)]).with(commit_index: 1)
+  asking = Core.Stepped(node: node.with(term: 4, voted_for: some("n0"), role: Core.Role.Candidate([])), effects: [])
+
+  try refused(Invariants.leave(h, 0, node, asking, Core.Input.Tick(9)), "refused no voter")
+  # A node whose record names other data than its own asks for nothing, whatever it refused.
+  strange = (
+    [Types.Member(name: "n0", membership: Types.Membership.NonVoter, uid: "other")] +
+    Types.voters(["n1", "n2"])
+  )
+
+  alien = node_with([config_entry(1, strange)]).with(commit_index: 1)
+  alien_asking = Core.Stepped(
+    node: alien.with(term: 4, voted_for: some("n0"), role: Core.Role.Candidate([])),
+    effects: [],
+  )
+
+  try refused(
+    Invariants.leave(h.with(outpaced: [true, false, false]), 0, alien, alien_asking, Core.Input.Tick(9)),
+    "other data",
+  )
+
+  # It counts no vote of its own, and none of a node that is no voter.
+  try Invariants.ballots(asking)
+  counting = Core.Stepped(node: asking.node.with(role: Core.Role.Candidate(["n1"])), effects: [])
+  try Invariants.ballots(counting)
+  try refused(
+    Invariants.ballots(Core.Stepped(node: asking.node.with(role: Core.Role.Candidate(["n0"])), effects: [])),
+    "n0, which is no voter",
+  )
+
+  # A member that an entry that is not committed takes out is needed, whatever it refused.
+  taken = node_with([config_entry(1, learner)])
+  try Invariants.leave(h, 0, taken, asking, Core.Input.Tick(9))
+  # The refusal is of a voter, in its term, with a request whose last entry is behind the log of the node.
+  no = Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: false))
+  refusing = Core.Stepped(node: node, effects: [Core.Effect.Send("n1", no)])
+  behind = Cluster.request(3, "n1", 0, 0)
+  noted = try Invariants.leave(h, 0, node, refusing, Core.Input.Received("n1", behind))
+  try Test.eq(noted.outpaced, [true, false, false])
+  used = try Invariants.leave(noted, 0, node, asking, Core.Input.Tick(9))
+  try Test.eq(used.outpaced[0], false)
+  try refused(Invariants.leave(used, 0, node, asking, Core.Input.Tick(9)), "refused no voter")
+  level = Cluster.request(3, "n1", 1, 1)
+  try Test.eq(Invariants.leave(h, 0, node, refusing, Core.Input.Received("n1", level)).unwrap!.outpaced[0], false)
+  try Test.eq(Invariants.leave(h, 0, node, refusing, Core.Input.Received("n2", behind)).unwrap!.outpaced[0], false)
+  # The leader that the node follows clears it.
+  heard = Rpc.AppendEntries(term: 3, leader: "n1", prev_index: 0, prev_term: 0, entries: [], leader_commit: 0)
+  append = Rpc.Message.Append(heard)
+  following = Core.Stepped(node: node.with(role: Core.Role.Follower(some("n1"))), effects: [])
+  cleared = try Invariants.leave(noted, 0, node, following, Core.Input.Received("n1", append))
+  try Test.eq(cleared.outpaced[0], false)
+  refused(Invariants.leave(cleared, 0, node, asking, Core.Input.Tick(9)), "refused no voter")
 end
 
 def test_a_member_is_made_a_voter_only_when_its_disk_holds_the_entry_of_its_target() -> Result[Void]

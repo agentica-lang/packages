@@ -25,7 +25,8 @@ LEFT_UNKNOWN = "-"
 ## `initial` are the names of the members that the run starts with. `wipes` counts, for each node, the times that its
 ## disk was lost and it came back as a member of other data: a vote is kept for each of them, as the node has not voted
 ## in any term that its data did not see. `counted` has, by "voter/term", the candidate that counted the vote of the
-## voter in that term.
+## voter in that term. `outpaced` is, for each node, whether it has refused a voter of its members for a log behind its
+## own since the last leader it heard and not used: the leave of a member that does not vote to start one election.
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -39,6 +40,7 @@ struct History
   wipes: List[Int]
   counted: Map[String, String]
   lost: List[List[Core.Saved]] = []
+  outpaced: List[Bool] = []
   initial: List[String] = []
 end
 
@@ -74,6 +76,7 @@ def empty(size: Int) -> History
     wipes: List.repeat(0, size),
     counted: {},
     lost: List.repeat([], size),
+    outpaced: List.repeat(false, size),
   )
 end
 
@@ -346,11 +349,18 @@ end
 ## so it goes after `commits` in the step of a node (`Cluster.drive`).
 def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   name = after.config.me
+  if retired_in_term(before, after) and after.role != Core.Role.Leader
+    try must(
+      Log.term_at(after.log, after.commit_index) == some(after.term),
+      "#{name} stopped leading in term #{after.term} with no entry of the term committed",
+    )
+  end
+
   if after.role == Core.Role.Leader
     try must(
-      leads_as_voter?(after) or led_out?(h, after),
+      leads_as_voter?(after) or led_out?(h, after) or elected_outside?(after),
       "#{name} leads a group of #{after.members}, which it is not a voter of, and the change that left it out is " +
-      "committed",
+      "committed, or it has committed an entry of its term",
     )
 
     # A leader that came back does not know yet what was committed, so the run is asked.
@@ -573,7 +583,7 @@ def restarted(h: History, i: Int, saved: Core.Saved) -> History
     none -> nothing
   end
 
-  h.with(applied: h.applied.set(i, state), reads: dropped(h.reads, i))
+  h.with(applied: h.applied.set(i, state), reads: dropped(h.reads, i), outpaced: h.outpaced.set(i, false))
 end
 
 ## The uid of the data of node `i` after `wipes` wipes of its disk.
@@ -721,6 +731,56 @@ def counting(h: History, before: Core.Node, stepped: Core.Stepped, input: Core.I
   end
 end
 
+## A member that does not vote, and that no uncommitted change took out of the voters, starts an election only after it
+## refused a voter for a log behind its own, since the last leader that it heard (thesis 4.2.2: it is the one that the
+## group may need, as its log may be the only one that can win). The run reads the refusal from what the node sent, and
+## the leader it heard from the message that made it a follower, so that the rule is not the one of the core.
+def leave(h: History, i: Int, before: Core.Node, stepped: Core.Stepped, input: Core.Input) -> Result[History]
+  node = stepped.node
+  me = node.config.me
+  case input
+    Core.Input.Tick(_) ->
+      campaign = node.term == before.term + 1 and node.voted_for == some(me) and node.role != Core.Role.Follower(none)
+      if campaign
+        try must(not other_data?(before), "#{me} asked for votes, and its record names other data than its own")
+      end
+
+      if campaign and not needed?(before)
+        try must(h.outpaced[i], "#{me} asked for votes as a member that does not vote, and refused no voter before")
+      end
+
+      # The leave is for one election: the next needs another request of a voter that it refuses.
+      ok(h.with(outpaced: h.outpaced.set(i, h.outpaced[i] and not campaign)))
+
+    Core.Input.Received(from, message) ->
+      cleared = node.term > before.term or hears_leader?(node, from, message)
+      refused = before.role != Core.Role.Leader and snubbed?(before, stepped, from, message)
+      ok(h.with(outpaced: h.outpaced.set(i, refused or (h.outpaced[i] and not cleared))))
+
+    _ -> ok(h)
+  end
+end
+
+## A candidate counts only the votes of the voters of its own members: a member that does not vote asks for votes and
+## counts none of its own, and a vote of a node that is no voter of its list counts for nothing. `majority` checks the
+## votes that the voters gave, and this one what the candidate counted.
+def ballots(stepped: Core.Stepped) -> Result[Void]
+  node = stepped.node
+  case node.role
+    Core.Role.Candidate(votes) ->
+      for name in votes
+        try must(
+          voter_named?(node.members, name),
+          "#{node.config.me} counts the vote of #{name}, which is no voter of #{Types.names(node.members)}",
+        )
+      end
+
+      ok()
+
+    _ -> ok()
+  end
+end
+
 ## The state machine of the simulator is the entries that it was handed, and its snapshot their `Term` bytes.
 def snapshot_of(entries: List[Types.Entry], term: Int, members: List[Types.Member]) -> Types.Snapshot
   Types.Snapshot(
@@ -857,6 +917,79 @@ def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
 end
 
 private
+
+# A member that does not vote, of its own data, and that leads: it was elected with the votes of the voters of its list
+# (`majority`), and
+# steps down in the step that commits an entry of its term (`commits`), so it is never seen leading after it.
+def elected_outside?(leader: Core.Node) -> Bool
+  (
+    listed?(leader.members, leader.config.me) and
+    not other_data?(leader) and
+    Log.term_at(leader.log, leader.commit_index) != some(leader.term)
+  )
+end
+
+# The record of the node's own name has a uid and it is not the node's: the node is not that member.
+def other_data?(node: Core.Node) -> Bool
+  case record_of(node.members, node.config.me)
+    some(member) -> not member.uid.empty? and member.uid != node.config.uid
+    none -> false
+  end
+end
+
+# A node that is a voter of the list that its log has committed, or of one that a change that is not committed holds
+# (a member that is taken out by it may be needed until it commits).
+def needed?(node: Core.Node) -> Bool
+  entries = Log.of_kind(node.log, Types.EntryKind.Config)
+  lists = [folded(started_from(node), entries.select(->(entry) { entry.index <= node.commit_index }))]
+  for entry in entries.select(->(entry) { entry.index > node.commit_index })
+    lists = lists.push(decoded(entry).unwrap_or([]))
+  end
+
+  lists.any?(->(members) { voter_named?(members, node.config.me) })
+end
+
+# The step that a message made a follower of its sender, in the term of both.
+def hears_leader?(node: Core.Node, from: String, message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Append(append) -> append.term == node.term and node.role == Core.Role.Follower(some(from))
+    Rpc.Message.Install(install) -> install.term == node.term and node.role == Core.Role.Follower(some(from))
+    _ -> false
+  end
+end
+
+# A member that does not vote answered a voter of its members, in the voter's term, with a refusal, and its own log is
+# later than the last entry that the request says.
+def snubbed?(before: Core.Node, stepped: Core.Stepped, from: String, message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Request(request) ->
+      refused = stepped.effects.any?(
+        ->(effect) {
+          case effect
+            Core.Effect.Send(to, Rpc.Message.Voted(reply)) ->
+              to == from and not reply.granted and reply.term == request.term
+            _ -> false
+          end
+        },
+      )
+
+      later = Log.last_term(before.log) > request.last_log_term
+      longer = (
+        Log.last_term(before.log) == request.last_log_term and
+        Log.last_index(before.log) > request.last_log_index
+      )
+
+      (
+        refused and
+        (later or longer) and
+        voter_named?(before.members, from) and
+        listed?(before.members, before.config.me) and
+        not voter_named?(before.members, before.config.me)
+      )
+
+    _ -> false
+  end
+end
 
 # The entry of its log that took the leader out of the voters is above what it has learned of the commits. A leader
 # that was cut off may lead on after the run has committed its removal, as it has not learned it: the one that the run

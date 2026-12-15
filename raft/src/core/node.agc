@@ -107,7 +107,10 @@ end
 ## latest snapshot (the log starts after it, so it is there whenever the log has a base) and `incoming` the chunks of one
 ## that a leader is sending; the term changing drops them. `logged_version` is the version of the last `Version` entry
 ## of the log, or of the snapshot when it has none, that a leader keeps to raise it and never lower it: it is only
-## kept up to date while the node leads.
+## kept up to date while the node leads. `outpaced` is set when a node that does not vote refused the request of a voter
+## because its own log is ahead of the voter's, and it is cleared by the election that it starts, by the next leader
+## that the node hears and when it steps down: it is the leave to ask for votes without being a voter, once for each
+## request that a voter makes (`Election.vote`).
 struct Node
   config: Config
   members: List[Types.Member]
@@ -125,6 +128,7 @@ struct Node
   snapshot: Optional[Types.Snapshot]
   incoming: Optional[Snapshots.Incoming]
   logged_version: Int
+  outpaced: Bool
   now: Int
   deadline: Int
   heartbeat_at: Int
@@ -212,7 +216,7 @@ end
 ## apply it, so the ones that the version of the group waits for.
 def peers(node: Node) -> List[String] = Types.names(node.members).select(->(name) { name != node.config.me })
 
-## The peers that vote: the ones that are asked for votes and counted in a commit and a read.
+## The peers that vote: the ones whose votes are counted, and that are counted in a commit and a read.
 def voter_peers(node: Node) -> List[String]
   Types.names(node.members.select(&Types.voter?)).select(->(name) { name != node.config.me })
 end
@@ -257,7 +261,18 @@ def own_votes(node: Node) -> Int = own_ballots(node).size
 
 ## A follower that keeps nothing of what it held as a leader or a candidate, in the term it is in.
 def relinquished(node: Node) -> Node
-  arm(node.with(role: Role.Follower(none), progress: {}, ack: none, incoming: none, round: 0, queued: [], reads: []))
+  arm(
+    node.with(
+      role: Role.Follower(none),
+      progress: {},
+      ack: none,
+      incoming: none,
+      round: 0,
+      queued: [],
+      reads: [],
+      outpaced: false,
+    ),
+  )
 end
 
 def progress_of(node: Node, peer: String) -> Progress

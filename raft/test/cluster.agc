@@ -235,6 +235,18 @@ end
 ## The command of the n-th proposal.
 def command(n: Int) -> Bytes = Bytes.from_list([n % 256]).unwrap!
 
+## The heartbeat of the leader `leader` of `term`, which holds nothing.
+def append(term: Int, leader: String) -> Rpc.Message
+  Rpc.Message.Append(
+    Rpc.AppendEntries(term: term, leader: leader, prev_index: 0, prev_term: 0, entries: [], leader_commit: 0),
+  )
+end
+
+## The no-op that a leader of `term` writes at `index`.
+def noop(index: Int, term: Int) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
+end
+
 ## The disk of a node does its first write, and the node is told.
 def flush(c: Cluster, i: Int) -> Result[Cluster]
   return ok(c) if c.writes[i].empty?
@@ -417,6 +429,8 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try Invariants.stranger(c.history, before, stepped, input)
   try Invariants.signed(uid(c, i), stepped)
   heard = try Invariants.counting(Invariants.hearing(c.history, stepped, input), before, stepped, input)
+  heard = try Invariants.leave(heard, i, before, stepped, input)
+  try Invariants.ballots(stepped)
   replayed = try replay(c.with(history: heard), i, stepped)
   sent = try flights(c, i, stepped)
   disks = c.saved.set(i, replayed.saved)

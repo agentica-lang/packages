@@ -10,11 +10,13 @@ import Rpc from "rpc"
 import Versions from "versions"
 import {
   Effect, Node, Progress, Role, Stepped, arm, foreign?, idle, non_voting?, own_ballots, own_votes, peers, quorum,
-  relinquished, voter_peers,
+  relinquished,
 } from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself when it is a voter: a node
-## that its own latest list leaves out asks them as well and counts only theirs (thesis 4.2.2). Only a leader has a
+## that its own latest list leaves out asks them as well and counts only theirs (thesis 4.2.2). The members that do not
+## vote are asked too, and their answers count for nothing (`heard_from?`): one whose log is ahead of the candidate's
+## is `outpaced` by it, and may be the only one that can win. Only a leader has a
 ## progress, and `catch_up` is the only way out of leading, so there is none to clear.
 def campaign(node: Node) -> Stepped
   candidate = arm(
@@ -24,6 +26,7 @@ def campaign(node: Node) -> Stepped
       role: Role.Candidate(own_ballots(node)),
       ack: none,
       incoming: none,
+      outpaced: false,
     ),
   )
 
@@ -40,7 +43,7 @@ def campaign(node: Node) -> Stepped
 
     Stepped(
       node: candidate,
-      effects: voter_peers(candidate).map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
+      effects: peers(candidate).map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
     )
   end
 end
@@ -60,12 +63,17 @@ end
 ## vote the candidate then needs (a leader that appended the promotion of the only other member and crashed). A vote
 ## that a candidate does not count costs nothing: only a node that is counted by the list of the candidate matters.
 ## A node whose record names other data than its own (`foreign?`) grants none: it is not that member.
+##
+## A member that does not vote and refuses a voter because its own log is ahead of the voter's is `outpaced`: it may
+## hold the log that the group needs (it was appended to it, and no voter has it yet), so it is the only one that can
+## win, and it starts an election at its timeout (thesis 4.2.2: a node that its list leaves out may). It never does
+## otherwise, and a leader that it hears clears it.
 def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   free = node.voted_for == none or node.voted_for == some(candidate)
   eligible = not foreign?(node) and (not non_voting?(node) or ahead?(node.log, request))
   granted = eligible and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
-  voter = grant(node, candidate, granted)
+  voter = grant(node, candidate, granted).with(outpaced: node.outpaced or outpaces?(node, request))
 
   reply = Rpc.VoteReply(term: voter.term, granted: granted, uid: node.config.uid)
   Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
@@ -124,6 +132,12 @@ def lead(node: Node) -> Stepped
 
   raised = Replication.raising(noop.node)
   Stepped(node: raised.node, effects: noop.effects + raised.effects)
+end
+
+# A request in the term of the node with a log behind its own. It is a voter's: `heard_from?` heard it, and it hears no
+# other with a log behind the node's.
+def outpaces?(node: Node, request: Rpc.RequestVote) -> Bool
+  non_voting?(node) and request.term == node.term and not up_to_date?(node.log, request)
 end
 
 def grant(node: Node, candidate: String, granted: Bool) -> Node

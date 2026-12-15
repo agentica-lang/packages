@@ -656,3 +656,119 @@ def test_a_member_that_comes_back_wiped_counts_for_nothing_until_it_is_removed_a
 
   Test.eq(Log.last_index(replaced.cluster.nodes[3].log), Log.last_index(replaced.cluster.nodes[leader].log))
 end
+
+# The state of packages#523. n2 led term 2 and is gone for good. n0 has an entry of term 1 that makes n3 a voter, which
+# n2 never had, so n3 is a voter to n0 and needs 3 of 4 votes; n1 has the entries up to the addition of n3, and n3 has
+# the no-op of n2, which is ahead of both. n3 is no voter in its own list, and no one else can win.
+def test_a_member_that_does_not_vote_with_the_longest_log_leads_until_it_commits_and_the_voters_take_over() -> Result[Void]
+  adding = (
+    Types.voters(["n0", "n1", "n2"]) +
+    [Types.Member(name: "n3", membership: Types.Membership.Promotable, uid: Invariants.uid_of(3, 0))]
+  )
+
+  promoting = Types.voters(["n0", "n1", "n2"]) + [Types.Member(name: "n3", uid: Invariants.uid_of(3, 0))]
+  base = [
+    Cluster.noop(1, 1),
+    Types.Entry(index: 2, term: 1, kind: Types.EntryKind.Config, data: Members.data(adding).unwrap!),
+  ]
+
+  held = base + [Types.Entry(index: 3, term: 1, kind: Types.EntryKind.Config, data: Members.data(promoting).unwrap!)]
+  ahead = Log.append(Log.empty(), base + [Cluster.noop(3, 2)])
+  disks = [
+    Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), held)),
+    Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), base)),
+    Core.Saved(term: 2, voted_for: none, log: ahead),
+    Core.Saved(term: 2, voted_for: none, log: ahead),
+  ]
+
+  c = try settle(Cluster.shaped(3, 64, disks, 1_000_000, 262_144, spare: 1), [0, 1, 3], 2)
+  try Test.eq(c.history.leaders.values.include?("n3"), true)
+  leaders = Cluster.leaders_now(c)
+  try Test.eq(leaders.size, 1)
+  try Test.eq(leaders.include?("n3"), false)
+  Test.eq(c.nodes[3].commit_index >= 3, true)
+end
+
+# The state that asks for no vote of the member with the longest log. n1 is gone for good. n2 committed the addition of
+# n3 and then appended its own removal, which no one else has; n0 has nothing; n3 has the no-op of term 2 that
+# n1 wrote.
+# None of n0 and n2 can win without n3 (its log is the longest), and n3 is no voter of its list: it must be asked, to
+# refuse n2 and to start its own election, and the voters of its list elect it.
+def test_a_member_that_does_not_vote_is_asked_for_a_vote_and_refuses_the_candidate_that_its_log_is_ahead_of() -> Result[Void]
+  adding = (
+    Types.voters(["n0", "n1", "n2"]) +
+    [Types.Member(name: "n3", membership: Types.Membership.Promotable, target: some(2), uid: Invariants.uid_of(3, 0))]
+  )
+
+  removing = adding.select(->(member) { member.name != "n2" })
+  base = [
+    Cluster.noop(1, 1),
+    Types.Entry(index: 2, term: 1, kind: Types.EntryKind.Config, data: Members.data(adding).unwrap!),
+  ]
+
+  leaving = base + [Types.Entry(index: 3, term: 1, kind: Types.EntryKind.Config, data: Members.data(removing).unwrap!)]
+  disks = [
+    Core.Saved(term: 2, voted_for: some("n1"), log: Log.empty()),
+    Core.Saved(term: 2, voted_for: none, log: Log.empty()),
+    Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), leaving)),
+    Core.Saved(term: 2, voted_for: none, log: Log.append(Log.empty(), base + [Cluster.noop(3, 2)])),
+  ]
+
+  c = try settle(Cluster.shaped(3, 64, disks, 1_000_000, 262_144, spare: 1), [0, 2, 3], 1)
+  try Test.eq(c.history.leaders.values.include?("n3"), true)
+  leaders = Cluster.leaders_now(c)
+  try Test.eq(leaders.size, 1)
+  Test.eq(leaders.include?("n3"), false)
+end
+
+def first_plan() -> Sim.Plan
+  Sim.Plan(
+    size: 4,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 2, disk: 0),
+    moves: [
+      Sim.Move(gap: 0, act: Sim.Act.Isolate(0, 8)),
+      Sim.Move(gap: 1, act: Sim.Act.Change(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Crash(0, 6)),
+      Sim.Move(gap: 0, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 5, act: Sim.Act.Isolate(0, 8)),
+      Sim.Move(gap: 0, act: Sim.Act.Gone(14)),
+    ],
+    tail: 0,
+    versions: [0, 0, 0, 3],
+    spare: 1,
+    grow: true,
+  )
+end
+
+def second_plan() -> Sim.Plan
+  Sim.Plan(
+    size: 4,
+    sim_seed: 19_544,
+    batch: 1,
+    snapshot_every: 3,
+    rates: Sim.Rates(drop: 1, duplicate: 1, jitter: 3, disk: 9),
+    moves: [
+      Sim.Move(gap: 4, act: Sim.Act.Gone(23)),
+      Sim.Move(gap: 6, act: Sim.Act.Isolate(0, 12)),
+      Sim.Move(gap: 4, act: Sim.Act.Call(19, 74)),
+      Sim.Move(gap: 6, act: Sim.Act.Gone(13)),
+    ],
+    tail: 11,
+    versions: [0, 3, 0, 3],
+    newest: 1,
+    spare: 1,
+    grow: true,
+  )
+end
+
+# The two plans that the simulator found for packages#523 (the second, with snapshots and faults, ends in the same
+# state): once the faults stop the voters of the group are alive and a member that does not vote has the longest log.
+def test_the_plans_that_left_no_leader_for_the_longest_log_of_a_member_that_does_not_vote_elect_one() -> Result[Void]
+  try Sim.play(first_plan())
+  try Sim.play(second_plan())
+  ok()
+end
