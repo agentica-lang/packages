@@ -13,6 +13,9 @@ import Group from "group"
 private
 
 RUNS = 10
+# Ticks to wait for a leader: an election of the two that are left takes up to 226 in 20,000 seeds when one of them
+# is behind in its log, as it keeps pushing the timer of the other back (until the pre-vote of P3.3).
+SLOW = 400
 # The numbers of the moves: a command (twice, to have more of them), the stop of the leader, the stop of a follower
 # and a restart.
 ADD = 0
@@ -48,7 +51,7 @@ end
 
 # A command to the leader, and its reply against the model.
 def add(group: Group.Group, acked: List[Int], number: Int) -> Result[List[Int]]
-  leader = try Group.elect(group)
+  leader = try Group.elect(group, SLOW)
   total = try Group.add(group, leader, number)
   next = acked.push(number)
   try Test.eq(total, next.sum)
@@ -59,7 +62,7 @@ end
 def stop_one(group: Group.Group, leader: Bool) -> Result[Group.Group]
   return ok(group) if Group.running(group).size <= majority(group.names.size)
 
-  head = try Group.elect(group)
+  head = try Group.elect(group, SLOW)
   names = Group.running(group).select(->(name) { (name == head) == leader })
   if names.empty?
     ok(group)
@@ -99,7 +102,7 @@ def play(plan: Plan) -> Result[Void]
     end
   end
 
-  try Group.elect(group)
+  try Group.elect(group, SLOW)
   try Group.converge(group, acked.size)
   for name in group.names
     try Test.eq(try Group.numbers(group, name), acked)

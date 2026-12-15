@@ -741,10 +741,65 @@ def test_a_node_that_takes_the_name_of_one_that_was_removed_is_not_flagged_by_th
   Test.eq(replaced.cluster.nodes[3].commit_index, replaced.cluster.nodes[leader_of(replaced)].commit_index)
 end
 
+# A member of the options that the group removed comes back on a wiped disk under its name and is added again. Its
+# record in the lists that it replays has no uid, and it is not that data: it neither campaigns nor takes the leader's
+# term from it, and it ends with the log of the group and a record of its own.
+def test_a_member_of_the_options_that_is_removed_and_comes_back_wiped_is_taken_back_without_an_election() -> Result[Void]
+  s = try Sim.until(
+    Sim.start(quiet(4, 31, 1_000_000, 1).with(batch: 2)),
+    300,
+    ->(x) { Sim.stable?(x) },
+    "no stable leader",
+  )
+
+  added = try Sim.act(s, Sim.Act.Change(3))
+  four = try Sim.until(
+    added,
+    added.clock + 400,
+    ->(x) { whole?(x) and Invariants.members_of(x.cluster.names, leader_of_node(x)).size == 4 },
+    "the group of four did not settle",
+  )
+
+  leader = leader_of(four)
+  out = (leader + 1) % 3
+  removed = try Sim.act(four, Sim.Act.Change(out))
+  three = try Sim.until(removed, removed.clock + 300, ->(x) { whole?(x) and Sim.leaders(x).size == 1 }, "not removed")
+  wiped = try Sim.act(three, Sim.Act.Wipe(out, 5))
+  back = try Sim.until(wiped, wiped.clock + 100, ->(x) { x.up[out] }, "the node did not come back")
+  try Test.eq(Log.last_index(back.cluster.nodes[out].log), 0)
+  term = back.cluster.nodes[leader].term
+  again = try Sim.act(back, Sim.Act.Change(out))
+  # The leader is cut off from it once it has the lists with the old record and before its own, for longer than its
+  # election timeout.
+  holding = try Sim.until(
+    again,
+    again.clock + 100,
+    ->(x) { Log.last_index(x.cluster.nodes[out].log) >= 3 },
+    "the node did not get the first lists",
+  )
+
+  muted = try Sim.act(holding, Sim.Act.Mute(1.shift_left(leader), 1.shift_left(out), 40))
+  replaced = try Sim.until(
+    muted,
+    muted.clock + 600,
+    ->(x) {
+      (
+        whole?(x) and
+        record_uid(leader_of_node(x), "n#{out}") == "u#{out}.1" and
+        Log.last_index(x.cluster.nodes[out].log) == Log.last_index(leader_of_node(x).log)
+      )
+    },
+    "the node was not taken back with its own data",
+  )
+
+  try Test.eq(leader_of(replaced), leader)
+  try Test.eq(replaced.cluster.nodes[leader].term, term)
+  Test.eq(Core.removed?(replaced.cluster.nodes[out]), false)
+end
+
 # The plan that the simulator shrank to: a node that a snapshot of its leader takes out of the group in the step that
-# replaces its log has `persisted` at 0 until the snapshot is on the disk, and what it asks its storage to keep
-# must not
-# go back from the 5 that it asked before.
+# replaces its log has `persisted` at 0 until the snapshot is on the disk, and what it asks its storage to keep must
+# not go back from the 5 that it asked before.
 def test_a_node_that_a_snapshot_removes_keeps_the_commit_index_that_it_had() -> Result[Void]
   plan = Sim.Plan(
     size: 2,

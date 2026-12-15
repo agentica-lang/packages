@@ -232,6 +232,68 @@ def test_a_node_that_an_open_change_demotes_does_not_campaign_when_the_record_is
   Test.eq(Core.step(foreign, Core.Input.Tick(foreign.deadline)).effects, [])
 end
 
+# A node joins under the name of a member that the group removed: its leader sends it the log from the start, so it
+# holds the lists with the old data before its own `Add`. The old record has no uid (a member of the options) or an old
+# one, and the node, which knows its uid, is held by neither: it starts no election and grants no vote until its own
+# record is there, and then it is a member that does not vote, and a voter after the next change. With no record of its
+# name at all it is as a node that is in no list yet, and it grants a vote.
+def joined_by(old_uid: String, membership: Types.Membership) -> Result[Void]
+  old = Types.Member(name: "c", uid: old_uid, membership: membership)
+  first = Types.Member(name: "a")
+  second = Types.Member(name: "b")
+  own = Types.Member(name: "c", membership: Types.Membership.Promotable, uid: "new")
+  node = Core.recover(Cluster.config(["c"], "c", 3, uid: "new", joining: true), 0, Cluster.fresh()).unwrap!
+  listed = hear(node, "a", sent([config_entry(1, [first, second, old])], 0))
+  try Test.eq(listed.members.size, 3)
+  try refuses(listed)
+  demoted = hear(listed, "a", sent([config_entry(2, [first, second])], 1))
+  try silent(demoted)
+  try grants(demoted)
+  # The removal that is still open in the log of a node that holds both entries at once says it is out of the voters.
+  both = hear(node, "a", sent([config_entry(1, [first, second, old]), config_entry(2, [first, second])], 0))
+  try silent(both)
+  try grants(both)
+  added = hear(demoted, "a", sent([config_entry(3, [first, second, own])], 2))
+  try silent(added)
+  voter = hear(added, "a", sent([config_entry(4, [first, second, own.with(membership: Types.Membership.Voter)])], 3))
+  Test.assert(
+    Core.step(voter, Core.Input.Tick(voter.deadline)).effects != [],
+    "its own record as a voter did not campaign",
+  )
+end
+
+def sent(entries: List[Types.Entry], prev: Int) -> Rpc.Message
+  term = [prev, 1].min.unwrap!
+  Rpc.Message.Append(
+    Rpc.AppendEntries(term: 1, leader: "a", prev_index: prev, prev_term: term, entries: entries, leader_commit: 0),
+  )
+end
+
+def silent(node: Core.Node) -> Result[Void] = Test.eq(Core.step(node, Core.Input.Tick(node.deadline)).effects, [])
+
+def refuses(node: Core.Node) -> Result[Void]
+  try silent(node)
+  Test.eq(hear(node, "b", Rpc.Message.Request(ask(node))).voted_for, none)
+end
+
+def grants(node: Core.Node) -> Result[Void]
+  Test.eq(hear(node, "b", Rpc.Message.Request(ask(node))).voted_for, some("b"))
+end
+
+def ask(node: Core.Node) -> Rpc.RequestVote
+  last = Log.last_index(node.log)
+  Rpc.RequestVote(term: node.term + 1, candidate: "b", last_log_index: last, last_log_term: 1)
+end
+
+def test_a_node_that_joins_under_the_name_of_a_removed_member_does_not_campaign_or_vote_by_the_old_record() -> Result[Void]
+  for membership in [Types.Membership.Voter, Types.Membership.NonVoter]
+    try joined_by("", membership)
+    try joined_by("old", membership)
+  end
+
+  ok()
+end
+
 def test_a_record_with_no_uid_is_not_checked() -> Result[Void]
   node = Core.recover(Cluster.config(["a", "b", "c"], "a", 3, uid: "ua"), 0, Cluster.fresh()).unwrap!
   asking = Core.step(node, Core.Input.Tick(node.deadline)).node

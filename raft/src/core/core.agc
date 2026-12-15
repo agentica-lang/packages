@@ -122,7 +122,8 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
 end
 
 ## What `recover` needs to bring the node back: the log starts at the snapshot, as the storage gives it (the entries
-## that the node keeps before it are for the followers of a leader that is up).
+## that the node keeps before it are for the followers of a leader that is up), and the commit index is the last one
+## that a `SaveCommit` gave the storage.
 def saved(node: Node) -> Ports.Saved
   log = case node.snapshot
     some(snapshot) -> Log.compact(node.log, snapshot.index, snapshot.term)
@@ -134,7 +135,7 @@ def saved(node: Node) -> Ports.Saved
     voted_for: node.voted_for,
     log: log,
     snapshot: node.snapshot,
-    commit: kept(node),
+    commit: node.given,
     removed: node.removed,
   )
 end
@@ -260,10 +261,15 @@ end
 # A step that moved the commit index or what the disk has of the log: the flag, and the pair for the storage.
 def committing(node: Node, input: Input, stepped: Stepped) -> Stepped
   marked_node = marked(node, stepped.node)
-  kept = keeping(node, marked_node)
+  commit_step = keeping(node, marked_node)
   Stepped(
-    node: kept.node,
-    effects: saving(node, kept.node) + stepped.effects + kept.effects + snapshotting(input, kept.node),
+    node: commit_step.node,
+    effects: (
+      saving(node, commit_step.node) +
+      stepped.effects +
+      commit_step.effects +
+      snapshotting(input, commit_step.node)
+    ),
   )
 end
 

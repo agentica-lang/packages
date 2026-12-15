@@ -9,7 +9,7 @@
 import Types from "../types"
 import Log from "log"
 import Rpc from "rpc"
-import {Config, Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
+import {Config, Node, Progress, Role, foreign?, own?, peers, progress_of, starting} from "node"
 
 ## What a `Config` entry holds.
 struct Change
@@ -56,9 +56,9 @@ end
 ## Whether the log holds a `Config` entry that does not hold members.
 def corrupt?(log: Log.Log) -> Bool = not sound?(Log.of_kind(log, Types.EntryKind.Config))
 
-## Whether the node is held (`holds?`) by each committed list that the commit of `after` went through after that of `before`, in
-## order: the list of a snapshot that `after` took, and the list at each `Config` entry that it committed. None when no
-## list was committed. It reads only the entries that the step committed.
+## Whether the node is held (`holds?`) by each committed list that the commit of `after` went through after that of
+## `before`, in order: the list of a snapshot that `after` took, and the list at each `Config` entry that it committed.
+## None when no list was committed. It reads only the entries that the step committed.
 def committed_verdicts(before: Node, after: Node) -> List[Bool]
   taken = snapshot_at(after)
   first = case before.commit_index > taken
@@ -83,21 +83,8 @@ def listed_at(node: Node, index: Int) -> Bool
   holds?(node.config, at(node.log, index, node.snapshot, starting(node.config)))
 end
 
-## Whether `members` hold the node of `config`: one of them is its own data, and not only a member of its name. A
-## node that is `joining` and knows its `uid` is held only by a record with that `uid`: the lists of the group before
-## its own `Add` hold the data that had the name before, whose record has another `uid` or none (a member of the
-## options has none), and the entries of that history reach it when its leader sends it the log. A joiner that knows no
-## `uid` (only tests: nothing sets it yet) cannot tell, and is held by the name. A node that is not joining is held by
-## a record with its `uid` or with none. A record with no `uid` never holds a joiner that has one, so whoever adds a node
-## must write the `uid` of the node into its record.
+## Whether `members` hold the node of `config`: one of them is its own record (`Node.own?`).
 def holds?(config: Config, members: List[Types.Member]) -> Bool = members.any?(->(member) { own?(config, member) })
-
-def own?(config: Config, member: Types.Member) -> Bool
-  return false if member.name != config.me
-  return member.uid == config.uid if config.joining and not config.uid.empty?
-
-  config.joining or Types.same_data?(member, config.uid)
-end
 
 ## Whether `members` may be those of a snapshot: a list that a group can have, or none (a snapshot of 0.2.0 does not
 ## say, and the options do).
@@ -275,11 +262,11 @@ def pending?(node: Node) -> Bool = not open_configs(node).empty?
 ## committed (`recover`), and a node whose storage kept none, or less than the removal, campaigns again.
 def removal_pending?(node: Node) -> Bool
   open = open_configs(node)
-  return false if open.empty? or voter_in?(node.members, node.config.me) or foreign?(node)
+  return false if open.empty? or voter_in?(node.config, node.members) or foreign?(node)
 
   before = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
   lists = [before] + open.map(->(entry) { read(entry).unwrap_or([]) })
-  lists.any?(->(members) { voter_in?(members, node.config.me) })
+  lists.any?(->(members) { voter_in?(node.config, members) })
 end
 
 ## Whether a message that says it is from the data `uid` of `name` is from the member that the node holds under that
@@ -324,8 +311,8 @@ def open_configs(node: Node) -> List[Types.Entry]
   Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })
 end
 
-def voter_in?(members: List[Types.Member], name: String) -> Bool
-  members.any?(->(member) { member.name == name and Types.voter?(member) })
+def voter_in?(config: Config, members: List[Types.Member]) -> Bool
+  members.any?(->(member) { own?(config, member) and Types.voter?(member) })
 end
 
 def staying(node: Node, peer: String, known: Bool) -> Progress
