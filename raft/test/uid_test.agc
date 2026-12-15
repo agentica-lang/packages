@@ -1,0 +1,256 @@
+import Cluster from "cluster"
+import Core from "../src/core/core"
+import Log from "../src/core/log"
+import Members from "../src/core/members"
+import Rpc from "../src/core/rpc"
+import Types from "../src/types"
+
+# The data of a member is named by its uid (ra's `uid`): a vote or a reply counts only from the uid that the record of
+# its sender holds, and one of other data (a node that came back under the same name on a wiped disk) is not heard,
+# term included. The records here have uids, as the members that a `Config` entry added; the runs with a wiped node
+# are the simulator's.
+private
+
+def record(name: String, uid: String) -> Types.Member = Types.Member(name: name, uid: uid)
+
+def group() -> List[Types.Member] = [record("a", "ua"), record("b", "ub"), record("c", "uc")]
+
+def config_entry(index: Int, members: List[Types.Member]) -> Types.Entry
+  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Config, data: Members.data(members).unwrap!)
+end
+
+def saved_group() -> Core.Saved
+  Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), [config_entry(1, group())]))
+end
+
+# Each node of the group of three on a disk that has its `Config` entry, with the uid that its record holds.
+def node_of(me: String, uid: String) -> Core.Node
+  Core.recover(Cluster.config(["a", "b", "c"], me, 3, uid: uid), 0, saved_group()).unwrap!
+end
+
+def hear(node: Core.Node, from: String, message: Rpc.Message) -> Core.Node
+  Core.step(node, Core.Input.Received(from, message)).node
+end
+
+def vote(uid: String, term: Int = 2) -> Rpc.Message
+  Rpc.Message.Voted(Rpc.VoteReply(term: term, granted: true, uid: uid))
+end
+
+def ack(match: Int, uid: String, term: Int = 2, round: Int = 0) -> Rpc.Message
+  Rpc.Message.Appended(Rpc.AppendReply(term: term, success: true, match_index: match, round: round, uid: uid))
+end
+
+def chunk(uid: String, term: Int) -> Rpc.Message
+  Rpc.Message.Installed(Rpc.SnapshotReply(term: term, last_index: 1, received: 0, uid: uid))
+end
+
+def request(uid: String, term: Int) -> Rpc.Message
+  Rpc.Message.Request(Rpc.RequestVote(term: term, candidate: "b", last_log_index: 1, last_log_term: 1, uid: uid))
+end
+
+def candidate() -> Core.Node
+  node = node_of("a", "ua")
+  Core.step(node, Core.Input.Tick(node.deadline)).node
+end
+
+# `a` leads term 2 with its no-op at index 2 on its disk.
+def leader() -> Core.Node
+  led = hear(candidate(), "b", vote("ub"))
+  Core.step(led, Core.Input.Persisted(2, 2)).node
+end
+
+# The same, with the no-op committed: a change may start.
+def committed() -> Core.Node = hear(leader(), "b", ack(2, "ub"))
+
+def sent_uids(stepped: Core.Stepped) -> List[String]
+  stepped.effects.flat_map(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(_, Rpc.Message.Request(message)) -> [message.uid]
+        Core.Effect.Send(_, Rpc.Message.Voted(message)) -> [message.uid]
+        Core.Effect.Send(_, Rpc.Message.Appended(message)) -> [message.uid]
+        Core.Effect.Send(_, Rpc.Message.Installed(message)) -> [message.uid]
+        _ -> []
+      end
+    },
+  )
+end
+
+def test_a_vote_counts_only_from_the_data_that_the_record_of_its_sender_names() -> Result[Void]
+  asking = candidate()
+  try Test.eq(asking.role, Core.Role.Candidate(["a"]))
+  try Test.eq(hear(asking, "b", vote("other")), asking)
+  try Test.eq(hear(asking, "b", vote("")), asking)
+  try Test.eq(hear(asking, "b", vote("ub")).role, Core.Role.Leader)
+  # A vote that is not of the node that the group lists under that name does not even move the term.
+  try Test.eq(hear(asking, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 9, granted: false, uid: "other"))), asking)
+  Test.eq(hear(asking, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 9, granted: false, uid: "ub"))).term, 9)
+end
+
+def test_a_reply_moves_the_commit_only_from_the_data_that_the_record_of_its_sender_names() -> Result[Void]
+  written = leader()
+  try Test.eq(hear(written, "b", ack(2, "other")), written)
+  try Test.eq(hear(written, "b", ack(2, "other")).commit_index, 0)
+  Test.eq(hear(written, "b", ack(2, "ub")).commit_index, 2)
+end
+
+def test_a_message_of_other_data_moves_no_term_and_is_not_answered() -> Result[Void]
+  leading = committed()
+  for message in [vote("other", term: 9), ack(2, "other", term: 9), chunk("other", 9), request("other", 9)]
+    ignored = Core.step(leading, Core.Input.Received("b", message))
+    try Test.eq(ignored.node, leading)
+    try Test.eq(ignored.effects, [])
+  end
+
+  for message in [ack(2, "ub", term: 9), chunk("ub", 9), request("ub", 9)]
+    try Test.eq(hear(leading, "b", message).term, 9)
+  end
+
+  # A candidate that holds a vote request of other data is not granted either, whatever its log.
+  follower = node_of("c", "uc")
+  try Test.eq(Core.step(follower, Core.Input.Received("b", request("other", 3))).effects, [])
+  Test.eq(hear(follower, "b", request("ub", 3)).voted_for, some("b"))
+end
+
+def test_a_member_that_catches_up_is_made_a_voter_only_by_the_replies_of_its_own_data() -> Result[Void]
+  learner = Types.Member(name: "d", membership: Types.Membership.Promotable, uid: "ud")
+  added = Core.step(committed(), Core.Input.Change(group() + [learner])).node
+  try Test.eq(Log.last_index(added.log), 3)
+  written = Core.step(added, Core.Input.Persisted(3, 2)).node
+  # The commit of its entry is what starts its promotion, as soon as the leader has its log up to the target.
+  wiped = hear(hear(written, "d", ack(3, "other")), "b", ack(3, "ub"))
+  try Test.eq(wiped.commit_index, 3)
+  try Test.eq(Log.last_index(wiped.log), 3)
+  promoted = hear(hear(written, "d", ack(3, "ud")), "b", ack(3, "ub"))
+  Test.eq(Log.last_index(promoted.log), 4)
+end
+
+def test_a_node_whose_record_names_other_data_neither_campaigns_nor_votes() -> Result[Void]
+  wiped = node_of("b", "new")
+  try Test.eq(Core.step(wiped, Core.Input.Tick(wiped.deadline)).effects, [])
+  asked = Core.step(wiped, Core.Input.Received("a", request("ua", 3)))
+  try Test.eq(asked.node.voted_for, none)
+  # The same node that came back with its data grants the vote, and so does one that started before records had uids.
+  kept = node_of("b", "ub")
+  try Test.eq(
+    hear(
+      kept,
+      "a",
+      Rpc.Message.Request(Rpc.RequestVote(term: 3, candidate: "a", last_log_index: 1, last_log_term: 1, uid: "ua")),
+    ).voted_for,
+    some("a"),
+  )
+
+  back = Core.recover(Cluster.config(["a", "b", "c"], "b", 5, uid: "ub"), 0, Core.saved(kept)).unwrap!
+  try Test.eq(sent_uids(Core.step(back, Core.Input.Tick(back.deadline))), ["ub", "ub"])
+  bare = Core.recover(Cluster.config(["a", "b", "c"], "b", 5), 0, Cluster.fresh()).unwrap!
+  Test.eq(sent_uids(Core.step(bare, Core.Input.Tick(bare.deadline))), ["", ""])
+end
+
+def test_a_record_with_no_uid_is_not_checked() -> Result[Void]
+  node = Core.recover(Cluster.config(["a", "b", "c"], "a", 3, uid: "ua"), 0, Cluster.fresh()).unwrap!
+  asking = Core.step(node, Core.Input.Tick(node.deadline)).node
+  try Test.eq(hear(asking, "b", vote("anything", term: 1)).role, Core.Role.Leader)
+  Test.eq(hear(asking, "b", vote("", term: 1)).role, Core.Role.Leader)
+end
+
+def rejected(stepped: Core.Stepped) -> List[String]
+  stepped.effects.flat_map(
+    ->(effect) {
+      case effect
+        Core.Effect.Rejected(kind) -> [kind]
+        _ -> []
+      end
+    },
+  )
+end
+
+def test_the_data_of_a_member_is_replaced_by_removing_it_and_adding_it_and_not_by_one_change() -> Result[Void]
+  leading = committed()
+  swapped = [record("a", "ua"), record("b", "ub"), record("c", "uc2")]
+  try Test.eq(rejected(Core.step(leading, Core.Input.Change(swapped))), [Types.ARGUMENT])
+  try Test.eq(
+    rejected(Core.step(leading, Core.Input.Change([record("a", "ua"), record("b", ""), record("c", "uc")]))),
+    [Types.ARGUMENT],
+  )
+
+  # Not even for a member that does not vote: its progress would be that of the data that left.
+  removed = Core.step(leading, Core.Input.Change([record("a", "ua"), record("b", "ub")]))
+  try Test.eq(rejected(removed), [])
+  try Test.eq(removed.node.members.size, 2)
+  Test.eq(Log.last_index(removed.node.log), 3)
+end
+
+def beat(node: Core.Node) -> Core.Node = Core.step(node, Core.Input.Tick(node.heartbeat_at)).node
+
+def test_a_member_that_left_is_told_when_its_own_data_answers() -> Result[Void]
+  removing = Core.step(committed(), Core.Input.Change([record("a", "ua"), record("b", "ub")])).node
+  written = Core.step(removing, Core.Input.Persisted(3, 2)).node
+  settled = hear(written, "b", ack(3, "ub"))
+  try Test.eq(settled.commit_index, 3)
+  try Test.assert(settled.progress.has_key?("c"), "the leader dropped the member before it said the commit")
+  round = settled.progress["c"].farewell
+  wiped = beat(hear(settled, "c", ack(3, "other", round: round)))
+  try Test.assert(wiped.progress.has_key?("c"), "the leader took the answer of another's data for a farewell")
+  Test.assert(not beat(hear(settled, "c", ack(3, "uc", round: round))).progress.has_key?("c"), "no farewell")
+end
+
+def test_every_message_that_a_node_sends_carries_its_uid() -> Result[Void]
+  try Test.eq(sent_uids(Core.step(candidate(), Core.Input.Tick(candidate().deadline))), ["ua", "ua"])
+  follower = node_of("b", "ub")
+  asked = Core.step(
+    follower,
+    Core.Input.Received(
+      "a",
+      Rpc.Message.Request(Rpc.RequestVote(term: 3, candidate: "a", last_log_index: 1, last_log_term: 1, uid: "ua")),
+    ),
+  )
+
+  try Test.eq(sent_uids(asked), ["ub"])
+  stale = Rpc.AppendEntries(term: 0, leader: "a", prev_index: 0, prev_term: 0, entries: [], leader_commit: 0)
+  try Test.eq(sent_uids(Core.step(follower, Core.Input.Received("a", Rpc.Message.Append(stale)))), ["ub"])
+  behind = Rpc.AppendEntries(term: 1, leader: "a", prev_index: 5, prev_term: 1, entries: [], leader_commit: 0)
+  try Test.eq(sent_uids(Core.step(follower, Core.Input.Received("a", Rpc.Message.Append(behind)))), ["ub"])
+  install = Rpc.InstallSnapshot(
+    term: 2,
+    leader: "a",
+    last_index: 3,
+    last_term: 1,
+    members: group(),
+    offset: 0,
+    data: "ab".bytes,
+    done: false,
+  )
+
+  try Test.eq(sent_uids(Core.step(follower, Core.Input.Received("a", Rpc.Message.Install(install)))), ["ub"])
+  old = Rpc.InstallSnapshot(
+    term: 0,
+    leader: "a",
+    last_index: 3,
+    last_term: 1,
+    members: group(),
+    offset: 0,
+    data: "ab".bytes,
+    done: false,
+  )
+
+  try Test.eq(sent_uids(Core.step(follower, Core.Input.Received("a", Rpc.Message.Install(old)))), ["ub"])
+  success = Core.step(
+    follower,
+    Core.Input.Received(
+      "a",
+      Rpc.Message.Append(
+        Rpc.AppendEntries(
+          term: 2,
+          leader: "a",
+          prev_index: 1,
+          prev_term: 1,
+          entries: [Types.Entry(index: 2, term: 2, kind: Types.EntryKind.Noop, data: "".bytes)],
+          leader_commit: 0,
+        ),
+      ),
+    ),
+  )
+
+  Test.eq(sent_uids(Core.step(success.node, Core.Input.Persisted(2, 2))), ["ub"])
+end

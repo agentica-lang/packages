@@ -12,18 +12,21 @@ LIST_HEADER_BYTES = 9
 # `prev_index` and `prev_term` may be longer than the ones of the first.
 WIDEST_INT = 9_223_372_036_854_775_807
 
-## RequestVote RPC, arguments.
+## RequestVote RPC, arguments. `uid` is that of the data of the sender, as in every message of a member of the group
+## that answers or asks: the receiver counts it only when it is the `uid` of the record of that name (`Types.Member`).
 struct RequestVote
   term: Int
   candidate: String
   last_log_index: Int
   last_log_term: Int
+  uid: String = ""
 end
 
 ## RequestVote RPC, results.
 struct VoteReply
   term: Int
   granted: Bool
+  uid: String = ""
 end
 
 ## AppendEntries RPC, arguments. A heartbeat has no entries. `round` numbers the rounds of heartbeats that confirm a
@@ -49,6 +52,7 @@ struct AppendReply
   match_index: Int
   round: Int = 0
   version: Int = 0
+  uid: String = ""
 end
 
 ## InstallSnapshot RPC, arguments (Figure 13): one chunk of the snapshot of the leader that holds the entries up to
@@ -78,6 +82,7 @@ struct SnapshotReply
   received: Int
   round: Int = 0
   version: Int = 0
+  uid: String = ""
 end
 
 ## What a follower asks of the leader for a caller of its own: to take a command, or to say how far the log must be

@@ -76,6 +76,14 @@ end
 ## of the members that the leader holds, or of the ones that were committed, would be under a majority.
 ## `Mute` loses what the nodes of the first set send to the nodes of the second (a node that
 ## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
+## `Wipe(n, ticks)` takes the node `n` (modulo the group) down and brings it back after the ticks on an empty disk and
+## with another uid: it has lost its votes and its entries. A wipe loses data, which no rule of Raft survives for more
+## than a minority of the voters, so it is done only to a node that the options do not list (the records of the
+## members of the options have no uid, and a record with none is not checked), that runs, and whose disk the group
+## does not need: the other members of the quorum of each committed entry hold it by themselves, and more than half of
+## the voters of every list that the run may go back to are neither gone nor wiped (as for `Gone`). A node that was
+## wiped comes back into the group by a removal and an addition, two changes; until then it is no member that the
+## rules wait for.
 enum Act
   Propose(Int)
   Read(Int)
@@ -88,6 +96,7 @@ enum Act
   Deafen(Int, Int)
   Change(Int)
   Gone(Int)
+  Wipe(Int, Int)
 end
 
 ## An act, `gap` ticks after the one before it, and one more: two acts of a plan are never at the same tick.
@@ -131,8 +140,9 @@ enum Event
 end
 
 ## `up` says which nodes run, `gone` which never will again, and `crashes` counts the crashes of each. `forgot` says
-## which nodes came back when the run had committed their removal: such a node knows no commit (the commit index is
-## not on the disk until P3.2b) and may ask for votes again. `blocked` says,
+## which nodes came back when the run had committed their removal, or on a wiped disk: such a node knows no commit (the
+## commit index is not on the disk until P3.2b) and may ask for votes again. `wiping` says which nodes come back wiped,
+## and `wiped` which have been or will be: the group does not count on them. `blocked` says,
 ## for the node of each row, which nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue`
 ## has the events of each time in the order they were made, and `events` counts what happened. `calm` is true when the
 ## faults have stopped, and `since` is, for each node, the clock of the last time that its term changed or that the
@@ -146,6 +156,8 @@ struct Sim
   up: List[Bool]
   gone: List[Bool]
   forgot: List[Bool]
+  wiping: List[Bool]
+  wiped: List[Bool]
   crashes: List[Int]
   blocked: List[List[Bool]]
   cuts: Int
@@ -187,6 +199,8 @@ def unscripted(plan: Plan) -> Sim
     up: List.repeat(true, plan.size),
     gone: List.repeat(false, plan.size),
     forgot: List.repeat(false, plan.size),
+    wiping: List.repeat(false, plan.size),
+    wiped: List.repeat(false, plan.size),
     crashes: List.repeat(0, plan.size),
     blocked: [],
     cuts: 0,
@@ -356,6 +370,7 @@ def act(s: Sim, what: Act) -> Result[Sim]
     Act.Deafen(which, ticks) -> ok(deafen(s, which, ticks))
     Act.Change(which) -> change(s, which)
     Act.Gone(which) -> gone(s, which % s.cluster.names.size)
+    Act.Wipe(which, ticks) -> ok(wipe(s, which % s.cluster.names.size, ticks))
   end
 end
 
@@ -487,9 +502,15 @@ def dismissed?(s: Sim, leader: Core.Node, i: Int, entry: Types.Entry) -> Bool
   s.up[i] and not s.forgot[i] and entry.term == leader.term and early
 end
 
-# The members of the leader that are not gone for good.
+# The members of the leader that are not gone for good, and whose data is the one that its record of them names: a node
+# on a wiped disk is no member of the leader's group until a removal and an addition give it a record of its own.
 def present(s: Sim, leader: Core.Node) -> List[Int]
-  Invariants.members_of(s.cluster.names, leader).select(->(i) { not s.gone[i] })
+  Invariants.members_of(s.cluster.names, leader).select(->(i) { not s.gone[i] and named_data?(s, leader, i) })
+end
+
+def named_data?(s: Sim, leader: Core.Node, i: Int) -> Bool
+  held = leader.members.select(->(member) { member.name == s.cluster.names[i] })
+  held.all?(->(member) { not Invariants.lost?(s.cluster.history, i, member) })
 end
 
 # A member that is still to be made a voter, and that can be.
@@ -526,6 +547,7 @@ def show_act(act: Act) -> String
     Act.Deafen(which, ticks) -> "Sim.Act.Deafen(#{which}, #{ticks})"
     Act.Change(which) -> "Sim.Act.Change(#{which})"
     Act.Gone(which) -> "Sim.Act.Gone(#{which})"
+    Act.Wipe(which, ticks) -> "Sim.Act.Wipe(#{which}, #{ticks})"
   end
 end
 
@@ -767,7 +789,7 @@ def change(s: Sim, which: Int) -> Result[Sim]
   synced_to = synced(s, target)
   node = synced_to.cluster.nodes[target]
   at = which % s.cluster.names.size
-  members = if_member(node.members, s.cluster.names[at], Log.last_index(node.log) + 1)
+  members = if_member(node.members, s.cluster.names[at], Log.last_index(node.log) + 1, Cluster.uid(s.cluster, at))
   # A node that is gone is not added, and a group that the change leaves with no majority that is alive is not made.
   return ok(s) if s.gone[at] and members.size > node.members.size
   return ok(s) if not majority_left?(s, members, "")
@@ -780,12 +802,14 @@ def change(s: Sim, which: Int) -> Result[Sim]
   ok(after(synced_to, target, try Cluster.drive(synced_to.cluster, target, Core.Input.Change(members))))
 end
 
-# The member of that name removed from the members when it is one, else added as one that is to catch up to `target`.
-def if_member(members: List[Types.Member], name: String, target: Int) -> List[Types.Member]
+# The member of that name removed from the members when it is one, else added as one that is to catch up to `target`,
+# with the uid of its data.
+def if_member(members: List[Types.Member], name: String, target: Int, uid: String) -> List[Types.Member]
   if Types.names(members).include?(name)
     members.select(->(other) { other.name != name })
   else
-    members.push(Types.Member(name: name, membership: Types.Membership.Promotable, target: some(target)))
+    added = Types.Member(name: name, membership: Types.Membership.Promotable, target: some(target), uid: uid)
+    members.push(added)
   end
 end
 
@@ -795,7 +819,10 @@ def majority_left?(s: Sim, members: List[Types.Member], except: String) -> Bool
   voters.select(->(member) { member.name != except and not gone_named?(s, member.name) }).size * 2 > voters.size
 end
 
-def gone_named?(s: Sim, name: String) -> Bool = s.gone[s.cluster.names.index(name).unwrap!]
+def gone_named?(s: Sim, name: String) -> Bool
+  at = s.cluster.names.index(name).unwrap!
+  s.gone[at] or s.wiped[at]
+end
 
 # The node goes down for good when no group that the run may go back to needs it: not as a member that catches up, with
 # a majority of the voters of the members of every node left (a change that is not committed may be held by one node
@@ -816,7 +843,48 @@ end
 def spared?(s: Sim, old: List[Types.Member], current: List[Types.Member], i: Int) -> Bool
   name = s.cluster.names[i]
   catching = (old + current).any?(->(m) { m.name == name and m.membership == Types.Membership.Promotable })
-  not catching and majority_left?(s, current, name) and majority_left?(s, old, name)
+  not catching and kept?(s, old, current, name)
+end
+
+def kept?(s: Sim, old: List[Types.Member], current: List[Types.Member], name: String) -> Bool
+  majority_left?(s, current, name) and majority_left?(s, old, name)
+end
+
+# The node goes down and comes back wiped when the rules that a wipe leaves hold (`Act.Wipe`): what the committed
+# entries need of its disk is held by the others, and a majority of the voters of every list is left without it.
+def wipe(s: Sim, i: Int, ticks: Int) -> Sim
+  if wipeable?(s, i)
+    crash(s, i, ticks).with(wiping: s.wiping.set(i, true), wiped: s.wiped.set(i, true))
+  else
+    s
+  end
+end
+
+def wipeable?(s: Sim, i: Int) -> Bool
+  return false if i < s.cluster.initial or not s.up[i] or s.gone[i]
+
+  history = s.cluster.history
+  committed = Invariants.members_after(history.committed, history.committed.size, Cluster.initial_names(s.cluster))
+  lists = s.cluster.nodes.map(->(node) { node.members }).select(->(members) { not members.empty? })
+  emptied = s.cluster.saved.set(i, Cluster.fresh())
+  name = s.cluster.names[i]
+  (
+    Invariants.durable(history.with(wipes: List.repeat(0, s.cluster.names.size)), emptied).ok? and
+    lists.all?(->(members) { kept?(s, as_voter(committed, name), as_voter(members, name), name) })
+  )
+end
+
+# A member that is catching up counts as a voter: its old data may get it made one, and the group cannot count it then.
+def as_voter(members: List[Types.Member], name: String) -> List[Types.Member]
+  members.map(->(member) { voter_if(member, name) })
+end
+
+def voter_if(member: Types.Member, name: String) -> Types.Member
+  if member.name == name
+    member.with(membership: Types.Membership.Voter)
+  else
+    member
+  end
 end
 
 # A command goes to the leader that the number picks, or to the node of that number when no node leads.
@@ -869,7 +937,18 @@ def revive(s: Sim, i: Int) -> Result[Sim]
     waking = s.cluster.with(nodes: s.cluster.nodes.set(i, s.cluster.nodes[i].with(now: s.clock)))
     history = s.cluster.history
     removed = Invariants.removal(Types.voters(history.initial), history.committed, s.cluster.names[i])
-    ok(s.with(up: s.up.set(i, true), forgot: s.forgot.set(i, removed.some?), cluster: try Cluster.restart(waking, i)))
+    if s.wiping[i]
+      back = try Cluster.wipe(waking, i)
+      ok(s.with(up: s.up.set(i, true), forgot: s.forgot.set(i, true), wiping: s.wiping.set(i, false), cluster: back))
+    else
+      ok(
+        s.with(
+          up: s.up.set(i, true),
+          forgot: s.forgot.set(i, removed.some? or s.wiped[i]),
+          cluster: try Cluster.restart(waking, i),
+        ),
+      )
+    end
   end
 end
 

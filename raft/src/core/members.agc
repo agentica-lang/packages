@@ -9,7 +9,7 @@
 import Types from "../types"
 import Log from "log"
 import Rpc from "rpc"
-import {Node, Progress, Role, peers, progress_of, starting} from "node"
+import {Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
 
 ## What a `Config` entry holds.
 struct Change
@@ -175,10 +175,11 @@ end
 
 ## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list
 ## that a group can have, when they are not the members it has with one added, removed or altered (the others as they
-## are, and a `target` is 1 or more). The leader may be the one that leaves; it leads until the change commits (thesis
-## 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot with them less than
-## an eighth of `max_bytes`. A
-## `raft.change_not_permitted` error while an entry of a change is not committed or while none of its term is.
+## are), when a `target` is below 1, and when a member that stays has another `uid`: the data of a name is replaced by
+## a removal and an addition, not by one change. The leader may be the one that leaves; it leads until the change
+## commits (thesis 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot
+## with them less than an eighth of `max_bytes`. A `raft.change_not_permitted` error while an entry of a change is not
+## committed or while none of its term is.
 def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   if not valid?(members)
     error("raft: the members need a voter and each name once, not #{Types.names(members)}", kind: Types.ARGUMENT)
@@ -187,6 +188,11 @@ def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   elsif differing(node.members, members) != 1
     error(
       "raft: a change adds, removes or alters one member, not #{Types.names(node.members)} to #{Types.names(members)}",
+      kind: Types.ARGUMENT,
+    )
+  elsif swaps?(node.members, members)
+    error(
+      "raft: a change keeps the uid of a member that stays: remove the member and add it again to replace its data",
       kind: Types.ARGUMENT,
     )
   elsif not room?(node, members)
@@ -213,11 +219,27 @@ def pending?(node: Node) -> Bool = not open_configs(node).empty?
 ## the storage keeps it, P3.2b), so one that is removed by its log campaigns again.
 def removal_pending?(node: Node) -> Bool
   open = open_configs(node)
-  return false if open.empty? or voter_in?(node.members, node.config.me)
+  return false if open.empty? or voter_in?(node.members, node.config.me) or foreign?(node)
 
   before = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
   lists = [before] + open.map(->(entry) { read(entry).unwrap_or([]) })
   lists.any?(->(members) { voter_in?(members, node.config.me) })
+end
+
+## Whether a message that says it is from the data `uid` of `name` is from the member that the node holds under that
+## name: its record has that `uid` or none. For a member that left, which the leader sends the log to until the change
+## commits, it is the record that it had before the change. A name that is not in any of them has nothing to check.
+def trusts?(node: Node, name: String, uid: String) -> Bool
+  for member in node.members
+    return Types.same_data?(member, uid) if member.name == name
+  end
+
+  if node.progress.has_key?(name)
+    before = at(node.log, progress_of(node, name).leaves_at - 1, node.snapshot, starting(node.config))
+    named(before, name).all?(->(member) { Types.same_data?(member, uid) })
+  else
+    true
+  end
 end
 
 ## The members that have the log up to their `target` and are not made voters because their machine supports less than
@@ -297,6 +319,12 @@ end
 def differing(before: List[Types.Member], after: List[Types.Member]) -> Int
   names = (Types.names(before) + Types.names(after)).uniq
   names.select(->(name) { named(before, name) != named(after, name) }).size
+end
+
+# A member that stays under another uid is one voter swapped for another in one change: the majorities of the two lists
+# need not overlap, so a replacement of data goes through a removal and an addition, two changes that each do.
+def swaps?(before: List[Types.Member], after: List[Types.Member]) -> Bool
+  after.any?(->(member) { named(before, member.name).any?(->(old) { old.uid != member.uid }) })
 end
 
 def named(members: List[Types.Member], name: String) -> List[Types.Member]

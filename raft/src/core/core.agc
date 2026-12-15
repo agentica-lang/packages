@@ -330,15 +330,20 @@ end
 # be before this node has the entry (thesis 4.1: without it, the new voters could not be elected by the old ones that
 # lack the entry). A leader hears only the voters that it knows, as ra's does: a claim that nobody checks must not
 # depose it. A node that was removed and does not know it has a log that is not ahead, so its votes and their replies
-# move no term (the disruption of 4.2.3).
+# move no term (the disruption of 4.2.3). A vote or a reply that is of other data than the record of its sender holds
+# (`Members.trusts?`) is not heard at all, its term included: the node that sent it lost its data, so it may have
+# voted twice in the term, or have forgotten entries that it acked, and a leader or a candidate must count neither.
+# It moves no term either, so a wiped node that campaigns for ever cannot depose the leader.
 def heard_from?(node: Node, from: String, message: Rpc.Message) -> Bool
   case message
     Rpc.Message.Append(append) -> Members.sound?(append.entries)
     Rpc.Message.Install(install) -> Members.listed?(install.members)
-    Rpc.Message.Request(request) -> voter_peers(node).include?(from) or unknown_ahead?(node, request)
-    Rpc.Message.Voted(_) -> voter_peers(node).include?(from)
-    Rpc.Message.Appended(_) -> answers?(node, from)
-    Rpc.Message.Installed(_) -> answers?(node, from)
+    Rpc.Message.Request(request) ->
+      Members.trusts?(node, from, request.uid) and (voter_peers(node).include?(from) or unknown_ahead?(node, request))
+
+    Rpc.Message.Voted(reply) -> voter_peers(node).include?(from) and Members.trusts?(node, from, reply.uid)
+    Rpc.Message.Appended(reply) -> answers?(node, from) and Members.trusts?(node, from, reply.uid)
+    Rpc.Message.Installed(reply) -> answers?(node, from) and Members.trusts?(node, from, reply.uid)
     _ -> knows?(node, from)
   end
 end

@@ -10,12 +10,13 @@ struct Cut
   max_bytes: Int
 end
 
-# What a member of the version before this one sends: an AppendReply with no `version`.
+# What a member of the version before this one (0.2.0) sends: an AppendReply with no `uid`.
 struct OldReply
   term: Int
   success: Bool
   match_index: Int
   round: Int
+  version: Int
 end
 
 enum OldMessage
@@ -28,6 +29,7 @@ struct NewReply
   match_index: Int
   round: Int
   version: Int
+  uid: String
 end
 
 enum NewMessage
@@ -137,9 +139,10 @@ def messages() -> Prop.Gen[Rpc.Message]
             candidate: n.second.second.first,
             last_log_index: n.first.second,
             last_log_term: n.second.first,
+            uid: n.second.second.first,
           ),
         )
-      1 -> Rpc.Message.Voted(Rpc.VoteReply(term: term, granted: n.second.second.second))
+      1 -> Rpc.Message.Voted(Rpc.VoteReply(term: term, granted: n.second.second.second, uid: n.second.second.first))
       2 ->
         Rpc.Message.Appended(
           Rpc.AppendReply(
@@ -148,6 +151,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             match_index: n.second.first,
             round: n.first.second,
             version: term,
+            uid: n.second.second.first,
           ),
         )
       3 -> Rpc.Message.Append(p.second.second.first)
@@ -176,6 +180,7 @@ def messages() -> Prop.Gen[Rpc.Message]
             received: n.second.first,
             round: p.second.second.second.second,
             version: n.first.second,
+            uid: n.second.second.first,
           ),
         )
       _ ->
@@ -420,11 +425,11 @@ def test_hostile_bytes_are_corrupt_and_never_halt() -> Result[Void]
   ok()
 end
 
-def test_a_reply_of_the_version_before_machine_versions_does_not_decode() -> Result[Void]
+def test_a_reply_of_the_version_before_the_uid_does_not_decode() -> Result[Void]
   old = OldEnvelope(
     group: "raft",
     from: "b",
-    message: OldMessage.Appended(OldReply(term: 1, success: true, match_index: 2, round: 0)),
+    message: OldMessage.Appended(OldReply(term: 1, success: true, match_index: 2, round: 0, version: 1)),
   )
 
   try Test.eq(Rpc.decode(Term.encode(old).unwrap!).ok?, false)
@@ -432,7 +437,7 @@ def test_a_reply_of_the_version_before_machine_versions_does_not_decode() -> Res
   fresh = NewEnvelope(
     group: "raft",
     from: "b",
-    message: NewMessage.Appended(NewReply(term: 1, success: true, match_index: 2, round: 0, version: 1)),
+    message: NewMessage.Appended(NewReply(term: 1, success: true, match_index: 2, round: 0, version: 1, uid: "u")),
   )
 
   Test.eq(Rpc.decode(Term.encode(fresh).unwrap!).ok?, true)

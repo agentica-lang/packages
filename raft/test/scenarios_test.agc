@@ -598,3 +598,61 @@ def test_a_group_whose_new_list_has_lost_a_voter_waits_for_it_and_then_elects() 
   back = try settle(c, [0, 1, 2], -1)
   Test.eq(Cluster.leaders_now(back).size, 1)
 end
+
+def record_uid(node: Core.Node, name: String) -> String
+  node.members.select(->(member) { member.name == name }).map(->(member) { member.uid }).join("")
+end
+
+# A node of the group of four comes back on a wiped disk under its name. The three that kept their data go on without
+# it: no leader changes, the commands commit, and it never gets the log back, as what it says is of other data than
+# the record of the leader. Removed and added again it has a record of its own and catches up.
+def test_a_member_that_comes_back_wiped_counts_for_nothing_until_it_is_removed_and_added_again() -> Result[Void]
+  s = try stable(4, 31, 1)
+  added = try Sim.act(s, Sim.Act.Change(3))
+  four = try Sim.until(
+    added,
+    added.clock + 400,
+    ->(x) { whole?(x) and Invariants.members_of(x.cluster.names, leader_of_node(x)).size == 4 },
+    "the group of four did not settle",
+  )
+
+  try Test.eq(record_uid(leader_of_node(four), "n3"), "u3.0")
+  wiped = try Sim.act(four, Sim.Act.Wipe(3, 5))
+  back = try Sim.until(wiped, wiped.clock + 100, ->(x) { x.up[3] }, "the node did not come back")
+  try Test.eq(Log.last_index(back.cluster.nodes[3].log), 0)
+  # The leader goes down, and the one that is elected asks the node that was wiped for a vote, which is not counted:
+  # it needs the three that kept their data, as the group of four needs three.
+  crashed = try Sim.act(back, Sim.Act.CrashLeader(0, 40))
+  led = try Sim.until(crashed, crashed.clock + 600, ->(x) { whole?(x) }, "the three did not elect a leader")
+  given = led.cluster.proposals
+  more = try Sim.act(led, Sim.Act.Propose(0))
+  elected = try Sim.until(
+    more,
+    more.clock + 200,
+    ->(x) { whole?(x) and has(leader_of_node(x), given) },
+    "the three did not commit without it",
+  )
+
+  leader = leader_of(elected)
+  try Test.assert(leader != 3, "the node that was wiped leads")
+  try Test.eq(Log.last_index(elected.cluster.nodes[3].log), 0)
+  try Test.eq(Invariants.members_of(elected.cluster.names, elected.cluster.nodes[leader]).size, 4)
+  removed = try Sim.act(elected, Sim.Act.Change(3))
+  out = try Sim.until(removed, removed.clock + 200, ->(x) { whole?(x) and Sim.leaders(x) == [leader] }, "not removed")
+  try Test.eq(Types.names(out.cluster.nodes[leader].members), ["n0", "n1", "n2"])
+  again = try Sim.act(out, Sim.Act.Change(3))
+  replaced = try Sim.until(
+    again,
+    again.clock + 400,
+    ->(x) {
+      (
+        whole?(x) and
+        record_uid(x.cluster.nodes[leader], "n3") == "u3.1" and
+        Invariants.members_of(x.cluster.names, x.cluster.nodes[leader]).size == 4
+      )
+    },
+    "the node was not taken back with its own data",
+  )
+
+  Test.eq(Log.last_index(replaced.cluster.nodes[3].log), Log.last_index(replaced.cluster.nodes[leader].log))
+end
