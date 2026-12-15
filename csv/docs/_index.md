@@ -1,11 +1,11 @@
 ---
 title: csv
-description: Reads and writes CSV (RFC 4180) in pure Agentica. Rows as lists or maps, a chosen separator, a reader for chunks of text, and an error with its line.
+description: Reads and writes CSV (RFC 4180) in pure Agentica. Rows as lists, maps or structs, a chosen separator, a reader for chunks of text, and an error with its line.
 category: Data formats
 keywords: [csv, rfc4180]
 ---
 
-`csv` reads and writes [CSV](https://www.rfc-editor.org/rfc/rfc4180). It is pure Agentica and does no I/O: give it the text, or the chunks of a large file, and it gives the rows.
+`csv` reads and writes [CSV](https://www.rfc-editor.org/rfc/rfc4180). It is pure Agentica and does no I/O: give it the text, or the chunks of a large file, and it gives the rows, as lists, as maps or as structs.
 
 A field may be quoted, and then it may hold the separator, line breaks and quotes written twice. A row ends with LF or CRLF. A lone CR is data, except right after a closing quote, where it is an error. A text that ends with a line break has no extra row, and a blank line is a row of one empty field. Rows may have different widths, except when they are read as maps. A byte order mark (U+FEFF) at the start of the text is dropped.
 
@@ -13,7 +13,7 @@ The reader is strict, as RFC 4180 is: a quote inside a field that did not start 
 
 ## Install
 
-Needs Agentica 0.40.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
+Needs Agentica 0.45.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
 agentica add csv https://github.com/agentica-lang/packages --tag csv-0.2.0 --subdir csv
@@ -128,6 +128,64 @@ end
 
 ```output
 name,age|ann,31|bob,|
+```
+
+### `Csv.parse_as[T](text: String, separator: String = ",") -> Result[List[T]]`
+
+The rows of the text as a list of `T`, a struct: each row goes through `parse_maps` and then `Derive.from_map`, so a column is read by the name of a field, and a column that is not a field is ignored. Give the type of the result (`people: Result[List[Person]] = Csv.parse_as(text)`). A row that does not fit is a `csv.malformed` error that names the row and the field. The row is numbered as `parse_maps` numbers it: the header is row 1 and a blank line is a row, so the first row after the header is row 2. Three limits come from `std/derive`:
+
+- The fields are `String`, `Int`, `Float`, `Bool` and `Optional` of them, and no other type.
+- A missing column is an error: the defaults of the struct are not used.
+- An empty cell of an `Optional[Int]` is an error, not `none` (an `Optional[String]` reads it as `some("")`).
+
+```agentica
+import Csv from "pkg/csv/csv"
+
+struct Person
+  name: String
+  age: Int
+end
+
+def main() -> Void
+  people: Result[List[Person]] = Csv.parse_as("name,age\r\nann,31\r\nbob,x\r\n")
+  case people
+    ok(list) -> IO.puts("#{list.size} people")
+    error(e) -> IO.puts("#{e.kind}: #{e.message}")
+  end
+
+  found: Result[List[Person]] = Csv.parse_as("age,name\r\n31,ann\r\n")
+  IO.puts("#{found.unwrap!}")
+end
+```
+
+```output
+csv.malformed: csv: row 3: the field age: cannot convert "x" to Int
+[Person(name: "ann", age: 31)]
+```
+
+### `Csv.encode_as[T](rows: List[T], separator: String = ",") -> Result[String]`
+
+The header, with the names of the fields of `T` in order, then each struct through `Derive.to_map` and `encode_maps`. An empty list writes the header alone. An `Optional` that is `none` is an empty cell, so it reads back as `some("")` for a `String` and is an error for an `Int`. Only a bad separator is an error. The same limits on the fields hold.
+
+```agentica
+import Csv from "pkg/csv/csv"
+
+struct Person
+  name: String
+  age: Int
+end
+
+def main() -> Void
+  text = Csv.encode_as([Person(name: "ann", age: 31), Person(name: "bob, jr", age: 7)]).unwrap!
+  IO.puts(text.replace("\r\n", "|"))
+  nobody: List[Person] = []
+  IO.puts(Csv.encode_as(nobody).unwrap!.replace("\r\n", "|"))
+end
+```
+
+```output
+name,age|ann,31|"bob, jr",7|
+name,age|
 ```
 
 ### `Csv.reader(separator: String = ",") -> Result[Reader]`, `Csv.feed(reader: Reader, chunk: String) -> Result[Feed]`, `Csv.finish(reader: Reader) -> Result[List[List[String]]]`

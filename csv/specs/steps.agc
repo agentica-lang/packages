@@ -14,6 +14,11 @@ def main() -> Void
     BDD.step("csv reads these texts as maps:", &reads_maps),
     BDD.step("csv refuses these texts as maps:", &refuses_maps),
     BDD.step("csv writes these maps:", &writes_maps),
+    BDD.step("csv reads these texts as records:", &reads_records),
+    BDD.step("csv refuses these texts as records naming a row:", &refuses_records),
+    BDD.step("csv writes these records:", &writes_records),
+    BDD.step("csv writes these records and reads them back:", &round_trips_records),
+    BDD.step("csv writes these records and reads them back as these records:", &round_trips_records_as),
   ])
 end
 
@@ -37,6 +42,16 @@ end
 
 struct Maps
   rows: List[Map[String, String]]
+end
+
+struct Person
+  name: String
+  age: Int
+  nick: Optional[String]
+end
+
+struct People
+  rows: List[Person]
 end
 
 # A text or a separator as the feature writes it.
@@ -161,3 +176,64 @@ def writes_maps(ctx: BDD.Context, args: List[String]) -> BDD.Context
 
   checked
 end
+
+def people_of(json: String) -> List[Person] = JSON.decode("{\"rows\": #{json_text(json)}}", People).unwrap!.rows
+
+def reads_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    found: Result[List[Person]] = Csv.parse_as(unescaped(row[0]))
+    case found
+      ok(people) -> checked = BDD.assert(checked, people == people_of(row[1]), "#{row[0]} read #{people}")
+      error(e) -> checked = BDD.assert(checked, false, "#{row[0]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end
+
+def refuses_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    found: Result[List[Person]] = Csv.parse_as(unescaped(row[0]))
+    case found
+      ok(_) -> checked = BDD.assert(checked, false, "#{row[0]} was read")
+      error(e) ->
+        named = e.message.include?("row #{row[2]}:")
+        checked = BDD.assert(checked, e.kind == row[1] and named, "#{row[0]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end
+
+def writes_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    case Csv.encode_as(people_of(row[0]))
+      ok(text) -> checked = BDD.assert(checked, text == unescaped(row[1]), "wrote #{text}")
+      error(e) -> checked = BDD.assert(checked, false, "gave #{e.kind}")
+    end
+  end
+
+  checked
+end
+
+def round_trip_all(ctx: BDD.Context, column: Int) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    people = people_of(row[0])
+    case Csv.encode_as(people)
+      ok(text) ->
+        back: Result[List[Person]] = Csv.parse_as(text)
+        checked = BDD.assert(checked, back == ok(people_of(row[column])), "#{row[0]} came back as #{back}")
+      error(e) -> checked = BDD.assert(checked, false, "gave #{e.kind}")
+    end
+  end
+
+  checked
+end
+
+def round_trips_records(ctx: BDD.Context, args: List[String]) -> BDD.Context = round_trip_all(ctx, 0)
+
+def round_trips_records_as(ctx: BDD.Context, args: List[String]) -> BDD.Context = round_trip_all(ctx, 1)
