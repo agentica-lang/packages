@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- **Breaking:** needs Agentica 0.45.0, for `std/derive` and `comptime for`. No behaviour change in the functions that were already there.
+- Add `parse_as` and `encode_as`: read the rows of a text as a list of structs and write a list of structs, with a header that comes from the fields (an empty list still writes it). An error names the row. A missing column is an error, an empty cell of an `Optional[Int]` is an error, and the fields are the types of `std/derive`.
+
 ## [0.2.0] - 2026-11-30
 
 - **Breaking:** needs Agentica 0.40.0. `csv.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/csv/csv` only inside `src/` of a package that has one; the import does not change.

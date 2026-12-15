@@ -1,10 +1,11 @@
-## CSV (RFC 4180) in pure Agentica: the rows of a text as lists or as maps, the rows of a table as text, and a reader that
+## CSV (RFC 4180) in pure Agentica: the rows of a text as lists, maps or structs, the rows of a table as text, and a reader that
 ## takes the text in chunks. Quoted fields may hold the separator, quotes (doubled) and line breaks. A row ends with LF or
 ## CRLF (a lone CR is data, except right after a closing quote, where it is an error), and a text that ends with a line
 ## break has no extra row. The reader is strict: a quote inside a field that did not start with one (`a"b`) and text after
 ## a closing quote (`"a" b`) are errors. A byte order mark at the start of the text is dropped. A malformed text is a
 ## `csv.malformed` error that names its line, and a bad argument is `csv.invalid`.
 
+import Derive from "std/derive"
 import Errors from "errors"
 import Rows from "reader"
 import Writer from "writer"
@@ -58,6 +59,38 @@ def encode_maps(header: List[String], rows: List[Map[String, String]], separator
   end
 
   Writer.encode(table, separator)
+end
+
+## The rows of `text` as a list of `T`, a struct. Each row goes through `parse_maps` and then `Derive.from_map`, so a column
+## is read by the name of a field, and a column that is not a field is ignored. A row that does not fit is a
+## `csv.malformed` error that names the row (the header is row 1) and the field. Give the type of the result, as in
+## `people: Result[List[Person]] = Csv.parse_as(text)`. The fields are those that `std/derive` takes: `String`, `Int`,
+## `Float`, `Bool` and `Optional` of them. A missing column is an error, a default of the struct is not used, and an
+## empty cell of an `Optional[Int]` is an error, not `none`.
+def parse_as[T](text: String, separator: String = ",") -> Result[List[T]]
+  maps = try parse_maps(text, separator)
+  out: List[T] = []
+  for index in 0...maps.size
+    found: Result[T] = Derive.from_map(maps[index])
+    case found
+      ok(value) -> out = out.push(value)
+      error(e) -> return Errors.malformed("row #{index + 2}: #{e.message}")
+    end
+  end
+
+  ok(out)
+end
+
+## The header of the fields of `T`, then each row of `rows` through `Derive.to_map`, as `encode_maps` writes them. The
+## header is written for an empty list too. An `Optional` that is `none` is an empty cell, so it reads back as `some("")`
+## for a `String` and is an error for an `Int`.
+def encode_as[T](rows: List[T], separator: String = ",") -> Result[String]
+  header: List[String] = []
+  comptime for field in T.members
+    header = header.push(field.name)
+  end
+
+  encode_maps(header, rows.map { |row| Derive.to_map(row) }, separator)
 end
 
 ## A reader for text that comes in pieces, such as the chunks of a large file. Build it with `reader`, give each piece to

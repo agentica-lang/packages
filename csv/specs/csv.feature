@@ -79,3 +79,26 @@ Feature: Reading and writing CSV
     And csv writes these maps:
       | header   | maps                                                   | text                      |
       | name,age | [{"age":"31","name":"ann","extra":"x"},{"name":"bob"}] | name,age{CRLF}ann,31{CRLF}bob,{CRLF} |
+
+  Scenario: Rows as records use the names of the fields
+    Then csv reads these texts as records:
+      | text                                         | records                                                                     |
+      | name,age,nick{CRLF}ann,31,bo{CRLF}cy,7,{CRLF}   | [{"name":"ann","age":31,"nick":"bo"},{"name":"cy","age":7,"nick":""}]       |
+      | age,name{CRLF}5,{Q}x,y{Q}{CRLF}                    | [{"name":"x,y","age":5}]                                                    |
+      | name,age,extra{CRLF}ann,31,z{CRLF}               | [{"name":"ann","age":31}]                                                   |
+      | name,age{CRLF}                                | []                                                                          |
+    And csv refuses these texts as records naming a row:
+      | text                                | kind          | row |
+      | name,age{CRLF}ann,31{CRLF}bo,x{CRLF}    | csv.malformed | 3   |
+      | name{CRLF}ann{CRLF}                    | csv.malformed | 2   |
+      | name,age{CRLF}ann,{CRLF}               | csv.malformed | 2   |
+
+  Scenario: Records are written with a header and read back
+    Then csv writes these records:
+      | records                                               | text                          |
+      | [{"name":"a,b","age":3},{"name":"c","age":4,"nick":"x"}] | name,age,nick{CRLF}{Q}a,b{Q},3,{CRLF}c,4,x{CRLF} |
+      | []                                                    | name,age,nick{CRLF}           |
+    And csv writes these records and reads them back:
+      | records                                                                       |
+      | [{"name":"a{Q}b","age":-3,"nick":"x"},{"name":"c{LF}d","age":0,"nick":"é,"}]  |
+      | []                                                                            |
