@@ -34,6 +34,7 @@ def main() -> Void
     BDD.step("csv streams these records written to files:", &streams_records),
     BDD.step("csv refuses to stream these files as records:", &refuses_stream_records),
     BDD.step("csv streams these files as records, skipping blank lines:", &streams_skipping),
+    BDD.step("csv stops streaming when the file is rewritten as:", &stops_when_rewritten),
     BDD.step("csv streams a file of {int} blank lines between two records:", &streams_blank_lines),
   ])
 end
@@ -628,7 +629,9 @@ def refuses_stream_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
         path,
         from: row[1].to_i!,
         first: row[2].to_i!,
+        line: row[6].to_i!,
         chunk_bytes: row[3].to_i!,
+        max_row_bytes: row[7].to_i!,
       )
 
       got = stream.to_a
@@ -637,12 +640,41 @@ def refuses_stream_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
         error(e) ->
           named = row[4] == "" or names?(e.message, "row #{row[4]}")
           resumed = row[5] == "" or e.message.end_with?("(resume at offset #{row[5]})")
-          BDD.assert(kept, e.kind == MALFORMED and named and resumed, "#{row[0]} gave #{e.kind}: #{e.message}")
+          lined = row[8] == "" or names?(e.message, row[8])
+          BDD.assert(kept, e.kind == row[9] and named and resumed and lined, "#{row[0]} gave #{e.kind}: #{e.message}")
       end
     end
   end
 
   checked
+end
+
+# The file is rewritten when the stream gives its first row, so that its next read finds another file.
+def stops_when_rewritten(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    replacement = unescaped(row[0])
+    checked = with_file(checked, "a,b\r\nc,d\r\ne,f\r\n".bytes) do |kept, path|
+      rewriting = Stream.lazy(path, chunk_bytes: 4).map { |found| rewritten(path, found, replacement) }
+      got = rewriting.to_a
+      case got
+        ok(rows) -> BDD.assert(kept, false, "#{row[0]} still read #{rows}")
+        error(e) ->
+          ended = e.message.end_with?("(resume at offset 5)")
+          BDD.assert(kept, e.kind == "csv.changed" and ended, "#{row[0]} gave #{e.kind}: #{e.message}")
+      end
+    end
+  end
+
+  checked
+end
+
+def rewritten(path: String, found: Csv.Located, replacement: String) -> Csv.Located
+  if found.offset == 0
+    _ = File.write_text(path, replacement)
+  end
+
+  found
 end
 
 def streams_skipping(ctx: BDD.Context, args: List[String]) -> BDD.Context

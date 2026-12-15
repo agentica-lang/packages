@@ -10,6 +10,7 @@
 import Csv from "csv"
 import Errors from "errors"
 import Records from "records"
+import Rows from "reader"
 
 export Csv.Located
 
@@ -47,6 +48,7 @@ def lazy(
       from: from,
       separator: separator,
       line: line,
+      first: 2,
       chunk_bytes: chunk_bytes,
       max_row_bytes: max_row_bytes,
       timeout_ms: timeout_ms,
@@ -78,6 +80,7 @@ def lazy_as[T](
       from: from,
       separator: separator,
       line: line,
+      first: first,
       chunk_bytes: chunk_bytes,
       max_row_bytes: max_row_bytes,
       timeout_ms: timeout_ms,
@@ -104,6 +107,7 @@ struct Config
   from: Int
   separator: String
   line: Int
+  first: Int
   chunk_bytes: Int
   max_row_bytes: Int
   timeout_ms: Int
@@ -234,12 +238,13 @@ def begin(config: Config, state: State) -> Result[State]
   return Errors.invalid("max_row_bytes must be at least 1") if config.max_row_bytes < 1
   return Errors.invalid("timeout_ms must be at least 1") if config.timeout_ms < 1
 
-  reader = try Csv.reader(config.separator, config.from, config.line, true)
-  info = try within(reader, File.stat(config.path, config.timeout_ms))
-  if info.kind != "file"
-    return located(reader, "csv.invalid", "csv: the path is not a regular file, but a #{info.kind}")
+  if config.typed
+    try Rows.number("the number of the first row", config.first, 1)
   end
 
+  reader = try Csv.reader(config.separator, config.from, config.line, true)
+  info = try within(reader, File.stat(config.path, config.timeout_ms))
+  try regular(reader, info)
   header: List[String] = []
   if config.typed
     header = try read_header(config)
@@ -256,19 +261,22 @@ def read_header(config: Config) -> Result[List[String]]
   ok(found[0].fields)
 end
 
-## A file that is now smaller than what was read, or was written since the first pull, is not the file the stream began.
+## A file whose size or modification time differs from the first pull is not the file the stream began. The time has
+## a resolution of one second, so a rewrite of the same size within that second is not seen.
 def unchanged(config: Config, state: State, reader: Csv.Reader) -> Result[Void]
   info = try within(reader, File.stat(config.path, config.timeout_ms))
-  floor = state.at
-  if state.size < floor
-    floor = state.size
-  end
-
-  if info.modified_seconds != state.modified or info.size_bytes < floor
+  try regular(reader, info)
+  if info.modified_seconds != state.modified or info.size_bytes != state.size
     return located(reader, "csv.changed", "csv: the file changed while it was read")
   end
 
   ok()
+end
+
+def regular(reader: Csv.Reader, info: File.Info) -> Result[Void]
+  return ok() if info.kind == "file"
+
+  located(reader, "csv.invalid", "csv: the path is not a regular file, but a #{info.kind}")
 end
 
 def read_chunk(config: Config, at: Int) -> Result[Bytes]
@@ -298,17 +306,10 @@ def fed(state: State, reader: Csv.Reader, text: String) -> State
   end
 end
 
-## A chunk that has bytes that are not UTF-8: the lines before the first of them are read, and then the stream ends, at
-## the line that holds the bad byte (`base` is where the chunk starts in the file).
+## A chunk that has bytes that are not UTF-8: the lines before the first bad one are read, and then the stream ends,
+## at that line (`base` is where the chunk starts in the file).
 def invalid_text(config: Config, state: State, reader: Csv.Reader, data: Bytes, base: Int) -> State
-  bad = invalid_at(data)
-  keep = 0
-  for index in 0...bad
-    if data[index] == LF
-      keep = index + 1
-    end
-  end
-
+  keep = bad_line(data)
   before = state
   if keep > 0
     before = limited(config, fed(state, reader, String.from_bytes(data.slice(0, keep)).unwrap!))
@@ -316,19 +317,29 @@ def invalid_text(config: Config, state: State, reader: Csv.Reader, data: Bytes, 
 
   return before if before.failure.some?
 
-  failure = failure_of(
-    before.reader.unwrap!,
-    "csv.malformed",
-    "csv: the file is not valid UTF-8 at byte #{base + bad}",
-  )
-
+  bad = base + keep + invalid_at(data.slice(keep, data.size - keep))
+  failure = failure_of(before.reader.unwrap!, "csv.malformed", "csv: the file is not valid UTF-8 at byte #{bad}")
   before.with(failure: some(failure), ended: true)
 end
 
-## The index of the first byte that is not UTF-8, from the message of `decode`.
+## Where the first line that is not UTF-8 starts: each line, up to its LF, is decoded on its own.
+def bad_line(data: Bytes) -> Int
+  start = 0
+  for index in 0...data.size
+    if data[index] == LF
+      return start if !String.from_bytes(data.slice(start, index + 1 - start)).ok?
+
+      start = index + 1
+    end
+  end
+
+  start
+end
+
+## The index of the first byte that is not UTF-8, from the message of `decode`; only the text of the error uses it.
 def invalid_at(data: Bytes) -> Int
   case data.decode("utf-8")
-    ok(_) -> data.size
+    ok(_) -> 0
     error(e) ->
       parts = e.message.split("at byte ")
       parts[parts.size - 1].to_i.unwrap_or(0)

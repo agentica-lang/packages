@@ -29,14 +29,14 @@ The releases and their notes are in the [changelog](https://github.com/agentica-
 
 ## Errors
 
-- `csv.malformed`: the text is not CSV. The message names the line: a quote that is never closed (the line where it opened), text after a closing quote, and a quote inside a field that did not start with one. For maps, a row of another width than the header (the message names the row, the header being row 1) or a header that names a column twice.
+- `csv.malformed`: the text is not CSV. The message names the line: a quote that is never closed (the line where it opened), text after a closing quote, and a quote inside a field that did not start with one. For maps, a row of another width than the header (the message names the row, the header being row 1) or a header that names a column twice. A stream (`pkg/csv/stream`) also gives it for bytes that are not UTF-8, a file that ends inside a character, a row longer than `max_row_bytes`, and a file with no header.
 - `csv.invalid`: a bad argument.
   - The separator is not one printable ASCII character or a tab, or it is a quote.
   - The `offset` of a reader is negative or above 2^53, or its `line` is below 1 or above 2^53.
   - The `first` of `rows_as` is below 1 or above 2^53.
-  - The `chunk_bytes` of a stream is not from 1 to 262144, its `max_row_bytes` or `timeout_ms` is below 1, or its path is not a regular file; these are found when its terminal runs.
-- `csv.changed`: a file that a stream is reading was written to, or became smaller, between two reads.
   - `resume_offset` is called on a reader that does not count offsets (made with `offsets: false` and no `offset`).
+  - The `chunk_bytes` of a stream is not from 1 to 262144, its `max_row_bytes` or `timeout_ms` is below 1, the `first` of `lazy_as` is below 1 or above 2^53, or its path is not a regular file (also if it became one that is not); these are found when its terminal runs.
+- `csv.changed`: the file that a stream is reading has another size or modification time than at its first read.
 
 ## Example
 
@@ -299,7 +299,7 @@ The rows of the file at `path`, each a `Located`: its `fields` and the `offset` 
 
 To resume, give `from` the offset of a row start, and `line` the line of that row if you know it (1 if not; the lines in an error count from it). A `from` that is not a row start reads the rest as if it were, as `Csv.reader` does.
 
-Limits: `max_row_bytes` (at least 1) is how much of one unfinished row is kept, so that a quote that never closes, or a file with no line breaks, cannot fill the memory: after a read, a row still open that is longer than that ends the stream as `csv.malformed`. `timeout_ms` (at least 1) limits each open, stat, seek, read and close, not the whole stream. The path must be a regular file, or the stream is `csv.invalid`. The file is not locked: if its modification time changes between two reads, or it becomes smaller than what was read, the stream ends as `csv.changed`, so do not stream a file that is being appended to.
+Limits: `max_row_bytes` (at least 1) is how much of one unfinished row is kept, so that a quote that never closes, or a file with no line breaks, cannot fill the memory: after a read, a row still open that is longer than that ends the stream as `csv.malformed`. `timeout_ms` (at least 1) limits each open, stat, seek, read and close, not the whole stream. The path must be a regular file, or the stream is `csv.invalid`. The file is not locked: if its size or modification time differs from the first read at any later read, the stream ends as `csv.changed`, so do not stream a file that is being appended to. The time has a resolution of one second, so a rewrite of the same size within that second is not seen.
 
 A failure ends the stream: a malformed row, a row over `max_row_bytes`, a chunk that is not UTF-8, a file that changed or cannot be opened or read, and a bad argument (`csv.invalid`, found when the terminal runs). The rows before it are given first, then the terminal returns the error. `to_a` and `first` return only the error, so the good rows are lost, while `each` and `reduce` see them one by one before it. The message ends with `(resume at offset N)`, the start of the first row that was not given: resume from there once the file is fixed or after a crash. A caller cannot skip the bad row, and resuming at that offset fails at once while the row is still there.
 
@@ -330,7 +330,7 @@ csv: the quote opened at line 4 is never closed (resume at offset 23)
 
 ### `Stream.lazy_as[T](path: String, from: Int = 0, separator: String = ",", first: Int = 2, line: Int = 1, chunk_bytes: Int = 65536, max_row_bytes: Int = 16777216, timeout_ms: Int = 30000) -> Lazy[Record[T]]`
 
-The rows after the header as `Record[T]`, each with the `offset` where its row starts and its `value`, a `T` read as `Csv.rows_as` reads it. The header is the first row of the file, so the stream reads it from offset 0 first (with the same `max_row_bytes`): a read that resumes at `from` takes no header. With `from` 0 the header row is not given. The header is checked once, so a file with only a header that names a column twice, or with no rows at all, is `csv.malformed` when the stream starts. `first` is the number of the row at `from` in an error: 2 for the row after the header; give the number of the row where the read resumed. `line` is the line of the row at `from`, as in `lazy`. A row that does not fit ends the stream as in `lazy`, naming the row and ending with the offset where to resume. A blank line is skipped, as `parse_as` does.
+The rows after the header as `Record[T]`, each with the `offset` where its row starts and its `value`, a `T` read as `Csv.rows_as` reads it. The header is the first row of the file, so the stream reads it from offset 0 first (with the same `max_row_bytes`): a read that resumes at `from` takes no header. With `from` 0 the header row is not given. The header is checked once, so a file with only a header that names a column twice, or with no rows at all, is `csv.malformed` when the stream starts. `first` (from 1 to 2^53) is the number of the row at `from` in an error: 2 for the row after the header; give the number of the row where the read resumed. `line` is the line of the row at `from`, as in `lazy`. A row that does not fit ends the stream as in `lazy`, naming the row and ending with the offset where to resume. A blank line is skipped, as `parse_as` does.
 
 ```agentica
 import Stream from "pkg/csv/stream"

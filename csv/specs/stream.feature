@@ -73,11 +73,21 @@ Feature: Reading a CSV file as a stream
 
   Scenario: A record that does not fit, or a file with no header, fails with its row
     Then csv refuses to stream these files as records:
-      | text                                         | from | first | chunk | row | resume at |
-      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 0    | 2     | 3     | 3   | 22        |
-      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 3     | 65536 | 3   | 22        |
-      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 40    | 65536 | 40  | 22        |
-      | name,age,nick{CRLF}a,1                       | 0    | 2     | 1     | 2   | 15        |
-      |                                              | 0    | 2     | 65536 |     |           |
-      | name,name{CRLF}a,b                           | 0    | 2     | 65536 |     |           |
-      | name,name                                    | 0    | 2     | 65536 |     |           |
+      | text                                         | from | first | chunk | row | resume at | line | max row  | names  | kind          |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 0    | 2     | 3     | 3   | 22        | 1    | 16777216 |        | csv.malformed |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 3     | 65536 | 3   | 22        | 1    | 16777216 |        | csv.malformed |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 40    | 65536 | 40  | 22        | 1    | 16777216 |        | csv.malformed |
+      | name,age,nick{CRLF}a,1                       | 0    | 2     | 1     | 2   | 15        | 1    | 16777216 |        | csv.malformed |
+      |                                              | 0    | 2     | 65536 |     |           | 1    | 16777216 |        | csv.malformed |
+      | name,name{CRLF}a,b                           | 0    | 2     | 65536 |     |           | 1    | 16777216 |        | csv.malformed |
+      | name,name                                    | 0    | 2     | 65536 |     |           | 1    | 16777216 |        | csv.malformed |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,{Q}z         | 22   | 3     | 65536 |     | 22        | 7    | 16777216 | line 7 | csv.malformed |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 3     | 4     |     | 0         | 1    | 10       |        | csv.malformed |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 0     | 65536 |     |           | 1    | 16777216 |        | csv.invalid   |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 9007199254740993 | 65536 |  |    | 1    | 16777216 |        | csv.invalid   |
+
+  Scenario: A file that is rewritten while it is read stops the stream
+    Then csv stops streaming when the file is rewritten as:
+      | rewritten                                       |
+      | a,b{CRLF}                                       |
+      | a,b{CRLF}c,d{CRLF}e,f{CRLF}g,h{CRLF}i,j{CRLF}  |
