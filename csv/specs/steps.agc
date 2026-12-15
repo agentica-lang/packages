@@ -18,6 +18,7 @@ def main() -> Void
     BDD.step("csv refuses these texts as records naming a row:", &refuses_records),
     BDD.step("csv writes these records:", &writes_records),
     BDD.step("csv writes these records and reads them back:", &round_trips_records),
+    BDD.step("csv writes these records and reads them back as these records:", &round_trips_records_as),
   ])
 end
 
@@ -218,17 +219,21 @@ def writes_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
   checked
 end
 
-def round_trips_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
+def round_trip_all(ctx: BDD.Context, column: Int) -> BDD.Context
   checked = ctx
   for row in body(ctx)
     people = people_of(row[0])
     case Csv.encode_as(people)
       ok(text) ->
         back: Result[List[Person]] = Csv.parse_as(text)
-        checked = BDD.assert(checked, back == ok(people), "#{row[0]} came back as #{back}")
+        checked = BDD.assert(checked, back == ok(people_of(row[column])), "#{row[0]} came back as #{back}")
       error(e) -> checked = BDD.assert(checked, false, "gave #{e.kind}")
     end
   end
 
   checked
 end
+
+def round_trips_records(ctx: BDD.Context, args: List[String]) -> BDD.Context = round_trip_all(ctx, 0)
+
+def round_trips_records_as(ctx: BDD.Context, args: List[String]) -> BDD.Context = round_trip_all(ctx, 1)
