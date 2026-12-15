@@ -11,6 +11,11 @@ def new[V]() -> Registry[V]
   Registry(cell: cell)
 end
 
+## Puts the value under the name, whatever was there.
+def put[V](registry: Registry[V], name: String, value: V) -> Void
+  give(registry, take(registry).put(name, value))
+end
+
 ## False when the name is taken.
 def put_new[V](registry: Registry[V], name: String, value: V) -> Bool
   table = take(registry)
@@ -40,6 +45,12 @@ def get[V](registry: Registry[V], name: String) -> Optional[V]
   table = take(registry)
   give(registry, table)
   table.get(name)
+end
+
+def values[V](registry: Registry[V]) -> List[V]
+  table = take(registry)
+  give(registry, table)
+  table.values
 end
 
 def names[V](registry: Registry[V]) -> List[String]

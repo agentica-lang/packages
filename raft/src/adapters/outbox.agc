@@ -35,6 +35,9 @@ end
 ## The oldest message, waiting up to `wait_ms` for one. An error is a timeout, or the end: `done?` tells them apart.
 def take(outbox: Outbox, wait_ms: Int) -> Result[Bytes] = outbox.queue.recv(wait_ms)
 
+## Whether it refuses pushes.
+def closed?(outbox: Outbox) -> Bool = outbox.queue.closed?
+
 ## Closed and with nothing left to take.
 def done?(outbox: Outbox) -> Bool = outbox.queue.closed? and outbox.queue.empty?
 

@@ -4,6 +4,13 @@
 ## on, so a peer that is slow or gone never holds the actor of a member, and a full outbox drops its oldest message,
 ## which Raft sends again. Delivery is at most once, as in `cluster`.
 ##
+## The outbox and the task of a peer are made by the first message that goes to it (a member must answer a name that its
+## own configuration does not list yet: a joiner answers its leader, and a member that lags answers a candidate that a
+## later entry added), and end by themselves once the peer has had nothing for `idle_ms` and the outbox is empty, so what
+## was queued for a member that left (its farewell) goes out first, a name that no group sends to any more leaves no
+## task, and a name that comes back gets a new one. Several groups on a node share the task of a name: it stays while any
+## of them sends to it. The names of `start` are only made at once.
+##
 ## Make a `Net` from the task that stops it, as its tasks end with the task that started them. A `Net` may start on a
 ## node whose peers are linked already: the watch of `cluster` tells a `NodeUp` for each of them. A node has one live `Net`, since
 ## `stop` unregisters the mailbox by its name.
@@ -23,6 +30,8 @@ import Registry from "registry"
 MAILBOX = "raft"
 ## The messages that wait for one peer before the oldest is dropped.
 QUEUE = 32
+## How long a peer has nothing to send before its task ends.
+IDLE_MS = 30_000
 
 ## What the transport lost: messages dropped from a full outbox, messages that `cluster` refused (the peer is not
 ## connected, the link broke), and deliveries that went to no member (an unknown group, a message that does not decode
@@ -44,7 +53,10 @@ struct Net
   max_bytes: Int
   groups: Registry.Registry[Inbox]
   watchers: Registry.Registry[Watcher]
-  peers: Map[String, Peer]
+  peers: Registry.Registry[Peer]
+  capacity: Int
+  idle_ms: Int
+  opening: Channel[Bool]
   mail: Channel[Inbound]
   pump: Task[Result[Void]]
   watch_id: Int
@@ -53,11 +65,14 @@ struct Net
   owners: ATS[String, Int]
 end
 
-## Starts the transport on `node` for the members `peers`, the names of the other nodes of the groups. An error when
-## `capacity` is under 1 or the node is stopped.
-def start(node: Cluster.Node, peers: List[String], capacity: Int = QUEUE) -> Result[Net]
-  if capacity < 1
-    return error("raft: the outbox of a peer holds at least 1 message, not #{capacity}", kind: Types.ARGUMENT)
+## Starts the transport on `node`, with a task at once for each of the names `peers`. An error when `capacity` or
+## `idle_ms` is under 1 or the node is stopped.
+def start(node: Cluster.Node, peers: List[String], capacity: Int = QUEUE, idle_ms: Int = IDLE_MS) -> Result[Net]
+  if capacity < 1 or idle_ms < 1
+    return error(
+      "raft: an outbox holds at least 1 message and a task waits at least 1 ms, not #{capacity} and #{idle_ms}",
+      kind: Types.ARGUMENT,
+    )
   end
 
   mail: Channel[Inbound] = Channel.new(MAIL)
@@ -72,36 +87,46 @@ def start(node: Cluster.Node, peers: List[String], capacity: Int = QUEUE) -> Res
   linked: ATS[String, Int] = ATS.new()
   groups: Registry.Registry[Inbox] = Registry.new()
   watchers: Registry.Registry[Watcher] = Registry.new()
+  table: Registry.Registry[Peer] = Registry.new()
   pump = Task.spawn(
     &run_pump,
-    Pump(mail: mail, groups: groups, watchers: watchers, linked: linked, counts: counts, name: node.name),
+    Pump(
+      mail: mail,
+      groups: groups,
+      watchers: watchers,
+      peers: table,
+      linked: linked,
+      counts: counts,
+      name: node.name,
+    ),
   )
 
-  writers: Map[String, Peer] = {}
+  lock: Channel[Bool] = Channel.new(1)
+  _ = lock.send(true, 0)
+  net = Net(
+    node: node,
+    max_bytes: node.max_frame_bytes - Cluster.frame_overhead(MAILBOX),
+    groups: groups,
+    watchers: watchers,
+    peers: table,
+    capacity: capacity,
+    idle_ms: idle_ms,
+    opening: lock,
+    mail: mail,
+    pump: pump,
+    linked: linked,
+    watch_id: watch_id,
+    counts: counts,
+    owners: ATS.new(),
+  )
+
   for peer in peers.uniq
     next if peer == node.name
 
-    outbox = Outbox.new(capacity)
-    task = Task.spawn(&run_writer, Writer(node: node, peer: peer, outbox: outbox, counts: counts))
-    Task.monitor(task, mail) do |_down| Inbound.Ended(peer) end
-    writers = writers.put(peer, Peer(outbox: outbox, task: task))
+    _ = open(net, peer)
   end
 
-  ok(
-    Net(
-      node: node,
-      max_bytes: node.max_frame_bytes - Cluster.frame_overhead(MAILBOX),
-      groups: groups,
-      watchers: watchers,
-      peers: writers,
-      mail: mail,
-      pump: pump,
-      linked: linked,
-      watch_id: watch_id,
-      counts: counts,
-      owners: ATS.new(),
-    ),
-  )
+  ok(net)
 end
 
 ## The transport of the member of `group` on this node: `me` is the name of the node, and a message of the group goes to
@@ -136,12 +161,19 @@ end
 
 ## Whether the pump and every writer run: false once the transport is stopped, or when one of them ended on its own
 ## (which is logged).
-def alive?(net: Net) -> Bool = net.pump.alive? and net.peers.values.all?(->(peer: Peer) { peer.task.alive? })
+def alive?(net: Net) -> Bool = net.pump.alive? and Registry.values(net.peers).all?(->(peer: Peer) { peer.task.alive? })
+
+## The names of the peers that have a task now.
+def writers(net: Net) -> List[String] = Registry.names(net.peers)
 
 ## What the transport lost so far.
 def stats(net: Net) -> Stats
-  dropped = net.peers.values.map(->(peer: Peer) { Outbox.dropped(peer.outbox) }).sum
-  Stats(dropped: dropped, failed: net.counts.get(FAILED).unwrap_or(0), lost: net.counts.get(LOST).unwrap_or(0))
+  dropped = Registry.values(net.peers).map(->(peer: Peer) { Outbox.dropped(peer.outbox) }).sum
+  Stats(
+    dropped: dropped + net.counts.get(DROPPED).unwrap_or(0),
+    failed: net.counts.get(FAILED).unwrap_or(0),
+    lost: net.counts.get(LOST).unwrap_or(0),
+  )
 end
 
 ## Stops the tasks of the transport and refuses what the members send after it. The node is not stopped: its mailbox
@@ -156,8 +188,7 @@ def stop(net: Net) -> Void
   net.mail.close
   Task.cancel(net.pump)
   _ = Task.await(net.pump)
-  for name in net.peers.keys
-    peer = net.peers[name]
+  for peer in Registry.values(net.peers)
     Outbox.close(peer.outbox)
     Task.cancel(peer.task)
     _ = Task.await(peer.task)
@@ -169,8 +200,12 @@ private
 MAIL = 1_024
 FAILED = "failed"
 LOST = "lost"
+DROPPED = "dropped"
+ID = "writer"
 STOPPING = "stopping"
 POLL_MS = 1_000
+# The wait for another group that makes a task for a name: a spawn takes no time.
+OPEN_MS = 5_000
 # A write that takes longer than this closes the link in `cluster`: the peer is down.
 SEND_MS = 2_000
 
@@ -188,6 +223,7 @@ struct Watcher
 end
 
 struct Peer
+  id: Int
   outbox: Outbox.Outbox
   task: Task[Result[Void]]
 end
@@ -196,6 +232,7 @@ struct Pump
   mail: Channel[Inbound]
   groups: Registry.Registry[Inbox]
   watchers: Registry.Registry[Watcher]
+  peers: Registry.Registry[Peer]
   linked: ATS[String, Int]
   counts: ATS[String, Int]
   name: String
@@ -204,8 +241,11 @@ end
 struct Writer
   node: Cluster.Node
   peer: String
+  id: Int
   outbox: Outbox.Outbox
+  peers: Registry.Registry[Peer]
   counts: ATS[String, Int]
+  idle_ms: Int
 end
 
 def push(net: Net, to: String, bytes: Bytes) -> Result[Void]
@@ -213,10 +253,61 @@ def push(net: Net, to: String, bytes: Bytes) -> Result[Void]
     return error("raft: #{bytes.size} bytes are over the limit of #{net.max_bytes}", kind: Types.TOO_LARGE)
   end
 
-  case net.peers.get(to)
-    some(peer) -> Outbox.push(peer.outbox, bytes)
-    none -> error("raft: #{to} is not a peer of #{net.node.name}", kind: Types.CLOSED)
+  return error("raft: the transport is stopped", kind: Types.CLOSED) if net.mail.closed?
+
+  # A task that is ending has closed its outbox: a push to it is refused, and the name gets a new task.
+  for _ in 1..2
+    peer = try open(net, to)
+    pushed = Outbox.push(peer.outbox, bytes)
+    return pushed if pushed.ok? or not Outbox.closed?(peer.outbox)
   end
+
+  error("raft: #{to} has no task to send its messages", kind: Types.CLOSED)
+end
+
+# The task of a peer, made when there is none (or its outbox is closed): one at a time, so two groups that send to a
+# name at once make one.
+def open(net: Net, to: String) -> Result[Peer]
+  return error("raft: #{to} is this node", kind: Types.CLOSED) if to == net.node.name
+  return error("raft: the transport is stopped", kind: Types.CLOSED) if net.mail.closed?
+  return error("raft: the transport is busy", kind: Types.BUSY) if not net.opening.recv(OPEN_MS).ok?
+
+  held = taken(net, to)
+  _ = net.opening.send(true, 0)
+  case held
+    some(peer) -> ok(peer)
+    none -> error("raft: the transport is stopped", kind: Types.CLOSED)
+  end
+end
+
+def taken(net: Net, to: String) -> Optional[Peer]
+  case Registry.get(net.peers, to)
+    some(peer) if not Outbox.closed?(peer.outbox) -> some(peer)
+    _ if net.mail.closed? -> none
+    _ -> some(spawn_writer(net, to))
+  end
+end
+
+def spawn_writer(net: Net, to: String) -> Peer
+  id = net.owners.add(ID, 1)
+  outbox = Outbox.new(net.capacity)
+  task = Task.spawn(
+    &run_writer,
+    Writer(
+      node: net.node,
+      peer: to,
+      id: id,
+      outbox: outbox,
+      peers: net.peers,
+      counts: net.counts,
+      idle_ms: net.idle_ms,
+    ),
+  )
+
+  Task.monitor(task, net.mail) do |_down| Inbound.Ended(to) end
+  peer = Peer(id: id, outbox: outbox, task: task)
+  Registry.put(net.peers, to, peer)
+  peer
 end
 
 def claim(net: Net, group: String, inbox: Inbox) -> Result[Void]
@@ -270,7 +361,12 @@ def run_pump(pump: Pump) -> Result[Void]
 
       ok(Inbound.Event(Cluster.Event.NodeDown(name))) -> forget(pump, name)
       ok(Inbound.Event(Cluster.Event.NodeLeft(name))) -> forget(pump, name)
-      ok(Inbound.Ended(peer)) -> ended(pump.counts, pump.name, "writer", peer)
+      ok(Inbound.Ended(peer)) ->
+        # A writer that went idle took itself out of the table; one that is still in it ended on its own.
+        if Registry.get(pump.peers, peer).map(->(held: Peer) { not held.task.alive? }).unwrap_or(false)
+          ended(pump.counts, pump.name, "writer", peer)
+        end
+
       error(_) -> break if pump.mail.closed? and pump.mail.empty?
     end
   end
@@ -305,18 +401,29 @@ def announce(watchers: Registry.Registry[Watcher], name: String) -> Void
   end
 end
 
-# What a peer does not take, a message that was not written, is lost: Raft sends it again.
+# What a peer does not take, a message that was not written, is lost: Raft sends it again. A writer that has taken
+# nothing for `idle_ms` closes its outbox, which refuses later messages, and ends when it has sent what was in it.
 def run_writer(writer: Writer) -> Result[Void]
+  last = Time.monotonic_ms()
   while true
-    case Outbox.take(writer.outbox, POLL_MS)
+    case Outbox.take(writer.outbox, [POLL_MS, writer.idle_ms].min.unwrap!)
       ok(bytes) ->
         if not Cluster.send(writer.node, writer.peer, MAILBOX, bytes, SEND_MS).ok?
           _ = writer.counts.add(FAILED, 1)
         end
 
-      error(_) -> break if Outbox.done?(writer.outbox)
+        last = Time.monotonic_ms()
+
+      error(_) ->
+        break if Outbox.done?(writer.outbox)
+
+        if Time.monotonic_ms() - last >= writer.idle_ms
+          Outbox.close(writer.outbox)
+        end
     end
   end
 
+  _ = writer.counts.add(DROPPED, Outbox.dropped(writer.outbox))
+  Registry.delete_when(writer.peers, writer.peer, ->(held: Peer) { held.id == writer.id })
   ok()
 end

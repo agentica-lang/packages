@@ -288,8 +288,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      src/adapters/memnet.agc the network of members in one program, src/adapters/net.agc the transport
                      on `cluster` (one mailbox for all the groups of a node, a task that routes a delivery to the
                      member of its group, a writer task for each peer on src/adapters/outbox.agc, a bounded queue that
-                     drops its oldest message and counts it; a `NodeUp` makes a leader send that peer its heartbeat at
-                     once; the peers of `Net.start` are fixed until the membership changes of P3),
+                     drops its oldest message and counts it; the first message to a name opens its task, which closes its outbox and
+                     ends when the name had nothing for `idle_ms` and the queue is empty (so a farewell goes out, and a joiner can answer a
+                     name that its configuration lacks); a `NodeUp` makes a leader send that peer its heartbeat at once),
                      src/adapters/memstore.agc the disk in memory, src/adapters/registry.agc a table of functions that
                      tasks share. The core, all pure: src/types.agc the entries and the error kinds, src/core/log.agc
                      the log of a member (indexes from 1; `entries` is private: the only writers are `append` and

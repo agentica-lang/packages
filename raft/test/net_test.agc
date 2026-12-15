@@ -119,7 +119,6 @@ def fits_at(max_frame_bytes: Int) -> Result[Void]
   try Test.eq(inbox.recv(Sites.WAIT_MS).unwrap!.body.size, transport.max_bytes)
   try Test.eq(String.from_bytes(inbox.recv(Sites.WAIT_MS).unwrap!.body).unwrap!, "last")
   try Test.eq(Sites.kind_of(transport.send.call("b", over)), Raft.TOO_LARGE)
-  try Test.eq(Sites.kind_of(transport.send.call("nobody", "x".bytes)), Raft.CLOSED)
   try Test.eq(Net.stats(net).failed, 0)
   Net.stop(net)
   try Cluster.stop(sender, 5_000)
@@ -190,7 +189,6 @@ def test_the_close_of_a_member_that_is_gone_leaves_the_member_that_took_its_plac
   try Test.eq(Sites.kind_of(Net.transport(net, "raft").listen.call(taker)), Raft.ARGUMENT)
   fresh.close.call()
   try Net.transport(net, "raft").listen.call(taker)
-  try Test.eq(Sites.kind_of(old.send.call("c", "x".bytes)), Raft.CLOSED)
   Net.stop(net)
   try Cluster.stop(node, 5_000)
   Sites.quiet(before)
@@ -248,5 +246,58 @@ def test_stop_frees_the_mailbox_and_the_watch_so_a_second_start_hears_each_event
   try Sites.eventually("the late message to be dropped", -> { ok(Cluster.dropped(node) == 1) })
   try Cluster.stop(node, 5_000)
   try Cluster.stop(peer, 5_000)
+  Sites.quiet(before)
+end
+
+# The ways in and out of a group that changes: a name that no group listed gets a task with its first message and loses
+# it when it has nothing to send, a joiner that lists nobody answers the member that sent to it, and a name that
+# left and
+# came back gets a new one. Real sockets; nothing waits for a time but a deadline.
+def listening(net: Net.Net, heard: Channel[Bytes]) -> Result[Void]
+  Net.transport(net, "raft").listen.call(->(bytes: Bytes) { heard.send(bytes, 0) })
+end
+
+def test_a_name_that_no_one_listed_gets_a_task_with_its_first_message_and_loses_it_when_it_has_nothing_to_send() -> Result[Void]
+  before = Task.pending_count()
+  a = try Sites.node("a")
+  c = try Sites.node("c")
+  # The nets end the task of a peer that was quiet for 500 ms; `a` lists "b", which does not exist, and `c` lists
+  # no one.
+  net_a = try Net.start(a, ["b"], 32, 500)
+  net_c = try Net.start(c, [], 32, 500)
+  at_a: Channel[Bytes] = Channel.new(8)
+  at_c: Channel[Bytes] = Channel.new(8)
+  try listening(net_a, at_a)
+  try listening(net_c, at_c)
+  try Sites.link(a, c)
+  try Test.eq(Net.writers(net_c), [])
+
+  # Two groups of the node send to the same name: one task, and the messages arrive in the order they were sent.
+  one = Net.transport(net_a, "raft")
+  two = Net.transport(net_a, "other")
+  try one.send.call("c", envelope("raft", "a"))
+  try two.send.call("c", envelope("raft", "a"))
+  try one.send.call("c", envelope("raft", "a"))
+  try Test.eq(Net.writers(net_a), ["b", "c"])
+  for _ in 1..3
+    try Test.eq(at_c.recv(Sites.WAIT_MS), ok(envelope("raft", "a")))
+  end
+
+  # A node that lists no one answers the one that sent to it, and the answer opens its task.
+  try Net.transport(net_c, "raft").send.call("a", envelope("raft", "c"))
+  try Test.eq(Net.writers(net_c), ["a"])
+  try Test.eq(at_a.recv(Sites.WAIT_MS), ok(envelope("raft", "c")))
+  try Sites.eventually("every task to end", -> { ok(Net.writers(net_a) == [] and Net.writers(net_c) == []) })
+
+  # The name comes back: a new task for it. Then the node goes away: the message is lost and the task ends again.
+  try one.send.call("c", envelope("raft", "a"))
+  try Test.eq(at_c.recv(Sites.WAIT_MS), ok(envelope("raft", "a")))
+  Net.stop(net_c)
+  try Cluster.stop(c, 5_000)
+  try one.send.call("c", envelope("raft", "a"))
+  try Sites.eventually("the task of the node that left to end", -> { ok(Net.writers(net_a) == []) })
+  try Test.eq(Net.alive?(net_a), true)
+  Net.stop(net_a)
+  try Cluster.stop(a, 5_000)
   Sites.quiet(before)
 end
