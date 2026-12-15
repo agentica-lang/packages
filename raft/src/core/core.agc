@@ -23,7 +23,9 @@ import Replication from "replication"
 import Rng from "rng"
 import Rpc from "rpc"
 import Versions from "versions"
-import {Config, Effect, Node, Role, Stepped, advance, arm, idle, peers, voter_peers, voting?} from "node"
+import {
+  Config, Effect, Node, Role, Stepped, advance, arm, foreign?, idle, non_voting?, peers, voter_peers, voting?,
+} from "node"
 
 export Ports.Saved
 export Nodes.Ack
@@ -101,6 +103,7 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     snapshot: saved.snapshot,
     incoming: none,
     logged_version: Types.MACHINE_VERSION,
+    outpaced: false,
     now: now,
     deadline: now,
     heartbeat_at: now,
@@ -285,7 +288,7 @@ end
 def tick(node: Node) -> Stepped
   if not due?(node)
     idle(node)
-  elsif node.role != Role.Leader and not voting?(node) and not Members.removal_pending?(node)
+  elsif not campaigns?(node)
     # A node that is not a voter asks for no votes: it waits for a `Config` entry that has it, or for its leader.
     idle(arm(node))
   else
@@ -304,6 +307,14 @@ def reached(node: Node, peer: String) -> Stepped
     _ -> idle(node)
   end
 end
+
+# A leader goes on, and a voter or a member that a change took out and the group may need, and a member that does
+# not vote and that refused a voter because its own log is ahead, campaign.
+def campaigns?(node: Node) -> Bool
+  node.role == Role.Leader or voting?(node) or Members.removal_pending?(node) or outpaced?(node)
+end
+
+def outpaced?(node: Node) -> Bool = node.outpaced and non_voting?(node) and not foreign?(node)
 
 def due?(node: Node) -> Bool
   case node.role

@@ -100,7 +100,7 @@ def heard(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
     case node.role
       # Two leaders in one term cannot be: the votes of a term go to one candidate.
       Role.Leader -> idle(node)
-      _ -> replicate(arm(node.with(role: Role.Follower(some(leader)))), leader, append)
+      _ -> replicate(arm(node.with(role: Role.Follower(some(leader)), outpaced: false)), leader, append)
     end
   end
 end
@@ -149,7 +149,7 @@ def installing(node: Node, leader: String, install: Rpc.InstallSnapshot) -> Step
   else
     case node.role
       Role.Leader -> idle(node)
-      _ -> receive_chunk(arm(node.with(role: Role.Follower(some(leader)))), leader, install)
+      _ -> receive_chunk(arm(node.with(role: Role.Follower(some(leader)), outpaced: false)), leader, install)
     end
   end
 end
@@ -597,7 +597,8 @@ end
 
 # Figure 2, leaders: commit the highest index that a majority holds, if it is an entry of this term (5.4.2). The leader
 # counts itself up to what is on its disk, when it is a voter. A leader that its own removal took out of the voters
-# steps down when the entry commits (thesis 4.2.2), after the commands that this commit applies are answered.
+# steps down when the entry commits (thesis 4.2.2), after the commands that this commit applies are answered, and so
+# does one that was elected as a non-voter, when an entry of its term is committed.
 def committing(node: Node) -> Stepped
   return idle(node) if node.role != Role.Leader
 
@@ -605,7 +606,7 @@ def committing(node: Node) -> Stepped
   own = own_matches(node)
   held = voter_peers(node).map(->(peer) { progress_of(node, peer).match_index }) + own
   moved = advanced(node, held)
-  if own.empty? and not Members.pending?(moved.node)
+  if own.empty? and not Members.pending?(moved.node) and committed_own?(moved.node)
     serve(Stepped(node: relinquished(moved.node), effects: moved.effects + [Effect.Deposed]))
   elsif held.size == node.members.size
     # Every member is a voter: none to promote.
@@ -627,6 +628,10 @@ def advanced(node: Node, held: List[Int]) -> Stepped
     idle(node)
   end
 end
+
+# An entry of the term of the leader is committed: the node that was elected without a vote of its own has done what it
+# was elected for.
+def committed_own?(node: Node) -> Bool = Log.term_at(node.log, node.commit_index) == some(node.term)
 
 # What the leader holds of its own log in a commit: its disk when it is a voter, nothing when its removal took it out.
 def own_matches(node: Node) -> List[Int]

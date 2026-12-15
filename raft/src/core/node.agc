@@ -107,7 +107,9 @@ end
 ## latest snapshot (the log starts after it, so it is there whenever the log has a base) and `incoming` the chunks of one
 ## that a leader is sending; the term changing drops them. `logged_version` is the version of the last `Version` entry
 ## of the log, or of the snapshot when it has none, that a leader keeps to raise it and never lower it: it is only
-## kept up to date while the node leads.
+## kept up to date while the node leads. `outpaced` is set when a node that does not vote refused the request of a voter
+## because its own log is ahead of the voter's, and it is cleared by the next leader that the node hears or when it
+## steps down: it is the leave to ask for votes without being a voter (`Election.vote`).
 struct Node
   config: Config
   members: List[Types.Member]
@@ -125,6 +127,7 @@ struct Node
   snapshot: Optional[Types.Snapshot]
   incoming: Optional[Snapshots.Incoming]
   logged_version: Int
+  outpaced: Bool
   now: Int
   deadline: Int
   heartbeat_at: Int
@@ -257,7 +260,18 @@ def own_votes(node: Node) -> Int = own_ballots(node).size
 
 ## A follower that keeps nothing of what it held as a leader or a candidate, in the term it is in.
 def relinquished(node: Node) -> Node
-  arm(node.with(role: Role.Follower(none), progress: {}, ack: none, incoming: none, round: 0, queued: [], reads: []))
+  arm(
+    node.with(
+      role: Role.Follower(none),
+      progress: {},
+      ack: none,
+      incoming: none,
+      round: 0,
+      queued: [],
+      reads: [],
+      outpaced: false,
+    ),
+  )
 end
 
 def progress_of(node: Node, peer: String) -> Progress

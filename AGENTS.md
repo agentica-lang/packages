@@ -323,7 +323,12 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      accepted a voter once no change is open (`outdated` and `Core.blocked` name the ones that wait and
                      why); only
                      voters count in a majority and are asked for votes (a member that does not vote grants one only to
-                     a candidate whose log is ahead), every member gets the log and holds the version back; a node that
+                     a candidate whose log is ahead; one that refused a voter of its list for that reason is `outpaced`
+                     (`Node.outpaced`, set in `Election.vote`, cleared by the next leader it hears, by a step down and
+                     by a restart) and campaigns at its timeout, counting none of its own vote and only the voters of
+                     its list; if elected it leads until an entry of its term is committed and steps down then, as
+                     the leader that its removal took out: one that refused nobody, a joining node and a node of other
+                     data (`foreign?`) stay quiet), every member gets the log and holds the version back; a node that
                      is `joining` (`Config.joining`) starts with no members and never elects itself from its options; the
                      uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
                      carry it; `trusts?` says whether a message is of the data that the record of its sender names (a
@@ -356,11 +361,16 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      numbers; test/ has the properties of the log against a model and of the messages, and the
                      simulator (no `_test` in the names of its modules, which only tests import, so they are not in
                      src/): cluster.agc the nodes, a network and a disk for each node that takes its time, stepped by
-                     hand (core_test.agc, elections, and replication_test.agc, replication, commit, Figure 8, run on
+                     hand (core_test.agc, the votes, core_leader_test.agc, the leaders and roles, and replication_test.agc, replication, commit, Figure 8, run on
                      it), sim.agc the same under a manual clock that jumps to the next event, with seeded loss,
                      duplication, delay, cuts, crashes and slow disks, and `Sim.play`, which also proves that a leader
                      is elected and commands commit after the faults stop (a plan is a value that a seed replays),
-                     invariants.agc the rules of Figure 3 and of the disk, checked by both after every step, and those
+                     invariants.agc the rules of Figure 3 and of the disk, checked by both after every step (`leave`: a member
+                     that does not vote and that no uncommitted change took out campaigns only after it refused a voter
+                     for a log behind its own since the last leader it heard, read from what it sent and from the
+                     message that made it a follower; `ballots`: a candidate counts only the votes of the voters of its
+                     list; `changing`: a leader that is no voter was elected as a listed member and has committed no
+                     entry of its term), and those
                      of the versions (a plan has `versions` for the nodes and a restart upgrades one by `newest`;
                      `applying` checks that no node is handed an entry under a version that it does not support, that
                      the version never goes down and that a snapshot has the version of its entries);
@@ -421,7 +431,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      a million steps per test and a million more, pooled for the file: the run of a test file may use
                      up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3 to 0.7 million of it on
                      average (1.7 at most: 0.7 and 1.6 for a run of the changes property). The two random properties
-                     of core_test.agc, which is the file closest to its budget, run 40 and 28 times.
+                     of core_test.agc (the election safety, with 12 other tests) and core_leader_test.agc (the fair
+                     network, with 7), the files closest to their budget (two files pool 23 million steps where
+                     one had 22), run 40 and 32 times, a run costing about 0.25 million: 45 and 36 failed one run in 30.
                      sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default:
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;

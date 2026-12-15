@@ -60,12 +60,17 @@ end
 ## vote the candidate then needs (a leader that appended the promotion of the only other member and crashed). A vote
 ## that a candidate does not count costs nothing: only a node that is counted by the list of the candidate matters.
 ## A node whose record names other data than its own (`foreign?`) grants none: it is not that member.
+##
+## A member that does not vote and refuses a voter because its own log is ahead of the voter's is `outpaced`: it may
+## hold the log that the group needs (it was appended to it, and no voter has it yet), so it is the only one that can
+## win, and it starts an election at its timeout (thesis 4.2.2: a node that its list leaves out may). It never does
+## otherwise, and a leader that it hears clears it.
 def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   free = node.voted_for == none or node.voted_for == some(candidate)
   eligible = not foreign?(node) and (not non_voting?(node) or ahead?(node.log, request))
   granted = eligible and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
-  voter = grant(node, candidate, granted)
+  voter = grant(node, candidate, granted).with(outpaced: node.outpaced or outpaces?(node, candidate, request))
 
   reply = Rpc.VoteReply(term: voter.term, granted: granted, uid: node.config.uid)
   Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
@@ -124,6 +129,18 @@ def lead(node: Node) -> Stepped
 
   raised = Replication.raising(noop.node)
   Stepped(node: raised.node, effects: noop.effects + raised.effects)
+end
+
+# A voter of the list of the node asks, in the term of the node, with a log behind its own.
+def outpaces?(node: Node, candidate: String, request: Rpc.RequestVote) -> Bool
+  (
+    non_voting?(node) and
+    not foreign?(node) and
+    node.role != Role.Leader and
+    request.term == node.term and
+    voter_peers(node).include?(candidate) and
+    not up_to_date?(node.log, request)
+  )
 end
 
 def grant(node: Node, candidate: String, granted: Bool) -> Node

@@ -417,6 +417,8 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try Invariants.stranger(c.history, before, stepped, input)
   try Invariants.signed(uid(c, i), stepped)
   heard = try Invariants.counting(Invariants.hearing(c.history, stepped, input), before, stepped, input)
+  heard = try Invariants.leave(heard, i, before, stepped, input)
+  try Invariants.ballots(stepped)
   replayed = try replay(c.with(history: heard), i, stepped)
   sent = try flights(c, i, stepped)
   disks = c.saved.set(i, replayed.saved)

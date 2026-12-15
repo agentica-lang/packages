@@ -956,3 +956,87 @@ def test_a_node_that_is_joining_does_not_elect_itself_from_its_own_options() -> 
   back = Core.recover(joining_config(), 0, Core.Saved(term: 1, voted_for: none, log: voter)).unwrap!
   Test.eq(requests_to(Core.step(back, Core.Input.Tick(back.deadline))), ["a"])
 end
+
+def noop_entry(index: Int, term: Int) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
+end
+
+# The state of packages#523 with a, b, c as the committed voters: `d` was added as a member that catches up (entry 2),
+# and has the no-op of term 2 that a leader that is gone wrote after it; `a` holds an entry of term 1 that makes `d` a
+# voter, and `b` has only the entries up to the addition.
+def stray(record: String = "", uid: String = "") -> Core.Node
+  added = config_entry_of(2, 1, Types.voters(names()) + [joining().with(uid: record)])
+  log = Log.append(Log.empty(), [noop_entry(1, 1), added, noop_entry(3, 2)])
+  Core.recover(Cluster.config(names(), "d", 3, uid: uid), 0, Core.Saved(term: 2, voted_for: none, log: log)).unwrap!
+end
+
+def behind(me: String, promoted: Bool) -> Core.Node
+  entries = [noop_entry(1, 1), config_entry_of(2, 1, Types.voters(names()) + [joining()])]
+  node_of(me, Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), entries + promotion(promoted))))
+end
+
+def promotion(promoted: Bool) -> List[Types.Entry]
+  if promoted
+    [config_entry(3, 1, four())]
+  else
+    []
+  end
+end
+
+def test_a_member_that_does_not_vote_and_has_the_longest_log_is_elected_by_the_voters_and_steps_down_when_it_commits() -> Result[Void]
+  d = stray()
+  try Test.eq(requests_to(Core.step(d, Core.Input.Tick(d.deadline))), [])
+  # `b` asks for votes with a log that is behind: it is refused, and then `d` is the node that may win.
+  refused = listen(d, "b", Cluster.request(3, "b", 2, 1))
+  try Test.eq(sent_to(refused, "b"), [Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: false))])
+  asked = Core.step(refused.node, Core.Input.Tick(refused.node.deadline))
+  try Test.eq(requests_to(asked).sort, ["a", "b", "c"])
+  try Test.eq(asked.node.role, Core.Role.Candidate([]))
+  try Test.eq(asked.node.term, 4)
+  request = sent_to(asked, "a")[0]
+  # `a` has `d` in its voters and `b` has it out of them: both hear it, and grant it as its log is ahead of theirs.
+  from_a = listen(behind("a", true), "d", request)
+  from_b = listen(behind("b", false), "d", request)
+  try Test.eq(sent_to(from_a, "d"), [Rpc.Message.Voted(Rpc.VoteReply(term: 4, granted: true))])
+  try Test.eq(sent_to(from_b, "d"), sent_to(from_a, "d"))
+  one = listen(asked.node, "a", sent_to(from_a, "d")[0])
+  try Test.eq(one.node.role, Core.Role.Candidate(["a"]))
+  led = listen(one.node, "b", sent_to(from_b, "d")[0])
+  try Test.eq(led.node.role, Core.Role.Leader)
+  # It leads until an entry of its term is committed by the voters of its list, and does not count itself.
+  written = Core.step(led.node, Core.Input.Persisted(4, 4)).node
+  first = hear(written, "a", reply(4, 4))
+  try Test.eq(first.role, Core.Role.Leader)
+  try Test.eq(first.commit_index, 0)
+  done = Core.step(first, Core.Input.Received("b", reply(4, 4)))
+  try Test.eq(done.node.commit_index, 4)
+  try Test.eq(done.node.role, Core.Role.Follower(none))
+  try Test.eq(done.node.outpaced, false)
+  Test.eq(done.effects.include?(Core.Effect.Deposed), true)
+end
+
+def test_a_member_that_does_not_vote_asks_for_votes_only_after_refusing_a_voter_whose_log_is_behind_its_own() -> Result[Void]
+  d = stray()
+  # A request that is not behind is no cause (a member that does not vote grants it only when it is ahead), one of a
+  # name that is no voter is not heard, and a stale one is refused.
+  ahead = listen(d, "b", Cluster.request(3, "b", 4, 2))
+  try Test.eq(sent_to(ahead, "b"), [Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: true))])
+  level = listen(d, "b", Cluster.request(3, "b", 3, 2))
+  try Test.eq(level.node.outpaced, false)
+  try Test.eq(requests_to(Core.step(level.node, Core.Input.Tick(level.node.deadline))), [])
+  try Test.eq(listen(d, "z", Cluster.request(3, "z", 2, 1)).node.outpaced, false)
+  try Test.eq(listen(d, "b", Cluster.request(1, "b", 2, 1)).node.outpaced, false)
+  refused = listen(d, "b", Cluster.request(3, "b", 2, 1)).node
+  try Test.eq(refused.outpaced, true)
+  # The leave ends with the leader that it hears, and with a restart.
+  append = Rpc.AppendEntries(term: 3, leader: "a", prev_index: 0, prev_term: 0, entries: [], leader_commit: 0)
+  followed = hear(refused, "a", Rpc.Message.Append(append))
+  try Test.eq(followed.outpaced, false)
+  try Test.eq(requests_to(Core.step(followed, Core.Input.Tick(followed.deadline))), [])
+  back = Core.recover(Cluster.config(names(), "d", 3), 0, Core.saved(refused)).unwrap!
+  try Test.eq(requests_to(Core.step(back, Core.Input.Tick(back.deadline))), [])
+  # A node that holds the record of other data under its name is not that member: it asks for nothing.
+  other = stray(record: "x", uid: "u")
+  asked = listen(other, "b", Cluster.request(3, "b", 2, 1)).node
+  Test.eq(requests_to(Core.step(asked, Core.Input.Tick(asked.deadline))), [])
+end
