@@ -526,9 +526,8 @@ def uid_of(dir: String) -> Result[String]
   ok((try saved).uid)
 end
 
-# A directory that holds data and no uid file is one of raft 0.2.0: it has none and keeps none. A uid file that
-# is damaged
-# or is not a uid is `raft.corrupt`, and no new uid takes its place.
+# A directory that holds data and no uid file is one of raft 0.2.0: it has none and keeps none. A uid file that is
+# damaged or is not a uid is `raft.corrupt`, and no new uid takes its place.
 def test_a_directory_with_data_and_no_uid_has_none_and_a_damaged_uid_file_is_corrupt_and_not_replaced() -> Result[Void]
   within(
     ->(dir: String) {

@@ -136,16 +136,21 @@ def start[S](
     )
   end
 
-  if Core.foreign?(node)
-    if not config.join
-      return error(
-        "raft: #{config.group} lists #{transport.me} with other data than its storage holds (uid #{saved.uid})",
-        kind: Types.IDENTITY,
-      )
-    end
+  if Core.foreign?(node) and not config.join
+    return error(
+      "raft: #{config.group} lists #{transport.me} with other data than its storage holds (uid #{saved.uid})",
+      kind: Types.IDENTITY,
+    )
+  end
 
+  # A first member that has `join` by mistake and a replacement under an old name look the same here.
+  if (
+    config.join and
+    (Core.foreign?(node) or config.members.include?(transport.me)) and
+    not Core.status(node, 0, 0).joined
+  )
     Logger.warning(
-      "raft: the lists of its storage hold the name of this member with other data than its uid, so it waits to be added",
+      "raft: this member has `join` and no committed list of its storage holds it as its own data, so it never campaigns: a first member of a group starts without `join`, and one that is added waits to be added",
       {"member": transport.me, "uid": saved.uid},
     )
   end

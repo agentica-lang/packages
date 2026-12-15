@@ -262,7 +262,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      replaces, deleted only after the snapshot is durable), recovery by the policy of `Record`; a
                      directory fsync is a rename over a small file with `Path.replace`, the one std gives),
                      src/adapters/disk/vote.agc (term and vote in one file with a crc, replaced whole),
-                     src/adapters/disk/identity.agc (the uid file of a directory: `Saved.uid`, `Raft.uid`, `Config.join`, `raft.identity`), src/adapters/disk/commit.agc (the
+                     src/adapters/disk/identity.agc (the uid file of a directory; what is data in it is `Segments.data?`: `Saved.uid`, `Raft.uid`, `Config.join`, `raft.identity`), src/adapters/disk/commit.agc (the
                      commit index and the removed flag, the same, but a hint: the writer task keeps the latest pair from `Job.Commit` and
                      writes it at most once in `commit_ms`, when idle, before a `load` and at `close`, after the entries it counts; a file
                      missing or damaged is 0 and a warning), src/adapters/disk/framed.agc (the crc and the replace that vote and commit share),

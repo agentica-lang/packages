@@ -7,6 +7,7 @@ import Memstore from "../src/adapters/memstore"
 import Places from "places"
 import Ports from "../src/ports"
 import Raft from "../src/raft"
+import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 import Vote from "../src/adapters/disk/vote"
 
@@ -200,7 +201,7 @@ end
 def test_a_member_that_is_to_join_and_finds_its_name_listed_with_other_data_says_so_when_it_starts() -> Result[Void]
   seen: ATS[String, Int] = ATS.new()
   try Logger.attach("raft-join-test", Logger.Level.Warning) do |event|
-    if event.message.include?("other data than its uid")
+    if event.message.include?("a first member of a group starts without `join`")
       seen.put("said", seen.get("said").unwrap_or(0) + 1)
     end
   end
@@ -209,6 +210,50 @@ def test_a_member_that_is_to_join_and_finds_its_name_listed_with_other_data_says
   try kept(store, listing("0123456789abcdef0123456789abcdef", Types.Membership.Voter))
   status = try quiet(Raft.Config(members: ["a"], join: true), store, 100)
   _ = Logger.detach("raft-join-test")
+  try Test.eq(status.joined, false)
+  Test.eq(seen.get("said").unwrap_or(0), 1)
+end
+
+# A joiner restarts with its Add in the log and not committed, and a leader of the group cuts that entry: it stays a
+# follower of that leader and never makes a group of its own from its options.
+def test_a_member_that_is_to_join_stays_a_follower_when_a_leader_cuts_its_add_after_a_restart() -> Result[Void]
+  store = Memstore.new()
+  try kept(store, listing(Memstore.saved(store).uid, Types.Membership.Promotable), false)
+  net = Memnet.new()
+  clock = Raft.manual()
+  config = Raft.Config(members: ["n0"], join: true)
+  member = try Raft.start(config, Group.machine(), Memnet.transport(net, "n0"), Memstore.storage(store), clock.ticks)
+  cut = Rpc.AppendEntries(
+    term: 2,
+    leader: "a",
+    prev_index: 0,
+    prev_term: 0,
+    entries: [Types.Entry(index: 1, term: 2, kind: Types.EntryKind.Noop, data: "".bytes)],
+    leader_commit: 0,
+  )
+
+  frame = try Rpc.encode(Rpc.Envelope(group: config.group, from: "a", message: Rpc.Message.Append(cut)))
+  try Memnet.transport(net, "a").send.call("n0", frame)
+  try clock.advance.call(300)
+  status = try Raft.status(member)
+  try Raft.stop(member)
+  try Test.eq(status.role, Raft.Role.Follower)
+  try Test.eq(status.term, 2)
+  try Test.eq(status.leader, some("a"))
+  Test.eq(status.joined, false)
+end
+
+# A first member that has `join` by mistake (the members of the options have records with no uid) is told so.
+def test_a_member_that_has_join_and_is_in_the_members_of_its_options_logs_that_it_is_not_held() -> Result[Void]
+  seen: ATS[String, Int] = ATS.new()
+  try Logger.attach("raft-join-options", Logger.Level.Warning) do |event|
+    if event.message.include?("a first member of a group starts without `join`")
+      seen.put("said", seen.get("said").unwrap_or(0) + 1)
+    end
+  end
+
+  status = try quiet(Raft.Config(members: ["a", "n0"], join: true), Memstore.new(), 100)
+  _ = Logger.detach("raft-join-options")
   try Test.eq(status.joined, false)
   Test.eq(seen.get("said").unwrap_or(0), 1)
 end

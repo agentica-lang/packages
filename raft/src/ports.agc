@@ -155,12 +155,14 @@ end
 ## repeat. A member holds at most `max_pending` commands and as many reads that wait for an answer (those of its
 ## callers, and those that followers forward to it); one more is refused with `raft.busy` and nothing is done.
 ##
-## `join` starts a member that is not one of the first members of its group: its `members` are the ones to be reached,
-## and it need not be in them. It starts with no members of its own, so it never campaigns and never makes a group,
-## whatever `members` says (`Status.joined` is false), until its storage holds a list of the group that has it by its
-## uid. Keep `join` in the options of that member on every start: it is of no effect once the list is there. It needs a
-## storage that keeps a uid (`raft.argument` for one that does not). With no `join` a member is one of the first
-## members of its group, so `members` hold it.
+## `join` is for a member that is added to a group later, never for one of the first members: its `members` are the
+## ones to be reached, and it need not be in them. It starts with no members of its own, so it never campaigns and never
+## makes a group, whatever `members` says (`Status.joined` is false), until a list of its log or snapshot has it by its
+## uid. Keep `join` in the options of that member on every start, also after it is listed: without it the member is a
+## voter of `members` while it waits, and may lead a group of one, and after it was added `members` must have it. With
+## `join` on the first members of a group, the group never forms (the start logs a warning). It needs a storage that
+## keeps a uid (`raft.argument` for one that does not). With no `join` a member is one of the first members of its
+## group, so `members` hold it.
 struct Config
   members: List[String]
   group: String = "raft"
