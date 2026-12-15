@@ -16,6 +16,12 @@ struct Change
   members: List[Types.Member]
 end
 
+## A member that a `Config` entry at `index` removes, as the list before it held it.
+struct Leaver
+  index: Int
+  record: Types.Member
+end
+
 ## The data of a `Config` entry, an error when the list does not encode (over 64 MiB).
 def data(members: List[Types.Member]) -> Result[Bytes] = Term.encode(Change(members: members))
 
@@ -77,7 +83,8 @@ def resized(node: Node, members: List[Types.Member]) -> Node
   before = peers(node)
   progress = node.progress
   for peer in before
-    progress = progress.put(peer, progress_of(node, peer).with(leaves_at: at))
+    known = progress_of(node, peer)
+    progress = progress.put(peer, known.with(leaves_at: at, record: record_of(node.members, peer)))
   end
 
   for peer in peers(held)
@@ -136,18 +143,24 @@ end
 ## it: a new leader sends each the log up to there, as the leader that made the entry does. A leader that has not
 ## learned a commit yet (or that restarted: `recover` knows none) holds more than one such entry, and a name that a
 ## later one adds back is not leaving.
-def leaving(node: Node) -> Map[String, Int]
+def leaving(node: Node) -> Map[String, Leaver]
   open = open_configs(node)
   return {} if open.empty?
 
   listed = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
   current = Types.names(listed)
-  gone: Map[String, Int] = {}
+  gone: Map[String, Leaver] = {}
   for entry in open
+    before = listed
     listed = read(entry).unwrap_or(listed)
     kept = Types.names(listed)
     removed = current.select(->(name) { not kept.include?(name) })
-    gone = removed.reduce(gone, ->(held, name) { held.put(name, entry.index) })
+    for name in removed
+      for member in named(before, name)
+        gone = gone.put(name, Leaver(index: entry.index, record: member))
+      end
+    end
+
     gone = kept.reduce(gone, ->(held, name) { held.delete(name) })
     current = kept
   end
@@ -234,11 +247,11 @@ def trusts?(node: Node, name: String, uid: String) -> Bool
     return Types.same_data?(member, uid) if member.name == name
   end
 
-  if node.progress.has_key?(name)
-    before = at(node.log, progress_of(node, name).leaves_at - 1, node.snapshot, starting(node.config))
-    named(before, name).all?(->(member) { Types.same_data?(member, uid) })
-  else
-    true
+  return true if not node.progress.has_key?(name)
+
+  case progress_of(node, name).record
+    some(member) -> Types.same_data?(member, uid)
+    none -> false
   end
 end
 
@@ -325,6 +338,14 @@ end
 # need not overlap, so a replacement of data goes through a removal and an addition, two changes that each do.
 def swaps?(before: List[Types.Member], after: List[Types.Member]) -> Bool
   after.any?(->(member) { named(before, member.name).any?(->(old) { old.uid != member.uid }) })
+end
+
+def record_of(members: List[Types.Member], name: String) -> Optional[Types.Member]
+  for member in members
+    return some(member) if member.name == name
+  end
+
+  none
 end
 
 def named(members: List[Types.Member], name: String) -> List[Types.Member]

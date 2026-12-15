@@ -106,10 +106,70 @@ def test_a_message_of_other_data_moves_no_term_and_is_not_answered() -> Result[V
     try Test.eq(hear(leading, "b", message).term, 9)
   end
 
-  # A candidate that holds a vote request of other data is not granted either, whatever its log.
   follower = node_of("c", "uc")
-  try Test.eq(Core.step(follower, Core.Input.Received("b", request("other", 3))).effects, [])
+  try Test.eq(
+    Core.step(follower, Core.Input.Received("b", request("other", 3))),
+    Core.Stepped(node: follower, effects: []),
+  )
+
   Test.eq(hear(follower, "b", request("ub", 3)).voted_for, some("b"))
+end
+
+def ahead_request(uid: String, term: Int) -> Rpc.Message
+  Rpc.Message.Request(Rpc.RequestVote(term: term, candidate: "b", last_log_index: 2, last_log_term: 1, uid: uid))
+end
+
+def test_a_candidate_of_other_data_is_heard_only_when_its_log_is_ahead_and_the_node_does_not_lead() -> Result[Void]
+  follower = node_of("c", "uc")
+  try Test.eq(hear(follower, "b", request("other", 9)), follower)
+  try Test.eq(hear(follower, "b", ahead_request("other", 9)).term, 9)
+  leading = committed()
+  try Test.eq(hear(leading, "b", ahead_request("other", 9)), leading)
+  Test.eq(hear(leading, "b", ahead_request("ub", 9)).term, 9)
+end
+
+def five() -> List[String] = ["a", "b", "c", "d", "e"]
+
+def five_with(buid: String) -> List[Types.Member]
+  [record("a", "ua"), record("b", buid), record("c", "uc"), record("d", "ud"), record("e", "ue")]
+end
+
+def lagging(me: String, uid: String, entries: List[Types.Entry]) -> Core.Node
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), entries))
+  Core.recover(Cluster.config(five(), me, 3, uid: uid), 0, saved).unwrap!
+end
+
+def sent_to(stepped: Core.Stepped, to: String) -> List[Rpc.Message]
+  stepped.effects.flat_map(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(peer, message) if peer == to -> [message]
+        _ -> []
+      end
+    },
+  )
+end
+
+def deliver(to_node: Core.Node, from: String, stepped: Core.Stepped, to: String) -> Core.Stepped
+  Core.step(to_node, Core.Input.Received(from, sent_to(stepped, to)[0]))
+end
+
+# `b` was removed and added again with other data; `d` has the removal and `e` neither, and `a` and `c` are gone for
+# good. Only the members that know the new record can count `b`, and the others must still vote for it, or three of
+# five never answer.
+def test_a_member_added_again_is_elected_by_voters_that_lag_its_removal_and_its_new_record() -> Result[Void]
+  first = config_entry(1, five_with("ub1"))
+  second = config_entry(2, [record("a", "ua"), record("c", "uc"), record("d", "ud"), record("e", "ue")])
+  third = config_entry(3, five_with("ub2"))
+  b = lagging("b", "ub2", [first, second, third])
+  d = lagging("d", "ud", [first, second])
+  e = lagging("e", "ue", [first])
+  asking = Core.step(b, Core.Input.Tick(b.deadline))
+  at_d = deliver(d, "b", asking, "d")
+  at_e = deliver(e, "b", asking, "e")
+  after_d = deliver(asking.node, "d", at_d, "b")
+  after_e = deliver(after_d.node, "e", at_e, "b")
+  Test.eq(after_e.node.role, Core.Role.Leader)
 end
 
 def test_a_member_that_catches_up_is_made_a_voter_only_by_the_replies_of_its_own_data() -> Result[Void]
@@ -145,6 +205,24 @@ def test_a_node_whose_record_names_other_data_neither_campaigns_nor_votes() -> R
   try Test.eq(sent_uids(Core.step(back, Core.Input.Tick(back.deadline))), ["ub", "ub"])
   bare = Core.recover(Cluster.config(["a", "b", "c"], "b", 5), 0, Cluster.fresh()).unwrap!
   Test.eq(sent_uids(Core.step(bare, Core.Input.Tick(bare.deadline))), ["", ""])
+end
+
+# Its log removes it from the voters while the entry is open, which would make it campaign as the group may need
+# it, but
+# the record that does is of other data.
+def test_a_node_that_an_open_change_demotes_does_not_campaign_when_the_record_is_of_other_data() -> Result[Void]
+  demoted = [
+    record("a", "ua"),
+    record("b", "ub"),
+    Types.Member(name: "c", membership: Types.Membership.Promotable, uid: "uc"),
+  ]
+
+  log = Log.append(Log.empty(), [config_entry(1, group()), config_entry(2, demoted)])
+  saved = Core.Saved(term: 1, voted_for: none, log: log)
+  own = Core.recover(Cluster.config(["a", "b", "c"], "c", 3, uid: "uc"), 0, saved).unwrap!
+  try Test.assert(Core.step(own, Core.Input.Tick(own.deadline)).effects != [], "its own data did not campaign")
+  foreign = Core.recover(Cluster.config(["a", "b", "c"], "c", 3, uid: "new"), 0, saved).unwrap!
+  Test.eq(Core.step(foreign, Core.Input.Tick(foreign.deadline)).effects, [])
 end
 
 def test_a_record_with_no_uid_is_not_checked() -> Result[Void]
@@ -193,6 +271,21 @@ def test_a_member_that_left_is_told_when_its_own_data_answers() -> Result[Void]
   wiped = beat(hear(settled, "c", ack(3, "other", round: round)))
   try Test.assert(wiped.progress.has_key?("c"), "the leader took the answer of another's data for a farewell")
   Test.assert(not beat(hear(settled, "c", ack(3, "uc", round: round))).progress.has_key?("c"), "no farewell")
+end
+
+# What the leader keeps of a member that left does not come from its log, which a snapshot cuts.
+def test_a_member_that_left_is_still_checked_after_a_snapshot_past_its_removal() -> Result[Void]
+  removing = Core.step(committed(), Core.Input.Change([record("a", "ua"), record("b", "ub")])).node
+  settled = hear(Core.step(removing, Core.Input.Persisted(3, 2)).node, "b", ack(3, "ub"))
+  round = settled.progress["c"].farewell
+  made = Types.Snapshot(index: 3, term: 2, members: Core.members_at(settled, 3), bytes: "state".bytes)
+  taken = Core.step(settled, Core.Input.Snapshotted(made)).node
+  try Test.eq(taken.snapshot, some(made))
+  try Test.eq(hear(taken, "c", ack(3, "other", term: 9, round: round)), taken)
+  try Test.eq(beat(hear(taken, "c", ack(3, "other", round: round))).progress.has_key?("c"), true)
+  try Test.eq(beat(hear(taken, "c", ack(3, "uc", round: round))).progress.has_key?("c"), false)
+  nothing = taken.with(progress: taken.progress.put("c", taken.progress["c"].with(record: none)))
+  Test.eq(hear(nothing, "c", ack(3, "uc", term: 9, round: round)), nothing)
 end
 
 def test_every_message_that_a_node_sends_carries_its_uid() -> Result[Void]

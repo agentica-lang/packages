@@ -327,9 +327,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      is `joining` (`Config.joining`) starts with no members and never elects itself from its options; the
                      uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
                      carry it; `trusts?` says whether a message is of the data that the record of its sender names (a
-                     record with no uid, as the options give, names any), `heard_from?` drops a vote, a reply or a request
-                     that is not, whole, so it moves no term, and a node whose own record names other data (`foreign?`)
-                     neither campaigns nor votes; a change never alters the uid of a member that stays: the data of a
+                     record with no uid, as the options give, names any; a member that left is checked against the
+                     `Progress.record` that the leader kept), `heard_from?` drops a vote or a reply that is not, whole, so it
+                     moves no term, and a request that is not unless its log is ahead and the node does not lead, and a
+                     node whose own record names other data (`foreign?`) neither campaigns nor votes; a change never alters the uid of a member that stays: the data of a
                      name is replaced by removing it and adding it again),
                      src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
                      log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
@@ -367,8 +368,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      overwritten, a leader that hears no answer, a crash during replication), reads_test.agc the rules
                      of the reads in the core (the simulator's `Read` act asks every leader, and `Invariants.reading`
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
-                     says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a time,
-                     uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of data), calls_test.agc the rules of the pure `Calls` (forwarding,
+                     says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a
+                     time, uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of
+                     data), calls_test.agc the rules of the pure `Calls` (forwarding,
                      term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that

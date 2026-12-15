@@ -108,7 +108,11 @@ def lead(node: Node) -> Stepped
 
   leaving = Members.leaving(node)
   for peer in leaving.keys
-    progress = progress.put(peer, Progress(next_index: start, match_index: 0, leaves_at: leaving[peer]))
+    gone = leaving[peer]
+    progress = progress.put(
+      peer,
+      Progress(next_index: start, match_index: 0, leaves_at: gone.index, record: some(gone.record)),
+    )
   end
 
   leader = node.with(role: Role.Leader, progress: progress, logged_version: Versions.logged(node.log, node.snapshot))

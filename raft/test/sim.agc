@@ -508,6 +508,13 @@ def present(s: Sim, leader: Core.Node) -> List[Int]
   Invariants.members_of(s.cluster.names, leader).select(->(i) { not s.gone[i] and named_data?(s, leader, i) })
 end
 
+def lost_in_committed?(s: Sim, i: Int) -> Bool
+  history = s.cluster.history
+  committed = Invariants.members_after(history.committed, history.committed.size, Cluster.initial_names(s.cluster))
+  held = committed.select(->(member) { member.name == s.cluster.names[i] })
+  held.any?(->(member) { Invariants.lost?(history, i, member) })
+end
+
 def named_data?(s: Sim, leader: Core.Node, i: Int) -> Bool
   held = leader.members.select(->(member) { member.name == s.cluster.names[i] })
   held.all?(->(member) { not Invariants.lost?(s.cluster.history, i, member) })
@@ -944,7 +951,7 @@ def revive(s: Sim, i: Int) -> Result[Sim]
       ok(
         s.with(
           up: s.up.set(i, true),
-          forgot: s.forgot.set(i, removed.some? or s.wiped[i]),
+          forgot: s.forgot.set(i, removed.some? or (s.wiped[i] and lost_in_committed?(s, i))),
           cluster: try Cluster.restart(waking, i),
         ),
       )

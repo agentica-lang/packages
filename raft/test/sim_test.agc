@@ -451,6 +451,9 @@ def test_a_leader_stops_sending_to_a_node_that_left_only_when_its_disk_holds_its
   behind = [disk_with(log), disk_with(log), disk_with(log.take(1))]
   try refused(Invariants.farewell(h, names(), before, after, behind), "before its disk held the entry 2")
   try Invariants.farewell(h, names(), before, after, [disk_with(log), disk_with(log), disk_with(log)])
+  # What a wiped node acked covers the entries that its disk held when it was wiped, and no later one.
+  try refused(Invariants.farewell(Invariants.wiped(h, 2, 1), names(), before, after, behind), "before its disk held")
+  try Invariants.farewell(Invariants.wiped(h, 2, 2), names(), before, after, behind)
   # A leader that stops leading drops what it knew of every node.
   try Invariants.farewell(h, names(), before, after.with(role: Core.Role.Follower(none)), behind)
   refused(
@@ -699,7 +702,50 @@ def test_a_message_of_other_data_than_its_record_must_change_nothing_and_say_not
   # The data that the record names may change it, and so may a message from a name that has no uid in its record.
   try Invariants.stranger(node, moved, voted.call("u1.0"))
   other = Core.Input.Received("n2", Rpc.Message.Voted(Rpc.VoteReply(term: 5, granted: true, uid: "u2.1")))
-  Invariants.stranger(node, moved, other)
+  try Invariants.stranger(node, moved, other)
+  # A member that left is only in the progress of the leader, with the record that it had.
+  left = Types.Member(name: "n3", uid: "u3.0")
+  leading = node.with(
+    role: Core.Role.Leader,
+    progress: {"n3": Core.Progress(next_index: 1, match_index: 0, record: some(left))},
+  )
+
+  ack = ->(uid: String) {
+    Core.Input.Received(
+      "n3",
+      Rpc.Message.Appended(Rpc.AppendReply(term: 5, success: true, match_index: 0, round: 0, uid: uid)),
+    )
+  }
+
+  try refused(
+    Invariants.stranger(leading, Core.Stepped(node: leading.with(term: 5), effects: []), ack.call("u3.1")),
+    "of the data u3.1",
+  )
+
+  try Invariants.stranger(leading, Core.Stepped(node: leading.with(term: 5), effects: []), ack.call("u3.0"))
+  nobody = leading.with(progress: {"n3": Core.Progress(next_index: 1, match_index: 0)})
+  try refused(
+    Invariants.stranger(nobody, Core.Stepped(node: nobody.with(term: 5), effects: []), ack.call("u3.0")),
+    "of the data u3.0",
+  )
+
+  # A request that is ahead of the log of a node that does not lead is heard whoever sends it.
+  ahead = Core.Input.Received(
+    "n1",
+    Rpc.Message.Request(Rpc.RequestVote(term: 5, candidate: "n1", last_log_index: 9, last_log_term: 9, uid: "u1.1")),
+  )
+
+  try Invariants.stranger(node, moved, ahead)
+  refused(Invariants.stranger(leading, moved, ahead), "of the data u1.1")
+end
+
+def test_a_message_must_say_the_uid_of_the_data_of_its_sender() -> Result[Void]
+  node = node_with([])
+  vote = Rpc.Message.Voted(Rpc.VoteReply(term: 5, granted: true, uid: "u0.0"))
+  sent = Core.Stepped(node: node, effects: [Core.Effect.Send("n1", vote)])
+  try Invariants.signed("u0.0", sent)
+  try refused(Invariants.signed("u0.1", sent), "of the data u0.0, and its own is u0.1")
+  Invariants.signed("u0.1", Core.Stepped(node: node, effects: [Core.Effect.Send("n1", append_of([]))]))
 end
 
 def test_a_vote_is_counted_by_one_candidate_in_a_term() -> Result[Void]
@@ -730,9 +776,10 @@ def test_a_node_that_lost_its_disk_has_voted_in_no_term_and_what_it_acked_counts
   history = try Invariants.voting(Invariants.empty(3), 0, voter)
   again = voter.with(voted_for: some("n2"))
   try refused(Invariants.voting(history, 0, again), "voted for n1 and for n2 in term 3")
-  try Invariants.voting(Invariants.wiped(history, 0), 0, again)
+  try Invariants.voting(Invariants.wiped(history, 0, 1), 0, again)
   held = Invariants.empty(3).with(committed: [seven], quorums: {1: [0, 1, 2]})
   disks = [disk_with([seven]), disk_with([]), disk_with([])]
   try refused(Invariants.durable(held, disks), "disk of 1 of 3")
-  Invariants.durable(Invariants.wiped(held, 1), disks)
+  try refused(Invariants.durable(Invariants.wiped(held, 1, 0), disks), "disk of 1 of 3")
+  Invariants.durable(Invariants.wiped(held, 1, 1), disks)
 end

@@ -36,7 +36,8 @@ import Snapshots from "snapshots"
 ## `uid` names the data of this node, which it puts in every message that votes or answers (the storage that makes and
 ## keeps it is a later work; the options give it for now). The record of its own name in its members that has another
 ## `uid` is of another member (the data of this one was lost): the node does not campaign nor vote as it. A record
-## with no `uid` is not checked.
+## with no `uid` is not checked. `Raft.start` does not set it yet, so until the storage does, no member checks
+## anything.
 struct Config
   me: String
   members: List[String]
@@ -76,6 +77,7 @@ struct Progress
   version: Optional[Int] = none
   leaves_at: Int = 0
   farewell: Int = 0
+  record: Optional[Types.Member] = none
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the

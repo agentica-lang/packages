@@ -371,7 +371,11 @@ def restart(c: Cluster, i: Int) -> Result[Cluster] = come_back(c, i, true)
 ## The node comes back on an empty disk with another uid, having lost its votes and its entries. The simulator wipes
 ## only the nodes that the options do not list, whose records in a `Config` entry have a uid.
 def wipe(c: Cluster, i: Int) -> Result[Cluster]
-  lost = c.with(saved: c.saved.set(i, fresh()), history: Invariants.wiped(c.history, i))
+  lost = c.with(
+    saved: c.saved.set(i, fresh()),
+    history: Invariants.wiped(c.history, i, Log.last_index(c.saved[i].log)),
+  )
+
   come_back(lost, i, false)
 end
 
@@ -414,6 +418,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   stepped = Core.step(before, input)
   try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
   try Invariants.stranger(before, stepped, input)
+  try Invariants.signed(uid(c, i), stepped)
   heard = try Invariants.counting(Invariants.hearing(c.history, stepped, input), before, stepped, input)
   replayed = try replay(c.with(history: heard), i, stepped)
   sent = try flights(c, i, stepped)
