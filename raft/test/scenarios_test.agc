@@ -657,10 +657,6 @@ def test_a_member_that_comes_back_wiped_counts_for_nothing_until_it_is_removed_a
   Test.eq(Log.last_index(replaced.cluster.nodes[3].log), Log.last_index(replaced.cluster.nodes[leader].log))
 end
 
-def noop(index: Int, term: Int) -> Types.Entry
-  Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
-end
-
 # The state of packages#523. n2 led term 2 and is gone for good. n0 has an entry of term 1 that makes n3 a voter, which
 # n2 never had, so n3 is a voter to n0 and needs 3 of 4 votes; n1 has the entries up to the addition of n3, and n3 has
 # the no-op of n2, which is ahead of both. n3 is no voter in its own list, and no one else can win.
@@ -671,9 +667,13 @@ def test_a_member_that_does_not_vote_with_the_longest_log_leads_until_it_commits
   )
 
   promoting = Types.voters(["n0", "n1", "n2"]) + [Types.Member(name: "n3", uid: Invariants.uid_of(3, 0))]
-  base = [noop(1, 1), Types.Entry(index: 2, term: 1, kind: Types.EntryKind.Config, data: Members.data(adding).unwrap!)]
+  base = [
+    Cluster.noop(1, 1),
+    Types.Entry(index: 2, term: 1, kind: Types.EntryKind.Config, data: Members.data(adding).unwrap!),
+  ]
+
   held = base + [Types.Entry(index: 3, term: 1, kind: Types.EntryKind.Config, data: Members.data(promoting).unwrap!)]
-  ahead = Log.append(Log.empty(), base + [noop(3, 2)])
+  ahead = Log.append(Log.empty(), base + [Cluster.noop(3, 2)])
   disks = [
     Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), held)),
     Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), base)),

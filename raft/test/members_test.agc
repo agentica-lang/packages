@@ -957,21 +957,17 @@ def test_a_node_that_is_joining_does_not_elect_itself_from_its_own_options() -> 
   Test.eq(requests_to(Core.step(back, Core.Input.Tick(back.deadline))), ["a"])
 end
 
-def noop_entry(index: Int, term: Int) -> Types.Entry
-  Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
-end
-
 # The state of packages#523 with a, b, c as the committed voters: `d` was added as a member that catches up (entry 2),
 # and has the no-op of term 2 that a leader that is gone wrote after it; `a` holds an entry of term 1 that makes `d` a
 # voter, and `b` has only the entries up to the addition.
 def stray(record: String = "", uid: String = "") -> Core.Node
   added = config_entry_of(2, 1, Types.voters(names()) + [joining().with(uid: record)])
-  log = Log.append(Log.empty(), [noop_entry(1, 1), added, noop_entry(3, 2)])
+  log = Log.append(Log.empty(), [Cluster.noop(1, 1), added, Cluster.noop(3, 2)])
   Core.recover(Cluster.config(names(), "d", 3, uid: uid), 0, Core.Saved(term: 2, voted_for: none, log: log)).unwrap!
 end
 
 def behind(me: String, promoted: Bool) -> Core.Node
-  entries = [noop_entry(1, 1), config_entry_of(2, 1, Types.voters(names()) + [joining()])]
+  entries = [Cluster.noop(1, 1), config_entry_of(2, 1, Types.voters(names()) + [joining()])]
   node_of(me, Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), entries + promotion(promoted))))
 end
 

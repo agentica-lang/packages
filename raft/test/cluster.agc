@@ -235,6 +235,11 @@ end
 ## The command of the n-th proposal.
 def command(n: Int) -> Bytes = Bytes.from_list([n % 256]).unwrap!
 
+## The no-op that a leader of `term` writes at `index`.
+def noop(index: Int, term: Int) -> Types.Entry
+  Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
+end
+
 ## The disk of a node does its first write, and the node is told.
 def flush(c: Cluster, i: Int) -> Result[Cluster]
   return ok(c) if c.writes[i].empty?
