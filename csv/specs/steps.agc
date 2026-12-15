@@ -22,6 +22,7 @@ def main() -> Void
     BDD.step("csv reads these texts with offsets:", &reads_offsets),
     BDD.step("csv resumes these texts at the offset of each row:", &resumes),
     BDD.step("csv refuses these reader starts:", &refuses_starts),
+    BDD.step("csv refuses these texts from an offset at a line:", &refuses_from_offset),
     BDD.step("csv reads these rows after a header as records:", &reads_rows_as),
     BDD.step("csv refuses these rows after a header as records naming a row:", &refuses_rows_as),
   ])
@@ -275,13 +276,13 @@ end
 # that row on, and the resume offset after the chunk is where the first unfinished row starts.
 def resume_at(checked: BDD.Context, text: String, whole: List[Csv.Located], index: Int) -> Result[BDD.Context]
   start = whole[index].offset
-  state = try Csv.reader(",", start)
+  state = try Csv.reader(",", start, 1, true)
   fed = try Csv.feed(state, bytes_from(text, start))
   last = try Csv.finish(fed.reader)
   rest = whole.drop(index)
   rows = rest.map { |entry| entry.fields }
   offsets = rest.map { |entry| entry.offset }
-  resume = Csv.resume_offset(fed.reader)
+  resume = try Csv.resume_offset(fed.reader)
   expected = text.bytesize
   if fed.rows.size < rest.size
     expected = rest[fed.rows.size].offset
@@ -346,6 +347,39 @@ def refuses_rows_as(ctx: BDD.Context, args: List[String]) -> BDD.Context
       error(e) ->
         named = e.message.include?("row #{row[3]}")
         checked = BDD.assert(checked, e.kind == MALFORMED and named, "#{row[1]} gave #{e.kind}: #{e.message}")
+    end
+  end
+
+  checked
+end
+
+# A read that starts at a row start fails as the whole text does, with the same kind, and names the line it was given.
+def refuses_from_offset(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    start = row[1].to_i!
+    case Csv.parse(text)
+      ok(_) -> checked = BDD.assert(checked, false, "#{row[0]} was read whole")
+      error(whole) -> checked = BDD.assert(checked, whole.kind == row[3], "#{row[0]} gave #{whole.kind} whole")
+    end
+
+    resumed = Csv.reader(",", start, row[2].to_i!).unwrap!
+    fed = Csv.feed(resumed, String.from_bytes(text.bytes.slice(start, text.bytesize - start)).unwrap!)
+    failed = case fed
+      ok(done) -> Csv.finish(done.reader)
+      error(e) -> error(e)
+    end
+
+    case failed
+      ok(rows) -> checked = BDD.assert(checked, false, "#{row[0]} from #{start} read #{rows}")
+      error(e) ->
+        named = e.message.include?("line #{row[4]}")
+        checked = BDD.assert(
+          checked,
+          e.kind == row[3] and named,
+          "#{row[0]} from #{start} gave #{e.kind}: #{e.message}",
+        )
     end
   end
 

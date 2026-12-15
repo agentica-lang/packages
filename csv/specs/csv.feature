@@ -138,9 +138,10 @@ Feature: Reading and writing CSV
 
   Scenario: A reader starts at a row that is not the first
     Then csv refuses these reader starts:
-      | offset | line |
-      | -1     | 1    |
-      | 0      | 0    |
+      | offset           | line |
+      | -1               | 1    |
+      | 0                | 0    |
+      | 9007199254740993 | 1    |
 
   Scenario: Rows read after a header are records
     Then csv reads these rows after a header as records:
@@ -154,3 +155,10 @@ Feature: Reading and writing CSV
       | name,age | [["bo","x"]]                  | 40    | 40  |
       | name,age | [["ann"]]                     | 2     | 2   |
       | name,age | [["a","1"],[""],["b"]]        | 7     | 9   |
+
+  Scenario: A read from an offset fails as the whole text does, at the line it was given
+    Then csv refuses these texts from an offset at a line:
+      | text                   | offset | line | kind          | error line |
+      | a,b{CRLF}c,{Q}d{CRLF}e | 5      | 2    | csv.malformed | 2          |
+      | x{CRLF}y,z{Q}w         | 3      | 5    | csv.malformed | 5          |
+      | a{CRLF}b{CRLF}{Q}c{Q}d | 6      | 9    | csv.malformed | 9          |

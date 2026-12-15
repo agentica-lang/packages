@@ -7,47 +7,47 @@ export Scan.Reader
 export Scan.Feed
 export Scan.Located
 
-def new(separator: String, offset: Int, line: Int) -> Result[Scan.Reader]
+def new(separator: String, offset: Int, line: Int, offsets: Bool) -> Result[Scan.Reader]
   byte = try Scan.separator_byte(separator)
-  return Errors.invalid("the offset cannot be negative") if offset < 0
+  return Errors.invalid("the offset must be from 0 to #{MAX_OFFSET}") if offset < 0 or offset > MAX_OFFSET
   return Errors.invalid("the line must be 1 or more") if line < 1
 
-  ok(Scan.start_at(byte, offset, line))
+  ok(Scan.start_at(byte, offset, line, offsets))
 end
 
 ## The rows that the chunk finishes, and where each starts. A row may stop in the middle of a chunk and go on in the next.
 def feed(reader: Scan.Reader, chunk: String) -> Result[Scan.Feed]
-  return Scan.feed(reader, chunk, false, true) if reader.started
+  return Scan.feed(reader, chunk, false) if reader.started
 
   return ok(Scan.Feed(reader: reader, rows: [], offsets: [])) if chunk.empty?
 
-  return Scan.feed(Scan.skip(reader, MARK_BYTES), unmarked(chunk), false, true) if marked?(chunk)
+  return Scan.feed(Scan.skip(reader, MARK_BYTES), unmarked(chunk), false) if marked?(chunk)
 
-  Scan.feed(reader, chunk, false, true)
+  Scan.feed(reader, chunk, false)
 end
 
 ## The last row, which may have no line break, once the text is over. It starts at the resume offset of the reader.
 def finish(reader: Scan.Reader) -> Result[List[List[String]]]
-  done = try Scan.feed(reader, "", true, false)
+  done = try Scan.feed(reader, "", true)
   ok(done.rows)
 end
 
 ## Every row of the text.
 def parse(text: String, separator: String) -> Result[List[List[String]]]
   byte = try Scan.separator_byte(separator)
-  done = try Scan.feed(Scan.start(byte), unmarked(text), true, false)
+  done = try Scan.feed(Scan.start(byte), unmarked(text), true)
   ok(done.rows)
 end
 
 ## Every row of the text with the offset where it starts, from the start of the input, byte order mark included.
 def parse_offsets(text: String, separator: String) -> Result[List[Scan.Located]]
   byte = try Scan.separator_byte(separator)
-  reader = Scan.start(byte)
+  reader = Scan.start_at(byte, 0, 1, true)
   if marked?(text)
     reader = Scan.skip(reader, MARK_BYTES)
   end
 
-  done = try Scan.feed(reader, unmarked(text), true, true)
+  done = try Scan.feed(reader, unmarked(text), true)
   located: List[Scan.Located] = []
   for index in 0...done.rows.size
     located = located.push(Scan.Located(offset: done.offsets[index], fields: done.rows[index]))
@@ -60,6 +60,9 @@ private
 
 MARK = 65279
 MARK_BYTES = 3
+
+# 2^53: past it the offsets of a file are not a size that a file has.
+MAX_OFFSET = 9007199254740992
 
 def marked?(text: String) -> Bool = text.start_with?(String.from_code(MARK))
 

@@ -24,6 +24,10 @@ LINES = [
 ]
 PIECES = ["a", "", " ", ",", "\"", "\n", "\r\n", "\r", "é", ";"]
 
+struct Named
+  name: String
+end
+
 def must(condition: Bool, text: String) -> Result[Void]
   return ok() if condition
 
@@ -233,10 +237,11 @@ def test_the_reader_gives_what_the_state_machine_gives_however_the_text_is_cut()
   end
 end
 
-# The rows of a text read in chunks, from a reader that starts at `offset`, with where each starts; the last row starts
-# where the reader says it resumes.
+# The rows of a text read in chunks from a reader that counts offsets and starts at `offset`, with where each
+# starts. The
+# last row, which `finish` gives, starts where the reader says it resumes.
 def located_chunks(offset: Int, chunks: List[String]) -> Result[List[Csv.Located]]
-  state = try Csv.reader(",", offset)
+  state = try Csv.reader(",", offset, 1, true)
   found: List[Csv.Located] = []
   for chunk in chunks
     fed = try Csv.feed(state, chunk)
@@ -247,20 +252,21 @@ def located_chunks(offset: Int, chunks: List[String]) -> Result[List[Csv.Located
     state = fed.reader
   end
 
+  where = try Csv.resume_offset(state)
   last = try Csv.finish(state)
   for row in last
-    found = found.push(Csv.Located(offset: Csv.resume_offset(state), fields: row))
+    found = found.push(Csv.Located(offset: where, fields: row))
   end
 
   ok(found)
 end
 
-# Cut anywhere, a text gives the same offsets as when it is read whole, and a read that starts at the offset of
-# any row,
-# with no byte order mark to drop, gives the rows from there on.
+# Cut anywhere, empty chunks included, a text gives the same offsets as when it is read whole, and a read that
+# starts at
+# the offset of any row, which has no byte order mark to drop, gives the rows from there on.
 def test_offsets_are_the_same_in_chunks_and_when_a_read_resumes_at_any_row() -> Result[Void]
   texts = Prop.map(Prop.list(Prop.one_of(LINES), 24), ->(parts) { parts.join("") })
-  cuts = Prop.map(Prop.list(Prop.int(1, 7), 4), ->(sizes) { sizes + [3] })
+  cuts = Prop.map(Prop.list(Prop.int(0, 7), 4), ->(sizes) { sizes + [3] })
   Prop.check(Prop.pair(texts, cuts), Prop.Config(runs: 300)) do |drawn|
     text = drawn.first
     sizes = drawn.second
@@ -278,4 +284,64 @@ def test_offsets_are_the_same_in_chunks_and_when_a_read_resumes_at_any_row() -> 
         ok()
     end
   end
+end
+
+def test_an_empty_chunk_before_a_mark_and_between_a_return_and_its_line_feed_moves_no_offset() -> Result[Void]
+  text = mark() + "a\r\nb"
+  whole = try Csv.parse_offsets(text)
+  chunked = try located_chunks(0, ["", mark(), "", "a\r", "", "\nb", ""])
+  must(chunked == whole and whole[1].offset == 6, "read #{chunked} against #{whole}")
+end
+
+def test_a_reader_counts_offsets_only_when_asked_or_resumed() -> Result[Void]
+  plain = try Csv.feed(try Csv.reader(), "a\nb,\"c\nd\"\ne")
+  try must(plain.offsets == [] and plain.rows.size == 2, "gave #{plain.offsets} for #{plain.rows}")
+  case Csv.resume_offset(plain.reader)
+    ok(_) -> return error("the offset of a reader that does not count was given")
+    error(e) -> try must(e.kind == "csv.invalid", e.kind)
+  end
+
+  counted = try Csv.feed(try Csv.reader(",", 0, 1, true), "a\nb,\"c\nd\"\ne")
+  try must(counted.offsets == [0, 2], "gave #{counted.offsets}")
+  resume = try Csv.resume_offset(counted.reader)
+  try must(resume == 10, "resumes at #{resume}")
+  resumed = try Csv.feed(try Csv.reader(",", 7), "x\n")
+  must(resumed.offsets == [7], "gave #{resumed.offsets}")
+end
+
+def test_a_start_inside_a_row_is_read_as_a_row_start_and_one_past_2_to_the_53_is_refused() -> Result[Void]
+  text = "a,\"x\ny\"\n"
+  inside = try Csv.reader(",", 5)
+  case Csv.feed(inside, tail(text, 5))
+    ok(_) -> return error("the middle of a quoted field was read")
+    error(e) -> try must(e.kind == "csv.malformed", e.kind)
+  end
+
+  past = try Csv.reader(",", 7)
+  after = try Csv.feed(past, tail(text, 7))
+  try must(after.rows == [[""]] and after.offsets == [7], "read #{after.rows}")
+  case Csv.reader(",", 9007199254740993)
+    ok(_) -> error("an offset past 2^53 was accepted")
+    error(e) -> must(e.kind == "csv.invalid", e.kind)
+  end
+end
+
+def test_the_first_row_number_of_rows_as_cannot_be_below_one() -> Result[Void]
+  found: Result[List[Named]] = Csv.rows_as(["name"], [["a"]], 0)
+  case found
+    ok(_) -> error("a first row below 1 was accepted")
+    error(e) -> must(e.kind == "csv.invalid", e.kind)
+  end
+end
+
+# Blocks with a quoted field, one after another, read in one chunk: the offsets of the rows are appended once
+# per block.
+def test_a_long_text_of_quoted_blocks_has_the_offset_of_each_row() -> Result[Void]
+  count = 2000
+  text = "a\n\"\"\n" * count
+  whole = try Csv.parse_offsets(text)
+  fed = try Csv.feed(try Csv.reader(",", 0, 1, true), text)
+  try must(whole.size == 2 * count and fed.rows.size == 2 * count, "read #{whole.size} and #{fed.rows.size} rows")
+  try must(fed.offsets == whole.map { |row| row.offset }, "the offsets of a chunk are those of the text")
+  must(whole[2 * count - 1].offset == 5 * (count - 1) + 2 and whole[2].offset == 5, "offsets #{whole[2].offset}")
 end

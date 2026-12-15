@@ -190,7 +190,7 @@ name,age|
 
 ### `Csv.rows_as[T](header: List[String], rows: List[List[String]], first: Int = 2) -> Result[List[T]]`
 
-The rows that follow a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows after it, such as those a reader gave. The width, blank line and field rules are those of `parse_maps` and `parse_as`, and so are the limits of the fields. `first` is the number of the first of `rows` in an error, 2 when it follows the header; give the number of the row where a read resumed.
+The rows that follow a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows after it, such as those a reader gave. The width, blank line and field rules are those of `parse_maps` and `parse_as`, and so are the limits of the fields. `first` is the number of the first of `rows` in an error, 2 when it follows the header; give the number of the row where a read resumed. A `first` below 1 is `csv.invalid`.
 
 ```agentica
 import Csv from "pkg/csv/csv"
@@ -239,7 +239,7 @@ end
 10: ["b", "c"]
 ```
 
-### `Csv.reader(separator: String = ",", offset: Int = 0, line: Int = 1) -> Result[Reader]`, `Csv.feed(reader: Reader, chunk: String) -> Result[Feed]`, `Csv.finish(reader: Reader) -> Result[List[List[String]]]`, `Csv.resume_offset(reader: Reader) -> Int`
+### `Csv.reader(separator: String = ",", offset: Int = 0, line: Int = 1, offsets: Bool = false) -> Result[Reader]`, `Csv.feed(reader: Reader, chunk: String) -> Result[Feed]`, `Csv.finish(reader: Reader) -> Result[List[List[String]]]`, `Csv.resume_offset(reader: Reader) -> Result[Int]`
 
 A reader for a text that comes in pieces, such as the chunks of a large file, so that the whole file is never in memory. `feed` returns the rows that the chunk finishes and the reader to use for the next chunk (a row, or a quoted field, may stop in the middle of a chunk). `finish` returns the last row, which may have no line break. A chunk is a whole `String`, so cut the text where a character ends. A chunk costs time in what it adds: the reader keeps the unfinished field in pieces and does not scan a byte twice, though an open quote keeps every byte after it until the quote closes. The rows are the same as `parse` gives, and an error names the line counted from the start of the text.
 
@@ -261,7 +261,7 @@ end
 d,e
 ```
 
-To resume after a failure, keep the offset of the row that failed. `feed` gives `offsets`, the offset in bytes where each row it finished starts, counted from the start of the input. `Csv.resume_offset(reader)` is where the first row that `feed` has not finished starts, and it is where the row that `finish` gives starts. Read again from that offset with `Csv.reader(separator, offset, line)`: its `offset` is where the first chunk you feed it starts in the input (a byte order mark is read as data past the start, and is skipped only at offset 0), so the offsets it gives are absolute. `line` is the line of that offset, 1 if you do not know it; the lines in an error then count from it. `feed` pays for the offsets with one byte count per plain line, which `parse` does not.
+To resume after a failure, keep the offset of the row that failed. A reader made with `offsets: true` gives, with the rows that `feed` finished, `offsets`: the offset in bytes where each of them starts, counted from the start of the input. Without it `offsets` is empty and nothing is counted, which is faster by the size of each plain line. `Csv.resume_offset(reader)` is where the first row that `feed` has not finished starts, and where the row that `finish` gives starts; it is `csv.invalid` for a reader that does not count offsets. Read again from an offset with `Csv.reader(separator, offset, line)`: take the `offset` from `feed`, `parse_offsets` or `resume_offset`, and the `line` of that row if you know it (1 if not; the lines in an error then count from it). A reader with an `offset` above 0 counts offsets, gives absolute offsets, and reads a byte order mark as data, since there is none past the start of the input. An offset that is not where a row starts reads the rest as if it were: it may read a wrong row or fail as malformed, and no check can tell the difference. An `offset` below 0 or above 2^53, or a `line` below 1, is `csv.invalid`.
 
 ```agentica
 import Csv from "pkg/csv/csv"
