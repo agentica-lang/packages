@@ -216,10 +216,12 @@ def apply(c: Cluster, op: Op) -> Result[Cluster]
 end
 
 ## A fair network and fair disks: every message that is in flight is delivered, in order, with those that it causes,
-## and when none is left, the disk of a node does its first write, and so on until nothing is left.
-def drain(start: Cluster) -> Result[Cluster]
+## and when none is left, the disk of a node does its first write, and so on until nothing is left. When `live` is
+## given, a message to or from another node is lost; the disks of all the nodes still write.
+def drain(start: Cluster, live: Optional[List[Int]] = none) -> Result[Cluster]
   current = start
   for _ in 0...2000
+    current = silenced(current, live)
     return ok(current) if current.wire.empty? and current.writes.all?(->(waiting) { waiting.empty? })
 
     if current.wire.empty?
@@ -294,12 +296,13 @@ def deliver(c: Cluster, k: Int) -> Result[Cluster]
   end
 end
 
-## `rounds` ticks of every node, each followed by the delivery of what it sent.
-def fair(start: Cluster, rounds: Int) -> Result[Cluster]
+## `rounds` ticks of every node (of the nodes in `live`, when it is given), each followed by the delivery of what it sent.
+def fair(start: Cluster, rounds: Int, live: Optional[List[Int]] = none) -> Result[Cluster]
+  running = live.unwrap_or((0...start.nodes.size).map(->(i) { i }))
   current = start
   for _ in 0...rounds
-    for i in 0...current.nodes.size
-      current = try drain(try apply(current, Op.Tick(i, 1)))
+    for i in running
+      current = try drain(try apply(current, Op.Tick(i, 1)), live)
     end
   end
 
@@ -358,16 +361,29 @@ end
 
 def ops_text(ops: List[Op]) -> String = ops.map(->(op) { "#{op}" }).join(" ")
 
-## Rounds of the fair network, one tick of every node each, until some node leads.
-def elected(start: Cluster, rounds: Int) -> Result[Cluster]
+## Rounds of the fair network (`fair`, with `live`) until `done` holds of the cluster, or the rounds are over: the cluster
+## is given then, and `done` says whether it holds.
+def fair_until(
+  start: Cluster,
+  rounds: Int,
+  done: Fn[Cluster, Bool],
+  live: Optional[List[Int]] = none,
+) -> Result[Cluster]
   current = start
   for _ in 0...rounds
-    return ok(current) if not leaders_now(current).empty?
+    return ok(current) if done.call(current)
 
-    current = try fair(current, 1)
+    current = try fair(current, 1, live)
   end
 
-  error("no leader after #{rounds} rounds")
+  ok(current)
+end
+
+## Rounds of the fair network, one tick of every node each, until some node leads.
+def elected(start: Cluster, rounds: Int) -> Result[Cluster]
+  current = try fair_until(start, rounds, ->(c) { not leaders_now(c).empty? })
+  try must(not leaders_now(current).empty?, "no leader after #{rounds} rounds")
+  ok(current)
 end
 
 ## The names of the nodes that are members at the start.
@@ -609,6 +625,13 @@ def shelled(c: Cluster, i: Int, done: Shell.Carried) -> Result[Cluster]
   end
 
   ok(current)
+end
+
+def silenced(c: Cluster, live: Optional[List[Int]]) -> Cluster
+  case live
+    some(up) -> c.with(wire: c.wire.select(->(f) { up.include?(f.to) and up.include?(f.from) }))
+    none -> c
+  end
 end
 
 def taken(c: Cluster, k: Int) -> Taken

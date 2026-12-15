@@ -19,7 +19,8 @@ tools/               doc_examples.agc: runs the `agentica` blocks of the docs (t
                      native-prebuilt.yml: the reusable workflow that builds a package's native module on the five
                      targets and uploads its prebuilt files (site/content/native-prebuilt.md), which
                      native-prebuilt-test.yml runs with dry-run on .github/native-prebuilt-example;
-                     raft-sim.yml: the raft simulator with 2000 runs a property, every night; raft-smoke.yml: the KV example
+                     raft-sim.yml: the raft simulator with 2000 runs a property, and the whole model of its elections (a
+                     job of its own), every night; raft-smoke.yml: the KV example
                      of raft on three containers (raft/examples/kv/smoke.sh), on ubuntu-latest, for a change of raft/
 .github/scripts/     changed-packages.sh: which packages a list of changed files marks (the rules are in its header)
 site/                the Hugo site: hugo.toml, content/_index.md (the home), layouts/ (overrides: the catalog table of
@@ -330,7 +331,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      the leader that its removal took out: one that refused nobody, a joining node and a node of other
                      data (`foreign?`) stay quiet; the limit that stays: a group in which no node can win by these rules
                      although a majority of its committed voters lives, as an uncommitted change raised the majority
-                     that the longest log needs), every member gets the log and holds the version back; a node that
+                     that the longest log needs: n0, n1, n2 commit the addition of n3, n0 appends its promotion (4
+                     voters, 3 are a majority) and sends it to n1 alone, and goes down; n1 has the longest log and
+                     needs 3 votes of the 4, of which 2 live, and n2 needs n1's, whose log is ahead of its own; the model
+                     lists such states within its bounds (below), and test/model_test.agc runs this one; no public API makes changes yet, so the
+                     user docs say nothing of it), every member gets the log and holds the version back; a node that
                      is `joining` (`Config.joining`) starts with no members and never elects itself from its options; the
                      uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
                      carry it; `trusts?` says whether a message is of the data that the record of its sender names (a
@@ -377,7 +382,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      `applying` checks that no node is handed an entry under a version that it does not support, that
                      the version never goes down and that a snapshot has the version of its entries);
                      sim_test.agc has the properties (a `prop` plan, with a profile of faults for each test) and the
-                     unit tests of the rules, scenarios_test.agc the named runs (a leader cut off, a minority leader
+                     unit tests of the rules, model.agc and model_test.agc the model of the elections after changes
+                     (below), scenarios_test.agc the named runs (a leader cut off, a minority leader
                      overwritten, a leader that hears no answer, a crash during replication), reads_test.agc the rules
                      of the reads in the core (the simulator's `Read` act asks every leader, and `Invariants.reading`
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
@@ -442,7 +448,42 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      with the non-voter election):
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
-                     `--max-steps 2000000` runs one test alone with `--only`). `prop` cannot be imported by a module
+                     `--max-steps 2000000` runs one test alone with `--only`). The model of the elections after
+                     membership changes (packages#525): test/model.agc lists the logs that single-server changes can
+                     leave on 4 nodes (a branch A of term 1 with up to two changes, a branch B of term 2 that leaves it
+                     at a fork with up to one, each prefix that a node may hold, a member added again once with a new
+                     uid and a wiped disk) and each set of live nodes in which a majority of the committed voters lives
+                     and holds what it committed, and `judge`, the rules of Raft written apart from the core (a node
+                     wins with a majority of the live voters of its own latest list whose logs are not ahead of its own,
+                     a record of other data counting for nothing). Its bounds: two terms and one fork, no snapshots,
+                     members added as `Promotable` only (no direct voter, no demotion, no re-add with the same uid);
+                     every voter that could have voted for the leader of a term did (`votes`), so a node that refused
+                     stays at the term of its last entry (0 for an empty log) with no state where it has the newer
+                     term and no vote, and terms do not enter `judge`: they change how long an election takes, not who
+                     can win. What it finds holds within them; the ids of the leaders of both terms are seeded in the
+                     history of the invariants, so a second leader of either is seen. test/model_test.agc runs the real `Core.step` on each state in which a
+                     node could win, in a fair network among the live nodes (`Cluster.drain` loses the messages of the
+                     others, `fair` ticks only the live ones) and with the rules of invariants.agc after every step,
+                     and fails on any with no leader in 8 attempts (a seed each: a member that a change took out and
+                     campaigns slows the others, as there is no pre-vote yet, and 47 of 37 thousand states need over
+                     100 rounds) or in which the first node that the core elects is not one that the judge says could
+                     win. A state in which no node can win must hold, in the longest live log, a change that no
+                     commit of the state covers and that, taken out of that log, lets somebody win (the limit above);
+                     any other fails, and the core runs these too and must elect nobody in 300 rounds (100 for 5
+                     nodes; all of them in the whole model, a sample in the gate). The counts of states, winners, blocked and late are
+                     asserted, so a rule or a change of the core that moves them is seen (RAFT_MODEL_COUNTS=1 prints
+                     them by failing). RAFT_MODEL_REPLAY takes a line that it printed and traces that state. The gate
+                     runs a sample of two shapes of #523, the states that the first versions of its fix left without a
+                     leader and the example of the limit: each test has `--max-steps` and the file the same again,
+                     pooled, and the gate takes about 4 million, inside them with the tests of the file (it passes at
+                     0.6 million and fails at 0.5, so a margin of 40%). RAFT_MODEL=full, set by the job `model` of raft-sim.yml every
+                     night with no step limit (the job fails if the full tests do not run) and by a pull request that
+                     changes raft/src, raft/test, raft/agentica.* or raft/AGENTICA_VERSION, runs the 4 nodes
+                     exhaustively within the bounds (47 thousand states, about 3 minutes) and 5 nodes as a fixed sample of 150 hold vectors a shape with seed 7
+                     (105 thousand states, 4 minutes), so the same ones every night and not the whole of 5 nodes.
+                     Without the fix of #523 the whole 4-node model has 144 states with no leader, and with candidates
+                     that ask the voters only, 96.
+                     `prop` cannot be imported by a module
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
