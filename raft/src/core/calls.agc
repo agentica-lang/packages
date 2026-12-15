@@ -59,6 +59,7 @@ struct Parked
   who: Who
   until: Int
   kind: Kind
+  committed: Bool
 end
 
 ## A call that this follower forwarded to the leader `to` in term `term`, which it gives up on at tick `until`.
@@ -188,7 +189,7 @@ def hear(calls: Calls, view: View, effect: Core.Effect, client: Optional[Who]) -
     Core.Effect.Settled(index) -> settled(calls, view, index, client)
     Core.Effect.ReadReady(id, index) -> ready(calls, view, id, index)
     Core.Effect.ReadFailed(id, leader) -> unread(calls, id, not_leader(leader))
-    Core.Effect.Deposed -> deposed(calls)
+    Core.Effect.Deposed -> deposed(calls, view)
     Core.Effect.SaveVote(_, _) -> idle(calls)
     Core.Effect.SaveCommit(_, _) -> idle(calls)
     Core.Effect.Persist(_, _) -> idle(calls)
@@ -265,8 +266,8 @@ def pending(calls: Calls, lane: Lane) -> Int
 end
 
 # The call of `who` waits for `applied` to reach `index`.
-def park(calls: Calls, index: Int, who: Who, until: Int, kind: Kind) -> Calls
-  calls.with(parked: calls.parked.push(Parked(index: index, who: who, until: until, kind: kind)))
+def park(calls: Calls, index: Int, who: Who, until: Int, kind: Kind, committed: Bool = false) -> Calls
+  calls.with(parked: calls.parked.push(Parked(index: index, who: who, until: until, kind: kind, committed: committed)))
 end
 
 def changed(who: Who, index: Int) -> Action
@@ -430,10 +431,17 @@ def unread(calls: Calls, id: Int, text: String) -> Step
 end
 
 # A member that stopped leading holds no caller's call: a read has no effect and can be asked again, and nor has
-# an edit
-# that changes nothing, which waits for an entry that its successor may replace. But the entry of a command or change
-# that it took may be committed by its successor, or lost, and nobody here will learn which.
-def deposed(calls: Calls) -> Step
+# an edit that changes nothing, which waits for an entry that its successor may replace. But the entry of a command or
+# change that it took may be committed by its successor, or lost, and nobody here will learn which. A change that the
+# leader gave this member as an index is committed, so it stays parked until it is applied or expires, as a read.
+def deposed(calls: Calls, view: View) -> Step
+  # What the state has applied is answered first, as when the entry that removes the leader is the one it waited for.
+  freed = released(calls, view.applied)
+  refused = refusing(freed.calls)
+  Step(calls: refused.calls, actions: freed.actions + refused.actions)
+end
+
+def refusing(calls: Calls) -> Step
   commands = calls.waiting.values.map(
     ->(who) {
       refuse(Kind.Command, who, Types.UNKNOWN, "raft: the leader was deposed before the command or change was applied")
@@ -441,10 +449,14 @@ def deposed(calls: Calls) -> Step
   )
 
   reads = calls.reads.values.map(->(asked) { refuse(asked.kind, asked.who, Types.NOT_LEADER, not_leader(none)) })
-  edits = calls.parked.select(->(read) { read.kind == Kind.Change })
+  edits = calls.parked.select(->(read) { read.kind == Kind.Change and not read.committed })
   waiting = edits.map(->(read) { refuse(Kind.Change, read.who, Types.NOT_LEADER, not_leader(none)) })
   Step(
-    calls: calls.with(waiting: {}, reads: {}, parked: calls.parked.select(->(read) { read.kind != Kind.Change })),
+    calls: calls.with(
+      waiting: {},
+      reads: {},
+      parked: calls.parked.select(->(read) { read.kind != Kind.Change or read.committed }),
+    ),
     actions: commands + reads + waiting,
   )
 end
@@ -472,7 +484,7 @@ end
 # The leader tells the index of the entry of the change, and the caller waits until its own state has applied it.
 def change_answer(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step
   case answer
-    Rpc.Answer.Index(index) -> idle(park(calls, index, Who.Local(out.token), view.until, Kind.Change))
+    Rpc.Answer.Index(index) -> idle(park(calls, index, Who.Local(out.token), view.until, Kind.Change, true))
 
     Rpc.Answer.Failed(kind) ->
       Step(calls: calls, actions: [Action.Fail(Kind.Change, out.token, kind, "raft: the leader refused the change")])

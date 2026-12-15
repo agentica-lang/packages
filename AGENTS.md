@@ -272,10 +272,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      `Storage` passes, on a `Place` that a `Maker` gives; it imports only ports, types and core/log, so
                      a user who writes a storage runs it); src/memnet.agc, memstore.agc, disk.agc and
                      net.agc only re-export the adapters of the same name, to keep the paths `pkg/raft/net` and the
-                     others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (start,
-                     `Member.command`, `query`, `local_query`, `leader`, `status`, `add_member`, `remove_member` and
-                     `stop` re-exported, manual;
-                     re-exports the types and the error kinds), src/shell/member.agc the actor of one member (the API,
+                     others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (`start`, manual,
+                     and `command`, `query`, `local_query`, `leader`, `status`, `add_member`, `remove_member` and `stop` of
+                     src/shell/member.agc re-exported; it re-exports the types and the error kinds), src/shell/member.agc
+                     the actor of one member (the API,
                      the loop and status; its `terminate` is `Effects.close`; a crash of the user's `apply` ends the
                      member; a follower that knows the leader forwards a command or a query to it, one hop: the leader
                      answers with the reply of `apply` or with the read index, which the follower waits for in its own
@@ -453,7 +453,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has
-                     applied what the run had committed when it was made and the index that the leader gave it, and
+                     applied what the run had committed when it was made and the index that the leader gave it, an
+                     edit of the members (a call too) ok only when a list that the run committed has it, and a call
+                     that the node put in its log never gets an error that says that nothing was done, and
                      every call is answered or given up when the faults stop; a `Forward` is never repeated by the
                      simulated network, since the leader keeps no id of the calls it took, and memnet and net do not
                      repeat messages; what the simulator does not model: the reply handles, the state machine of the

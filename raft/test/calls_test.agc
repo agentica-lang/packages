@@ -240,6 +240,9 @@ def test_an_edit_that_changes_nothing_is_answered_as_a_read_and_after_its_entry_
   deposed = Calls.hear(waiting.calls, lead, Core.Effect.Deposed, none)
   try Test.eq(shape(deposed.actions), ["tell p 7 raft.not_leader", "fail 1 raft.not_leader"])
   try Test.eq(shape(Calls.settle(deposed.calls, leading(applied: 9)).actions), [])
+  # What its state has applied already is answered before the refusal, as when the entry removes the leader.
+  applied = Calls.hear(waiting.calls, leading(applied: 4), Core.Effect.Deposed, none)
+  try Test.eq(shape(applied.actions), ["done 1", "tell p 7 raft.not_leader"])
   full = desk(1)
   full = Calls.hear(full, lead, Core.Effect.Settled(2), some(local(1))).calls
   Test.eq(shape(Calls.hear(full, lead, Core.Effect.Settled(2), some(local(2))).actions), ["fail 2 raft.busy"])
@@ -257,6 +260,10 @@ def test_a_follower_hands_an_edit_to_the_leader_and_is_done_when_its_state_has_t
   try Test.eq(shape(refused.actions), ["fail 3 raft.change_not_permitted"])
   reply = Calls.answered(step.calls, view(), "a", forwarded(100, Rpc.Answer.Reply("r".bytes)))
   try Test.eq(shape(reply.actions), ["fail 3 raft.corrupt"])
+  # The index is of a committed entry: a member that became the leader and fell before it applied it still gets it.
+  fell = Calls.hear(told.calls, leading(applied: 4), Core.Effect.Deposed, none)
+  try Test.eq(shape(fell.actions), [])
+  try Test.eq(shape(Calls.settle(fell.calls, view(applied: 5)).actions), ["done 3"])
   # The leader that took it may have been replaced, and a member that ends gives its caller the end.
   try Test.eq(shape(Calls.settle(step.calls, view(term: 2)).actions), ["fail 3 raft.unknown"])
   Test.eq(shape(Calls.closed(told.calls)), ["fail 3 raft.closed"])

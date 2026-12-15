@@ -214,6 +214,8 @@ def test_an_edit_that_changes_nothing_asked_of_a_replaced_leader_is_not_answered
   end
 
   try Test.assert(outcomes(asked).include?("done"), "the new leader did not add the node: #{outcomes(asked)}")
+  try Test.eq(Sim.leaders(asked).size, 2)
+  try Test.assert(Sim.leaders(asked).include?(old), "the cut off node does not think that it leads")
   removes = 48 + 64 * ((3 - old + 4) % 4)
   stale = try Sim.act(asked, Sim.Act.Call(old, removes))
   done = try answered(stale, 300)

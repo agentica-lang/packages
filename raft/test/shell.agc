@@ -5,7 +5,9 @@
 ## What the ledger proves: a call is answered once; a command is answered with its own bytes, and only when the run
 ## has committed it; a read is served only when the node has applied what the run had committed when the call was made
 ## (a read that went through a follower too: the state that it is served with is never behind the index of the leader);
-## the kind of a failure is one of the package. A member that ends fails what it holds with `raft.closed`.
+## the kind of a failure is one of the package, and a call that the node put in its log is never told that nothing was
+## done. An edit of the members is a call: ok only when the run committed it (or, if the list had it, a majority
+## confirmed the leader) and the node applied the entry. A member that ends fails what it holds with `raft.closed`.
 ##
 ## The rules are those of `Calls`, but the loop that gives them the effects of the core is written again here, as
 ## `Effects.carry` has the state machine and the storage in it. Not modeled: the reply handles (a caller that gave up),
@@ -25,6 +27,14 @@ import Types from "../src/types"
 MAX_PENDING = 3
 FIRST_ID = 1_000_000
 RANGE = 100_000
+NOTHING_DONE = [
+  Types.NOT_LEADER,
+  Types.CHANGE_NOT_PERMITTED,
+  Types.ARGUMENT,
+  Types.ALREADY_MEMBER,
+  Types.BUSY,
+  Types.TOO_LARGE,
+]
 
 ## `applied` is the last index that the state machine of the node has applied since it started.
 struct Shell
@@ -34,13 +44,15 @@ end
 
 ## A call that a client made: a command with its bytes, or a read, which must show `floor` entries, and the index that
 ## the leader gave it when it has (0 before). An `edit` of the members is answered ok only when the last list that the
-## run had committed at the call, or one that it committed later, has what it asks for.
+## run had committed at the call, or one that it committed later, has what it asks for. `entered` is set when this node
+## put the call in its log, after which no error that says that nothing was done may answer it.
 struct Asked
   read: Bool
   payload: Bytes
   floor: Int
   index: Int
   edit: Optional[Types.Edit] = none
+  entered: Bool = false
 end
 
 ## The calls that clients made by "node/token", what became of each ("done", "serve" or the kind of its failure), and
@@ -177,6 +189,10 @@ def stepped(
     case effect
       Core.Effect.Apply(entries) -> current = try applying(current, i, h, node, entries)
       Core.Effect.Restore(snapshot) -> current = current.with(shell: current.shell.with(applied: snapshot.index))
+      Core.Effect.Accepted(_, _) ->
+        current = entered(current, i, client)
+        current = try enact(current, i, h, Calls.hear(current.shell.calls, view(current, node), effect, client))
+
       Core.Effect.ReadReady(id, index) ->
         current = read_at(current, i, id, index)
         current = try enact(current, i, h, Calls.hear(current.shell.calls, view(current, node), effect, client))
@@ -254,7 +270,12 @@ def act(c: Carried, i: Int, h: Invariants.History, action: Calls.Action) -> Resu
 
     Calls.Action.Fail(call, token, kind, _) ->
       try Invariants.must(Types.KINDS.include?(kind), "node #{i} failed a call with the kind #{kind}")
-      try asked_as(c, i, token, call)
+      asked = try asked_as(c, i, token, call)
+      try Invariants.must(
+        not (asked.entered and NOTHING_DONE.include?(kind)),
+        "node #{i} said #{kind}, that nothing was done, to the call #{token} that it put in its log",
+      )
+
       answering(c, i, token, kind)
 
     Calls.Action.Serve(token) ->
@@ -271,6 +292,20 @@ def act(c: Carried, i: Int, h: Invariants.History, action: Calls.Action) -> Resu
 
     Calls.Action.Abandon(ids) -> ok(c.with(inputs: c.inputs.push(Next(input: Core.Input.Abandon(ids), client: none))))
     Calls.Action.Confirm(id) -> ok(c.with(inputs: c.inputs.push(Next(input: Core.Input.Read(id), client: none))))
+  end
+end
+
+# The call of a client of this node went into its log.
+def entered(c: Carried, i: Int, client: Optional[Calls.Who]) -> Carried
+  case client
+    some(Calls.Who.Local(token)) ->
+      at = key(i, token)
+      case c.ledger.asked.get(at)
+        some(asked) -> c.with(ledger: c.ledger.with(asked: c.ledger.asked.put(at, asked.with(entered: true))))
+        none -> c
+      end
+
+    _ -> c
   end
 end
 
@@ -321,9 +356,10 @@ def made(c: Carried, i: Int, token: Int) -> Result[Asked]
 end
 
 # A failure says that its token is of the kind that the client made.
-def asked_as(c: Carried, i: Int, token: Int, call: Calls.Kind) -> Result[Void]
+def asked_as(c: Carried, i: Int, token: Int, call: Calls.Kind) -> Result[Asked]
   asked = try made(c, i, token)
-  Invariants.must(asked.read == (call == Calls.Kind.Read), "node #{i} failed the call #{token} as another kind")
+  try Invariants.must(asked.read == (call == Calls.Kind.Read), "node #{i} failed the call #{token} as another kind")
+  ok(asked)
 end
 
 # An edit is answered ok only when a list that the run committed has what it asks for, and this node applied the entry:
