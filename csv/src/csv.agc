@@ -1,5 +1,5 @@
-## CSV (RFC 4180) in pure Agentica: the rows of a text as lists, maps or structs, the rows of a table as text, and a reader that
-## takes the text in chunks. Quoted fields may hold the separator, quotes (doubled) and line breaks. A row ends with LF or
+## CSV (RFC 4180) in pure Agentica: the rows of a text as lists, maps or structs, the rows of a table as text, and a
+## reader that takes the text in chunks. Quoted fields may hold the separator, quotes (doubled) and line breaks. A row ends with LF or
 ## CRLF (a lone CR is data, except right after a closing quote, where it is an error), and a text that ends with a line
 ## break has no extra row. The reader is strict: a quote inside a field that did not start with one (`a"b`) and text after
 ## a closing quote (`"a" b`) are errors. A byte order mark at the start of the text is dropped. A malformed text is a
