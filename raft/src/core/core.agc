@@ -33,6 +33,8 @@ export Nodes.Ack
 export Nodes.Config
 export Nodes.Effect
 export Nodes.foreign?
+export Nodes.non_voting?
+export Nodes.voting?
 export Nodes.Node
 export Nodes.Progress
 export Nodes.Read

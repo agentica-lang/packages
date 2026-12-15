@@ -257,3 +257,27 @@ def test_a_member_that_has_join_and_is_in_the_members_of_its_options_logs_that_i
   try Test.eq(status.joined, false)
   Test.eq(seen.get("said").unwrap_or(0), 1)
 end
+
+# How many times a start of `config` on `store` says that the member is not held.
+def warnings_of(config: Raft.Config, store: Memstore.Store) -> Result[Int]
+  seen: ATS[String, Int] = ATS.new()
+  try Logger.attach("raft-join-count", Logger.Level.Warning) do |event|
+    if event.message.include?("a first member of a group starts without `join`")
+      seen.put("said", seen.get("said").unwrap_or(0) + 1)
+    end
+  end
+
+  started = quiet(config, store, 1)
+  _ = Logger.detach("raft-join-count")
+  _ = try started
+  ok(seen.get("said").unwrap_or(0))
+end
+
+# The warning is for a member that no list holds, and not for a new joiner, nor for a member that was added and
+# restarts with its commit hint behind its Add (it is a voter of its own record, whatever `members` say).
+def test_a_member_that_is_to_join_logs_no_warning_when_it_waits_in_order_or_was_added() -> Result[Void]
+  try Test.eq(try warnings_of(Raft.Config(members: ["a"], join: true), Memstore.new()), 0)
+  added = Memstore.new()
+  try kept(added, listing(Memstore.saved(added).uid, Types.Membership.Voter), false)
+  Test.eq(try warnings_of(Raft.Config(members: ["a", "n0"], join: true), added), 0)
+end

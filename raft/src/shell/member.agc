@@ -144,13 +144,10 @@ def start[S](
   end
 
   # A first member that has `join` by mistake and a replacement under an old name look the same here.
-  if (
-    config.join and
-    (Core.foreign?(node) or config.members.include?(transport.me)) and
-    not Core.status(node, 0, 0).joined
-  )
+  unheld = config.members.include?(transport.me) and not Core.voting?(node) and not Core.non_voting?(node)
+  if config.join and (Core.foreign?(node) or unheld)
     Logger.warning(
-      "raft: this member has `join` and no committed list of its storage holds it as its own data, so it never campaigns: a first member of a group starts without `join`, and one that is added waits to be added",
+      "raft: this member has `join` and no list of its storage holds it as its own data, so it never campaigns: a first member of a group starts without `join`, and one that is added waits to be added",
       {"member": transport.me, "uid": saved.uid},
     )
   end
