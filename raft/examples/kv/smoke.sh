@@ -36,6 +36,7 @@ PAUSED=
 CUT=
 BIG=$(mktemp)
 BACKGROUND=$(mktemp -d)
+START_ERROR=$BACKGROUND/start_error
 WRITER_PID=
 started=$SECONDS
 step_started=$SECONDS
@@ -58,6 +59,7 @@ cleanup() {
   local code=$?
   trap - EXIT
   if [ "$code" -ne 0 ]; then
+    if [ -s "$START_ERROR" ]; then echo "smoke: the last docker start said: $(<"$START_ERROR")" >&2; fi
     "${COMPOSE[@]}" logs --no-color --tail 40 >&2 || true
   fi
   if [ -n "$PAUSED" ]; then docker unpause "$PAUSED" >/dev/null 2>&1 || true; fi
@@ -215,7 +217,7 @@ await_node() {
 }
 
 # Docker may still hold the network of a container that was just killed ("Address already in use"): start asks again.
-try_start() { docker start "$1" >/dev/null 2>&1; }
+try_start() { docker start "$1" >/dev/null 2>"$START_ERROR"; }
 
 start_container() { wait_for 20 "docker start of $1" try_start "${CONTAINER_OF[$1]}"; }
 
@@ -315,6 +317,7 @@ took
 
 step "cut a follower off the network: the majority still writes, and the follower catches up after"
 CUT=$(others_than "$LEADER" | head -1)
+PINNED=$CUT
 CUT_CONTAINER=${CONTAINER_OF[$CUT]}
 CUT_IP=${IP_OF[$CUT]}
 docker network disconnect "$NETWORK" "$CUT_CONTAINER"
@@ -387,7 +390,8 @@ took
 
 step "kill all three nodes, start them again: nothing that was acknowledged is lost"
 for name in "${NODES[@]}"; do docker kill "${CONTAINER_OF[$name]}" >/dev/null; done
-for name in "${NODES[@]}"; do start_container "$name"; done
+# The node that was cut off asks for its own address, which Docker would give to any other that starts before it.
+for name in "$PINNED" $(others_than "$PINNED"); do start_container "$name"; done
 for name in "${NODES[@]}"; do await_node "$name"; done
 wait_for "$GROUP_SECONDS" "one leader on every node after all of them came back" agree $(addresses "${NODES[@]}")
 wait_for "$GROUP_SECONDS" "every node to apply the log" caught_up $(addresses "${NODES[@]}")
