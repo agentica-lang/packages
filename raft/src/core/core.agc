@@ -7,9 +7,10 @@
 ## `Core` is the front of the parts: `node` has the state and its words (re-exported here), `election` the elections of
 ## sections 5.2 and 5.4.1 of the Raft paper, `replication` the log (5.3), the commit rule of 5.4.2 and the durability of
 ## the replies, and `reads` the reads of the leader (thesis 6.4). The order of the effects (`SaveVote`, `Deposed`,
-## `Persist`, `Send`, `Apply`, then the reads) is made in three places: `step` puts `SaveVote` first, `received` puts
-## `Deposed` before what the message did (the `Apply` of its entries), and `Replication.serve` puts the sends of a read
-## round ahead of what the step did and `ReadReady` after it.
+## `Persist`, `Send`, the replay of a recover, `Apply`, then the reads, then `SaveCommit` and `Snapshot`) is made in
+## four places: `step` puts `SaveVote` first, the replay before the first `Apply` and `SaveCommit` after the step,
+## `received` puts `Deposed` before what the message did (the `Apply` of its entries), and `Replication.serve` puts the
+## sends of a read round ahead of what the step did and `ReadReady` after it.
 
 import Ports from "../ports"
 import Types from "../types"
@@ -76,8 +77,11 @@ end
 ## kind `raft.corrupt` when what was saved cannot be: a vote for a node that is not a member, a term below the last
 ## term of the log, or an entry that cannot be encoded.
 ##
-## Its commit index is the end of its snapshot (0 with none), where the state machine of the shell starts from (the
-## shell restores the snapshot), and the shell applies the entries after it again as they are committed.
+## Its commit index is the one that the storage kept (`Saved.commit`, never past the log: that is `raft.corrupt`, as
+## durable entries are gone), or the end of its snapshot (0 with none) when that is below it. The state machine of the
+## shell starts from the snapshot (the shell restores it), and the first step applies the entries after it up to the
+## commit index (`Node.resume`); the commit index of a storage that keeps none is the snapshot's, and they are applied as
+## they are committed again.
 ##
 ## The core does not keep its random numbers across a crash, so the member passes fresh entropy as `config.seed` on
 ## every start and every recover (a time or a random number, never a constant). The same seed gives the same
@@ -93,7 +97,7 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     voted_for: saved.voted_for,
     role: Role.Follower(none),
     log: saved.log,
-    commit_index: Log.base_index(saved.log),
+    commit_index: [saved.commit, Log.base_index(saved.log)].max.unwrap!,
     persisted: Log.last_index(saved.log),
     progress: {},
     ack: none,
@@ -104,6 +108,10 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     incoming: none,
     logged_version: Types.MACHINE_VERSION,
     outpaced: false,
+    removed: removed_at(config, saved),
+    resume: resumed(saved),
+    refused: 0,
+    given: [saved.commit, Log.base_index(saved.log)].max.unwrap!,
     now: now,
     deadline: now,
     heartbeat_at: now,
@@ -121,7 +129,14 @@ def saved(node: Node) -> Ports.Saved
     none -> node.log
   end
 
-  Ports.Saved(term: node.term, voted_for: node.voted_for, log: log, snapshot: node.snapshot)
+  Ports.Saved(
+    term: node.term,
+    voted_for: node.voted_for,
+    log: log,
+    snapshot: node.snapshot,
+    commit: kept(node),
+    removed: node.removed,
+  )
 end
 
 ## The members of the group, as the node knows them.
@@ -138,6 +153,12 @@ def outdated(node: Node) -> List[String] = Members.outdated(node)
 
 ## The members that have the log up to their target and are not made voters, and why (`Types.Blocker`).
 def blocked(node: Node) -> List[Types.Blocked] = Replication.blocked(node)
+
+## How many messages the node dropped because their `uid` is not the one of the record of their sender.
+def refused(node: Node) -> Int = node.refused
+
+## Whether a committed change took the node out of the group (see `Node.removed`).
+def removed?(node: Node) -> Bool = node.removed
 
 ## The name of the node in its group.
 def me(node: Node) -> String = node.config.me
@@ -189,11 +210,34 @@ def status(node: Node, applied: Int, version: Int) -> Types.Status
     commit: node.commit_index,
     applied: applied,
     version: version,
+    blocked: blocked(node),
+    refused: node.refused,
   )
 end
 
-## The next node and the effects of one input.
-def step(node: Node, input: Input) -> Stepped
+## The next node and the effects of one input. The first step after a `recover` that has a commit index past the base
+## of the log has the `Apply` of the entries between them (the replay) after the sends of the step and before what the
+## step applied itself, and none when the step restores a snapshot. The shell does the replay in one go, so a log of
+## many entries keeps the member from answering until the machine has applied them all.
+def step(start: Node, input: Input) -> Stepped
+  case start.resume
+    none -> advanced(start, input)
+    some(_) -> resuming(start, input)
+  end
+end
+
+private
+
+# The first step after a `recover` that has a commit index past the base of the log: the step of a node that has
+# nothing to resume, with the replay put in its effects.
+def resuming(start: Node, input: Input) -> Stepped
+  stepped = advanced(start.with(resume: none), input)
+  Stepped(node: stepped.node, effects: replayed(start, stepped.effects))
+end
+
+# One step. The flag changes only with the commit index, and what is durable of it only with that or `persisted`: a
+# step that moves neither, which is most of them, looks at neither.
+def advanced(node: Node, input: Input) -> Stepped
   stepped = case input
     Input.Tick(now) -> tick(advance(node, now))
     Input.Received(from, message) -> received(node, from, message)
@@ -206,13 +250,121 @@ def step(node: Node, input: Input) -> Stepped
     Input.Change(members) -> Replication.change(node, members)
   end
 
+  same = stepped.node
+  case same.commit_index == node.commit_index and same.persisted == node.persisted
+    true -> Stepped(node: same, effects: saving(node, same) + stepped.effects + snapshotting(input, same))
+    _ -> committing(node, input, stepped)
+  end
+end
+
+# A step that moved the commit index or what the disk has of the log: the flag, and the pair for the storage.
+def committing(node: Node, input: Input, stepped: Stepped) -> Stepped
+  marked_node = marked(node, stepped.node)
+  kept = keeping(node, marked_node)
   Stepped(
-    node: stepped.node,
-    effects: saving(node, stepped.node) + stepped.effects + snapshotting(input, stepped.node),
+    node: kept.node,
+    effects: saving(node, kept.node) + stepped.effects + kept.effects + snapshotting(input, kept.node),
   )
 end
 
-private
+# The pair of the commit file may be older than the snapshot that the node holds, which cut the entry that listed the
+# node or removed it: the list of the snapshot then says what the flag would. A node that is not joining is in the
+# group from the start, so a snapshot that lacks it removed it; one that is joining may not be listed yet.
+def removed_at(config: Config, saved: Ports.Saved) -> Bool
+  base = Log.base_index(saved.log)
+  if saved.commit >= base
+    saved.removed
+  else
+    listed = Members.holds?(config, Members.at(saved.log, base, saved.snapshot, Nodes.starting(config)))
+    not listed and (saved.removed or not config.joining)
+  end
+end
+
+def resumed(saved: Ports.Saved) -> Optional[Int]
+  if saved.commit > Log.base_index(saved.log)
+    some(Log.base_index(saved.log))
+  else
+    none
+  end
+end
+
+# The effects of a step with the replay of a recover put in: after the sends, so that a long log delays no vote or
+# reply, and before the entries that the step applies, which follow it in the log. A snapshot from the leader replaces
+# the state that the replay would build.
+def replayed(start: Node, effects: List[Effect]) -> List[Effect]
+  if effects.any?(->(effect) { restores?(effect) })
+    effects
+  else
+    before = effects.take_while(->(effect) { not applies?(effect) })
+    before + replay(start) + effects.drop(before.size)
+  end
+end
+
+def restores?(effect: Effect) -> Bool
+  case effect
+    Effect.Restore(_) -> true
+    _ -> false
+  end
+end
+
+def applies?(effect: Effect) -> Bool
+  case effect
+    Effect.Apply(_) -> true
+    Effect.ReadReady(_, _) -> true
+    Effect.ReadFailed(_, _) -> true
+    Effect.SaveCommit(_, _) -> true
+    Effect.Snapshot(_, _) -> true
+    _ -> false
+  end
+end
+
+# The entries that the state machine lacks after a recover, from its snapshot to the commit index.
+def replay(node: Node) -> List[Effect]
+  case node.resume
+    some(at) -> [Effect.Apply(Log.from(node.log, at + 1).take(node.commit_index - at))]
+    none -> []
+  end
+end
+
+# Whether the commits of this step took the node out of the group, or put it back: by the last committed list that the
+# step went through, and by whether any list before it had the node, as one step may commit the entry that adds a node
+# and the one that removes it.
+def marked(before: Node, after: Node) -> Node
+  return after if after.commit_index == before.commit_index
+
+  verdicts = Members.committed_verdicts(before, after)
+  if verdicts.empty?
+    after
+  elsif verdicts.last
+    after.with(removed: false)
+  elsif Members.committed_has?(before) or verdicts.any?(->(listed) { listed })
+    after.with(removed: true)
+  else
+    after
+  end
+end
+
+# The commit index that the storage may keep: what the disk has reported of the log, up to the commit index; and the
+# fact that the node was removed, which a snapshot would otherwise cut with the entry. Only what changes is said, and
+# never an index below the last one given: `persisted` is 0 for a step while a snapshot of the leader replaces the log.
+def keeping(before: Node, after: Node) -> Stepped
+  grown = kept(after)
+  if grown > before.given
+    Stepped(node: after.with(given: grown), effects: [Effect.SaveCommit(grown, after.removed)])
+  elsif after.removed != before.removed
+    Stepped(node: after, effects: [Effect.SaveCommit(before.given, after.removed)])
+  else
+    Stepped(node: after, effects: [])
+  end
+end
+
+def kept(node: Node) -> Int
+  if node.commit_index < node.persisted
+    node.commit_index
+  else
+    node.persisted
+  end
+end
 
 def check(config: Config) -> Result[Void]
   if config.members.uniq.size != config.members.size
@@ -240,6 +392,11 @@ def verify(saved: Ports.Saved) -> Result[Void]
     error("raft: the saved snapshot holds members that no group has", kind: Types.CORRUPT)
   elsif not snapshot_fits?(saved)
     error("raft: the saved snapshot is not the base of the saved log", kind: Types.CORRUPT)
+  elsif saved.commit > Log.last_index(saved.log)
+    error(
+      "raft: the saved commit index #{saved.commit} is past the log, which ends at #{Log.last_index(saved.log)}",
+      kind: Types.CORRUPT,
+    )
   elsif saved.term < Log.last_term(saved.log)
     error("raft: the saved term #{saved.term} is below the last term of the log", kind: Types.CORRUPT)
   elsif Log.to_list(saved.log).any?(->(entry) { not Rpc.entry_size(entry).ok? })
@@ -325,7 +482,7 @@ def due?(node: Node) -> Bool
 end
 
 def received(node: Node, from: String, message: Rpc.Message) -> Stepped
-  return idle(node) if not heard_from?(node, from, message)
+  return Stepped(node: counted(node, from, message), effects: []) if not heard_from?(node, from, message)
 
   current = Election.catch_up(node, message_term(message))
   stepped = dispatch(current, from, message)
@@ -394,6 +551,25 @@ def message_term(message: Rpc.Message) -> Int
     # The forwarded calls are the shell's and carry no term.
     Rpc.Message.Forward(_) -> 0
     Rpc.Message.Forwarded(_) -> 0
+  end
+end
+
+# A message dropped for its `uid` is counted, so that an operator sees a node that talks as a member that it is not.
+def counted(node: Node, from: String, message: Rpc.Message) -> Node
+  if strange?(node, from, message)
+    node.with(refused: node.refused + 1)
+  else
+    node
+  end
+end
+
+def strange?(node: Node, from: String, message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Request(request) -> not Members.trusts?(node, from, request.uid)
+    Rpc.Message.Voted(reply) -> not Members.trusts?(node, from, reply.uid)
+    Rpc.Message.Appended(reply) -> not Members.trusts?(node, from, reply.uid)
+    Rpc.Message.Installed(reply) -> not Members.trusts?(node, from, reply.uid)
+    _ -> false
   end
 end
 

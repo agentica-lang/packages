@@ -47,15 +47,19 @@ def test_a_group_is_upgraded_one_member_at_a_time_while_commands_go_on() -> Resu
   Test.eq(Task.pending_count(), before)
 end
 
+# A storage that kept no commit index (a kill in the last second), so the version entry is applied when the leader
+# commits it: it comes back on version 1 with its disk held, leads, and takes a command that waits for the disk, and
+# the log that the disk lets through holds the version 2 that the program cannot apply. The caller gets the error
+# too.
 def test_a_member_on_an_older_program_than_its_group_ends_with_unsupported_version_and_its_callers_get_it() -> Result[Void]
   before = Task.pending_count()
   group = try Group.start(1, version: 2)
   try Group.add(group, try Group.elect(group), 4)
   try Test.eq(try Group.numbers(group, "n0"), [4 + Group.UPGRADED])
-  # It comes back on version 1 with its disk held, leads, and takes a command that waits for the disk. The log that
-  # the disk lets through holds the version 2 that the program cannot apply.
-  Group.pause(group, "n0")
-  older = try Group.restart(group, "n0", 1)
+  stopped = try Group.kill(group, "n0")
+  Memstore.storage(stopped.stores["n0"]).save_commit.call(0, false)
+  Group.pause(stopped, "n0")
+  older = try Group.boot(stopped.with(versions: stopped.versions.put("n0", 1)), "n0")
   try older.clock.advance.call(25)
   waiting = Task.spawn(&wait_for, older.members["n0"])
   for _ in 1..20_000
@@ -68,8 +72,22 @@ def test_a_member_on_an_older_program_than_its_group_ends_with_unsupported_versi
   try Test.eq(Task.await(waiting), Raft.UNSUPPORTED_VERSION)
   try Test.eq(Sites.kind_of(Raft.leader(older.members["n0"])), Raft.CLOSED)
   try Test.eq(Sites.kind_of(Raft.stop(older.members["n0"])), Raft.UNSUPPORTED_VERSION)
-  try Test.eq(Task.pending_count(), before)
-  ok()
+  Test.eq(Task.pending_count(), before)
+end
+
+# The commit index that the storage kept makes the first step of the member apply the version entry, which its program
+# does not support: it ends then, and `stop` says why.
+def test_a_member_on_an_older_program_than_its_log_ends_with_unsupported_version_at_its_first_step() -> Result[Void]
+  before = Task.pending_count()
+  group = try Group.start(1, version: 2)
+  try Group.add(group, try Group.elect(group), 4)
+  try Test.eq(try Group.numbers(group, "n0"), [4 + Group.UPGRADED])
+  older = try Group.restart(group, "n0", 1)
+  try Test.eq(Sites.kind_of(Raft.leader(older.members["n0"])), "ok")
+  try older.clock.advance.call(1)
+  try Test.eq(Sites.kind_of(Raft.leader(older.members["n0"])), Raft.CLOSED)
+  try Test.eq(Sites.kind_of(Raft.stop(older.members["n0"])), Raft.UNSUPPORTED_VERSION)
+  Test.eq(Task.pending_count(), before)
 end
 
 def test_a_member_does_not_start_on_a_snapshot_of_a_version_that_its_program_does_not_support() -> Result[Void]

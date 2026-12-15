@@ -480,6 +480,46 @@ def members_after(committed: List[Types.Entry], index: Int, initial: List[String
   folded(Types.voters(initial), committed.take(index))
 end
 
+## What a node asks its storage to keep as its commit index (`SaveCommit`) is a prefix of what the run committed and of
+## the log that its disk holds, so that a restart never has an index that the run did not reach nor one past the entries
+## that it has, and the flag that it was removed says what the committed entries did: the node was listed, and a
+## committed `Config` entry left it out. The flag may lag a later change that lists it again.
+def keeping(h: History, name: String, disk: Core.Saved, index: Int, removed: Bool) -> Result[Void]
+  if index > h.committed.size
+    return error("#{name} keeps the commit index #{index}, the run committed #{h.committed.size}")
+  elsif index > Log.last_index(disk.log)
+    return error(
+      "#{name} keeps the commit index #{index}, ahead of the log on its disk, which ends at #{Log.last_index(disk.log)}",
+    )
+  elsif removed and not departed?(h, name)
+    return error("#{name} keeps that it was removed, and no committed entry removed it")
+  end
+
+  ok()
+end
+
+## Whether a prefix of the committed entries lists the member and a later one does not.
+def departed?(h: History, name: String) -> Bool
+  seen = h.initial.include?(name)
+  gone = false
+  for entry in h.committed
+    next if entry.kind != Types.EntryKind.Config
+
+    listed = case decoded(entry)
+      ok(members) -> listed?(members, name)
+      error(_) -> true
+    end
+
+    if listed
+      seen = true
+    elsif seen
+      gone = true
+    end
+  end
+
+  gone
+end
+
 ## The members that a `Config` entry holds, read with `Term` and not with `Members`: none when it is not a list with a
 ## voter and each name once.
 def decoded(entry: Types.Entry) -> Result[List[Types.Member]]
@@ -614,12 +654,38 @@ def stranger(h: History, before: Core.Node, stepped: Core.Stepped, input: Core.I
         held.empty? or
         said == held or
         heard_ahead?(before, message) or
-        (stepped.node == before and stepped.effects.empty?),
+        (counted_only?(before, stepped) and replay_only?(before, stepped)),
         "#{before.config.me} heard #{from} of the data #{said}, and its record of #{from} names #{held}",
       )
 
     _ -> ok()
   end
+end
+
+# The node is as it was, and counted the message that it dropped.
+def counted_only?(before: Core.Node, stepped: Core.Stepped) -> Bool
+  (
+    stepped.node.refused == before.refused + 1 and
+    stepped.node.with(refused: before.refused) == before.with(resume: none)
+  )
+end
+
+# The step has no effect, but for the replay that the first step of a node that came back puts in.
+def replay_only?(before: Core.Node, stepped: Core.Stepped) -> Bool
+  (
+    stepped.effects.empty? or
+    (
+      before.resume.some? and
+      stepped.effects.all?(
+        ->(effect) {
+          case effect
+            Core.Effect.Apply(_) -> true
+            _ -> false
+          end
+        },
+      )
+    )
+  )
 end
 
 ## The uid of the record that a node holds under a name, empty when it holds none or the record has none. A member that
@@ -1287,9 +1353,9 @@ def expected_applies(log: Log.Log, before: Int, after: Int) -> List[Core.Effect]
   end
 end
 
-# What a step that commits did for the state machine: the entries that it committed are `Apply`, in order, or
-# the commit
-# is a snapshot that the node restored, with no entry.
+# What a step that commits did for the state machine: the entries that it committed are `Apply`, in order, after the
+# replay of a node that came back, or the commit is a snapshot that the node restored, with no entry (not even the
+# replay, which the snapshot replaces).
 def applied_as_committed(name: String, before: Core.Node, stepped: Core.Stepped) -> Result[Void]
   node = stepped.node
   applies = stepped.effects.select(
@@ -1312,7 +1378,7 @@ def applied_as_committed(name: String, before: Core.Node, stepped: Core.Stepped)
 
   if restores.empty?
     must(
-      applies == expected_applies(node.log, before.commit_index, node.commit_index),
+      applies == replayed(node.log, before) + expected_applies(node.log, before.commit_index, node.commit_index),
       "#{name} applied #{applies} for the commit from #{before.commit_index} to #{node.commit_index}",
     )
   else
@@ -1320,6 +1386,14 @@ def applied_as_committed(name: String, before: Core.Node, stepped: Core.Stepped)
       applies.empty? and node.commit_index == Log.base_index(node.log) and node.commit_index > before.commit_index,
       "#{name} restored a snapshot and went from commit #{before.commit_index} to #{node.commit_index}",
     )
+  end
+end
+
+# The entries between the snapshot and the commit index that a node recovered with, applied by its first step.
+def replayed(log: Log.Log, before: Core.Node) -> List[Core.Effect]
+  case before.resume
+    some(at) -> expected_applies(log, at, before.commit_index)
+    none -> []
   end
 end
 

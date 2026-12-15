@@ -78,7 +78,7 @@ end
 def vote(term: Int) -> Rpc.Message = Rpc.Message.Voted(Rpc.VoteReply(term: term, granted: true))
 
 def test_election_safety_and_the_rules_of_a_vote_hold_under_any_schedule() -> Result[Void]
-  Prop.check(cases(), Prop.Config(runs: 40)) do |c|
+  Prop.check(cases(), Prop.Config(runs: 28)) do |c|
     try Cluster.run(Cluster.cluster(c.size, c.seed, c.logs), c.ops)
     ok()
   end

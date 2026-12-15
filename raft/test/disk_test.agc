@@ -1,6 +1,7 @@
 import Cluster from "cluster"
 import Group from "group"
 import Core from "../src/core/core"
+import Commit from "../src/adapters/disk/commit"
 import Disk from "../src/adapters/disk"
 import Log from "../src/core/log"
 import Memnet from "../src/adapters/memnet"
@@ -8,6 +9,7 @@ import Places from "places"
 import Ports from "../src/ports"
 import Raft from "../src/raft"
 import Record from "../src/adapters/record"
+import Sites from "sites"
 import Snapshot from "../src/adapters/disk/snapshot"
 import Types from "../src/types"
 import Logger from "std/logger"
@@ -24,6 +26,8 @@ OLD_SNAPSHOT = (
 )
 
 TERM = Types.EntryKind.Command
+FAILING = "raft: the commit file was not written, it will be tried again"
+AGAIN = "raft: the commit file is written again"
 
 def entry(index: Int, term: Int = 1) -> Types.Entry
   Types.Entry(index: index, term: term, kind: TERM, data: "entry #{index}".bytes)
@@ -459,7 +463,8 @@ def idle_leader_on_a_failing_disk(dir: String) -> Result[Void]
   before = Task.pending_count()
   clock = Raft.manual()
   # One record to a segment, so each entry after the first needs a new file.
-  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
+  # The commit file waits, so that the one write that fails is the one of the command.
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1, commit_ms: 600_000))
   config = Raft.Config(members: ["a"])
   member = try Raft.start(config, Group.machine(), Memnet.transport(Memnet.new(), "a"), disk, clock.ticks)
   try leader_alone(member, clock)
@@ -501,6 +506,108 @@ def test_a_snapshot_file_of_raft_0_2_0_is_read_with_the_members_of_the_options()
       try Test.eq(Log.base_index(saved.log), 5)
       node = try Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved.with(term: 2))
       Test.eq(node.members, Types.voters(["a", "b", "c"]))
+    },
+  )
+end
+
+# The commit file is a hint: what it holds comes back, and a file that is missing, short or damaged is no commit, with
+# no error, as a member that knows less applies more. The directories of raft 0.2.0 have none.
+def test_the_commit_file_gives_back_what_was_kept_and_a_missing_or_damaged_one_is_no_commit() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 3)])
+      saved = try loaded_saved(dir)
+      try Test.eq(saved.commit, 0)
+      try Test.eq(saved.removed, false)
+      disk = try Disk.storage(dir)
+      disk.save_commit.call(2, false)
+      disk.save_commit.call(3, true)
+      disk.close.call()
+      kept = try loaded_saved(dir)
+      try Test.eq(kept.commit, 3)
+      try Test.eq(kept.removed, true)
+      file = "#{dir}/commit"
+      good = try File.binread(file, 1_000)
+      flipped = Bytes.concat([good.slice(0, good.size - 1), Bytes.from_list([good[good.size - 1] + 1]).unwrap!])
+      for broken in [good.slice(0, 3), flipped, good.slice(0, 0)]
+        try File.open(file, "write", 1_000) do |handle| File.write_bytes(handle, broken, 1_000) end
+        none_kept = try loaded_saved(dir)
+        try Test.eq(none_kept.commit, 0)
+        try Test.eq(none_kept.removed, false)
+      end
+
+      ok()
+    },
+  )
+end
+
+# A commit file that is older than the snapshot gives way to it: the node starts at the snapshot, and a flag that it
+# holds is cleared by the list of the snapshot, as the entry that listed the node again was cut.
+def test_a_commit_file_that_is_older_than_the_snapshot_starts_the_node_at_the_snapshot() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
+      try Commit.save(dir, Commit.Commit(index: 2, removed: true))
+      try Snapshot.save(dir, snapshot_at(4, 1), Types.Tail.Keep)
+      saved = (try loaded_saved(dir)).with(term: 1)
+      try Test.eq(saved.commit, 2)
+      try Test.eq(Log.base_index(saved.log), 4)
+      node = try Core.recover(Cluster.config(["a", "b", "c"], "c", 1), 0, saved)
+      try Test.eq(node.commit_index, 4)
+      try Test.eq(node.resume, none)
+      try Test.eq(node.removed, false)
+      # The snapshot lacks a node that the flag says was removed: it stays so.
+      lacking = saved.with(snapshot: some(snapshot_at(4, 1).with(members: Types.voters(["a", "b"]))))
+      Test.eq((try Core.recover(Cluster.config(["a", "b", "c"], "c", 1), 0, lacking)).removed, true)
+    },
+  )
+end
+
+# A commit that counts an entry that a torn tail dropped means that durable entries are gone.
+def test_a_commit_that_counts_an_entry_of_a_torn_tail_is_corrupt() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 3)])
+      disk = try Disk.storage(dir)
+      disk.save_commit.call(3, false)
+      disk.close.call()
+      path = path_of(dir, 0)
+      bytes = try File.binread(path)
+      try File.replace(path, bytes.take(bytes.size - 3))
+      saved = (try loaded_saved(dir)).with(term: 1)
+      try Test.eq(Log.last_index(saved.log), 2)
+      try Test.eq(saved.commit, 3)
+      try Test.eq(Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved.with(commit: 2)).ok?, true)
+      Test.eq(kind_of(Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved)), Types.CORRUPT)
+    },
+  )
+end
+
+# The commit file is a hint: a write of it that fails is no failure of the store and is tried again, with one warning
+# when it starts to fail and one when it works again, and the commit is written once a write goes through.
+def test_a_commit_file_that_cannot_be_written_does_not_fail_the_store_and_is_written_when_it_can() -> Result[Void]
+  within(
+    ->(dir: String) {
+      seen: ATS[String, Int] = ATS.new()
+      try Logger.attach("raft-commit-test", Logger.Level.Warning) do |event|
+        seen.put(event.message, seen.get(event.message).unwrap_or(0) + 1)
+      end
+
+      disk = try Disk.storage(dir, Disk.Options(commit_ms: 1))
+      try disk.write.call(none, entries(1, 2), -> { nil })
+      try Dir.mkdir("#{dir}/commit.tmp", 1_000)
+      disk.save_commit.call(2, false)
+      try Sites.eventually("the warning", -> { ok(seen.get(FAILING).ok?) })
+      try disk.write.call(none, [entry(3)], -> { nil })
+      try Test.eq(disk.failed.call(), false)
+      try Path.remove("#{dir}/commit.tmp")
+      try Sites.eventually("the commit file", -> { ok(Commit.load(dir).index == 2) })
+      try Sites.eventually("the second warning", -> { ok(seen.get(AGAIN).ok?) })
+      disk.close.call()
+      _ = Logger.detach("raft-commit-test")
+      try Test.eq(seen.get(FAILING), ok(1))
+      try Test.eq(seen.get(AGAIN), ok(1))
+      Test.eq(Log.to_list((try loaded_saved(dir)).log), entries(1, 3))
     },
   )
 end

@@ -34,6 +34,29 @@ def append(dir: String, log: String) -> Result[Void]
   ok()
 end
 
+def claimed(index: Int) -> String
+  if index == 1
+    "done1"
+  else
+    ""
+  end
+end
+
+# Sixty entries, each written and reported before the commit index that counts it is given: the commit file is written
+# once or twice (the first batch may be due, and the close), not for each of them, and after the entries that it
+# counts. The interval is an hour, so that the count does not depend on how long the run takes.
+def commit(dir: String, log: String) -> Result[Void]
+  disk = try Disk.storage(dir, Disk.Options(commit_ms: 3_600_000))
+  mark(log, "begin")
+  for index in 1..60
+    try written(disk, log, index, 1, claimed(index))
+    disk.save_commit.call(index, false)
+  end
+
+  disk.close.call()
+  ok()
+end
+
 # One record to a segment: the second write seals the first segment and starts the next.
 def roll(dir: String, log: String) -> Result[Void]
   disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
@@ -148,6 +171,7 @@ def run(scenario: String, dir: String, log: String) -> Result[Void]
   case scenario
     "vote" -> vote(dir, log)
     "append" -> append(dir, log)
+    "commit" -> commit(dir, log)
     "roll" -> roll(dir, log)
     "cut" -> cut(dir, log)
     "snapshot" -> snapshot(dir, log)
