@@ -2,12 +2,14 @@
 ## where the last one stopped, reads one chunk and closes it, so a stream that stops early holds no handle. This module
 ## does the file I/O; `pkg/csv/csv` stays pure.
 ##
-## A failure ends the stream, and the terminal (`to_a`, `each`, `first`...) returns it as an error: a malformed row, a
-## chunk that is not UTF-8, a file that cannot be read, a bad argument. The rows that came before it are given first, and
-## the message ends with `(resume at offset N)`, where the first row that was not given starts.
+## A failure ends the stream, and the terminal returns it as an error: a malformed row, a row longer than
+## `max_row_bytes`, a chunk that is not UTF-8, a file that changed or cannot be read, a bad argument. The rows that came
+## before it are given first, and the message ends with `(resume at offset N)`, where the first row that was not given
+## starts. A caller cannot skip the bad row: resuming is for after a crash or after the file was fixed.
 
 import Csv from "csv"
 import Errors from "errors"
+import Records from "records"
 
 export Csv.Located
 
@@ -19,16 +21,24 @@ end
 
 ## The rows of the file at `path` from the row that starts at byte `from`, each a `Located` with its fields and its offset
 ## from the start of the file. With `from` 0 they are the rows of `Csv.parse_offsets`. `line` is the line of the row at
-## `from` (1 if not known), for the messages. `chunk_bytes`, from 1 to 1048576, is how much one read takes; the bytes of a
-## character that a read cuts wait for the next one. Nothing is opened until a terminal runs, so a bad argument is
-## `csv.invalid` there. A `from` that is not where a row starts reads the rest as if it were, as `Csv.reader` does. The
-## file is not locked: a file that changes while it is read gives rows of both versions.
+## `from` (1 if not known), for the messages.
+##
+## `chunk_bytes`, from 1 to 262144, is how much one read takes; the bytes of a character that a read cuts wait for the
+## next one. `max_row_bytes` (at least 1, 16 MiB by default) is how much of an unfinished row is kept: a row still open
+## after a read that is longer than that, such as a quote that never closes, ends the stream as `csv.malformed`.
+## `timeout_ms` (at least 1) limits each open, seek, read and close, not the whole stream.
+##
+## Nothing is opened until a terminal runs, so a bad argument is `csv.invalid` there, as is a path that is not a regular
+## file. A `from` that is not where a row starts reads the rest as if it were, as `Csv.reader` does. The file is not
+## locked: a file that changes while it is read (its modification time, or a size smaller than what was read) is
+## `csv.changed`.
 def lazy(
   path: String,
   from: Int = 0,
   separator: String = ",",
   line: Int = 1,
   chunk_bytes: Int = 65536,
+  max_row_bytes: Int = 16777216,
   timeout_ms: Int = 30000,
 ) -> Lazy[Csv.Located]
   rows(
@@ -38,6 +48,7 @@ def lazy(
       separator: separator,
       line: line,
       chunk_bytes: chunk_bytes,
+      max_row_bytes: max_row_bytes,
       timeout_ms: timeout_ms,
       typed: false,
     ),
@@ -45,16 +56,20 @@ def lazy(
 end
 
 ## The rows after the header of the file at `path` as `Record[T]`, each with the offset where its row starts, read as
-## `Csv.rows_as` reads them. The header is the first row of the file, so the stream reads it from offset 0 first and it
-## is never an argument; a file with no rows is `csv.malformed`. With `from` 0 the header row is not given. `first` is the
-## number of the row at `from` in an error: 2 for the row after the header, which is where a read from 0 starts; give
-## the number of the row where a read resumed. The rest is as `lazy`.
+## `Csv.rows_as` reads them (a blank line is skipped, a header that names a column twice is `csv.malformed` at the first
+## pull, and the header is checked once). The header is the first row of the file, so the stream reads it from offset 0
+## first, with the same `max_row_bytes`, and it is never an argument; a file with no rows is `csv.malformed`. With `from`
+## 0 the header row is not given. `first` is the number of the row at `from` in an error: 2 for the row after the header,
+## which is where a read from 0 starts; give the number of the row where a read resumed. `line` is the line of the row
+## at `from`, as in `lazy`. The rest is as `lazy`.
 def lazy_as[T](
   path: String,
   from: Int = 0,
   separator: String = ",",
   first: Int = 2,
+  line: Int = 1,
   chunk_bytes: Int = 65536,
+  max_row_bytes: Int = 16777216,
   timeout_ms: Int = 30000,
 ) -> Lazy[Record[T]]
   states = states_of(
@@ -62,8 +77,9 @@ def lazy_as[T](
       path: path,
       from: from,
       separator: separator,
-      line: 1,
+      line: line,
       chunk_bytes: chunk_bytes,
+      max_row_bytes: max_row_bytes,
       timeout_ms: timeout_ms,
       typed: true,
     ),
@@ -80,7 +96,8 @@ end
 
 private
 
-MAX_CHUNK = 1048576
+MAX_CHUNK = 262144
+LF = 10
 
 struct Config
   path: String
@@ -88,6 +105,7 @@ struct Config
   separator: String
   line: Int
   chunk_bytes: Int
+  max_row_bytes: Int
   timeout_ms: Int
   typed: Bool
 end
@@ -99,7 +117,8 @@ end
 
 ## What a pull of the stream knows: the reader, where the next read starts in the file, the bytes of a character that
 ## the last read cut, the rows read and not given yet (`next` is the first of them), the row given (`row`), the header
-## of a typed stream, and a failure that waits until the rows before it are given.
+## of a typed stream, the size and the modification time of the file at the first pull, and a failure that waits until
+## the rows before it are given.
 struct State
   reader: Optional[Csv.Reader]
   at: Int
@@ -110,6 +129,8 @@ struct State
   failure: Optional[Failure]
   row: Csv.Located
   header: List[String]
+  size: Int
+  modified: Int
   done: Bool
 end
 
@@ -141,6 +162,8 @@ def states_of(config: Config) -> Lazy[State]
     failure: none,
     row: Csv.Located(offset: 0, fields: []),
     header: [],
+    size: 0,
+    modified: 0,
     done: false,
   )
 
@@ -150,8 +173,19 @@ end
 def pending(state: State, number: Int) -> Pending = Pending(header: state.header, row: state.row, number: number)
 
 def records[T](item: Pending) -> Result[List[Record[T]]]
-  values: List[T] = try Csv.rows_as(item.header, [item.row.fields], item.number)
-  ok(values.map { |value| Record(offset: item.row.offset, value: value) })
+  entry = try resumable(item, Records.row_map(item.header, item.row.fields, item.number))
+  return ok([]) if entry.none?
+
+  read: Result[T] = Records.typed_row(entry.unwrap!, item.number)
+  value = try resumable(item, read)
+  ok([Record(offset: item.row.offset, value: value)])
+end
+
+def resumable[T](item: Pending, found: Result[T]) -> Result[T]
+  case found
+    ok(value) -> ok(value)
+    error(e) -> error("#{e.message} (resume at offset #{item.row.offset})", kind: e.kind)
+  end
 end
 
 ## The next state: one more row given, or the end, which is a state with `done`. It reads chunks until a row is ready.
@@ -173,8 +207,8 @@ end
 def fill(config: Config, state: State) -> Result[State]
   started = try begin(config, state)
   reader = started.reader.unwrap!
+  try unchanged(config, started, reader)
   bytes = try within(reader, read_chunk(config, started.at))
-
   return finish_file(started, reader) if bytes.empty?
 
   data = started.carry + bytes
@@ -182,16 +216,14 @@ def fill(config: Config, state: State) -> Result[State]
   moved = started.with(at: started.at + bytes.size, carry: data.slice(cut, data.size - cut), rows: [], next: 0)
   return ok(moved) if cut == 0
 
-  decoded = String.from_bytes(data.slice(0, cut))
-  text = try within(reader, decoded, "csv: the file is not valid UTF-8 near byte #{started.at}")
-
-  case Csv.feed(reader, text)
-    ok(fed) -> ok(moved.with(reader: some(fed.reader), rows: located_rows(fed.rows, fed.offsets)))
-    error(_) -> ok(salvaged(moved, salvage(reader, text)))
+  whole = data.slice(0, cut)
+  case String.from_bytes(whole)
+    ok(text) -> ok(limited(config, fed(moved, reader, text)))
+    error(_) -> ok(invalid_text(config, moved, reader, whole, started.at - started.carry.size))
   end
 end
 
-## The first pull: the reader, from the arguments, and the header of a typed stream.
+## The first pull: the arguments, the reader, the kind of the file and, in a typed stream, the header.
 def begin(config: Config, state: State) -> Result[State]
   return ok(state) if state.reader.some?
 
@@ -199,20 +231,44 @@ def begin(config: Config, state: State) -> Result[State]
     return Errors.invalid("chunk_bytes must be from 1 to #{MAX_CHUNK}")
   end
 
+  return Errors.invalid("max_row_bytes must be at least 1") if config.max_row_bytes < 1
+  return Errors.invalid("timeout_ms must be at least 1") if config.timeout_ms < 1
+
   reader = try Csv.reader(config.separator, config.from, config.line, true)
+  info = try within(reader, File.stat(config.path, config.timeout_ms))
+  if info.kind != "file"
+    return located(reader, "csv.invalid", "csv: the path is not a regular file, but a #{info.kind}")
+  end
+
   header: List[String] = []
   if config.typed
     header = try read_header(config)
   end
 
-  ok(state.with(reader: some(reader), header: header))
+  ok(state.with(reader: some(reader), header: header, size: info.size_bytes, modified: info.modified_seconds))
 end
 
 def read_header(config: Config) -> Result[List[String]]
   found = try rows(config.with(from: 0, line: 1, typed: false)).first(1)
   return Errors.malformed("the file has no header") if found.empty?
 
+  try Records.check_header(found[0].fields)
   ok(found[0].fields)
+end
+
+## A file that is now smaller than what was read, or was written since the first pull, is not the file the stream began.
+def unchanged(config: Config, state: State, reader: Csv.Reader) -> Result[Void]
+  info = try within(reader, File.stat(config.path, config.timeout_ms))
+  floor = state.at
+  if state.size < floor
+    floor = state.size
+  end
+
+  if info.modified_seconds != state.modified or info.size_bytes < floor
+    return located(reader, "csv.changed", "csv: the file changed while it was read")
+  end
+
+  ok()
 end
 
 def read_chunk(config: Config, at: Int) -> Result[Bytes]
@@ -231,8 +287,63 @@ def finish_file(state: State, reader: Csv.Reader) -> Result[State]
 
   offset = try Csv.resume_offset(reader)
   last = try within(reader, Csv.finish(reader))
-
   ok(state.with(rows: located_rows(last, last.map { |_row| offset }), next: 0, ended: true))
+end
+
+## The state after the text of a chunk: its rows, or, when `feed` refuses it, the rows before the bad one and the failure.
+def fed(state: State, reader: Csv.Reader, text: String) -> State
+  case Csv.feed(reader, text)
+    ok(done) -> state.with(reader: some(done.reader), rows: located_rows(done.rows, done.offsets))
+    error(_) -> salvaged(state, salvage(reader, text))
+  end
+end
+
+## A chunk that has bytes that are not UTF-8: the lines before the first of them are read, and then the stream ends, at
+## the line that holds the bad byte (`base` is where the chunk starts in the file).
+def invalid_text(config: Config, state: State, reader: Csv.Reader, data: Bytes, base: Int) -> State
+  bad = invalid_at(data)
+  keep = 0
+  for index in 0...bad
+    if data[index] == LF
+      keep = index + 1
+    end
+  end
+
+  before = state
+  if keep > 0
+    before = limited(config, fed(state, reader, String.from_bytes(data.slice(0, keep)).unwrap!))
+  end
+
+  return before if before.failure.some?
+
+  failure = failure_of(
+    before.reader.unwrap!,
+    "csv.malformed",
+    "csv: the file is not valid UTF-8 at byte #{base + bad}",
+  )
+
+  before.with(failure: some(failure), ended: true)
+end
+
+## The index of the first byte that is not UTF-8, from the message of `decode`.
+def invalid_at(data: Bytes) -> Int
+  case data.decode("utf-8")
+    ok(_) -> data.size
+    error(e) ->
+      parts = e.message.split("at byte ")
+      parts[parts.size - 1].to_i.unwrap_or(0)
+  end
+end
+
+## A row still open after a read, longer than the limit, ends the stream.
+def limited(config: Config, state: State) -> State
+  return state if state.failure.some?
+
+  reader = state.reader.unwrap!
+  return state if reader.consumed - reader.row_start <= config.max_row_bytes
+
+  failure = failure_of(reader, "csv.malformed", "csv: a row is longer than #{config.max_row_bytes} bytes")
+  state.with(failure: some(failure), ended: true)
 end
 
 def located_rows(rows: List[List[String]], offsets: List[Int]) -> List[Csv.Located]
@@ -259,9 +370,9 @@ def salvage(reader: Csv.Reader, text: String) -> Salvage
     next if piece.empty?
 
     case Csv.feed(current, piece)
-      ok(fed) ->
-        rows = rows + located_rows(fed.rows, fed.offsets)
-        current = fed.reader
+      ok(done) ->
+        rows = rows + located_rows(done.rows, done.offsets)
+        current = done.reader
       error(e) -> return Salvage(reader: current, rows: rows, failure: some(failure_of(current, e.kind, e.message)))
     end
   end
@@ -270,7 +381,7 @@ def salvage(reader: Csv.Reader, text: String) -> Salvage
 end
 
 def salvaged(state: State, found: Salvage) -> State
-  state.with(reader: some(found.reader), rows: found.rows, failure: found.failure, ended: found.failure != none)
+  state.with(reader: some(found.reader), rows: found.rows, failure: found.failure, ended: found.failure.some?)
 end
 
 def failure_of(reader: Csv.Reader, kind: String, message: String) -> Failure
@@ -285,18 +396,10 @@ def located[T](reader: Csv.Reader, kind: String, message: String) -> Result[T]
   error(failure.message, kind: failure.kind)
 end
 
-## The result, or its error with where to resume; `replaced` is the message of a read that is not a CSV error.
-def within[T](reader: Csv.Reader, found: Result[T], replaced: String = "") -> Result[T]
+## The result, or its error with where to resume.
+def within[T](reader: Csv.Reader, found: Result[T]) -> Result[T]
   case found
     ok(value) -> ok(value)
-    error(e) ->
-      kind = e.kind
-      message = e.message
-      if !replaced.empty?
-        kind = "csv.malformed"
-        message = replaced
-      end
-
-      located(reader, kind, message)
+    error(e) -> located(reader, e.kind, e.message)
   end
 end

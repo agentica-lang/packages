@@ -7,6 +7,7 @@
 
 import Derive from "std/derive"
 import Errors from "errors"
+import Records from "records"
 import Rows from "reader"
 import Writer from "writer"
 
@@ -128,24 +129,14 @@ end
 
 ## The maps of the rows from index `from` on, by the names of `header`. The row at `from` is row `first`.
 def mapped(header: List[String], rows: List[List[String]], from: Int, first: Int) -> Result[Mapped]
-  try distinct(header)
+  try Records.check_header(header)
   maps: List[Map[String, String]] = []
   numbers: List[Int] = []
   for index in from...rows.size
-    row = rows[index]
     number = first + index - from
-    blank = row.size == 1 and row[0] == "" and header.size > 1
-    if !blank and row.size != header.size
-      return Errors.malformed("row #{number} has #{row.size} fields, the header #{header.size}")
-    end
-
-    if !blank
-      entry: Map[String, String] = {}
-      for column in 0...header.size
-        entry = entry.put(header[column], row[column])
-      end
-
-      maps = maps.push(entry)
+    found = try Records.row_map(header, rows[index], number)
+    if found.some?
+      maps = maps.push(found.unwrap!)
       numbers = numbers.push(number)
     end
   end
@@ -156,23 +147,9 @@ end
 def typed[T](read: Mapped) -> Result[List[T]]
   out: List[T] = []
   for index in 0...read.maps.size
-    found: Result[T] = Derive.from_map(read.maps[index])
-    case found
-      ok(value) -> out = out.push(value)
-      error(e) -> return Errors.malformed("row #{read.numbers[index]}: #{e.message}")
-    end
+    value: T = try Records.typed_row(read.maps[index], read.numbers[index])
+    out = out.push(value)
   end
 
   ok(out)
-end
-
-def distinct(header: List[String]) -> Result[Void]
-  seen: Map[String, Bool] = {}
-  for name in header
-    return Errors.malformed("the header names #{name} twice") if seen.has_key?(name)
-
-    seen = seen.put(name, true)
-  end
-
-  ok()
 end

@@ -31,21 +31,31 @@ Feature: Reading a CSV file as a stream
 
   Scenario: A bad row ends the stream after the rows before it
     Then csv streams these files up to a bad row, then fails:
-      | text                           | chunk | kind          | line | resume at |
-      | a,b{LF}c,d{LF}e,{Q}f{LF}g,h    | 1     | csv.malformed | 3    | 8         |
-      | a,b{LF}c,d{LF}e,{Q}f{LF}g,h    | 65536 | csv.malformed | 3    | 8         |
-      | a,b{LF}c{Q}d{LF}e,f            | 2     | csv.malformed | 2    | 4         |
-      | a,{Q}x{Q}y{CRLF}b,c            | 3     | csv.malformed | 1    | 0         |
-      | é,b{LF}c,{Q}d{LF}e,f{LF}g      | 65536 | csv.malformed | 2    | 5         |
+      | text                                 | chunk | max row  | kind          | names                    | resume at |
+      | a,b{LF}c,d{LF}e,{Q}f{LF}g,h          | 1     | 16777216 | csv.malformed | line 3                   | 8         |
+      | a,b{LF}c,d{LF}e,{Q}f{LF}g,h          | 65536 | 16777216 | csv.malformed | line 3                   | 8         |
+      | a,b{LF}c{Q}d{LF}e,f                  | 2     | 16777216 | csv.malformed | line 2                   | 4         |
+      | a,{Q}x{Q}y{CRLF}b,c                  | 3     | 16777216 | csv.malformed | line 1                   | 0         |
+      | é,b{LF}c,{Q}d{LF}e,f{LF}g            | 65536 | 16777216 | csv.malformed | line 2                   | 5         |
+      | a,b{LF}c,d{LF}{FF}{LF}               | 1     | 16777216 | csv.malformed | at byte 8                | 8         |
+      | a,b{LF}c,d{LF}{FF}{LF}               | 65536 | 16777216 | csv.malformed | at byte 8                | 8         |
+      | a,b{LF}é,{FF}{LF}x,y                 | 3     | 16777216 | csv.malformed | at byte 7                | 4         |
+      | a,{Q}x{LF}{FF}{LF}y{Q}{LF}z,z        | 65536 | 16777216 | csv.malformed | at byte 5                | 0         |
+      | a,b{LF}{C3}                          | 1     | 16777216 | csv.malformed | ends inside a character  | 4         |
+      | a,b{LF}{C3}                          | 65536 | 16777216 | csv.malformed | ends inside a character  | 4         |
+      | a,b{LF}c,{Q}xxxxxxxxxxxxxxxxxxxxxxxx | 4     | 16        | csv.malformed | longer than 16 bytes     | 4         |
 
   Scenario: A stream that cannot start fails with an error
     Then csv refuses to stream these files:
-      | file    | from | separator | chunk   | kind          |
-      | missing | 0    | ,         | 65536   | io.not_found  |
-      | there   | -1   | ,         | 65536   | csv.invalid   |
-      | there   | 0    | ab        | 65536   | csv.invalid   |
-      | there   | 0    | ,         | 0       | csv.invalid   |
-      | there   | 0    | ,         | 1048577 | csv.invalid   |
+      | file      | from | separator | chunk   | timeout | max row  | kind          |
+      | missing   | 0    | ,         | 65536   | 1000    | 16777216 | io.not_found  |
+      | directory | 0    | ,         | 65536   | 1000    | 16777216 | csv.invalid   |
+      | there     | -1   | ,         | 65536   | 1000    | 16777216 | csv.invalid   |
+      | there     | 0    | ab        | 65536   | 1000    | 16777216 | csv.invalid   |
+      | there     | 0    | ,         | 0       | 1000    | 16777216 | csv.invalid   |
+      | there     | 0    | ,         | 262145  | 1000    | 16777216 | csv.invalid   |
+      | there     | 0    | ,         | 65536   | 0       | 16777216 | csv.invalid   |
+      | there     | 0    | ,         | 65536   | 1000    | 0        | csv.invalid   |
 
   Scenario: Records read from a file come back with their offsets
     Then csv streams these records written to files:
@@ -54,12 +64,20 @@ Feature: Reading a CSV file as a stream
       | [{"name":"a{Q}b","age":0,"nick":"é✓"},{"name":"c{LF}d","age":7,"nick":"😀"}] | 1 2 65536 |
       | []                                                                            | 1 65536   |
 
+  Scenario: Blank lines between records are skipped
+    Then csv streams these files as records, skipping blank lines:
+      | text                                                 | records                                                                       | offsets |
+      | name,age,nick{CRLF}a,1,x{CRLF}{CRLF}b,2,y{CRLF}      | [{"name":"a","age":1,"nick":"x"},{"name":"b","age":2,"nick":"y"}]             | [15,24] |
+      | name,age,nick{LF}{LF}{LF}a,1,x{LF}{LF}               | [{"name":"a","age":1,"nick":"x"}]                                             | [16]    |
+    And csv streams a file of 3000 blank lines between two records:
+
   Scenario: A record that does not fit, or a file with no header, fails with its row
     Then csv refuses to stream these files as records:
-      | text                                         | from | first | chunk | row |
-      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 0    | 2     | 3     | 3   |
-      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 3     | 65536 | 3   |
-      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 40    | 65536 | 40  |
-      | name,age,nick{CRLF}a,1                       | 0    | 2     | 1     | 2   |
-      |                                              | 0    | 2     | 65536 |     |
-      | name,name{CRLF}a,b                           | 0    | 2     | 65536 |     |
+      | text                                         | from | first | chunk | row | resume at |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 0    | 2     | 3     | 3   | 22        |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 3     | 65536 | 3   | 22        |
+      | name,age,nick{CRLF}a,1,x{CRLF}b,y,z          | 22   | 40    | 65536 | 40  | 22        |
+      | name,age,nick{CRLF}a,1                       | 0    | 2     | 1     | 2   | 15        |
+      |                                              | 0    | 2     | 65536 |     |           |
+      | name,name{CRLF}a,b                           | 0    | 2     | 65536 |     |           |
+      | name,name                                    | 0    | 2     | 65536 |     |           |
