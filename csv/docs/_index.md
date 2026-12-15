@@ -16,13 +16,13 @@ The reader is strict, as RFC 4180 is: a quote inside a field that did not start 
 Needs Agentica 0.45.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add csv https://github.com/agentica-lang/packages --tag csv-0.2.0 --subdir csv
+agentica add csv https://github.com/agentica-lang/packages --tag csv-0.3.0 --subdir csv
 ```
 
 The dependency entry is:
 
 ```toml
-csv = { git = "https://github.com/agentica-lang/packages", tag = "csv-0.2.0", subdir = "csv" }
+csv = { git = "https://github.com/agentica-lang/packages", tag = "csv-0.3.0", subdir = "csv" }
 ```
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/csv/CHANGELOG.md).
