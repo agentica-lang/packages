@@ -9,8 +9,8 @@ import Replication from "replication"
 import Rpc from "rpc"
 import Versions from "versions"
 import {
-  Effect, Node, Progress, Role, Stepped, arm, idle, non_voting?, own_ballots, own_votes, peers, quorum, relinquished,
-  voter_peers,
+  Effect, Node, Progress, Role, Stepped, arm, foreign?, idle, non_voting?, own_ballots, own_votes, peers, quorum,
+  relinquished, voter_peers,
 } from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself when it is a voter: a node
@@ -35,6 +35,7 @@ def campaign(node: Node) -> Stepped
       candidate: candidate.config.me,
       last_log_index: Log.last_index(candidate.log),
       last_log_term: Log.last_term(candidate.log),
+      uid: candidate.config.uid,
     )
 
     Stepped(
@@ -58,14 +59,15 @@ end
 ## only to a candidate whose log is ahead of its own: that log may hold the entry that makes the member a voter, whose
 ## vote the candidate then needs (a leader that appended the promotion of the only other member and crashed). A vote
 ## that a candidate does not count costs nothing: only a node that is counted by the list of the candidate matters.
+## A node whose record names other data than its own (`foreign?`) grants none: it is not that member.
 def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   free = node.voted_for == none or node.voted_for == some(candidate)
-  eligible = not non_voting?(node) or ahead?(node.log, request)
+  eligible = not foreign?(node) and (not non_voting?(node) or ahead?(node.log, request))
   granted = eligible and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
   voter = grant(node, candidate, granted)
 
-  reply = Rpc.VoteReply(term: voter.term, granted: granted)
+  reply = Rpc.VoteReply(term: voter.term, granted: granted, uid: node.config.uid)
   Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
 end
 
@@ -106,7 +108,11 @@ def lead(node: Node) -> Stepped
 
   leaving = Members.leaving(node)
   for peer in leaving.keys
-    progress = progress.put(peer, Progress(next_index: start, match_index: 0, leaves_at: leaving[peer]))
+    gone = leaving[peer]
+    progress = progress.put(
+      peer,
+      Progress(next_index: start, match_index: 0, leaves_at: gone.index, record: some(gone.record)),
+    )
   end
 
   leader = node.with(role: Role.Leader, progress: progress, logged_version: Versions.logged(node.log, node.snapshot))

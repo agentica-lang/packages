@@ -12,6 +12,8 @@ import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 import Versions from "../src/core/versions"
 
+LEFT_UNKNOWN = "-"
+
 ## The history of a run, not of a node. `leaders` maps a term to its leader, `votes` maps "node/term" to the member
 ## voted for and `vote_logs` to the log of the voter when it voted. `reads` are the reads that nodes were asked for and
 ## have not answered or failed, by "node/id". `committed` is the one sequence of entries that the
@@ -20,7 +22,10 @@ import Versions from "../src/core/versions"
 ## machine since it last started. `heard` is the highest index that an AppendEntries that the node took in the term
 ## vouched for, by "node/term/leader". `quorums` has the voters that a leader had when it committed an entry, as the
 ## indexes of the nodes, by the index of the entry: a majority of them holds it for ever, whatever the group became.
-## `initial` are the names of the members that the run starts with.
+## `initial` are the names of the members that the run starts with. `wipes` counts, for each node, the times that its
+## disk was lost and it came back as a member of other data: a vote is kept for each of them, as the node has not voted
+## in any term that its data did not see. `counted` has, by "voter/term", the candidate that counted the vote of the
+## voter in that term.
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -31,6 +36,9 @@ struct History
   heard: Map[String, Int]
   reads: Map[String, Mark]
   quorums: Map[Int, List[Int]]
+  wipes: List[Int]
+  counted: Map[String, String]
+  lost: List[List[Core.Saved]] = []
   initial: List[String] = []
 end
 
@@ -63,6 +71,9 @@ def empty(size: Int) -> History
     heard: {},
     reads: {},
     quorums: {},
+    wipes: List.repeat(0, size),
+    counted: {},
+    lost: List.repeat([], size),
   )
 end
 
@@ -292,7 +303,10 @@ def commits(
   for k in (max(before.commit_index, base) + 1)..node.commit_index
     try must(kept.has_key?(k), "the run has no members for the commit of #{k}")
     quorum = kept[k]
-    held = quorum.select(->(j) { holds?(disks[j], prefix[k - base - 1]) }).size
+    held = quorum.select(
+      ->(j) { holds?(disks[j], prefix[k - base - 1]) or acked_lost?(h, j, prefix[k - base - 1]) },
+    ).size
+
     try must(held * 2 > quorum.size, "#{name} committed #{k} with it on the disk of #{held} of #{quorum.size}")
     try given(h, prefix[k - base - 1])
   end
@@ -311,7 +325,7 @@ def durable(h: History, disks: List[Core.Saved]) -> Result[Void]
   for entry in h.committed
     try must(h.quorums.has_key?(entry.index), "the run has no members for the commit of #{entry.index}")
     quorum = h.quorums[entry.index]
-    held = quorum.select(->(j) { holds?(disks[j], entry) }).size
+    held = quorum.select(->(j) { holds?(disks[j], entry) or acked_lost?(h, j, entry) }).size
     try must(
       held * 2 > quorum.size,
       "the committed entry #{entry.index} of term #{entry.term} is on the disk of #{held} of #{quorum.size}",
@@ -425,7 +439,7 @@ def farewell(
 
       at = try names.index(name).to_result("unknown member #{name}")
       try must(
-        holds?(disks[at], entry),
+        holds?(disks[at], entry) or acked_lost?(h, at, entry),
         "#{after.config.me} stopped sending to #{name} before its disk held the entry #{entry.index} that removed it",
       )
     end
@@ -562,6 +576,151 @@ def restarted(h: History, i: Int, saved: Core.Saved) -> History
   h.with(applied: h.applied.set(i, state), reads: dropped(h.reads, i))
 end
 
+## The uid of the data of node `i` after `wipes` wipes of its disk.
+def uid_of(i: Int, wipes: Int) -> String = "u#{i}.#{wipes}"
+
+## The record names data that the node no longer has.
+def lost?(h: History, i: Int, member: Types.Member) -> Bool
+  not member.uid.empty? and member.uid != uid_of(i, h.wipes[i])
+end
+
+## A node that came back on an empty disk with a uid of its own: it has voted in no term. `disk` is what it lost.
+def wiped(h: History, i: Int, disk: Core.Saved) -> History
+  h.with(wipes: h.wipes.set(i, h.wipes[i] + 1), lost: h.lost.set(i, h.lost[i] + [disk]))
+end
+
+## A message that says it is from other data than the record of its sender names (a node that lost its disk and came
+## back under the name), when the record has a uid, is not heard: the node is as it was and sends nothing, so that the
+## vote or the ack of a wiped node counts for nobody and its term moves nobody's. The record is the member's, or for a
+## member that left the one that the list before the entry that removed it held, which the run reads from the entries
+## and not from what the leader keeps (`recorded` checks that). A request whose log is ahead of the node's, which a node
+## that does not lead hears of any candidate, is the one exception.
+def stranger(h: History, before: Core.Node, stepped: Core.Stepped, input: Core.Input) -> Result[Void]
+  case input
+    Core.Input.Received(from, message) ->
+      held = held_uid(h, before, from)
+      said = claimed(message).unwrap_or(held)
+      must(
+        held.empty? or
+        said == held or
+        heard_ahead?(before, message) or
+        (stepped.node == before and stepped.effects.empty?),
+        "#{before.config.me} heard #{from} of the data #{said}, and its record of #{from} names #{held}",
+      )
+
+    _ -> ok()
+  end
+end
+
+## The uid of the record that a node holds under a name, empty when it holds none or the record has none. A member that
+## left is the one of the list before its removal, and trusted by nobody when no list held it: `LEFT_UNKNOWN`.
+def held_uid(h: History, node: Core.Node, name: String) -> String
+  case record_of(node.members, name)
+    some(member) -> member.uid
+    none ->
+      if node.progress.has_key?(name)
+        left_record(h, node, name).map(->(member) { member.uid }).unwrap_or(LEFT_UNKNOWN)
+      else
+        ""
+      end
+  end
+end
+
+## The record that the list before the last entry that removed `name` held, from the log of the node and what the run
+## committed below it (a snapshot cut it): none when no entry removed it or a later one added it again. The log of a
+## leader that does not know of a later term may differ from what the run committed above its own commit.
+def left_record(h: History, node: Core.Node, name: String) -> Optional[Types.Member]
+  current = Types.voters(h.initial)
+  found: Optional[Types.Member] = none
+  for entry in h.committed.take(Log.base_index(node.log)) + Log.to_list(node.log)
+    if entry.kind == Types.EntryKind.Config
+      following = decoded(entry).unwrap_or(current)
+      if listed?(following, name)
+        found = none
+      elsif listed?(current, name)
+        found = record_of(current, name)
+      end
+
+      current = following
+    end
+  end
+
+  found
+end
+
+## What a leader keeps of each member that left (`Progress.record`) is the record that `left_record` reads from the entries.
+def recorded(h: History, node: Core.Node) -> Result[Void]
+  for name in node.progress.keys
+    if not listed?(node.members, name)
+      try must(
+        node.progress[name].record == left_record(h, node, name),
+        "#{node.config.me} keeps #{node.progress[name].record} for #{name}, which left from #{left_record(h, node, name)}",
+      )
+    end
+  end
+
+  ok()
+end
+
+## A request whose last entry is later than the last one of the log of the node, or of the same term and further on.
+def heard_ahead?(node: Core.Node, message: Rpc.Message) -> Bool
+  case message
+    Rpc.Message.Request(request) ->
+      later = request.last_log_term > Log.last_term(node.log)
+      longer = request.last_log_term == Log.last_term(node.log) and request.last_log_index > Log.last_index(node.log)
+      node.role != Core.Role.Leader and (later or longer)
+
+    _ -> false
+  end
+end
+
+## A vote, an ack or a request that a node sends says the uid of its own data, as the others take it for the proof that
+## it is who the name says.
+def signed(uid: String, stepped: Core.Stepped) -> Result[Void]
+  for effect in stepped.effects
+    try says(uid, stepped.node.config.me, effect)
+  end
+
+  ok()
+end
+
+def says(uid: String, me: String, effect: Core.Effect) -> Result[Void]
+  case effect
+    Core.Effect.Send(to, message) ->
+      said = claimed(message).unwrap_or(uid)
+      must(said == uid, "#{me} sent #{to} a message of the data #{said}, and its own is #{uid}")
+
+    _ -> ok()
+  end
+end
+
+## One vote is counted by one candidate in a term: the voter of data that a candidate counted for a term is counted by no
+## other candidate in it, which is what a node that votes twice in a term (after it lost its disk) would make happen. The
+## data is in the key because a name that is removed and added again is other data, and a legal run counts the old one
+## for a candidate and the new one for another in a term: the first of them would lack the committed removal, and the
+## new data is counted only by a record that a committed addition made, so the one leader of a term (`leading`) still
+## covers it.
+def counting(h: History, before: Core.Node, stepped: Core.Stepped, input: Core.Input) -> Result[History]
+  case input
+    Core.Input.Received(from, Rpc.Message.Voted(reply)) ->
+      case before.role
+        Core.Role.Candidate(votes) if not votes.include?(from) and won_vote?(stepped.node, from, before.term) ->
+          at = "#{from}/#{reply.uid}/#{before.term}"
+          me = before.config.me
+          try must(
+            h.counted.get(at, me) == me,
+            "#{h.counted.get(at, "")} and #{me} both counted the vote of #{from} in term #{before.term}",
+          )
+
+          ok(h.with(counted: h.counted.put(at, me)))
+
+        _ -> ok(h)
+      end
+
+    _ -> ok(h)
+  end
+end
+
 ## The state machine of the simulator is the entries that it was handed, and its snapshot their `Term` bytes.
 def snapshot_of(entries: List[Types.Entry], term: Int, members: List[Types.Member]) -> Types.Snapshot
   Types.Snapshot(
@@ -660,7 +819,7 @@ def voting(h: History, i: Int, node: Core.Node) -> Result[History]
   case node.voted_for
     none -> ok(h)
     some(candidate) ->
-      at = "#{i}/#{node.term}"
+      at = vote_key(i, h.wipes[i], node.term)
       try must(
         h.votes.get(at, candidate) == candidate,
         "#{node.config.me} voted for #{h.votes.get(at, candidate)} and for #{candidate} in term #{node.term}",
@@ -686,7 +845,7 @@ def leading(h: History, names: List[String], node: Core.Node) -> Result[History]
       if h.leaders.key?(node.term)
         ok(h)
       else
-        try voters_older(h, names.size, node)
+        try voters_older(h, names, node)
         try complete(h, node)
         try majority(h, names, node)
         ok(h.with(leaders: h.leaders.put(node.term, node.config.me)))
@@ -764,7 +923,11 @@ def committer(before: Core.Node, after: Core.Node) -> Core.Node
   end
 end
 
-# The entry that the target of a promotion names is on the disk of the member, as the run has it.
+# The entry that the target of a promotion names is on the disk of the member, as the run has it. A member whose data
+# was wiped after it said it had the entry is made a voter by what its old data said: the leader cannot hear the new,
+# and the group does not count on it (a wipe leaves a majority of its voters, `Sim.Act.Wipe`), so its disk is
+# not looked
+# at.
 def promotion(
   h: History,
   names: List[String],
@@ -783,7 +946,7 @@ def promotion(
 
       at = try names.index(now.name).to_result("unknown member #{now.name}")
       must(
-        holds?(disks[at], entry),
+        lost?(h, at, now) or holds?(disks[at], entry),
         "#{leader.config.me} made #{now.name} a voter before its disk held the entry at its target #{target}",
       )
 
@@ -796,6 +959,47 @@ def as_run_has_it(h: History, leader: Core.Node, index: Int) -> Optional[Types.E
     some(h.committed[index - 1])
   else
     Log.entry_at(leader.log, index)
+  end
+end
+
+# A node that lost its disk may have acked an entry that its leader counted after: the data that acked it is gone, and
+# the node is not counted any more (`stranger`). Such an entry is held by fewer disks than its quorum has
+# members, which is what a wipe costs; `Sim.wipeable?` keeps it to nodes that the committed entries before it did not
+# need. Only the entry that a lost disk held is excused, the entry itself and not its index: a divergent tail was never
+# the entry that the quorum counted.
+def acked_lost?(h: History, j: Int, entry: Types.Entry) -> Bool
+  not h.lost[j].empty? and h.lost[j].any?(->(disk) { holds?(disk, entry) })
+end
+
+def vote_key(i: Int, wipes: Int, term: Int) -> String = "#{i}/#{wipes}/#{term}"
+
+# The votes of node `j` in a term that its data can have given to the leader: the disk that the record of the leader
+# names, or any that it has had when the record has no uid.
+def vote_keys(h: History, names: List[String], leader: Core.Node, j: Int) -> List[String]
+  held = record_of(leader.members, names[j]).map(->(member) { member.uid }).unwrap_or("")
+  data = (0..h.wipes[j]).select(->(wipes) { held.empty? or held == uid_of(j, wipes) })
+  data.map(->(wipes) { vote_key(j, wipes, leader.term) })
+end
+
+def claimed(message: Rpc.Message) -> Optional[String]
+  case message
+    Rpc.Message.Request(request) -> some(request.uid)
+    Rpc.Message.Voted(reply) -> some(reply.uid)
+    Rpc.Message.Appended(reply) -> some(reply.uid)
+    Rpc.Message.Installed(reply) -> some(reply.uid)
+    Rpc.Message.Append(_) -> none
+    Rpc.Message.Install(_) -> none
+    Rpc.Message.Forward(_) -> none
+    Rpc.Message.Forwarded(_) -> none
+  end
+end
+
+# The step took the vote of `from` in the term: the candidate holds it, or leads on it.
+def won_vote?(after: Core.Node, from: String, term: Int) -> Bool
+  case after.role
+    Core.Role.Candidate(votes) -> after.term == term and votes.include?(from)
+    Core.Role.Leader -> after.term == term
+    Core.Role.Follower(_) -> false
   end
 end
 
@@ -1021,14 +1225,15 @@ def complete(h: History, leader: Core.Node) -> Result[Void]
   )
 end
 
-def voters_older(h: History, size: Int, leader: Core.Node) -> Result[Void]
-  for j in 0...size
-    at = "#{j}/#{leader.term}"
-    voted = h.votes.get(at, "") == leader.config.me
-    try must(
-      not voted or not newer?(h.vote_logs.get(at, leader.log), leader.log),
-      "#{leader.config.me} won over a newer log of node #{j}",
-    )
+def voters_older(h: History, names: List[String], leader: Core.Node) -> Result[Void]
+  for j in 0...names.size
+    for at in vote_keys(h, names, leader, j)
+      voted = h.votes.get(at, "") == leader.config.me
+      try must(
+        not voted or not newer?(h.vote_logs.get(at, leader.log), leader.log),
+        "#{leader.config.me} won over a newer log of node #{j}",
+      )
+    end
   end
 
   ok()
@@ -1037,7 +1242,10 @@ end
 # The leader won the votes of a majority of the voters of its own list of members, itself counted.
 def majority(h: History, names: List[String], leader: Core.Node) -> Result[Void]
   voters = voters_of(names, leader)
-  won = voters.select(->(j) { h.votes.get("#{j}/#{leader.term}", "") == leader.config.me })
+  won = voters.select(
+    ->(j) { vote_keys(h, names, leader, j).any?(->(at) { h.votes.get(at, "") == leader.config.me }) },
+  )
+
   must(
     won.size * 2 > voters.size,
     "#{leader.config.me} leads term #{leader.term} with the votes of #{won.size} of the #{voters.size} voters",

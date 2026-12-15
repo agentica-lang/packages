@@ -32,6 +32,12 @@ import Snapshots from "snapshots"
 ##
 ## `version` is the newest version of the state machine that this node supports (0, the one before any `Version` entry,
 ## is supported by all). A leader raises the version of the group only to the newest that every member supports.
+##
+## `uid` names the data of this node, which it puts in every message that votes or answers (the storage that makes and
+## keeps it is a later work; the options give it for now). The record of its own name in its members that has another
+## `uid` is of another member (the data of this one was lost): the node does not campaign nor vote as it. A record
+## with no `uid` is not checked. `Raft.start` does not set it yet, so until the storage does, no member checks
+## anything.
 struct Config
   me: String
   members: List[String]
@@ -46,6 +52,7 @@ struct Config
   group: String = ""
   frame_bytes: Int = 0
   joining: Bool = false
+  uid: String = ""
 end
 
 ## `Follower` holds the leader it follows, when it knows one; `Candidate` holds the members that voted for it, itself
@@ -70,6 +77,7 @@ struct Progress
   version: Optional[Int] = none
   leaves_at: Int = 0
   farewell: Int = 0
+  record: Optional[Types.Member] = none
 end
 
 ## The success reply of a follower that waits for its disk: the leader, the index that the reply vouches for and the
@@ -209,9 +217,19 @@ def voter_peers(node: Node) -> List[String]
   Types.names(node.members.select(&Types.voter?)).select(->(name) { name != node.config.me })
 end
 
-## Whether the node is a voter of its members: it starts no election if not.
+## Whether the node is a voter of its members, with the data that the record names: it starts no election if not.
 def voting?(node: Node) -> Bool
-  node.members.any?(->(member) { member.name == node.config.me and Types.voter?(member) })
+  node.members.any?(
+    ->(member) {
+      member.name == node.config.me and Types.voter?(member) and Types.same_data?(member, node.config.uid)
+    },
+  )
+end
+
+## Whether the record of the node's own name names other data than its own: it is not that member, so it neither
+## campaigns nor votes.
+def foreign?(node: Node) -> Bool
+  node.members.any?(->(member) { member.name == node.config.me and not Types.same_data?(member, node.config.uid) })
 end
 
 ## Whether the node is a member that does not vote (a `NonVoter` or a `Promotable`): it grants no vote. A node that is

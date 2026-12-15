@@ -87,7 +87,14 @@ end
 ## sender steps down.
 def heard(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
   if append.term < node.term
-    reply = Rpc.AppendReply(term: node.term, success: false, match_index: 0, version: node.config.version)
+    reply = Rpc.AppendReply(
+      term: node.term,
+      success: false,
+      match_index: 0,
+      version: node.config.version,
+      uid: node.config.uid,
+    )
+
     Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
   else
     case node.role
@@ -135,6 +142,7 @@ def installing(node: Node, leader: String, install: Rpc.InstallSnapshot) -> Step
       received: 0,
       round: install.round,
       version: node.config.version,
+      uid: node.config.uid,
     )
 
     Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Installed(reply))])
@@ -359,6 +367,7 @@ def receive_chunk(node: Node, leader: String, install: Rpc.InstallSnapshot) -> S
           received: taken.received,
           round: install.round,
           version: node.config.version,
+          uid: node.config.uid,
         )
 
         Stepped(
@@ -457,6 +466,7 @@ def replicate(node: Node, leader: String, append: Rpc.AppendEntries) -> Stepped
         match_index: hint,
         round: append.round,
         version: node.config.version,
+        uid: node.config.uid,
       )
 
       Stepped(node: node, effects: [Effect.Send(leader, Rpc.Message.Appended(reply))])
@@ -547,6 +557,7 @@ def success(node: Node, leader: String, match: Int, round: Int) -> Effect
     match_index: match,
     round: round,
     version: node.config.version,
+    uid: node.config.uid,
   )
 
   Effect.Send(leader, Rpc.Message.Appended(reply))

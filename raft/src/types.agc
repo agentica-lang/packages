@@ -48,8 +48,9 @@ enum Membership
 end
 
 ## A member of a group in a `Config` entry and in a snapshot. `uid` names the data of the member, so that the same
-## `name` on a fresh storage is another member. `uid` and `target` are only kept and sent as they are for now (a later
-## change of the members reads them), and `uid` is empty until a change gives one.
+## `name` on a fresh storage is another member: a vote and a reply count only from the `uid` of the record, and a
+## record with no `uid` (the members of the options of `Raft.start`, and the data of 0.2.0) is not checked. A change
+## never alters the `uid` of a member that stays: the data of a name is replaced by removing it and adding it again.
 struct Member
   name: String
   membership: Membership = Membership.Voter
@@ -110,6 +111,9 @@ struct Status
   applied: Int
   version: Int
 end
+
+## Whether the data of `uid` is the one that the record of `member` names: a record with no `uid` names any.
+def same_data?(member: Member, uid: String) -> Bool = member.uid.empty? or member.uid == uid
 
 ## The members that are all voters, with no `uid`: the group of the options of a member.
 def voters(names: List[String]) -> List[Member] = names.map(->(name) { Member(name: name) })

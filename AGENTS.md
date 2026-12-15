@@ -324,7 +324,15 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      why); only
                      voters count in a majority and are asked for votes (a member that does not vote grants one only to
                      a candidate whose log is ahead), every member gets the log and holds the version back; a node that
-                     is `joining` (`Config.joining`) starts with no members and never elects itself from its options),
+                     is `joining` (`Config.joining`) starts with no members and never elects itself from its options; the
+                     uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
+                     carry it; `trusts?` says whether a message is of the data that the record of its sender names (a
+                     record with no uid, as the options give, names any; a member that left is checked against the
+                     `Progress.record` that the leader kept), `heard_from?` drops a vote or a reply that is not, whole,
+                     so it moves no term, and a request that is not unless its log is ahead and the node does not lead,
+                     and a node whose own record names other data (`foreign?`) neither campaigns nor votes; a change
+                     never alters the uid of a member that stays: the data of a name is replaced by removing it and
+                     adding it again),
                      src/core/versions.agc the machine versions (pure: the data of a `Version` entry, the version of a
                      log and a snapshot, `supports`, and `raised`: the lowest version that the leader and EVERY peer
                      support, from the `Progress.version` that the replies of AppendEntries and of a chunk of a snapshot
@@ -361,15 +369,27 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      overwritten, a leader that hears no answer, a crash during replication), reads_test.agc the rules
                      of the reads in the core (the simulator's `Read` act asks every leader, and `Invariants.reading`
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
-                     says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a time, calls_test.agc the rules of the pure `Calls` (forwarding,
-                     term moved, timeouts, parked reads, deposed, admission), and shell.agc the shell of a member for
+                     says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a
+                     time, uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of
+                     data), calls_test.agc the rules of the pure `Calls` (forwarding, term moved, timeouts, parked
+                     reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
                      are joining nodes until a `Change` act adds them as `Promotable` (a plan that `grow`s opens with no
                      faults until its leader has added the first spare node and the change is committed, so every run of
                      the changes property commits one; the group of a leader decides who has to be stable and
                      converged, and its `Promotable` members must be made voters; `Gone` takes a node down for good
-                     when no group the run may go back to needs it) and a message is at most `Sim.CHUNK` bytes (128;
+                     when no group the run may go back to needs it; `Wipe` takes a node that the options do not list
+                     down and brings it back on an empty disk with another uid, only when the quorum of each committed
+                     entry holds it without that disk and a majority of the voters of every list is neither gone nor
+                     wiped: `Invariants.stranger` checks that a message of other data than its record changes nothing
+                     (the record of a member that left is read from the entries, and `recorded` checks that the leader
+                     keeps that one), `signed` that every message says the uid of its sender, `counting` that one vote
+                     of one data is counted by one candidate in a term, and a wiped node counts as holding the entries
+                     that its lost disk held, as it may have acked before the leader counted; a wiped node comes back
+                     joining and never campaigns in the simulator, so that path is covered by uid_test.agc only) and a
+                     message is at most
+                     `Sim.CHUNK` bytes (128;
                      `Sim.CHUNK_GROWN`, 352, with spare nodes: a `Config` entry of 7 nodes is 350), so a snapshot goes
                      in chunks, the invariants check a snapshot
                      against what the run committed and `scenarios_test.agc` has a follower that is cut off and
@@ -400,7 +420,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      user, the transport that refuses a message, the storage of the shell). A test file has a budget of
                      a million steps per test and a million more, pooled for the file: the run of a test file may use
                      up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3 to 0.7 million of it on
-                     average (1.7 at most: 0.7 and 1.6 for a run of the changes property).
+                     average (1.7 at most: 0.7 and 1.6 for a run of the changes property). The two random properties
+                     of core_test.agc, which is the file closest to its budget, run 40 and 28 times.
                      sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default:
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;

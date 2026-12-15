@@ -9,11 +9,17 @@
 import Types from "../types"
 import Log from "log"
 import Rpc from "rpc"
-import {Node, Progress, Role, peers, progress_of, starting} from "node"
+import {Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
 
 ## What a `Config` entry holds.
 struct Change
   members: List[Types.Member]
+end
+
+## A member that a `Config` entry at `index` removes, as the list before it held it.
+struct Leaver
+  index: Int
+  record: Types.Member
 end
 
 ## The data of a `Config` entry, an error when the list does not encode (over 64 MiB).
@@ -77,7 +83,8 @@ def resized(node: Node, members: List[Types.Member]) -> Node
   before = peers(node)
   progress = node.progress
   for peer in before
-    progress = progress.put(peer, progress_of(node, peer).with(leaves_at: at))
+    known = progress_of(node, peer)
+    progress = progress.put(peer, known.with(leaves_at: at, record: record_of(node.members, peer)))
   end
 
   for peer in peers(held)
@@ -136,18 +143,24 @@ end
 ## it: a new leader sends each the log up to there, as the leader that made the entry does. A leader that has not
 ## learned a commit yet (or that restarted: `recover` knows none) holds more than one such entry, and a name that a
 ## later one adds back is not leaving.
-def leaving(node: Node) -> Map[String, Int]
+def leaving(node: Node) -> Map[String, Leaver]
   open = open_configs(node)
   return {} if open.empty?
 
   listed = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
   current = Types.names(listed)
-  gone: Map[String, Int] = {}
+  gone: Map[String, Leaver] = {}
   for entry in open
+    before = listed
     listed = read(entry).unwrap_or(listed)
     kept = Types.names(listed)
     removed = current.select(->(name) { not kept.include?(name) })
-    gone = removed.reduce(gone, ->(held, name) { held.put(name, entry.index) })
+    for name in removed
+      for member in named(before, name)
+        gone = gone.put(name, Leaver(index: entry.index, record: member))
+      end
+    end
+
     gone = kept.reduce(gone, ->(held, name) { held.delete(name) })
     current = kept
   end
@@ -175,10 +188,11 @@ end
 
 ## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list
 ## that a group can have, when they are not the members it has with one added, removed or altered (the others as they
-## are, and a `target` is 1 or more). The leader may be the one that leaves; it leads until the change commits (thesis
-## 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot with them less than
-## an eighth of `max_bytes`. A
-## `raft.change_not_permitted` error while an entry of a change is not committed or while none of its term is.
+## are), when a `target` is below 1, and when a member that stays has another `uid`: the data of a name is replaced by
+## a removal and an addition, not by one change. The leader may be the one that leaves; it leads until the change
+## commits (thesis 4.2.2). A `raft.too_large` error when a frame of the transport would leave a chunk of a snapshot
+## with them less than an eighth of `max_bytes`. A `raft.change_not_permitted` error while an entry of a change is not
+## committed or while none of its term is.
 def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   if not valid?(members)
     error("raft: the members need a voter and each name once, not #{Types.names(members)}", kind: Types.ARGUMENT)
@@ -187,6 +201,11 @@ def permitted(node: Node, members: List[Types.Member]) -> Result[Void]
   elsif differing(node.members, members) != 1
     error(
       "raft: a change adds, removes or alters one member, not #{Types.names(node.members)} to #{Types.names(members)}",
+      kind: Types.ARGUMENT,
+    )
+  elsif swaps?(node.members, members)
+    error(
+      "raft: a change keeps the uid of a member that stays: remove the member and add it again to replace its data",
       kind: Types.ARGUMENT,
     )
   elsif not room?(node, members)
@@ -213,11 +232,24 @@ def pending?(node: Node) -> Bool = not open_configs(node).empty?
 ## the storage keeps it, P3.2b), so one that is removed by its log campaigns again.
 def removal_pending?(node: Node) -> Bool
   open = open_configs(node)
-  return false if open.empty? or voter_in?(node.members, node.config.me)
+  return false if open.empty? or voter_in?(node.members, node.config.me) or foreign?(node)
 
   before = at(node.log, open[0].index - 1, node.snapshot, starting(node.config))
   lists = [before] + open.map(->(entry) { read(entry).unwrap_or([]) })
   lists.any?(->(members) { voter_in?(members, node.config.me) })
+end
+
+## Whether a message that says it is from the data `uid` of `name` is from the member that the node holds under that
+## name: its record has that `uid` or none. For a member that left, which the leader sends the log to until the change
+## commits, it is the record that the leader kept of it (`Progress.record`). A name that is not in any of them has
+## nothing to check. It is a loop and not `record_of` because it runs for every message, and the step budget of the
+## properties of `core_test` is tight.
+def trusts?(node: Node, name: String, uid: String) -> Bool
+  for member in node.members
+    return Types.same_data?(member, uid) if member.name == name
+  end
+
+  not node.progress.has_key?(name) or kept_data?(node, name, uid)
 end
 
 ## The members that have the log up to their `target` and are not made voters because their machine supports less than
@@ -259,6 +291,13 @@ def staying(node: Node, peer: String, known: Bool) -> Progress
   end
 end
 
+def kept_data?(node: Node, name: String, uid: String) -> Bool
+  case progress_of(node, name).record
+    some(member) -> Types.same_data?(member, uid)
+    none -> false
+  end
+end
+
 def heard?(node: Node, name: String) -> Bool
   known = progress_of(node, name)
   known.farewell > 0 and known.acked_round >= known.farewell and known.match_index >= reach(node, known)
@@ -297,6 +336,20 @@ end
 def differing(before: List[Types.Member], after: List[Types.Member]) -> Int
   names = (Types.names(before) + Types.names(after)).uniq
   names.select(->(name) { named(before, name) != named(after, name) }).size
+end
+
+# A member that stays under another uid is one voter swapped for another in one change: the majorities of the two lists
+# need not overlap, so a replacement of data goes through a removal and an addition, two changes that each do.
+def swaps?(before: List[Types.Member], after: List[Types.Member]) -> Bool
+  after.any?(->(member) { named(before, member.name).any?(->(old) { old.uid != member.uid }) })
+end
+
+def record_of(members: List[Types.Member], name: String) -> Optional[Types.Member]
+  for member in members
+    return some(member) if member.name == name
+  end
+
+  none
 end
 
 def named(members: List[Types.Member], name: String) -> List[Types.Member]

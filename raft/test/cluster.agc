@@ -80,6 +80,7 @@ def config(
   bytes: Int = 262_144,
   version: Int = 0,
   joining: Bool = false,
+  uid: String = "",
 ) -> Core.Config
   Core.Config(
     me: me,
@@ -93,6 +94,7 @@ def config(
     snapshot_every: every,
     version: version,
     joining: joining,
+    uid: uid,
   )
 end
 
@@ -157,7 +159,11 @@ def shaped(
   supported = (0...saved.size).map(->(k) { version_of(versions, k) })
   nodes = (0...saved.size).map(
     ->(k) {
-      Core.recover(config(named, names[k], seed, batch, every, bytes, supported[k], k >= initial), 0, saved[k]).unwrap!
+      Core.recover(
+        config(named, names[k], seed, batch, every, bytes, supported[k], k >= initial, Invariants.uid_of(k, 0)),
+        0,
+        saved[k],
+      ).unwrap!
     },
   )
 
@@ -355,31 +361,19 @@ end
 ## The names of the nodes that are members at the start.
 def initial_names(c: Cluster) -> List[String] = c.names.take(c.initial)
 
+## The uid of the data of node `i`: it is another each time that its disk is wiped.
+def uid(c: Cluster, i: Int) -> String = Invariants.uid_of(i, c.history.wipes[i])
+
 ## The node comes back with new entropy for its seed, as the member does, with what its disk has: the writes that were
 ## waiting are lost, and its state machine starts over.
-def restart(c: Cluster, i: Int) -> Result[Cluster]
-  before = c.nodes[i]
-  entropy = c.seed + 7919 * (c.starts + 1)
-  version = upgraded(c.versions[i], c.newest)
-  node = try Core.recover(
-    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial),
-    before.now,
-    c.saved[i],
-  )
+def restart(c: Cluster, i: Int) -> Result[Cluster] = come_back(c, i, true)
 
-  try must(node.term >= before.term, "#{c.names[i]} came back in term #{node.term} from term #{before.term}")
-  nodes = c.nodes.set(i, node)
-  try Invariants.log_matching(nodes, i)
-  back = c.with(
-    nodes: nodes,
-    versions: c.versions.set(i, version),
-    writes: c.writes.set(i, []),
-    starts: c.starts + 1,
-    history: Invariants.restarted(c.history, i, c.saved[i]),
-  )
+## The node comes back on an empty disk with another uid, having lost its votes and its entries. The simulator wipes
+## only the nodes that the options do not list, whose records in a `Config` entry have a uid.
+def wipe(c: Cluster, i: Int) -> Result[Cluster]
+  lost = c.with(saved: c.saved.set(i, fresh()), history: Invariants.wiped(c.history, i, c.saved[i]))
 
-  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
-  note_vote(try shelled(back, i, closed), i)
+  come_back(lost, i, false)
 end
 
 ## The node goes for good: the calls and the reads that it held end, as they do when a node ends.
@@ -420,7 +414,9 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   before = c.nodes[i]
   stepped = Core.step(before, input)
   try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
-  heard = Invariants.hearing(c.history, stepped, input)
+  try Invariants.stranger(c.history, before, stepped, input)
+  try Invariants.signed(uid(c, i), stepped)
+  heard = try Invariants.counting(Invariants.hearing(c.history, stepped, input), before, stepped, input)
   replayed = try replay(c.with(history: heard), i, stepped)
   sent = try flights(c, i, stepped)
   disks = c.saved.set(i, replayed.saved)
@@ -431,6 +427,10 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
   try Invariants.changing(history, before, stepped.node)
+  if keeps_records?(before, stepped.node, input)
+    try Invariants.recorded(history, stepped.node)
+  end
+
   moved = c.with(
     nodes: nodes,
     saved: disks,
@@ -468,6 +468,15 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   snapshotted(shelled_up, i, stepped.effects)
 end
 
+# The leader makes the record of a member that left when it takes a change or comes to lead, and the steps with the
+# progress of a leader are the ones that cost the property tests of the core their budget.
+def keeps_records?(before: Core.Node, after: Core.Node, input: Core.Input) -> Bool
+  case input
+    Core.Input.Change(_) -> after.role == Core.Role.Leader
+    _ -> before.role != Core.Role.Leader and after.role == Core.Role.Leader
+  end
+end
+
 private
 
 struct Replayed
@@ -478,6 +487,35 @@ end
 struct Taken
   cluster: Cluster
   flight: Optional[Flight]
+end
+
+def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
+  before = c.nodes[i]
+  entropy = c.seed + 7919 * (c.starts + 1)
+  version = upgraded(c.versions[i], c.newest)
+  node = try Core.recover(
+    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial, uid(c, i)),
+    before.now,
+    c.saved[i],
+  )
+
+  try must(
+    not kept or node.term >= before.term,
+    "#{c.names[i]} came back in term #{node.term} from term #{before.term}",
+  )
+
+  nodes = c.nodes.set(i, node)
+  try Invariants.log_matching(nodes, i)
+  back = c.with(
+    nodes: nodes,
+    versions: c.versions.set(i, version),
+    writes: c.writes.set(i, []),
+    starts: c.starts + 1,
+    history: Invariants.restarted(c.history, i, c.saved[i]),
+  )
+
+  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
+  note_vote(try shelled(back, i, closed), i)
 end
 
 # The state machine of the node gives its state at the index that the core asked for: the entries that it was handed,
