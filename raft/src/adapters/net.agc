@@ -182,9 +182,9 @@ end
 ## Stops the tasks of the transport and refuses what the members send after it: when it returns the pump, the keeper
 ## and every writer have ended, none starts again, `writers` is empty, and every message that a send took is written,
 ## refused by `cluster`, or counted as dropped (the one that a writer was writing when it was cancelled is both
-## written or not and counted). What a keeper that died by itself held in its queues is not counted: it is logged. The node is not stopped: its mailbox and its watch are gone, so what comes to the
-## mailbox is dropped and counted by `Cluster.dropped`, and a `Net` that starts again on the node hears each event once.
-## Stopping twice does nothing.
+## written or not and counted). What a keeper that died by itself held in its queues is not counted: it is logged.
+## The node is not stopped: its mailbox and its watch are gone, so what comes to the mailbox is dropped and counted
+## by `Cluster.dropped`, and a `Net` that starts again on the node hears each event once. Stopping twice does nothing.
 def stop(net: Net) -> Void
   if net.counts.add(Keeper.STOPPING, 1) == 1
     _ = Cluster.unwatch(net.node, net.watch_id)
