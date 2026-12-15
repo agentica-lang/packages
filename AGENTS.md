@@ -386,7 +386,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      (the record of a member that left is read from the entries, and `recorded` checks that the leader
                      keeps that one), `signed` that every message says the uid of its sender, `counting` that one vote
                      of one data is counted by one candidate in a term, and a wiped node counts as holding the entries
-                     that its lost disk held, as it may have acked before the leader counted) and a message is at most
+                     that its lost disk held, as it may have acked before the leader counted; a wiped node comes back
+                     joining and never campaigns in the simulator, so that path is covered by uid_test.agc only) and a
+                     message is at most
                      `Sim.CHUNK` bytes (128;
                      `Sim.CHUNK_GROWN`, 352, with spare nodes: a `Config` entry of 7 nodes is 350), so a snapshot goes
                      in chunks, the invariants check a snapshot
@@ -418,7 +420,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      user, the transport that refuses a message, the storage of the shell). A test file has a budget of
                      a million steps per test and a million more, pooled for the file: the run of a test file may use
                      up to (tests + 1) times `--max-steps`, and a simulator run costs 0.3 to 0.7 million of it on
-                     average (1.7 at most: 0.7 and 1.6 for a run of the changes property).
+                     average (1.7 at most: 0.7 and 1.6 for a run of the changes property). The two random properties
+                     of core_test.agc, which is the file closest to its budget, run 40 and 28 times.
                      sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default:
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;

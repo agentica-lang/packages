@@ -5,7 +5,8 @@ import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 
-# The data of a member is named by its uid (ra's `uid`): a vote or a reply counts only from the uid that the record of
+# The data of a member is named by its uid (ra keeps one in its membership record): a vote or a reply counts only from
+# the uid that the record of
 # its sender holds, and one of other data (a node that came back under the same name on a wiped disk) is not heard,
 # term included. The records here have uids, as the members that a `Config` entry added; the runs with a wiped node
 # are the simulator's.
@@ -243,6 +244,23 @@ def rejected(stepped: Core.Stepped) -> List[String]
   )
 end
 
+# The leader with `c` made a member of that kind, the entry committed.
+def settled_as(membership: Types.Membership) -> Core.Node
+  kept = Types.Member(name: "c", membership: membership, uid: "uc")
+  changed = Core.step(committed(), Core.Input.Change([record("a", "ua"), record("b", "ub"), kept])).node
+  hear(Core.step(changed, Core.Input.Persisted(3, 2)).node, "b", ack(3, "ub"))
+end
+
+def renewed(node: Core.Node) -> List[Types.Member] = node.members.map(->(member) { other_data(member) })
+
+def other_data(member: Types.Member) -> Types.Member
+  if member.name == "c"
+    member.with(uid: "uc2")
+  else
+    member
+  end
+end
+
 def test_the_data_of_a_member_is_replaced_by_removing_it_and_adding_it_and_not_by_one_change() -> Result[Void]
   leading = committed()
   swapped = [record("a", "ua"), record("b", "ub"), record("c", "uc2")]
@@ -253,6 +271,12 @@ def test_the_data_of_a_member_is_replaced_by_removing_it_and_adding_it_and_not_b
   )
 
   # Not even for a member that does not vote: its progress would be that of the data that left.
+  for membership in [Types.Membership.Promotable, Types.Membership.NonVoter]
+    held = settled_as(membership)
+    try Test.eq(held.commit_index, 3)
+    try Test.eq(rejected(Core.step(held, Core.Input.Change(renewed(held)))), [Types.ARGUMENT])
+  end
+
   removed = Core.step(leading, Core.Input.Change([record("a", "ua"), record("b", "ub")]))
   try Test.eq(rejected(removed), [])
   try Test.eq(removed.node.members.size, 2)

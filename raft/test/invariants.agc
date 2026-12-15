@@ -923,11 +923,11 @@ def committer(before: Core.Node, after: Core.Node) -> Core.Node
   end
 end
 
-# The entry that the target of a promotion names is on the disk of the member, as the run has it. A member whose
-# data was
-# wiped after it said it had the entry is made a voter by what its old data said: the leader cannot hear the new, and
-# the group does not count on it (a wipe leaves a majority of its voters, `Sim.Act.Wipe`), so its disk is not
-# looked at.
+# The entry that the target of a promotion names is on the disk of the member, as the run has it. A member whose data
+# was wiped after it said it had the entry is made a voter by what its old data said: the leader cannot hear the new,
+# and the group does not count on it (a wipe leaves a majority of its voters, `Sim.Act.Wipe`), so its disk is
+# not looked
+# at.
 def promotion(
   h: History,
   names: List[String],

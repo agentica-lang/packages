@@ -285,7 +285,7 @@ end
 
 def staying(node: Node, peer: String, known: Bool) -> Progress
   if known
-    progress_of(node, peer).with(leaves_at: 0, record: none)
+    progress_of(node, peer).with(leaves_at: 0)
   else
     Progress(next_index: 1, match_index: 0)
   end
