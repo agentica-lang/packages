@@ -18,10 +18,11 @@ import Model from "model"
 # The gate runs a part: two shapes of the issues, a sample of their states, and the states that the first versions of
 # the fix of #523 left without a leader. Each test of a file has the steps of `--max-steps` and the file the
 # same again,
-# pooled for all its tests; a run of a state costs about 0.15 million of them, and the gate takes about 3 million, from
-# its own and from the pool that the short tests leave. RAFT_MODEL=full is the whole model, for the nightly workflow
-# with no step limit: 4 nodes with two changes in A
-# and one in B, and 5 nodes sampled.
+# pooled for all its tests; a run of a state costs about 0.15 million of them, and the gate takes about 4 million, from
+# its own and from the pool that the short tests leave. RAFT_MODEL=full is the whole model, for the nightly
+# workflow and
+# the pull requests that change the core, with no step limit: 4 nodes with two changes in A and one in B, and 5 nodes
+# sampled.
 #
 # The counts of states, of states with a winner, blocked and elected late are asserted: a rule of the model or a change
 # of the core that moves them (a pre-vote, for one, moves the late ones and the steps of the gate) is seen. To update
@@ -37,14 +38,14 @@ PINNED = [
   "A[Kind.Add:3,Kind.Remove:0] fork=2 B[] holds=a0,a3,b3,b3 live=0,1,3",
 ]
 
-# A state gets a leader in the rounds of a tick of each live node that the first attempt has, or in a later attempt,
-# with a seed of its own: a member that a change took out and that campaigns while the change is not committed makes
-# the others slow (each of its terms is one that they must pass, as there is no pre-vote yet), so a state in which no
-# attempt of any seed gets a leader is the one that is stuck.
 # The counts that a run must have: states, with a winner, blocked and elected late.
 GATE_COUNTS = [160, 142, 18, 0]
 FULL_COUNTS = [46732, 36928, 9804, 47]
 SAMPLED_COUNTS = [104736, 87482, 17254, 78]
+# A state gets a leader in the rounds of a tick of each live node that the first attempt has, or in a later attempt,
+# with a seed of its own: a member that a change took out and that campaigns while the change is not committed makes
+# the others slow (each of its terms is one that they must pass, as there is no pre-vote yet), so a state in which no
+# attempt of any seed gets a leader is the one that is stuck.
 ROUNDS = 100
 LATE_ROUNDS = 300
 ATTEMPTS = 8
@@ -60,6 +61,7 @@ struct Params
   sample: Int
   seed: Int
   stride: Int
+  quiet: Int
   counts: List[Int]
 end
 
@@ -72,9 +74,10 @@ struct Tally
   failed: List[String]
 end
 
-# The cluster at the end of the first tick after which a node has been elected (in a drain it may have led and stepped
-# down already: the history of the run keeps the leader of each term), and that node; none when no node is elected in
-# `rounds`. A step that breaks a rule is the error.
+# The cluster at the end of the first tick after which a node has been elected in a term after those of the shapes
+# (in a
+# drain it may have led and stepped down already: the history keeps the leader of each term), and that node; none when
+# no node is in `rounds`. A step that breaks a rule is the error.
 struct Moment
   cluster: Cluster.Cluster
   first: Optional[Int]
@@ -97,7 +100,10 @@ def cluster_of(s: Model.Shape, holds: List[Model.Hold], seed: Int) -> Result[Clu
   base = Cluster.shaped(seed, 64, disks, 1_000_000, 262_144, spare: holds.size - Model.INITIAL)
   wiped = (0...holds.size).select(->(k) { holds[k].wipes > 0 })
   lost = wiped.reduce(base.history, ->(h, k) { Invariants.wiped(h, k, Cluster.fresh()) })
-  current = base.with(history: lost.with(committed: Model.committed(s), quorums: Model.quorums(s)))
+  current = base.with(
+    history: lost.with(committed: Model.committed(s), quorums: Model.quorums(s), leaders: Model.leaders(votes)),
+  )
+
   for k in wiped
     current = try Cluster.restart(current, k)
   end
@@ -121,10 +127,11 @@ end
 
 def first_leader(c: Cluster.Cluster, live: List[Int], rounds: Int) -> Result[Moment]
   current = c
+  past = c.history.leaders.keys.max.unwrap_or(0)
   for _ in 0...rounds
     for i in live
       current = try Cluster.drain(try Cluster.apply(current, Cluster.Op.Tick(i, 1)), some(live))
-      terms = current.history.leaders.keys
+      terms = current.history.leaders.keys.select(->(t) { t > past })
       if not terms.empty?
         first = current.names.find_index(->(name) { name == current.history.leaders[terms.min.unwrap!] })
         return ok(Moment(cluster: current, first: first))
@@ -150,8 +157,8 @@ def elected(c: Cluster.Cluster, live: List[Int], winners: List[Int], rounds: Int
 end
 
 # No node is elected in `rounds`: the judge says that none can win.
-def silent(s: Model.Shape, holds: List[Model.Hold], live: List[Int]) -> Result[Void]
-  moment = try first_leader(try cluster_of(s, holds, SEED), live, ROUNDS)
+def silent(s: Model.Shape, holds: List[Model.Hold], live: List[Int], rounds: Int) -> Result[Void]
+  moment = try first_leader(try cluster_of(s, holds, SEED), live, rounds)
   Invariants.must(moment.first.none?, "n#{moment.first.unwrap_or(0)} led where the judge says that no node can win")
 end
 
@@ -216,7 +223,7 @@ end
 def hushed(p: Params, tally: Tally, s: Model.Shape, holds: List[Model.Hold], live: List[Int]) -> Tally
   return tally if tally.blocked % p.stride != 0
 
-  run = silent(s, holds, live)
+  run = silent(s, holds, live, p.quiet)
   if run.ok?
     tally
   else
@@ -304,7 +311,7 @@ def test_an_uncommitted_change_can_leave_no_node_able_to_win_though_the_committe
   state = Model.parsed("A[Kind.Add:3,Kind.Promote:3] fork=0 B[-] holds=a3,a3,a2,a2 live=1,2", 2, 0).unwrap!
   try Test.eq(Model.judge(state.shape, state.holds, state.live), Model.Verdict.Blocked)
   try Test.assert(Model.lives(state.shape, state.holds, 4).include?(state.live), "the committed voters do not live")
-  silent(state.shape, state.holds, state.live)
+  silent(state.shape, state.holds, state.live, LATE_ROUNDS)
 end
 
 # Nobody can win here either, but no change explains it: a group with no change and one live node of three.
@@ -335,7 +342,17 @@ end
 
 def test_a_part_of_the_model_has_a_leader_wherever_a_node_could_win_and_the_rest_are_blocked() -> Result[Void]
   tally = try clean(
-    Params(only: NAMED, size: 4, depth_a: 2, depth_b: 0, sample: 40, seed: 1, stride: 8, counts: GATE_COUNTS),
+    Params(
+      only: NAMED,
+      size: 4,
+      depth_a: 2,
+      depth_b: 0,
+      sample: 40,
+      seed: 1,
+      stride: 8,
+      quiet: LATE_ROUNDS,
+      counts: GATE_COUNTS,
+    ),
   )
 
   try Test.assert(tally.elected > 0 and tally.blocked > 0, "the part has no state of one of the two kinds")
@@ -345,7 +362,20 @@ end
 def test_the_whole_model_with_4_nodes() -> Result[Void]
   return Test.skip("RAFT_MODEL=full runs the whole model") if not full?()
 
-  _ = try clean(Params(only: [], size: 4, depth_a: 2, depth_b: 1, sample: 0, seed: 1, stride: 1, counts: FULL_COUNTS))
+  _ = try clean(
+    Params(
+      only: [],
+      size: 4,
+      depth_a: 2,
+      depth_b: 1,
+      sample: 0,
+      seed: 1,
+      stride: 1,
+      quiet: LATE_ROUNDS,
+      counts: FULL_COUNTS,
+    ),
+  )
+
   ok()
 end
 
@@ -353,7 +383,17 @@ def test_the_model_with_5_nodes_sampled() -> Result[Void]
   return Test.skip("RAFT_MODEL=full runs the whole model") if not full?()
 
   _ = try clean(
-    Params(only: [], size: 5, depth_a: 2, depth_b: 1, sample: 150, seed: 7, stride: 1, counts: SAMPLED_COUNTS),
+    Params(
+      only: [],
+      size: 5,
+      depth_a: 2,
+      depth_b: 1,
+      sample: 150,
+      seed: 7,
+      stride: 1,
+      quiet: ROUNDS,
+      counts: SAMPLED_COUNTS,
+    ),
   )
 
   ok()

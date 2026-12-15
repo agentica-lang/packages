@@ -6,20 +6,23 @@ name: Raft simulator
 #
 # The model of the elections after membership changes (raft/test/model_test.agc) in a job of its own: the whole of it
 # (4 nodes, and 5 sampled), where the pull request gate runs a small part. A failure prints the stuck states, and a
-# line of them is replayed with RAFT_MODEL_REPLAY. The model job also runs on a pull request that changes the core or
-# the files of the model; the simulator job stays nightly.
+# line of them is replayed with RAFT_MODEL_REPLAY. The model job also runs on a pull request that changes raft/; the
+# simulator job stays nightly.
 on:
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
   pull_request:
     paths:
-      - raft/src/core/**
-      - raft/test/model.agc
-      - raft/test/model_test.agc
-      - raft/test/cluster.agc
-      - raft/test/invariants.agc
+      - raft/src/**
+      - raft/test/**
+      - raft/agentica.*
+      - raft/AGENTICA_VERSION
       - .github/workflows/raft-sim.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

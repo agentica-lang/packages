@@ -4,10 +4,13 @@
 ## node holds a prefix of A, or a prefix of B past the fork. `judge` says from the rules of Raft, with no function of
 ## the core, whether a live node could win.
 ##
-## The bounds of the model: two terms and one fork, two changes in A and one in B, every node at the term of its last
-## entry (0 for an empty log) and with no vote but the one that elected a leader, no snapshots, members added as `Promotable` and made voters by a second change (no direct
-## `Voter`, no demotion), and a member added again once, with a new uid: a node of new data is always one that was
-## added again, with a disk that holds a prefix of the log or none. What it finds holds within these bounds.
+## The bounds of the model: two terms and one fork, two changes in A and one in B, no snapshots, members added as
+## `Promotable` and made voters by a second change (no direct `Voter`, no demotion), and a member added again once, with
+## a new uid: a node of new data is always one that was added again, with a disk that holds a prefix of the log or
+## none. Every voter that could have voted for the leader of a term did (`votes`: those of the options for A, those of
+## the list at the fork that hold no more of A than the fork for B), so a node that refused stays at the term of its
+## last entry (0 for an empty log), with no state where it has the newer term and no vote. Terms do not enter `judge`:
+## they change how long an election takes, not who can win. What it finds holds within these bounds.
 
 import Invariants from "invariants"
 import Members from "../src/core/members"
@@ -109,7 +112,7 @@ def vectors(s: Shape, size: Int, sample: Int, seed: Int) -> List[List[Hold]]
   picked.select(->(holds) { valid?(s, holds) })
 end
 
-## The sets of live nodes in which a majority of the voters of some committed list lives and holds what it committed.
+## The sets of live nodes that some commit of the shape can rest on (`rests?`).
 def lives(s: Shape, holds: List[Hold], size: Int) -> List[List[Int]]
   out: List[List[Int]] = []
   for mask in 1...1.shift_left(size)
@@ -137,10 +140,9 @@ def judge(s: Shape, holds: List[Hold], live: List[Int]) -> Verdict
   end
 end
 
-## The votes that a disk keeps, as a leader of a term is elected by votes that were saved: every voter of the options
-## that did not lose its data voted for the leader of A in term 1, and the voters of the list at the fork that did not
-## lose it or hold more of A than the fork voted for the leader of B in term 2, so no other node can win either term.
-## A node is at its own term otherwise: the term of its last entry.
+## The votes that a disk keeps: every voter of the options that did not lose its data voted for the leader of A in term
+## 1, and the voters of the list at the fork that did not lose it or hold more of A than the fork voted for the leader of
+## B in term 2, so no other node can win either term.
 def votes(s: Shape, holds: List[Hold]) -> List[Optional[Vote]]
   leader_a = holds.find_index(->(h) { not h.on_b and h.len == s.a.entries.size }).unwrap!
   first = (0...holds.size).map(
@@ -160,6 +162,19 @@ def votes(s: Shape, holds: List[Hold]) -> List[Optional[Vote]]
 
     none -> first
   end
+end
+
+## The leader of each term that `votes` has.
+def leaders(votes: List[Optional[Vote]]) -> Map[Int, String]
+  votes.reduce(
+    {},
+    ->(out, vote) {
+      case vote
+        some(v) -> out.put(v.term, NAMES[v.leader])
+        none -> out
+      end
+    },
+  )
 end
 
 ## The entries that every state of the shape has committed: those that were before the last change that a leader took.
