@@ -262,7 +262,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      replaces, deleted only after the snapshot is durable), recovery by the policy of `Record`; a
                      directory fsync is a rename over a small file with `Path.replace`, the one std gives),
                      src/adapters/disk/vote.agc (term and vote in one file with a crc, replaced whole),
-                     src/adapters/disk/identity.agc (the uid: a file made when an empty directory is first opened, fsynced before the storage is given; none in a directory with data and no file, which is raft 0.2.0; a damaged one is `raft.corrupt`; `Saved.uid`, `Raft.uid`, `Config.join`: a member that joins starts with no members, `Status.joined`, `raft.identity`), src/adapters/disk/commit.agc (the
+                     src/adapters/disk/identity.agc (the uid file of a directory: `Saved.uid`, `Raft.uid`, `Config.join`, `raft.identity`), src/adapters/disk/commit.agc (the
                      commit index and the removed flag, the same, but a hint: the writer task keeps the latest pair from `Job.Commit` and
                      writes it at most once in `commit_ms`, when idle, before a `load` and at `close`, after the entries it counts; a file
                      missing or damaged is 0 and a warning), src/adapters/disk/framed.agc (the crc and the replace that vote and commit share),
@@ -506,7 +506,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
-                     disk that holds its writes, member_test.agc and member_reads_test.agc (reads, forwarding) the
+                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
                      versions_test.agc the rules of the versions scripted (every member, not a majority; a new leader
                      does not write the version again; what a reply says), member_versions_test.agc a rolling upgrade on

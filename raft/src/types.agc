@@ -22,6 +22,8 @@ REMOVED = "raft.removed"
 IDENTITY = "raft.identity"
 # The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
+# The most bytes of a uid of a storage; it has letters, digits, `-`, `_` and `.` (see `uid?`).
+UID_BYTES = 64
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
 # only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
 # that sends it is wrong, and the caller gets `raft.unknown`.
@@ -123,6 +125,21 @@ struct Status
   blocked: List[Blocked] = []
   refused: Int = 0
   joined: Bool = true
+end
+
+## Whether `uid` is one that a storage may keep: none (a storage that keeps none), or up to `UID_BYTES` bytes of letters,
+## digits, `-`, `_` and `.`.
+def uid?(uid: String) -> Bool = uid.bytes.size <= UID_BYTES and uid.bytes.to_a.all?(->(byte) { uid_byte?(byte) })
+
+def uid_byte?(byte: Int) -> Bool
+  (
+    (byte >= 48 and byte <= 57) or
+    (byte >= 65 and byte <= 90) or
+    (byte >= 97 and byte <= 122) or
+    byte == 45 or
+    byte == 46 or
+    byte == 95
+  )
 end
 
 ## Whether the data of `uid` is the one that the record of `member` names: a record with no `uid` names any.

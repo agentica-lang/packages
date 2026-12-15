@@ -198,7 +198,15 @@ def sync(segments: Segments) -> Result[Void] = File.sync(segments.active, IO_MS)
 
 def close(segments: Segments) -> Result[Void] = File.close(segments.active, IO_MS)
 
+## Whether a file of a directory is one that a storage wrote with data of a member: a vote, a commit, a snapshot, a
+## segment of the log (whole or not) or the mark of the directory. What it makes to be thrown away (`leftover?`), its
+## lock, its uid, and what else a directory may hold (`lost+found` of a new volume) are not.
+def data?(name: String) -> Bool = DATA.include?(name) or name.end_with?(SEGMENT)
+
 private
+
+# The files of a directory that hold what a member kept, by name (the segments end in `.log`).
+DATA = ["vote", "commit", Snapshot.FILE, DIR_MARK]
 
 SEGMENT = ".log"
 IO_MS = 30_000

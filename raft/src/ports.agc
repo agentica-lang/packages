@@ -12,8 +12,9 @@ import Types from "types"
 ## starts with the entries up to `commit` applied, and a storage that keeps neither says 0 and false. `uid` names the
 ## data of this storage, made when the storage is first opened on an empty place and the same for ever after: a member
 ## puts it in what it says to the others, and a member that is added to a group is told apart by it from one that had
-## its name before. A storage that keeps none, or one that was filled by raft 0.2.0, says "" and its member is as it
-## was: it is held by its name. A copy of the files of a member is the same data: do not run two members on it.
+## its name before. It is up to 64 bytes of letters, digits, `-`, `_` and `.` (`Raft.start` gives `raft.argument` for
+## another). A storage that keeps none, or one that was filled by raft 0.2.0, says "" and its member is as it was: it
+## is held by its name. A copy of the files of a member is the same data: do not run two members on it.
 struct Saved
   term: Int
   voted_for: Optional[String]

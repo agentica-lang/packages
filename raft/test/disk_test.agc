@@ -554,6 +554,54 @@ def test_a_directory_with_data_and_no_uid_has_none_and_a_damaged_uid_file_is_cor
   )
 end
 
+# What a directory holds decides whether it is one of raft 0.2.0 (data and no uid: no uid, with a warning) or empty (a
+# uid): the files that the storage writes count, the others do not.
+def test_only_the_files_that_a_storage_writes_make_a_directory_one_with_data() -> Result[Void]
+  for name in ["lost+found", "uid.tmp", "vote.tmp", "README"]
+    try within(
+      ->(dir: String) {
+        try Dir.mkdir(dir)
+        try File.write_text("#{dir}/#{name}", "x")
+        opened = try Disk.storage(dir)
+        opened.close.call()
+        Test.eq(Dir.list(dir).unwrap!.include?("uid"), true)
+      },
+    )
+  end
+
+  for name in ["00000000000000000001.log", ".sync", "vote", "commit", "snapshot"]
+    try within(
+      ->(dir: String) {
+        try Dir.mkdir(dir)
+        try File.write_text("#{dir}/#{name}", "")
+        said = try warned_of(
+          -> {
+            opened = try Disk.storage(dir)
+            opened.close.call()
+            ok()
+          },
+        )
+
+        try Test.eq(Dir.list(dir).unwrap!.include?("uid"), false)
+        Test.eq(said, "raft: the directory holds data and no uid, so its member has none")
+      },
+    )
+  end
+
+  ok()
+end
+
+# The text of the first warning that the store logs while `body` runs, or none.
+def warned_of(body: Fn[Result[Void]]) -> Result[String]
+  seen: ATS[String, String] = ATS.new()
+  try Logger.attach("raft-disk-uid-test", Logger.Level.Warning) do |event| seen.put("text", event.message) end
+
+  result = body.call()
+  _ = Logger.detach("raft-disk-uid-test")
+  try result
+  ok(seen.get("text").unwrap_or("none"))
+end
+
 def test_a_snapshot_file_of_raft_0_2_0_is_read_with_the_members_of_the_options() -> Result[Void]
   within(
     ->(dir: String) {

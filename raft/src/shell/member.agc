@@ -92,8 +92,13 @@ def start[S](
     return error("raft: #{transport.me} is to join a group, and its storage keeps no uid", kind: Types.ARGUMENT)
   end
 
-  # A joiner waits for the entry that adds it, and is one on every start until its storage holds it.
-  joining = config.join and not Core.listed?(transport.me, saved.uid, saved)
+  if not Types.uid?(saved.uid)
+    return error(
+      "raft: the uid of the storage of #{transport.me} is over #{Types.UID_BYTES} bytes or has a character that is not a letter, a digit, - _ or .",
+      kind: Types.ARGUMENT,
+    )
+  end
+
   overhead = max(
     try Rpc.append_overhead(config.group, transport.me),
     try Rpc.install_overhead(config.group, transport.me, Types.voters(config.members)),
@@ -119,7 +124,7 @@ def start[S](
     version: machine.version,
     group: config.group,
     frame_bytes: transport.max_bytes,
-    joining: joining,
+    joining: config.join,
     uid: saved.uid,
   )
 
@@ -131,10 +136,17 @@ def start[S](
     )
   end
 
-  if not joining and Core.stranger?(node)
-    return error(
-      "raft: #{config.group} lists #{transport.me} as other data than its storage holds (uid #{saved.uid}), not that member",
-      kind: Types.IDENTITY,
+  if Core.foreign?(node)
+    if not config.join
+      return error(
+        "raft: #{config.group} lists #{transport.me} with other data than its storage holds (uid #{saved.uid})",
+        kind: Types.IDENTITY,
+      )
+    end
+
+    Logger.warning(
+      "raft: the lists of its storage hold the name of this member with other data than its uid, so it waits to be added",
+      {"member": transport.me, "uid": saved.uid},
     )
   end
 

@@ -19,10 +19,10 @@ import Snapshots from "snapshots"
 ## learns the members from the `Config` entry or the snapshot that its leader sends, which has it as a `Promotable`
 ## and then as a voter. A node that is not `joining` is a member from the start: one that joins and is started without
 ## it can be taken for a removed member, when a snapshot that lacks it commits before its own entry does (its storage
-## then says `removed`, and `Raft.start` is `raft.removed`). A node must be started as `joining` after every restart, not
-## only the first start, until it has seen the `Config` entry that adds it: the lists that it replays before it hold the
-## data that had its name, and a node that knows its `uid` is held only by a record with that `uid` (`own?`; one that
-## knows none, as no `Raft.start` yet does, is held by its name). `seed` starts the random numbers of the
+## then says `removed`, and `Raft.start` is `raft.removed`). A node must be started as `joining` on every start, for
+## good (`Raft.Config.join`): the lists that it replays before its own entry hold the data that had its name, a cut of
+## the log can take its entry out again, and a node that knows its `uid` is held only by a record with that `uid`
+## (`own?`; one that knows none, only tests, is held by its name). `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
@@ -38,11 +38,11 @@ import Snapshots from "snapshots"
 ## `version` is the newest version of the state machine that this node supports (0, the one before any `Version` entry,
 ## is supported by all). A leader raises the version of the group only to the newest that every member supports.
 ##
-## `uid` names the data of this node, which it puts in every message that votes or answers (the storage that makes and
-## keeps it is a later work; the options give it for now). The record of its own name in its members that has another
-## `uid` is of another member (the data of this one was lost): the node does not campaign nor vote as it, and a node
-## that is `joining` is held only by a record with its `uid` (`own?`). A record with no `uid` is not checked. `Raft.start`
-## does not set it yet, so until the storage does, no member checks anything.
+## `uid` names the data of this node, which it puts in every message that votes or answers (`Raft.start` takes it from
+## the storage). The record of its own name in its members that has another `uid` is of another member (the data of this
+## one was lost): the node does not campaign nor vote as it, and a node that is `joining` is held only by a record with
+## its `uid` (`own?`). A record with no `uid` is not checked, so a node with none (a storage of raft 0.2.0) checks
+## nothing.
 struct Config
   me: String
   members: List[String]

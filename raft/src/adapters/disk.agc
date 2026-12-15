@@ -39,8 +39,9 @@
 ## `load` gives the commit that the file holds (0 for a directory of raft 0.2.0, or a file that is missing or damaged,
 ## with a warning), whatever the log is; the member refuses a commit past it.
 ##
+## `Disk.storage` is `raft.corrupt` for a uid file that is damaged or cannot be read, and never makes a new uid for it.
 ## `load` is `raft.corrupt` for a sealed segment that is not whole, a gap or an overlap of the indexes, or a vote file
-## or a uid file that is damaged or cannot be read (only a missing one is no vote, and no uid): the log was damaged after it was made durable,
+## that is damaged or cannot be read (only a missing one is no vote): the log was damaged after it was made durable,
 ## and nothing here repairs it. The operator keeps the directory and does not edit the segments by hand. Starting
 ## the member on an empty directory is a member with no memory: it may vote again in a term in which it voted (see
 ## the page of the package for when that is acceptable).

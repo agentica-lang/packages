@@ -1,4 +1,5 @@
 import Group from "group"
+import Logger from "std/logger"
 import Disk from "../src/adapters/disk"
 import Members from "../src/core/members"
 import Memnet from "../src/adapters/memnet"
@@ -29,10 +30,14 @@ def listing(uid: String, membership: Types.Membership) -> Types.Entry
   Types.Entry(index: 1, term: 1, kind: Types.EntryKind.Config, data: Members.data(members).unwrap!)
 end
 
-def kept(store: Memstore.Store, entry: Types.Entry) -> Result[Void]
+def kept(store: Memstore.Store, entry: Types.Entry, committed: Bool = true) -> Result[Void]
   disk = Memstore.storage(store)
   try disk.save_vote.call(1, none)
   try disk.write.call(none, [entry], -> { nil })
+  if committed
+    disk.save_commit.call(1, false)
+  end
+
   disk.close.call()
   ok()
 end
@@ -168,4 +173,42 @@ def test_a_directory_of_raft_0_2_0_starts_a_member_with_no_uid_and_stays_so() ->
 
   _ = Path.remove(dir)
   ok()
+end
+
+def test_the_uid_of_a_storage_is_bounded_and_made_of_plain_characters() -> Result[Void]
+  store = Memstore.new()
+  for uid in ["a" * 65, "has space", "ü", "a/b"]
+    odd = Memstore.storage(store).with(load: -> { ok(blank(Memstore.saved(store)).with(uid: uid)) })
+    try Test.eq(
+      kind_of(
+        Raft.start(
+          Raft.Config(members: ["n0"]),
+          Group.machine(),
+          Memnet.transport(Memnet.new(), "n0"),
+          odd,
+          Raft.manual().ticks,
+        ),
+      ),
+      Raft.ARGUMENT,
+    )
+  end
+
+  ok()
+end
+
+# A joiner whose storage holds the name with other data waits for ever, and says so once when it starts.
+def test_a_member_that_is_to_join_and_finds_its_name_listed_with_other_data_says_so_when_it_starts() -> Result[Void]
+  seen: ATS[String, Int] = ATS.new()
+  try Logger.attach("raft-join-test", Logger.Level.Warning) do |event|
+    if event.message.include?("other data than its uid")
+      seen.put("said", seen.get("said").unwrap_or(0) + 1)
+    end
+  end
+
+  store = Memstore.new()
+  try kept(store, listing("0123456789abcdef0123456789abcdef", Types.Membership.Voter))
+  status = try quiet(Raft.Config(members: ["a"], join: true), store, 100)
+  _ = Logger.detach("raft-join-test")
+  try Test.eq(status.joined, false)
+  Test.eq(seen.get("said").unwrap_or(0), 1)
 end

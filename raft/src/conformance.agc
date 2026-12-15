@@ -115,7 +115,10 @@ def cases() -> List[Case]
     Case(name: "a snapshot keeps the version of the machine that made it", body: &keeps_the_machine_version),
     Case(name: "a snapshot keeps its members and a config entry its data", body: &keeps_the_members),
     Case(name: "the commit index and the removed flag are what load gives after a close", body: &keeps_the_commit),
-    Case(name: "the uid is the same after every load, a close and a new storage", body: &keeps_the_uid),
+    Case(
+      name: "the uid is the same after every write of the storage, and after a close and a new storage",
+      body: &keeps_the_uid,
+    ),
   ]
 end
 
@@ -601,12 +604,21 @@ end
 def keeps_the_uid(place: Place) -> Result[Void]
   disk = try place.open.call()
   first = (try disk.load.call()).uid
-  held = (try disk.load.call()).uid == first
-  _ = disk.save_vote.call(1, some("a"))
+  try expect(Types.uid?(first), "a uid of up to 64 bytes of letters, digits, - _ and .")
+  try disk.save_vote.call(1, some("a"))
   voted = (try disk.load.call()).uid == first
+  try disk.write.call(none, entries(1, 3, 1), nothing())
+  written = (try disk.load.call()).uid == first
+  try disk.save_snapshot.call(snapshot(2, 1, 10), Types.Tail.Keep, nothing())
+  snapshotted = (try disk.load.call()).uid == first
+  disk.save_commit.call(3, false)
+  committed = (try disk.load.call()).uid == first
   disk.close.call()
-  try expect(held, "the same uid at a second load")
-  try expect(voted, "the same uid after a vote")
+  try expect(
+    voted and written and snapshotted and committed,
+    "the same uid after a vote, a write, a snapshot and a commit",
+  )
+
   using(
     place,
     ->(again: Ports.Storage) {
