@@ -643,6 +643,7 @@ def test_a_promotable_whose_machine_is_older_than_the_group_is_never_promoted() 
   try Test.eq(config_entries(old), 1)
   try Test.eq(Core.outdated(old), ["d"])
   try Test.eq(Core.blocked(old), [Types.Blocked(name: "d", why: Types.Blocker.OlderMachine)])
+  try Test.eq(Core.status(old, 0, 0).blocked, Core.blocked(old))
   newer = hear(old, "d", reply_with(2, 2))
   try Test.eq(Invariants.voter_named?(newer.members, "d"), true)
   try Test.eq(Core.outdated(newer), [])
@@ -715,7 +716,8 @@ def test_a_leader_that_removes_itself_leads_until_the_change_commits_and_then_st
     },
   )
 
-  try Test.eq(names, ["apply", "deposed"])
+  try Test.eq(names, ["apply", "deposed", "other"])
+  try Test.eq(done.effects[done.effects.size - 1], Core.Effect.SaveCommit(2, true))
   # It is no member any more and starts no election.
   Test.eq(Core.step(done.node, Core.Input.Tick(done.node.deadline)).effects, [])
 end
@@ -913,10 +915,9 @@ def test_a_node_campaigns_for_an_uncommitted_entry_only_when_the_entry_took_it_o
   Test.eq(asked.node.role, Core.Role.Candidate([]))
 end
 
-# The commit index is not kept on disk yet (P3.2b keeps the applied index, as ra does), so a node that restarts on
-# a log
-# whose last `Config` entry removes it takes the entry for one that is not committed. The group is not moved by it: a
-# node whose log is not ahead is not heard.
+# A node whose storage kept no commit index (a kill in the last second, or a storage that keeps none) that restarts
+# on a log whose last `Config` entry removes it takes the entry for one that is not committed. The group is not moved
+# by it: a node whose log is not ahead is not heard.
 def test_a_member_that_its_log_removes_campaigns_again_after_a_restart_and_the_group_does_not_hear_it() -> Result[Void]
   removed = Log.append(Log.empty(), [command_entry(1, 1), config_entry(2, 1, ["a", "b"])])
   back = node_of("c", Core.Saved(term: 1, voted_for: none, log: removed))

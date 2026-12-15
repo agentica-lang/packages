@@ -33,8 +33,8 @@ struct Flight
   message: Rpc.Message
 end
 
-## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a snapshot
-## too).
+## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a
+## snapshot too).
 ##
 ## `initial` is how many of the nodes, the first ones, are members of the group at the start: the others know it but
 ## are not in it, and wait for a `Config` entry that has them: they start as nodes that are joining.
@@ -44,10 +44,12 @@ end
 ##
 ## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` or
 ## `SaveSnapshot` effect waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits;
-## `enqueued` counts what was put there, for the node. `history` is what the rules
-## remember of the run. `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals`
-## the commands given, `reads` the reads asked, and `batch` is the most entries of a message. `shells` hold what each
-## node does for the callers that wait (see `shell.agc`) and `ledger` the calls that clients made to them.
+## `enqueued` counts what was put there, for the node. `reports` are the pairs of commit index and flag that the node
+## asked its storage to keep (the file of a restart is any of them, or none), and `forgot` that a restart of the node
+## took an older one. `history` is what the rules remember of the run. `starts` counts the restarts, which give the
+## entropy of the seed of the new node, `proposals` the commands given, `reads` the reads asked, and `batch` is the most
+## entries of a message. `shells` hold what each node does for the callers that wait (see `shell.agc`) and `ledger` the
+## calls that clients made to them.
 struct Cluster
   names: List[String]
   initial: Int
@@ -64,6 +66,8 @@ struct Cluster
   nodes: List[Core.Node]
   saved: List[Core.Saved]
   writes: List[List[Core.Effect]]
+  reports: List[List[Core.Saved]]
+  forgot: List[Bool]
   enqueued: List[Int]
   wire: List[Flight]
   history: Invariants.History
@@ -141,8 +145,8 @@ end
 ## The nodes n0, n1, ... with what each has on its disk, at tick 0, and a silent network.
 def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster = shaped(seed, batch, saved, 4_096, 262_144)
 
-## The same, with a node that asks for a snapshot every `every` entries and sends at most `bytes` of a snapshot or of the
-## entries of a message.
+## The same, with a node that asks for a snapshot every `every` entries and sends at most `bytes` of a snapshot or of
+## the entries of a message.
 def shaped(
   seed: Int,
   batch: Int,
@@ -183,6 +187,8 @@ def shaped(
     nodes: nodes,
     saved: saved,
     writes: saved.map(->(_) { [] }),
+    reports: saved.map(->(_) { [] }),
+    forgot: saved.map(->(_) { false }),
     enqueued: saved.map(->(_) { 0 }),
     wire: [],
     history: Invariants.empty(saved.size).with(initial: named),
@@ -296,7 +302,8 @@ def deliver(c: Cluster, k: Int) -> Result[Cluster]
   end
 end
 
-## `rounds` ticks of every node (of the nodes in `live`, when it is given), each followed by the delivery of what it sent.
+## `rounds` ticks of every node (of the nodes in `live`, when it is given), each followed by the delivery of what it
+## sent.
 def fair(start: Cluster, rounds: Int, live: Optional[List[Int]] = none) -> Result[Cluster]
   running = live.unwrap_or((0...start.nodes.size).map(->(i) { i }))
   current = start
@@ -361,8 +368,8 @@ end
 
 def ops_text(ops: List[Op]) -> String = ops.map(->(op) { "#{op}" }).join(" ")
 
-## Rounds of the fair network (`fair`, with `live`) until `done` holds of the cluster, or the rounds are over: the cluster
-## is given then, and `done` says whether it holds.
+## Rounds of the fair network (`fair`, with `live`) until `done` holds of the cluster, or the rounds are over: the
+## cluster is given then, and `done` says whether it holds.
 def fair_until(
   start: Cluster,
   rounds: Int,
@@ -453,6 +460,13 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   nodes = c.nodes.set(i, stepped.node)
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
+  try keeping(history, c.names[i], replayed, before, stepped.node, c.reports[i])
+  blind = blinded(history, c, i, before, stepped)
+  matched = case stepped.node.commit_index == before.commit_index and stepped.node.removed == before.removed
+    true -> false
+    _ -> try strict(history, c, i, stepped.node, blind)
+  end
+
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
@@ -461,10 +475,19 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     try Invariants.recorded(history, stepped.node)
   end
 
+  reports = case replayed.given.empty?
+    true -> c.reports
+    _ -> c.reports.set(i, remembered(c.reports[i], replayed.given))
+  end
+
+  forgot = forgetting(c, i, matched, blind)
+
   moved = c.with(
     nodes: nodes,
     saved: disks,
     writes: c.writes.set(i, replayed.writes),
+    reports: reports,
+    forgot: forgot,
     enqueued: c.enqueued.set(i, c.enqueued[i] + replayed.writes.size - c.writes[i].size),
     wire: c.wire + sent,
     history: history,
@@ -498,6 +521,125 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   snapshotted(shelled_up, i, stepped.effects)
 end
 
+# What `forgot` is for node `i` after a step: a snapshot that it restored makes it not know when the entries that it
+# skipped hold something that its list does not (an Add and a Remove of its data inside it), and a step that it
+# was right
+# in makes it know again.
+def forgetting(c: Cluster, i: Int, matched: Bool, blind: Bool) -> List[Bool]
+  if blind
+    c.forgot.set(i, true)
+  elsif matched and c.forgot[i]
+    c.forgot.set(i, false)
+  else
+    c.forgot
+  end
+end
+
+# Whether the step restored a snapshot after which the lists that the node saw (those up to its old commit index,
+# and the
+# one of the snapshot) say something else than every committed entry does.
+def blinded(h: Invariants.History, c: Cluster, i: Int, before: Core.Node, stepped: Core.Stepped) -> Bool
+  return false if restores(stepped.effects) == 0
+
+  at = stepped.node.commit_index
+  snapshot_holds = Invariants.members_after(h.committed, at, initial_names(c)).any?(->(m) { own_record?(c, i, m) })
+  seen = lists_with(h, c, i, before.commit_index) + [snapshot_holds]
+  left?(seen) != left?(lists_with(h, c, i, at))
+end
+
+# Whether a record of a list is the data that node `i` has now, which the run knows by the disk that it gave it (a
+# wipe makes another uid): a record with its uid, or one with none for a member of the options. It does not read the
+# rules of the core, so a name that another disk held before is not the node.
+def own_record?(c: Cluster, i: Int, member: Types.Member) -> Bool
+  member.name == c.names[i] and (member.uid == uid(c, i) or (member.uid.empty? and i < c.initial))
+end
+
+# Whether each committed list up to `commit` holds node `i`, in order, the options first for a member of them.
+def lists_with(h: Invariants.History, c: Cluster, i: Int, commit: Int) -> List[Bool]
+  entries = h.committed.take(commit).select(->(entry) { entry.kind == Types.EntryKind.Config })
+  states = entries.map(
+    ->(entry) {
+      Invariants.members_after(h.committed, entry.index, initial_names(c)).any?(->(m) { own_record?(c, i, m) })
+    },
+  )
+
+  case i < c.initial
+    true -> [true] + states
+    _ -> states
+  end
+end
+
+# The node was in a list and the last one up to `commit` does not have it.
+def left?(held: List[Bool]) -> Bool = held.any?(->(listed) { listed }) and not held.last
+
+# The flag is what the committed lists say: the node was in one and the last does not have it. A restart that took an
+# older pair of the file, or a snapshot of the leader that skipped an Add and a Remove of its data (`blinded`), may not
+# know it yet, until it does: then it is held to it again. Says whether it was right. It is called when the commit
+# index or the flag moved, as the committed lists cannot say more than that.
+def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node, blind: Bool) -> Result[Bool]
+  held = lists_with(h, c, i, node.commit_index)
+  expected = left?(held)
+  try must(
+    not node.removed or expected,
+    "#{c.names[i]} is flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
+  )
+
+  try must(
+    node.removed or not expected or c.forgot[i] or blind,
+    "#{c.names[i]} is not flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
+  )
+
+  ok(node.removed == expected)
+end
+
+# What the node asks its storage to keep, against what the run committed and what its disk holds: pairs that never go
+# back from the last one it gave (`past` are the ones since it started), and one whenever what is durable of its commit
+# index went past the last one it gave (`given`: what is durable of it may dip while a snapshot replaces the log)
+# or the
+# flag changed. It runs at each step, so a step with no pair and no change looks at two numbers.
+def keeping(
+  h: Invariants.History,
+  name: String,
+  replayed: Replayed,
+  before: Core.Node,
+  node: Core.Node,
+  past: List[Core.Saved],
+) -> Result[Void]
+  if replayed.given.empty?
+    return ok() if node.commit_index == before.commit_index and node.persisted == before.persisted
+    return ok() if node.removed == before.removed and durable(node) <= before.given
+
+    return error(
+      "#{name} gave no commit index to keep at commit #{node.commit_index}, durable up to #{node.persisted}",
+    )
+  end
+
+  last = past_commit(past)
+  for pair in replayed.given
+    try Invariants.keeping(h, name, replayed.saved, pair.commit, pair.removed)
+    return error("#{name} keeps the commit index #{pair.commit} after #{last}") if pair.commit < last
+
+    last = pair.commit
+  end
+
+  ok()
+end
+
+def past_commit(past: List[Core.Saved]) -> Int
+  case past.empty?
+    true -> 0
+    _ -> past.last.commit
+  end
+end
+
+def durable(node: Core.Node) -> Int
+  if node.commit_index < node.persisted
+    node.commit_index
+  else
+    node.persisted
+  end
+end
+
 # The leader makes the record of a member that left when it takes a change or comes to lead, and the steps with the
 # progress of a leader are the ones that cost the property tests of the core their budget.
 def keeps_records?(before: Core.Node, after: Core.Node, input: Core.Input) -> Bool
@@ -512,6 +654,7 @@ private
 struct Replayed
   saved: Core.Saved
   writes: List[Core.Effect]
+  given: List[Core.Saved]
 end
 
 struct Taken
@@ -523,10 +666,11 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
   before = c.nodes[i]
   entropy = c.seed + 7919 * (c.starts + 1)
   version = upgraded(c.versions[i], c.newest)
+  late = lagged(c.saved[i], c.reports[i], entropy, kept)
   node = try Core.recover(
     config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial, uid(c, i)),
     before.now,
-    c.saved[i],
+    late,
   )
 
   try must(
@@ -534,9 +678,25 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
     "#{c.names[i]} came back in term #{node.term} from term #{before.term}",
   )
 
+  older = (kept and c.forgot[i]) or late.commit != c.saved[i].commit or late.removed != c.saved[i].removed
+
+  # `Raft.start` refuses by this flag, so it must say what the lists say, unless the pair was older. A joiner that
+  # has a
+  # snapshot may have skipped an Add and a Remove of its data inside it, so only a flag that the lists do not
+  # support is
+  # wrong there.
+  left = left?(lists_with(c.history, c, i, node.commit_index))
+  try must(
+    older or Core.removed?(node) == left or (node.snapshot.some? and i >= c.initial and not Core.removed?(node)),
+    "#{c.names[i]} came back at commit #{node.commit_index} with the flag #{Core.removed?(node)}, against the lists",
+  )
+
   nodes = c.nodes.set(i, node)
   try Invariants.log_matching(nodes, i)
   back = c.with(
+    saved: c.saved.set(i, late),
+    reports: c.reports.set(i, [late]),
+    forgot: c.forgot.set(i, older),
     nodes: nodes,
     versions: c.versions.set(i, version),
     writes: c.writes.set(i, []),
@@ -544,8 +704,30 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
     history: Invariants.restarted(c.history, i, c.saved[i]),
   )
 
-  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
+  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, Log.base_index(node.log))
   note_vote(try shelled(back, i, closed), i)
+end
+
+# The last few pairs are enough for a restart to pick from, and keep a step from growing with the run.
+def remembered(past: List[Core.Saved], found: List[Core.Saved]) -> List[Core.Saved]
+  case found.empty?
+    true -> past
+    _ -> (past + found).drop([past.size + found.size - 6, 0].max.unwrap!)
+  end
+end
+
+# Any value that was reported, or the nothing of a file that was never written, as the file of a restart.
+def lagged(saved: Core.Saved, past: List[Core.Saved], entropy: Int, kept: Bool) -> Core.Saved
+  if not kept or past.empty?
+    saved
+  else
+    pick = entropy.bit_and(1023) % (past.size + 1)
+    if pick == past.size
+      saved.with(commit: 0, removed: false)
+    else
+      saved.with(commit: past[pick].commit, removed: past[pick].removed)
+    end
+  end
 end
 
 # The state machine of the node gives its state at the index that the core asked for: the entries that it was handed,
@@ -667,10 +849,15 @@ end
 def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   now = c.saved[i]
   writes = c.writes[i]
+  given: List[Core.Saved] = []
   deposed = false
   for effect in stepped.effects
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
+      Core.Effect.SaveCommit(index, removed) ->
+        now = now.with(commit: index, removed: removed)
+        given = given.push(now)
+
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
       Core.Effect.SaveSnapshot(_, _) -> writes = writes.push(effect)
       Core.Effect.Deposed -> deposed = true
@@ -690,7 +877,7 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
     end
   end
 
-  ok(Replayed(saved: now, writes: writes))
+  ok(Replayed(saved: now, writes: writes, given: given))
 end
 
 # A message that goes out before the `Deposed` of a step that retires a leader is the leader's: it led when it sent it

@@ -9,7 +9,7 @@
 import Types from "../types"
 import Log from "log"
 import Rpc from "rpc"
-import {Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
+import {Config, Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
 
 ## What a `Config` entry holds.
 struct Change
@@ -55,6 +55,49 @@ end
 
 ## Whether the log holds a `Config` entry that does not hold members.
 def corrupt?(log: Log.Log) -> Bool = not sound?(Log.of_kind(log, Types.EntryKind.Config))
+
+## Whether the node is held (`holds?`) by each committed list that the commit of `after` went through after that of `before`, in
+## order: the list of a snapshot that `after` took, and the list at each `Config` entry that it committed. None when no
+## list was committed. It reads only the entries that the step committed.
+def committed_verdicts(before: Node, after: Node) -> List[Bool]
+  taken = snapshot_at(after)
+  first = case before.commit_index > taken
+    true -> before.commit_index
+    _ -> taken
+  end
+
+  moved = Log.from(after.log, first + 1).take(after.commit_index - first)
+  configs = moved.select(->(entry) { entry.kind == Types.EntryKind.Config })
+  listed = configs.map(->(entry) { listed_at(after, entry.index) })
+  case snapshot_at(before) == taken
+    true -> listed
+    _ -> [listed_at(after, taken)] + listed
+  end
+end
+
+## Whether the members that the node knows to be committed, those of its last `Config` entry up to the commit index, else
+## of its snapshot, else the options, hold this node (`holds?`).
+def committed_has?(node: Node) -> Bool = listed_at(node, node.commit_index)
+
+def listed_at(node: Node, index: Int) -> Bool
+  holds?(node.config, at(node.log, index, node.snapshot, starting(node.config)))
+end
+
+## Whether `members` hold the node of `config`: one of them is its own data, and not only a member of its name. A
+## node that is `joining` and knows its `uid` is held only by a record with that `uid`: the lists of the group before
+## its own `Add` hold the data that had the name before, whose record has another `uid` or none (a member of the
+## options has none), and the entries of that history reach it when its leader sends it the log. A joiner that knows no
+## `uid` (only tests: nothing sets it yet) cannot tell, and is held by the name. A node that is not joining is held by
+## a record with its `uid` or with none. A record with no `uid` never holds a joiner that has one, so whoever adds a node
+## must write the `uid` of the node into its record.
+def holds?(config: Config, members: List[Types.Member]) -> Bool = members.any?(->(member) { own?(config, member) })
+
+def own?(config: Config, member: Types.Member) -> Bool
+  return false if member.name != config.me
+  return member.uid == config.uid if config.joining and not config.uid.empty?
+
+  config.joining or Types.same_data?(member, config.uid)
+end
 
 ## Whether `members` may be those of a snapshot: a list that a group can have, or none (a snapshot of 0.2.0 does not
 ## say, and the options do).
@@ -228,8 +271,8 @@ def pending?(node: Node) -> Bool = not open_configs(node).empty?
 ## Whether a `Config` entry that is not committed took the node out of the voters of its list, by removing it or by
 ## making it a member that does not vote: it still campaigns, as the group may need it until that entry commits (thesis
 ## 4.2.2). A node that never was a voter does not (a member that was catching up when it was removed), nor one whose
-## removal it has seen committed; after a restart no entry is known as committed (`recover` has no commit index until
-## the storage keeps it, P3.2b), so one that is removed by its log campaigns again.
+## removal it has seen committed; after a restart the entries up to the commit index that the storage kept are
+## committed (`recover`), and a node whose storage kept none, or less than the removal, campaigns again.
 def removal_pending?(node: Node) -> Bool
   open = open_configs(node)
   return false if open.empty? or voter_in?(node.members, node.config.me) or foreign?(node)
@@ -274,6 +317,8 @@ def room?(node: Node, members: List[Types.Member]) -> Bool
 end
 
 private
+
+def snapshot_at(node: Node) -> Int = node.snapshot.map(->(snapshot) { snapshot.index }).unwrap_or(0)
 
 def open_configs(node: Node) -> List[Types.Entry]
   Log.from(node.log, node.commit_index + 1).select(->(entry) { entry.kind == Types.EntryKind.Config })

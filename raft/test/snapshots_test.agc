@@ -280,7 +280,7 @@ def test_a_node_asks_for_a_snapshot_every_so_many_entries_and_drops_the_entries_
   try Test.eq(early.effects[early.effects.size - 1], Core.Effect.Snapshot(5, 1))
   try Test.eq(
     Core.step(node, Core.Input.Received("b", Rpc.Message.Append(append.with(leader_commit: 3)))).effects.size,
-    2,
+    3,
   )
 
   made = snapshot(5, 1, 20)

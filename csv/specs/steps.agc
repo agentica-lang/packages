@@ -2,6 +2,7 @@
 
 import BDD from "std/bdd"
 import Csv from "../src/csv"
+import Stream from "../src/stream"
 
 def main() -> Void
   BDD.run([
@@ -25,11 +26,23 @@ def main() -> Void
     BDD.step("csv refuses these texts from an offset at a line:", &refuses_from_offset),
     BDD.step("csv reads these rows after a header as records:", &reads_rows_as),
     BDD.step("csv refuses these rows after a header as records naming a row:", &refuses_rows_as),
+    BDD.step("csv streams these files as the whole text reads, at these chunk sizes:", &streams_whole),
+    BDD.step("csv streams these files from the offset of each row:", &streams_from),
+    BDD.step("csv streams the first rows of these files and stops there:", &streams_early),
+    BDD.step("csv streams these files up to a bad row, then fails:", &streams_failing),
+    BDD.step("csv refuses to stream these files:", &refuses_streams),
+    BDD.step("csv streams these records written to files:", &streams_records),
+    BDD.step("csv refuses to stream these files as records:", &refuses_stream_records),
+    BDD.step("csv streams these files as records, skipping blank lines:", &streams_skipping),
+    BDD.step("csv stops streaming when the file is rewritten as:", &stops_when_rewritten),
+    BDD.step("csv streams a file of {int} blank lines between two records:", &streams_blank_lines),
   ])
 end
 
 private
 
+RAW_MARKS = ["{FF}", "{C3}"]
+RAW_BYTES = [255, 195]
 MALFORMED = "csv.malformed"
 INVALID = "csv.invalid"
 
@@ -389,4 +402,309 @@ def refuses_from_offset(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 
   checked
+end
+
+# A file with the bytes in a folder of its own, which the context that the block returns removes when the
+# scenario ends.
+def with_file(ctx: BDD.Context, content: Bytes, body: Fn[BDD.Context, String, BDD.Context]) -> BDD.Context
+  folder = "stream-#{System.pid()}-#{Time.now.to_us}"
+  Dir.mkdir_private(folder).unwrap!
+  path = Path.join([folder, "data.csv"]).unwrap!
+  file = File.open(path, "write").unwrap!
+  File.write_bytes(file, content).unwrap!
+  File.close(file).unwrap!
+  body.call(BDD.after(ctx) do |_done| Path.remove(folder) end, path)
+end
+
+# The bytes of a cell, where {FF} and {C3} are bytes that a String cannot hold (not UTF-8, and the start of
+# a character).
+def raw_bytes(cell: String) -> Bytes = expanded(cell, 0)
+
+def expanded(cell: String, index: Int) -> Bytes
+  return unescaped(cell).bytes if index == RAW_MARKS.size
+
+  parts = cell.split(RAW_MARKS[index])
+  pieces: List[Bytes] = []
+  for at in 0...parts.size
+    pieces = pieces.push(expanded(parts[at], index + 1))
+    if at < parts.size - 1
+      pieces = pieces.push(Bytes.from_list([RAW_BYTES[index]]).unwrap!)
+    end
+  end
+
+  Bytes.concat(pieces)
+end
+
+def sizes_of(cell: String) -> List[Int] = cell.split(" ").map { |size| size.to_i! }
+
+def streams_whole(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    sizes = sizes_of(row[1])
+    checked = with_file(checked, text.bytes) do |kept, path|
+      whole = Csv.parse_offsets(text)
+      inner = kept
+      for size in sizes
+        got = Stream.lazy(path, chunk_bytes: size).to_a
+        inner = BDD.assert(inner, got == whole, "#{row[0]} in chunks of #{size} read #{got}")
+      end
+
+      inner
+    end
+  end
+
+  checked
+end
+
+def streams_from(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    sizes = sizes_of(row[1])
+    checked = with_file(checked, text.bytes) do |kept, path|
+      whole = Csv.parse_offsets(text).unwrap!
+      inner = kept
+      for size in sizes
+        for index in 0...whole.size
+          got = Stream.lazy(path, from: whole[index].offset, chunk_bytes: size).to_a
+          inner = BDD.assert(
+            inner,
+            got == ok(whole.drop(index)),
+            "#{row[0]} from row #{index} in chunks of #{size}: #{got}",
+          )
+        end
+      end
+
+      past = Stream.lazy(path, from: text.bytesize + 10).to_a
+      BDD.assert(inner, past == ok([]), "#{row[0]} from past the end read #{past}")
+    end
+  end
+
+  checked
+end
+
+# `first` stops pulling at its count, so it never reaches the bad row that the whole file ends with.
+def streams_early(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    content = raw_bytes(row[0])
+    size = row[1].to_i!
+    count = row[2].to_i!
+    checked = with_file(checked, content) do |kept, path|
+      good = Csv.parse_offsets(bytes_before(content, row[3].to_i!)).unwrap!
+      got = Stream.lazy(path, chunk_bytes: size).first(count)
+      inner = BDD.assert(kept, got == ok(good.take(count)), "#{row[0]} first #{count} were #{got}")
+      BDD.assert(inner, !Stream.lazy(path, chunk_bytes: size).to_a.ok?, "#{row[0]} was read whole")
+    end
+  end
+
+  checked
+end
+
+# The rows before the bad one come first, then the error, and a read that resumes where it says fails at once.
+def streams_failing(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    content = raw_bytes(row[0])
+    size = row[1].to_i!
+    limit = row[2].to_i!
+    resume = row[5].to_i!
+    checked = with_file(checked, content) do |kept, path|
+      good = Csv.parse_offsets(bytes_before(content, resume)).unwrap!
+      got = Stream.lazy(path, chunk_bytes: size, max_row_bytes: limit).first(good.size)
+      failed = Stream.lazy(path, chunk_bytes: size, max_row_bytes: limit).to_a
+      again = Stream.lazy(path, from: resume, chunk_bytes: size, max_row_bytes: limit).to_a
+      inner = BDD.assert(kept, got == ok(good), "#{row[0]} gave #{got} before the bad row")
+      inner = BDD.assert(inner, failed_as(again, row[3], ""), "#{row[0]} from #{resume} gave #{again}")
+      BDD.assert(
+        inner,
+        failed_as(failed, row[3], row[4]) and failed.message.end_with?("(resume at offset #{resume})"),
+        "#{row[0]} gave #{failed}",
+      )
+    end
+  end
+
+  checked
+end
+
+# Whether the result is an error of the kind, with a message that names the phrase (when there is one).
+def failed_as(found: Result[List[Csv.Located]], kind: String, phrase: String) -> Bool
+  case found
+    ok(_) -> false
+    error(e) -> e.kind == kind and (phrase == "" or names?(e.message, phrase))
+  end
+end
+
+def bytes_before(content: Bytes, offset: Int) -> String = String.from_bytes(content.slice(0, offset)).unwrap!
+
+def refuses_streams(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    checked = with_file(checked, "a,b\r\n".bytes) do |kept, path|
+      target = path
+      if row[0] == "missing"
+        target = "#{path}.gone"
+      elsif row[0] == "directory"
+        target = path.replace("/data.csv", "")
+      end
+
+      got = Stream.lazy(
+        target,
+        from: row[1].to_i!,
+        separator: unescaped(row[2]),
+        chunk_bytes: row[3].to_i!,
+        timeout_ms: row[4].to_i!,
+        max_row_bytes: row[5].to_i!,
+      ).to_a
+
+      case got
+        ok(rows) -> BDD.assert(kept, false, "#{row} read #{rows}")
+        error(e) -> BDD.assert(kept, e.kind == row[6], "#{row} gave #{e.kind}: #{e.message}")
+      end
+    end
+  end
+
+  checked
+end
+
+def values_of(found: Result[List[Stream.Record[Person]]]) -> Result[List[Person]]
+  case found
+    ok(items) -> ok(items.map { |item| item.value })
+    error(e) -> error(e.message, kind: e.kind)
+  end
+end
+
+def offsets_of(found: Result[List[Stream.Record[Person]]]) -> Result[List[Int]]
+  case found
+    ok(items) -> ok(items.map { |item| item.offset })
+    error(e) -> error(e.message, kind: e.kind)
+  end
+end
+
+def streams_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    people = people_of(row[0])
+    sizes = sizes_of(row[1])
+    text = Csv.encode_as(people).unwrap!
+    checked = with_file(checked, text.bytes) do |kept, path|
+      offsets = Csv.parse_offsets(text).unwrap!.drop(1).map { |entry| entry.offset }
+      inner = kept
+      for size in sizes
+        stream: Lazy[Stream.Record[Person]] = Stream.lazy_as(path, chunk_bytes: size)
+        got = stream.to_a
+        inner = BDD.assert(inner, values_of(got) == ok(people), "#{row[0]} read #{got}")
+        inner = BDD.assert(inner, offsets_of(got) == ok(offsets), "#{row[0]} read #{got}")
+        for index in 0...people.size
+          resumed: Lazy[Stream.Record[Person]] = Stream.lazy_as(
+            path,
+            from: offsets[index],
+            first: index + 2,
+            chunk_bytes: size,
+          )
+
+          rest = resumed.to_a
+          inner = BDD.assert(
+            inner,
+            values_of(rest) == ok(people.drop(index)),
+            "#{row[0]} from record #{index}: #{rest}",
+          )
+        end
+      end
+
+      inner
+    end
+  end
+
+  checked
+end
+
+def refuses_stream_records(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    checked = with_file(checked, text.bytes) do |kept, path|
+      stream: Lazy[Stream.Record[Person]] = Stream.lazy_as(
+        path,
+        from: row[1].to_i!,
+        first: row[2].to_i!,
+        line: row[6].to_i!,
+        chunk_bytes: row[3].to_i!,
+        max_row_bytes: row[7].to_i!,
+      )
+
+      got = stream.to_a
+      case got
+        ok(rows) -> BDD.assert(kept, false, "#{row[0]} read #{rows}")
+        error(e) ->
+          named = row[4] == "" or names?(e.message, "row #{row[4]}")
+          resumed = row[5] == "" or e.message.end_with?("(resume at offset #{row[5]})")
+          lined = row[8] == "" or names?(e.message, row[8])
+          BDD.assert(kept, e.kind == row[9] and named and resumed and lined, "#{row[0]} gave #{e.kind}: #{e.message}")
+      end
+    end
+  end
+
+  checked
+end
+
+# The file is rewritten when the stream gives its first row, so that its next read finds another file.
+def stops_when_rewritten(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    replacement = unescaped(row[0])
+    checked = with_file(checked, "a,b\r\nc,d\r\ne,f\r\n".bytes) do |kept, path|
+      rewriting = Stream.lazy(path, chunk_bytes: 4).map { |found| rewritten(path, found, replacement) }
+      got = rewriting.to_a
+      case got
+        ok(rows) -> BDD.assert(kept, false, "#{row[0]} still read #{rows}")
+        error(e) ->
+          ended = e.message.end_with?("(resume at offset 5)")
+          BDD.assert(kept, e.kind == "csv.changed" and ended, "#{row[0]} gave #{e.kind}: #{e.message}")
+      end
+    end
+  end
+
+  checked
+end
+
+def rewritten(path: String, found: Csv.Located, replacement: String) -> Csv.Located
+  if found.offset == 0
+    _ = File.write_text(path, replacement)
+  end
+
+  found
+end
+
+def streams_skipping(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  checked = ctx
+  for row in body(ctx)
+    text = unescaped(row[0])
+    checked = with_file(checked, text.bytes) do |kept, path|
+      stream: Lazy[Stream.Record[Person]] = Stream.lazy_as(path, chunk_bytes: 3)
+      got = stream.to_a
+      inner = BDD.assert(kept, values_of(got) == ok(people_of(row[1])), "#{row[0]} read #{got}")
+      BDD.assert(inner, offsets_of(got) == ok(ints_of(row[2])), "#{row[0]} read #{got}")
+    end
+  end
+
+  checked
+end
+
+def streams_blank_lines(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  count = args[0].to_i!
+  blanks = "".bytes
+  for _ in 0...count
+    blanks = blanks + "\r\n".bytes
+  end
+
+  content = "name,age,nick\r\na,1,x\r\n".bytes + blanks + "b,2,y\r\n".bytes
+  with_file(ctx, content) do |kept, path|
+    stream: Lazy[Stream.Record[Person]] = Stream.lazy_as(path)
+    got = stream.to_a
+    nobody: List[Person] = []
+    names = values_of(got).unwrap_or(nobody).map { |person| person.name }
+    BDD.assert(kept, names == ["a", "b"], "#{count} blank lines gave #{got}")
+  end
 end

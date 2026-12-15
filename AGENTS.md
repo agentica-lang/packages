@@ -241,7 +241,14 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      answers (`Snapshotted`), the leader sends a peer whose next index is at or below the base the
                      chunks of its snapshot (replication.agc), and the follower replaces its log (`SaveSnapshot`,
                      `Restore`); `Machine.snapshot` and `restore` are the user's codec of the state, and `Storage`
-                     has `save_snapshot(snapshot, tail, done)`, ordered with the writes;
+                     has `save_snapshot(snapshot, tail, done)`, ordered with the writes, and `save_commit(index, removed)`, a hint with
+                     no `done` that the core asks for with `Effect.SaveCommit` (the commit index capped by `persisted`, so never past the
+                     disk, and the removed flag, which `Node.removed` sets when a commit takes the node out of a committed list that
+                     listed it and which a snapshot would cut): `Saved.commit` makes `recover` start at that commit index and the first
+                     step apply the entries up to it (`Node.resume`, after the sends of that step, none when it restores a snapshot), a commit
+                     past the log is `raft.corrupt`, and `Saved.removed` makes
+                     `Raft.start` fail `raft.removed` (from `Core.removed?` of the recovered node, which a snapshot newer than the commit file may change) before it writes anything of its own; `Node.refused` counts the messages dropped for their uid
+                     (`Status.refused`, with `Status.blocked`);
                      adapters/record.agc the record format of the disk log
                      (pure, with `std/binary` as its only import; its one user is the disk store, which reads the facts
                      of `decode_all` as its header says: `Decoded.tail` is `Clean`, `Torn` or `Hole`; a sealed segment
@@ -254,7 +261,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      first one at or below the index after the snapshot, roll, cut, `trim` (the prefix that a snapshot
                      replaces, deleted only after the snapshot is durable), recovery by the policy of `Record`; a
                      directory fsync is a rename over a small file with `Path.replace`, the one std gives),
-                     src/adapters/disk/vote.agc (term and vote in one file with a crc, replaced whole),
+                     src/adapters/disk/vote.agc (term and vote in one file with a crc, replaced whole), src/adapters/disk/commit.agc (the
+                     commit index and the removed flag, the same, but a hint: the writer task keeps the latest pair from `Job.Commit` and
+                     writes it at most once in `commit_ms`, when idle, before a `load` and at `close`, after the entries it counts; a file
+                     missing or damaged is 0 and a warning), src/adapters/disk/framed.agc (the crc and the replace that vote and commit share),
                      src/adapters/disk/snapshot.agc (the snapshot and its tail in one file with a crc over all its
                      bytes, replaced whole the same way) and src/adapters/disk/chunked_io.agc (whole files in chunks of 1 MiB, which std
                      takes at a time); src/conformance.agc is public (`pkg/raft/conformance`: the cases that every
@@ -378,7 +388,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      for a log behind its own since the last leader it heard, read from what it sent and from the
                      message that made it a follower; `ballots`: a candidate counts only the votes of the voters of its
                      list; `changing`: a leader that is no voter was elected as a listed member, has committed no entry of
-                     its term, and retires only when it has), and those
+                     its term, and retires only when it has; `keeping` and `Cluster.strict`: what a node asks its storage to keep
+                     is never past its disk log or what the run committed, and its removed flag is what the committed lists say for the data that the run gave the node (by the uid of its disk, not by the name), where
+                     a restart takes any earlier pair that the node reported, or none, from the seed), and those
                      of the versions (a plan has `versions` for the nodes and a restart upgrades one by `newest`;
                      `applying` checks that no node is handed an entry under a version that it does not support, that
                      the version never goes down and that a snapshot has the version of its entries);
@@ -449,7 +461,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      with the non-voter election):
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
-                     `--max-steps 2000000` runs one test alone with `--only`). The model of the elections after
+                     `--max-steps 2000000` runs one test alone with `--only`). The same holds for core_test.agc (28 runs of the election property) and core_leader_test.agc (22 runs of the fair network), which go through `Cluster.drive` too: with the commit-index checks a run costs 4 to 5 percent more, and they were cut from 40 and 28 so that 80 runs of each file at the default budget pass. The model of the elections after
                      membership changes (packages#525): test/model.agc lists the logs that single-server changes can
                      leave on 4 nodes (a branch A of term 1 with up to two changes, a branch B of term 2 that leaves it
                      at a fork with up to one, each prefix that a node may hold, a member added again once with a new
@@ -494,7 +506,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      does not write the version again; what a reply says), member_versions_test.agc a rolling upgrade on
                      actors, a member that catches up by a snapshot of the group's version, and a member on an older
                      program;
-                     ports_test.agc the memory network, disk and ticks alone; snapshots_test.agc the chunks of a snapshot
+                     ports_test.agc the memory network, disk and ticks alone; commit_test.agc the commit index and the removed flag in
+                     the core, member_commit_test.agc a member that starts on what its storage kept (a state with no leader, `raft.removed`
+                     with the files untouched, a commit past the log); snapshots_test.agc the chunks of a snapshot
                      (properties) and the rules of the core for a snapshot, snapshot_member_test.agc a log that stays
                      short, a restart from a snapshot and a lagging follower on actors; storage_test.agc the conformance suite on the
                      memory store and on the disk store (two segment sizes), disk_test.agc the disk across a restart (a torn

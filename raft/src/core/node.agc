@@ -17,7 +17,12 @@ import Snapshots from "snapshots"
 ## starts with no members at all, whatever `members` says (the join path lists the group, or only itself, there): a
 ## group of one made from its own options would elect it, and it would lead a group that is not the one it joins. It
 ## learns the members from the `Config` entry or the snapshot that its leader sends, which has it as a `Promotable`
-## and then as a voter. `seed` starts the random numbers of the
+## and then as a voter. A node that is not `joining` is a member from the start: one that joins and is started without
+## it can be taken for a removed member, when a snapshot that lacks it commits before its own entry does (its storage
+## then says `removed`, and `Raft.start` is `raft.removed`). A node must be started as `joining` after every restart, not
+## only the first start, until it has seen the `Config` entry that adds it: the lists that it replays before it hold the
+## data that had its name, and a node that knows its `uid` is held only by a record with that `uid` (`Members.holds?`;
+## one that knows none, as no `Raft.start` yet does, is held by its name). `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
@@ -110,7 +115,11 @@ end
 ## kept up to date while the node leads. `outpaced` is set when a node that does not vote refused the request of a voter
 ## because its own log is ahead of the voter's, and it is cleared by the election that it starts, by the next leader
 ## that the node hears and when it steps down: it is the leave to ask for votes without being a voter, once for each
-## request that a voter makes (`Election.vote`).
+## request that a voter makes (`Election.vote`). `removed` says that a committed change took this node out of the group
+## (it was listed and no longer is), until a committed change lists it again: the storage keeps it, since a snapshot
+## cuts the entries that say it. `resume` is, after a `recover` whose commit index is past the log base, the index that
+## the state machine is at (the base): the first step applies the entries after it up to the commit index, then it is
+## none. `refused` counts the messages dropped because their `uid` is not the one of the record of their sender. `given` is the last commit index that a `SaveCommit` carried, or the commit index at the start: the next one is never below it.
 struct Node
   config: Config
   members: List[Types.Member]
@@ -129,6 +138,10 @@ struct Node
   incoming: Optional[Snapshots.Incoming]
   logged_version: Int
   outpaced: Bool
+  removed: Bool
+  resume: Optional[Int]
+  refused: Int
+  given: Int
   now: Int
   deadline: Int
   heartbeat_at: Int
@@ -136,35 +149,40 @@ struct Node
 end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
-## follow it, so a message never leaves before the term and vote it depends on are safe. `Persist` is the entries to
-## write to the disk after cutting the log after an index, when there is one: the shell does not wait for it to carry
-## out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to send to a
-## member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine applies in
-## order, none empty and the indexes consecutive: the shell does it after the sends, so a slow state machine never
-## delays a reply. `Snapshot(index, term)` asks the shell for the state of the machine, which has applied up to `index`
-## (the entry's term is `term`), and it answers with `Snapshotted`; `SaveSnapshot(snapshot, tail)` is that snapshot, or
-## one that came from the leader, to hand to the storage, which drops the entries up to it (and the ones after it when
-## the `tail` says so) and reports in the order of the writes with `Persisted(index, term)` of the snapshot;
-## `Restore(snapshot)` says that the state machine is replaced by the snapshot from the leader, so that it has applied
-## up to `snapshot.index`. `Accepted(index, term)` is where a command went in the log of the leader
-## that took it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and
-## `Rejected(kind)` that the leader did not take the command, with the error kind: `raft.too_large` for an entry over
-## `max_bytes`. `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has
-## applied up to `index` (a majority has confirmed that the leader still led after the read came), and
-## `ReadFailed(id, leader)` that it cannot be: the node does not lead (`leader` is who it follows, if it knows).
-## `Deposed` says that the node stopped leading in this step: everything that it held for its callers, the reads that
-## it had not answered and the commands whose entries were not applied, is lost to it. A read has no effect to undo, so
-## the caller may ask again. `Deposed` comes right after `SaveVote`, before the entries of the node that replaces it
-## are applied, so that a command that it took is never answered with the reply of another. The order of the effects
-## of a step is `SaveVote`, `Deposed`, `Persist` or `SaveSnapshot`, `Send`, `Apply` or `Restore`, then the reads, and
-## `Snapshot` after all, as it needs what `Apply` did. The one exception is a leader that its own removal took out of
-## the voters: it leads until the `Config` entry is committed and says `Deposed` after the `Apply` of that commit, so
-## that the commands it applies are answered and the others (and the reads) are not.
+## follow it, so a message never leaves before the term and vote it depends on are safe. `SaveCommit(index, removed)` is
+## the commit index to keep, never past what the disk has reported (`Persisted`), and whether a committed change took
+## the node out of the group: the shell hands it to the storage, which writes it when it is cheap to. `Persist` is the
+## entries to write to the disk after cutting the log after an index, when there is one: the shell does not wait for it
+## to carry out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to
+## send to a member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine
+## applies in order, none empty and the indexes consecutive: the shell does it after the sends, so a slow state machine
+## never delays a reply. `Snapshot(index, term)` asks the shell for the state of the machine, which has applied up to
+## `index` (the entry's term is `term`), and it answers with `Snapshotted`; `SaveSnapshot(snapshot, tail)` is that
+## snapshot, or one that came from the leader, to hand to the storage, which drops the entries up to it (and the ones
+## after it when the `tail` says so) and reports in the order of the writes with `Persisted(index, term)` of the
+## snapshot; `Restore(snapshot)` says that the state machine is replaced by the snapshot from the leader, so that it has
+## applied up to `snapshot.index`. `Accepted(index, term)` is where a command went in the log of the leader that took
+## it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and `Rejected(kind)` that
+## the leader did not take the command, with the error kind: `raft.too_large` for an entry over `max_bytes`.
+## `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has applied up to
+## `index` (a majority has confirmed that the leader still led after the read came), and `ReadFailed(id, leader)` that
+## it cannot be: the node does not lead (`leader` is who it follows, if it knows). `Deposed` says that the node stopped
+## leading in this step: everything that it held for its callers, the reads that it had not answered and the commands
+## whose entries were not applied, is lost to it. A read has no effect to undo, so the caller may ask again. `Deposed`
+## comes right after `SaveVote`, before the entries of the node that replaces it are applied, so that a command that it
+## took is never answered with the reply of another. The order of the effects of a step is `SaveVote`, `Deposed`,
+## `Persist` or `SaveSnapshot`, `Send`, `Apply` or `Restore`, then the reads, then `SaveCommit`, and `Snapshot` after
+## all, as it needs what `Apply` did. The first step after a `recover` that has a commit index past the base of the log
+## puts the `Apply` of the entries between them (the replay) after the `Send` and before its own `Apply`, and has none
+## when it has a `Restore`. The one exception is a leader that its own removal took out of the voters: it leads until
+## the `Config` entry is committed and says `Deposed` after the `Apply` of that commit, so that the commands it applies
+## are answered and the others (and the reads) are not.
 ##
 ## A follower that is asked to delete a committed entry refuses with a failure reply and keeps its log, with no effect
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
 enum Effect
   SaveVote(Int, Optional[String])
+  SaveCommit(Int, Bool)
   Persist(Optional[Int], List[Types.Entry])
   Send(String, Rpc.Message)
   Apply(List[Types.Entry])

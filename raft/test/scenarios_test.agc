@@ -358,6 +358,27 @@ def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chun
   Test.assert(Log.base_index(node.log) > 0, "the follower has no snapshot")
 end
 
+# A follower that kept a commit index above its base and whose leader has a snapshot past it: the first message that it
+# handles is the whole snapshot (a spare node makes the chunks big enough for one), so its first step restores it and
+# applies nothing of the replay, which `Invariants.applied_as_committed` checks. The seed is one where the file that
+# the restart takes has a commit index.
+def test_a_node_that_comes_back_with_a_commit_index_and_is_sent_a_snapshot_applies_no_replay() -> Result[Void]
+  s = try Sim.until(Sim.start(quiet(4, 3, 3, 1)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
+  f = (leader_of(s) + 1) % 3
+  current = try Sim.act(s, Sim.Act.Propose(0))
+  current = try Sim.until(current, current.clock + 300, ->(x) { whole?(x) }, "the group did not commit")
+  current = try Sim.act(current, Sim.Act.Crash(f, 150))
+  for _ in 0...4
+    current = try Sim.act(current, Sim.Act.Propose(0))
+    at = current.clock + 20
+    current = try Sim.until(current, at + 30, ->(x) { x.clock >= at }, "the clock did not move")
+  end
+
+  try Test.assert(Log.base_index(current.cluster.nodes[leader_of(current)].log) > 2, "the leader has no snapshot")
+  healed = try Sim.until(current, current.clock + 1_000, ->(x) { whole?(x) }, "the group did not heal")
+  Test.eq(healed.cluster.installs, 1)
+end
+
 def configs(node: Core.Node) -> Int
   Log.to_list(node.log).select(->(entry) { entry.kind == Types.EntryKind.Config }).size
 end
@@ -501,6 +522,27 @@ def test_a_plan_with_a_change_commits_it_and_the_run_counts_it() -> Result[Void]
   played = try Sim.play(plan)
   # The member that was added, and its promotion once it had caught up.
   Test.eq(played.changes, 2)
+end
+
+# A node that joins and is removed again before it hears of either: the one step that commits both entries has it
+# listed and then not, and it is flagged as removed, as `Cluster.strict` checks after every step.
+def test_a_node_that_gets_its_add_and_its_remove_in_one_commit_is_flagged_removed() -> Result[Void]
+  plan = Sim.Plan(
+    size: 2,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: [Sim.Move(gap: 0, act: Sim.Act.Isolate(0, 8)), Sim.Move(gap: 0, act: Sim.Act.Change(1))],
+    tail: 0,
+    versions: [0, 3],
+    newest: 0,
+    spare: 1,
+    grow: true,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
 end
 
 # A change that is taken while the leader is cut off, and that the next leader cuts from a log: the node goes back to
@@ -655,6 +697,136 @@ def test_a_member_that_comes_back_wiped_counts_for_nothing_until_it_is_removed_a
   )
 
   Test.eq(Log.last_index(replaced.cluster.nodes[3].log), Log.last_index(replaced.cluster.nodes[leader].log))
+end
+
+# The name of a node that the group removed is used by a node with another disk: it replays the log of the group, which
+# lists and removes the old one before it has the Add of its own, and the leader sends two entries in a message, so
+# that it commits the removal of the old one and not yet its own Add. It is flagged by its own data only, which
+# `Cluster.strict` checks after every step by the disk that it gave the node.
+def test_a_node_that_takes_the_name_of_one_that_was_removed_is_not_flagged_by_the_removal_of_the_old_one() -> Result[Void]
+  s = try Sim.until(
+    Sim.start(quiet(4, 31, 1_000_000, 1).with(batch: 2)),
+    300,
+    ->(x) { Sim.stable?(x) },
+    "no stable leader",
+  )
+
+  added = try Sim.act(s, Sim.Act.Change(3))
+  four = try Sim.until(
+    added,
+    added.clock + 400,
+    ->(x) { whole?(x) and Invariants.members_of(x.cluster.names, leader_of_node(x)).size == 4 },
+    "the group of four did not settle",
+  )
+
+  removed = try Sim.act(four, Sim.Act.Change(3))
+  three = try Sim.until(removed, removed.clock + 300, ->(x) { whole?(x) and Sim.leaders(x).size == 1 }, "not removed")
+  wiped = try Sim.act(three, Sim.Act.Wipe(3, 5))
+  back = try Sim.until(wiped, wiped.clock + 100, ->(x) { x.up[3] }, "the node did not come back")
+  again = try Sim.act(back, Sim.Act.Change(3))
+  replaced = try Sim.until(
+    again,
+    again.clock + 600,
+    ->(x) {
+      (
+        whole?(x) and
+        record_uid(leader_of_node(x), "n3") == "u3.1" and
+        Log.last_index(x.cluster.nodes[3].log) == Log.last_index(leader_of_node(x).log)
+      )
+    },
+    "the node was not taken back with its own data",
+  )
+
+  try Test.eq(Core.removed?(replaced.cluster.nodes[3]), false)
+  Test.eq(replaced.cluster.nodes[3].commit_index, replaced.cluster.nodes[leader_of(replaced)].commit_index)
+end
+
+# The plan that the simulator shrank to: a node that a snapshot of its leader takes out of the group in the step that
+# replaces its log has `persisted` at 0 until the snapshot is on the disk, and what it asks its storage to keep
+# must not
+# go back from the 5 that it asked before.
+def test_a_node_that_a_snapshot_removes_keeps_the_commit_index_that_it_had() -> Result[Void]
+  plan = Sim.Plan(
+    size: 2,
+    sim_seed: 315,
+    batch: 64,
+    snapshot_every: 3,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 2, disk: 0),
+    moves: [
+      Sim.Move(gap: 6, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Read(0)),
+      Sim.Move(gap: 4, act: Sim.Act.Read(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Change(1)),
+      Sim.Move(gap: 2, act: Sim.Act.Read(31)),
+      Sim.Move(gap: 3, act: Sim.Act.Read(7)),
+      Sim.Move(gap: 5, act: Sim.Act.Change(19)),
+    ],
+    tail: 9,
+    versions: [3, 3],
+    newest: 0,
+    spare: 1,
+    grow: true,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
+end
+
+# The plan that the simulator shrank to for the commit index that a node gave and its disk then dipped below: a node
+# that gave 3 has no reason to give it again when its log is durable up to 3 once more.
+def test_a_node_whose_durable_log_dips_below_the_commit_index_that_it_gave_gives_none_when_it_is_back() -> Result[Void]
+  plan = Sim.Plan(
+    size: 3,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 3,
+    rates: Sim.Rates(drop: 0, duplicate: 1, jitter: 0, disk: 17),
+    moves: [
+      Sim.Move(gap: 5, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 3, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Crash(2, 8)),
+      Sim.Move(gap: 5, act: Sim.Act.Crash(0, 16)),
+      Sim.Move(gap: 6, act: Sim.Act.CrashLeader(5, 34)),
+      Sim.Move(gap: 3, act: Sim.Act.CrashLeader(3, 44)),
+      Sim.Move(gap: 3, act: Sim.Act.Read(26)),
+    ],
+    tail: 0,
+    versions: [0, 1, 2],
+    newest: 0,
+    spare: 0,
+    grow: false,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
+end
+
+# The plan that the simulator shrank to for a message of a wiped node that is the first one that a node hears after it
+# comes back: the node drops it as a stranger, and the step has the replay of its commit index and its first step
+# clears `resume`, which is no hearing of the stranger.
+def test_the_first_message_that_a_node_hears_after_it_comes_back_may_be_a_stranger_and_the_replay_is_no_hearing() -> Result[Void]
+  plan = Sim.Plan(
+    size: 4,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 6,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 2, disk: 0),
+    moves: [
+      Sim.Move(gap: 0, act: Sim.Act.Wipe(6, 2)),
+      Sim.Move(gap: 3, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 5, act: Sim.Act.Crash(0, 4)),
+      Sim.Move(gap: 2, act: Sim.Act.Propose(0)),
+    ],
+    tail: 0,
+    versions: [0, 0, 3, 3],
+    newest: 3,
+    spare: 2,
+    grow: true,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
 end
 
 # The state of packages#523. n2 led term 2 and is gone for good. n0 has an entry of term 1 that makes n3 a voter, which

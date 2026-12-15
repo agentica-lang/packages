@@ -17,6 +17,11 @@
 ##   fsynced, and its directory entry too (see `disk/segments`). A write that cuts the log makes the cut durable first,
 ##   by the fsync of a rewritten segment and of the directory, as stale records that came back would be a log that
 ##   never was.
+## - `save_commit` is queued behind the writes and is not durable when it returns: the writer keeps the latest pair
+##   and writes the file `commit` (as the vote, `disk/commit`) at most once a second while it changes, when no job has
+##   come for a second, before a `load` and at `close`. It is never in the fsync of the entries, and it is written
+##   after them, so it is never ahead of the log on the disk. A kill loses at most the last second of it, and a
+##   member that was removed in that second does not know it on its next start (see `Raft.start`).
 ## - `close` waits for the writes that it accepted, so they are durable, and their `done` was called, when it returns.
 ##
 ## A power loss leaves the log as the last fsync made it, plus maybe some of the later bytes of the active segment,
@@ -24,6 +29,9 @@
 ## parent: create it before you rely on the store (as the one `mkdir` of a deploy), or the first seconds of a new
 ## directory may be lost with it. The fsync of a directory is that of `Path.replace`, which is none on Windows, and a
 ## failure of it is not reported by std.
+##
+## `load` gives the commit that the file holds (0 for a directory of raft 0.2.0, or a file that is missing or damaged,
+## with a warning), whatever the log is; the member refuses a commit past it.
 ##
 ## `load` is `raft.corrupt` for a sealed segment that is not whole, a gap or an overlap of the indexes, or a vote file
 ## that is damaged or cannot be read (only a missing one is no vote): the log was damaged after it was made durable,
@@ -33,6 +41,7 @@
 
 import Log from "../core/log"
 import Ports from "../ports"
+import Commit from "disk/commit"
 import Segments from "disk/segments"
 import Snapshot from "disk/snapshot"
 import Types from "../types"
@@ -41,8 +50,11 @@ import Logger from "std/logger"
 
 ## `segment_bytes` is the size at which the active segment is sealed and the next one is started (a segment may be over
 ## it by a batch). A smaller segment is a smaller rewrite when a follower cuts its log, a larger one fewer files.
+## `commit_ms` is the longest that a change of the commit index that `save_commit` gave waits for its file (it goes at
+## once on `load` and `close`): a longer time is fewer files, and more of the commit lost to a kill.
 struct Options
   segment_bytes: Int = 16_777_216
+  commit_ms: Int = 1_000
 end
 
 ## The storage on the directory `dir`, made if it is not there. An error is `raft.argument` for a bad option or a
@@ -53,11 +65,24 @@ def storage(dir: String, options: Options = Options()) -> Result[Ports.Storage]
     return error("raft: segment_bytes is #{options.segment_bytes}, it must be at least 1", kind: Types.ARGUMENT)
   end
 
+  if options.commit_ms < 1
+    return error("raft: commit_ms is #{options.commit_ms}, it must be at least 1", kind: Types.ARGUMENT)
+  end
+
   # Unbounded: `write` must never wait, and what is queued is bounded by what the member has in flight.
   jobs: Channel[Job] = Channel.new()
   started: Channel[Bool] = Channel.new(1)
   flags: ATS[String, Int] = ATS.new()
-  task = Task.spawn(&serve, Writer(dir: dir, limit: options.segment_bytes, jobs: jobs, started: started, flags: flags))
+  writer = Writer(
+    dir: dir,
+    limit: options.segment_bytes,
+    commit_ms: options.commit_ms,
+    jobs: jobs,
+    started: started,
+    flags: flags,
+  )
+
+  task = Task.spawn(&serve, writer)
   case started.recv(OPEN_MS)
     ok(_) -> nil
     error(e) ->
@@ -77,6 +102,7 @@ def storage(dir: String, options: Options = Options()) -> Result[Ports.Storage]
       save_snapshot: ->(snapshot: Types.Snapshot, tail: Types.Tail, done: Fn[Void]) {
         save_snapshot(disk, snapshot, tail, done)
       },
+      save_commit: ->(index: Int, removed: Bool) { save_commit(disk, index, removed) },
       failed: -> { broken?(disk) },
       close: -> { close(disk) },
     ),
@@ -96,6 +122,12 @@ FAILED = "failed"
 # the index of the last snapshot that it has.
 LAST = "last"
 SNAPSHOT = "snapshot"
+# What the writer keeps of the commit it was given and has not written: the pair, and the time of the last write.
+DIRTY = "dirty"
+COMMIT_INDEX = "commit"
+COMMIT_REMOVED = "removed"
+COMMIT_AT = "commit_at"
+COMMIT_FAILING = "commit_failing"
 
 struct Disk
   dir: String
@@ -113,11 +145,13 @@ enum Job
   Write(Optional[Int], List[Segments.Encoded], Fn[Void])
   Snapshot(Types.Snapshot, Types.Tail, Fn[Void])
   Load(Channel[Result[Ports.Saved]])
+  Commit(Int, Bool)
 end
 
 struct Writer
   dir: String
   limit: Int
+  commit_ms: Int
   jobs: Channel[Job]
   started: Channel[Bool]
   flags: ATS[String, Int]
@@ -159,6 +193,13 @@ end
 def save_vote(disk: Disk, term: Int, vote: Optional[String]) -> Result[Void]
   try usable(disk)
   Vote.save(disk.dir, Vote.Vote(term: term, voted_for: vote))
+end
+
+# The commit is a hint: a store that cannot take it is closed or failed, which the member sees by its other calls.
+def save_commit(disk: Disk, index: Int, removed: Bool) -> Void
+  if usable(disk).ok?
+    _ = disk.jobs.send(Job.Commit(index, removed), SEND_MS)
+  end
 end
 
 def write(disk: Disk, after: Optional[Int], entries: List[Types.Entry], done: Fn[Void]) -> Result[Void]
@@ -263,15 +304,19 @@ end
 def work(writer: Writer) -> Result[Void]
   state: Optional[Segments.Segments] = none
   while true
-    first = writer.jobs.recv(IDLE_MS)
+    first = writer.jobs.recv(wait_ms(writer))
     if not first.ok?
       break if writer.jobs.closed? and writer.jobs.empty?
 
+      write_commit(writer, true)
       next
     end
 
     state = run(writer, state, drain(writer.jobs, [first.unwrap!]))
+    write_commit(writer, false)
   end
+
+  write_commit(writer, true)
 
   case state
     some(segments) -> _ = Segments.close(segments)
@@ -280,6 +325,58 @@ def work(writer: Writer) -> Result[Void]
 
   ok()
 end
+
+def wait_ms(writer: Writer) -> Int
+  if writer.flags.has_key?(DIRTY)
+    writer.commit_ms
+  else
+    IDLE_MS
+  end
+end
+
+def flag(on: Bool) -> Int
+  if on
+    1
+  else
+    0
+  end
+end
+
+# The commit that was given and is not on the disk yet: written when `forced` or when `commit_ms` have passed since the
+# last time, so a stream of writes that keeps changing it costs one file in that time. It goes after the entries of the
+# batch, which `run` has fsynced, so the file is never ahead of them. A write that fails is no failure of the store, as
+# the file is a hint: it stays pending and goes again every `commit_ms`, with one warning when it starts to fail and
+# one when it works again.
+def write_commit(writer: Writer, forced: Bool) -> Void
+  now = Time.monotonic_ms()
+  if writer.flags.has_key?(DIRTY) and not writer.flags.get(FAILED).ok? and (forced or due?(writer, now))
+    commit = Commit.Commit(
+      index: writer.flags.get(COMMIT_INDEX).unwrap_or(0),
+      removed: writer.flags.get(COMMIT_REMOVED).unwrap_or(0) == 1,
+    )
+
+    writer.flags.put(COMMIT_AT, now)
+    case Commit.save(writer.dir, commit)
+      ok(_) ->
+        writer.flags.delete(DIRTY)
+        if writer.flags.has_key?(COMMIT_FAILING)
+          writer.flags.delete(COMMIT_FAILING)
+          Logger.warning("raft: the commit file is written again", {"dir": writer.dir})
+        end
+
+      error(e) ->
+        if not writer.flags.has_key?(COMMIT_FAILING)
+          writer.flags.put(COMMIT_FAILING, 1)
+          Logger.warning(
+            "raft: the commit file was not written, it will be tried again",
+            {"dir": writer.dir, "error": e.message},
+          )
+        end
+    end
+  end
+end
+
+def due?(writer: Writer, now: Int) -> Bool = now - writer.flags.get(COMMIT_AT).unwrap_or(0) >= writer.commit_ms
 
 # Everything that is queued now, after the first job.
 def drain(jobs: Channel[Job], taken: List[Job]) -> List[Job]
@@ -323,7 +420,13 @@ def run(writer: Writer, state: Optional[Segments.Segments], jobs: List[Job]) -> 
       Job.Load(reply) ->
         report(writer, current, waiting)
         waiting = []
+        write_commit(writer, true)
         current = recover(writer, current, reply)
+
+      Job.Commit(index, removed) ->
+        writer.flags.put(COMMIT_INDEX, index)
+        writer.flags.put(COMMIT_REMOVED, flag(removed))
+        writer.flags.put(DIRTY, 1)
     end
   end
 
@@ -337,6 +440,7 @@ def refuse(job: Job) -> Void
     Job.Load(reply) -> _ = reply.send(error("raft: the disk store failed", kind: Types.CLOSED), SEND_MS)
     Job.Write(_, _, _) -> nil
     Job.Snapshot(_, _, _) -> nil
+    Job.Commit(_, _) -> nil
   end
 end
 
@@ -453,5 +557,15 @@ def saved(dir: String, snapshot: Optional[Types.Snapshot], entries: List[Types.E
     none -> Log.empty()
   end
 
-  ok(Ports.Saved(term: vote.term, voted_for: vote.voted_for, log: Log.append(base, entries), snapshot: snapshot))
+  commit = Commit.load(dir)
+  ok(
+    Ports.Saved(
+      term: vote.term,
+      voted_for: vote.voted_for,
+      log: Log.append(base, entries),
+      snapshot: snapshot,
+      commit: commit.index,
+      removed: commit.removed,
+    ),
+  )
 end

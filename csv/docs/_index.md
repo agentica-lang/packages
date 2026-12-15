@@ -5,7 +5,7 @@ category: Data formats
 keywords: [csv, rfc4180]
 ---
 
-`csv` reads and writes [CSV](https://www.rfc-editor.org/rfc/rfc4180). It is pure Agentica and does no I/O: give it the text, or the chunks of a large file, and it gives the rows, as lists, as maps or as structs.
+`csv` reads and writes [CSV](https://www.rfc-editor.org/rfc/rfc4180). It is pure Agentica and `pkg/csv/csv` does no I/O: give it the text, or the chunks of a large file, and it gives the rows, as lists, as maps or as structs. `pkg/csv/stream` reads a file for you, as a `Lazy` of rows.
 
 A field may be quoted, and then it may hold the separator, line breaks and quotes written twice. A row ends with LF or CRLF. A lone CR is data, except right after a closing quote, where it is an error. A text that ends with a line break has no extra row, and a blank line is a row of one empty field. Rows may have different widths, except when they are read as maps. A byte order mark (U+FEFF) at the start of the text is dropped.
 
@@ -16,25 +16,27 @@ The reader is strict, as RFC 4180 is: a quote inside a field that did not start 
 Needs Agentica 0.45.0. Add it with the prefixed tag of the release, in a project with an `agentica.toml`:
 
 ```sh
-agentica add csv https://github.com/agentica-lang/packages --tag csv-0.2.0 --subdir csv
+agentica add csv https://github.com/agentica-lang/packages --tag csv-0.3.0 --subdir csv
 ```
 
 The dependency entry is:
 
 ```toml
-csv = { git = "https://github.com/agentica-lang/packages", tag = "csv-0.2.0", subdir = "csv" }
+csv = { git = "https://github.com/agentica-lang/packages", tag = "csv-0.3.0", subdir = "csv" }
 ```
 
 The releases and their notes are in the [changelog](https://github.com/agentica-lang/packages/blob/main/csv/CHANGELOG.md).
 
 ## Errors
 
-- `csv.malformed`: the text is not CSV. The message names the line: a quote that is never closed (the line where it opened), text after a closing quote, and a quote inside a field that did not start with one. For maps, a row of another width than the header (the message names the row, the header being row 1) or a header that names a column twice.
+- `csv.malformed`: the text is not CSV. The message names the line: a quote that is never closed (the line where it opened), text after a closing quote, and a quote inside a field that did not start with one. For maps, a row of another width than the header (the message names the row, the header being row 1) or a header that names a column twice. A stream (`pkg/csv/stream`) also gives it for bytes that are not UTF-8, a file that ends inside a character, a row longer than `max_row_bytes`, and a file with no header.
 - `csv.invalid`: a bad argument.
   - The separator is not one printable ASCII character or a tab, or it is a quote.
   - The `offset` of a reader is negative or above 2^53, or its `line` is below 1 or above 2^53.
   - The `first` of `rows_as` is below 1 or above 2^53.
   - `resume_offset` is called on a reader that does not count offsets (made with `offsets: false` and no `offset`).
+  - The `chunk_bytes` of a stream is not from 1 to 262144, its `max_row_bytes` or `timeout_ms` is below 1, the `first` of `lazy_as` is below 1 or above 2^53, or its path is not a regular file (also if it became one that is not); these are found when its terminal runs.
+- `csv.changed`: the file that a stream is reading has another size or modification time than at its first read.
 
 ## Example
 
@@ -285,4 +287,90 @@ end
 16
 [["2", "bob"], ["3", "cy"]]
 [16, 23]
+```
+
+## Reading a file as a stream
+
+`import Stream from "pkg/csv/stream"` is the module that does file I/O, so `pkg/csv/csv` stays pure.
+
+### `Located` and `Stream.Record[T]`
+
+`Located` is a row with its offset: the item of `Stream.lazy` and of the list that `Csv.parse_offsets` gives. `Stream.Record[T]` is the item of `Stream.lazy_as`.
+
+```text
+struct Located        # Csv.Located, also Stream.Located
+  offset: Int         # the byte where the row starts, from the start of the file
+  fields: List[String]
+end
+
+struct Record[T]      # Stream.Record[T]
+  offset: Int         # as in Located
+  value: T            # the row read as a struct, as Csv.rows_as reads it
+end
+```
+
+### `Stream.lazy(path: String, from: Int = 0, separator: String = ",", line: Int = 1, chunk_bytes: Int = 65536, max_row_bytes: Int = 16777216, timeout_ms: Int = 30000) -> Lazy[Located]`
+
+The rows of the file at `path`, each a `Located`: its `fields` and the `offset` in bytes where it starts, from the start of the file. With `from` 0 they are the rows of `Csv.parse_offsets` of the whole file. Nothing is opened until a terminal runs. Each time the stream needs more of the file it opens it, seeks, reads one chunk of `chunk_bytes` (1 to 262144, which also bounds the rows held at once) and closes it, so a stream that stops early (`first(n)`, `take`, `find`) holds no handle and reads no more than it needs. A read that cuts a multibyte character keeps its bytes for the next one.
+
+To resume, give `from` the offset of a row start, and `line` the line of that row if you know it (1 if not; the lines in an error count from it). A `from` that is not a row start reads the rest as if it were, as `Csv.reader` does.
+
+Limits: `max_row_bytes` (at least 1) is how much input of one unfinished row is kept (it counts bytes of the file, not memory: a row made only of separators holds one empty field for each byte), so that a quote that never closes, or a file with no line breaks, cannot fill the memory: after a read, a row still open that is longer than that ends the stream as `csv.malformed`. `timeout_ms` (at least 1) limits each open, stat, seek, read and close, not the whole stream. The path must be a regular file, or the stream is `csv.invalid`. The file is not locked: if its size or modification time differs from the first read at any later read, the stream ends as `csv.changed`, so do not stream a file that is being appended to. The time has a resolution of one second, so a rewrite of the same size within that second is not seen.
+
+A failure ends the stream: a malformed row, a row over `max_row_bytes`, a chunk that is not UTF-8, a file that changed or cannot be opened or read, and a bad argument (`csv.invalid`, found when the terminal runs). The rows before it are given first, then the terminal returns the error. `to_a` and `first` return only the error, so the good rows are lost, while `each` and `reduce` see them one by one before it. The message ends with `(resume at offset N)`, the start of the first row that was not given: resume from there once the file is fixed or after a crash. A caller cannot skip the bad row, and resuming at that offset fails at once while the row is still there.
+
+```agentica
+import Stream from "pkg/csv/stream"
+
+def main() -> Void
+  path = "csv-stream-example.csv"
+  File.write_text(path, "id,name\r\n1,ann\r\n2,bob\r\n3,\"cy\r\n").unwrap!
+  first = Stream.lazy(path, chunk_bytes: 8).first(2).unwrap!
+  IO.puts("#{first.map { |row| row.offset }}")
+  case Stream.lazy(path).to_a
+    ok(rows) -> IO.puts("#{rows.size} rows")
+    error(e) -> IO.puts(e.message)
+  end
+
+  rest = Stream.lazy(path, from: first[1].offset).first(1).unwrap!
+  IO.puts("#{rest[0].fields}")
+  _ = Path.remove(path)
+end
+```
+
+```output
+[0, 9]
+csv: the quote opened at line 4 is never closed (resume at offset 23)
+["1", "ann"]
+```
+
+### `Stream.lazy_as[T](path: String, from: Int = 0, separator: String = ",", first: Int = 2, line: Int = 1, chunk_bytes: Int = 65536, max_row_bytes: Int = 16777216, timeout_ms: Int = 30000) -> Lazy[Record[T]]`
+
+The rows after the header as `Record[T]`, each with the `offset` where its row starts and its `value`, a `T` read as `Csv.rows_as` reads it. The header is the first row of the file, so the stream reads it from offset 0 first (with the same `max_row_bytes`): a read that resumes at `from` takes no header. With `from` 0 the header row is not given. The header is checked once, so a file with only a header that names a column twice, or with no rows at all, is `csv.malformed` when the stream starts. `first` (from 1 to 2^53) is the number of the row at `from` in an error: 2 for the row after the header; give the number of the row where the read resumed. `line` is the line of the row at `from`, as in `lazy`. A row that does not fit ends the stream as in `lazy`, naming the row and ending with the offset where to resume. A blank line is skipped, as `parse_as` does.
+
+```agentica
+import Stream from "pkg/csv/stream"
+import Csv from "pkg/csv/csv"
+
+struct Person
+  name: String
+  age: Int
+end
+
+def main() -> Void
+  path = "csv-stream-example.csv"
+  File.write_text(path, Csv.encode_as([Person(name: "ann", age: 31), Person(name: "bob, jr", age: 7)]).unwrap!).unwrap!
+  people: Lazy[Stream.Record[Person]] = Stream.lazy_as(path)
+  all = people.to_a.unwrap!
+  IO.puts("#{all.map { |record| record.offset }}")
+  later: Lazy[Stream.Record[Person]] = Stream.lazy_as(path, from: all[1].offset, first: 3)
+  rest = later.to_a.unwrap!
+  IO.puts("#{rest[0].value}")
+  _ = Path.remove(path)
+end
+```
+
+```output
+[10, 18]
+Person(name: "bob, jr", age: 7)
 ```

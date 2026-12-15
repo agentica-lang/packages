@@ -176,6 +176,7 @@ def hear(calls: Calls, view: View, effect: Core.Effect, client: Optional[Who]) -
     Core.Effect.ReadFailed(id, leader) -> unread(calls, id, not_leader(leader))
     Core.Effect.Deposed -> deposed(calls)
     Core.Effect.SaveVote(_, _) -> idle(calls)
+    Core.Effect.SaveCommit(_, _) -> idle(calls)
     Core.Effect.Persist(_, _) -> idle(calls)
     Core.Effect.Send(_, _) -> idle(calls)
     Core.Effect.Apply(_) -> idle(calls)
