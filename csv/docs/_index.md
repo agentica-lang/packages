@@ -293,13 +293,29 @@ end
 
 `import Stream from "pkg/csv/stream"` is the module that does file I/O, so `pkg/csv/csv` stays pure.
 
+### `Located` and `Stream.Record[T]`
+
+`Located` is a row with its offset: the item of `Stream.lazy` and of the list that `Csv.parse_offsets` gives. `Stream.Record[T]` is the item of `Stream.lazy_as`.
+
+```text
+struct Located        # Csv.Located, also Stream.Located
+  offset: Int         # the byte where the row starts, from the start of the file
+  fields: List[String]
+end
+
+struct Record[T]      # Stream.Record[T]
+  offset: Int         # as in Located
+  value: T            # the row read as a struct, as Csv.rows_as reads it
+end
+```
+
 ### `Stream.lazy(path: String, from: Int = 0, separator: String = ",", line: Int = 1, chunk_bytes: Int = 65536, max_row_bytes: Int = 16777216, timeout_ms: Int = 30000) -> Lazy[Located]`
 
 The rows of the file at `path`, each a `Located`: its `fields` and the `offset` in bytes where it starts, from the start of the file. With `from` 0 they are the rows of `Csv.parse_offsets` of the whole file. Nothing is opened until a terminal runs. Each time the stream needs more of the file it opens it, seeks, reads one chunk of `chunk_bytes` (1 to 262144, which also bounds the rows held at once) and closes it, so a stream that stops early (`first(n)`, `take`, `find`) holds no handle and reads no more than it needs. A read that cuts a multibyte character keeps its bytes for the next one.
 
 To resume, give `from` the offset of a row start, and `line` the line of that row if you know it (1 if not; the lines in an error count from it). A `from` that is not a row start reads the rest as if it were, as `Csv.reader` does.
 
-Limits: `max_row_bytes` (at least 1) is how much of one unfinished row is kept, so that a quote that never closes, or a file with no line breaks, cannot fill the memory: after a read, a row still open that is longer than that ends the stream as `csv.malformed`. `timeout_ms` (at least 1) limits each open, stat, seek, read and close, not the whole stream. The path must be a regular file, or the stream is `csv.invalid`. The file is not locked: if its size or modification time differs from the first read at any later read, the stream ends as `csv.changed`, so do not stream a file that is being appended to. The time has a resolution of one second, so a rewrite of the same size within that second is not seen.
+Limits: `max_row_bytes` (at least 1) is how much input of one unfinished row is kept (it counts bytes of the file, not memory: a row made only of separators holds one empty field for each byte), so that a quote that never closes, or a file with no line breaks, cannot fill the memory: after a read, a row still open that is longer than that ends the stream as `csv.malformed`. `timeout_ms` (at least 1) limits each open, stat, seek, read and close, not the whole stream. The path must be a regular file, or the stream is `csv.invalid`. The file is not locked: if its size or modification time differs from the first read at any later read, the stream ends as `csv.changed`, so do not stream a file that is being appended to. The time has a resolution of one second, so a rewrite of the same size within that second is not seen.
 
 A failure ends the stream: a malformed row, a row over `max_row_bytes`, a chunk that is not UTF-8, a file that changed or cannot be opened or read, and a bad argument (`csv.invalid`, found when the terminal runs). The rows before it are given first, then the terminal returns the error. `to_a` and `first` return only the error, so the good rows are lost, while `each` and `reduce` see them one by one before it. The message ends with `(resume at offset N)`, the start of the first row that was not given: resume from there once the file is fixed or after a crash. A caller cannot skip the bad row, and resuming at that offset fails at once while the row is still there.
 

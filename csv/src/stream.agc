@@ -31,8 +31,7 @@ end
 ##
 ## Nothing is opened until a terminal runs, so a bad argument is `csv.invalid` there, as is a path that is not a regular
 ## file. A `from` that is not where a row starts reads the rest as if it were, as `Csv.reader` does. The file is not
-## locked: a file that changes while it is read (its modification time, or a size smaller than what was read) is
-## `csv.changed`.
+## locked: a file whose size or modification time changes while it is read is `csv.changed`.
 def lazy(
   path: String,
   from: Int = 0,
@@ -101,6 +100,7 @@ private
 
 MAX_CHUNK = 262144
 LF = 10
+CHANGED = "csv.changed"
 
 struct Config
   path: String
@@ -213,7 +213,13 @@ def fill(config: Config, state: State) -> Result[State]
   reader = started.reader.unwrap!
   try unchanged(config, started, reader)
   bytes = try within(reader, read_chunk(config, started.at))
-  return finish_file(started, reader) if bytes.empty?
+  if bytes.empty?
+    if config.from <= started.size and started.at != started.size
+      return located(reader, CHANGED, "csv: the file changed while it was read")
+    end
+
+    return finish_file(started, reader)
+  end
 
   data = started.carry + bytes
   cut = data.size - data.incomplete_utf8_length
@@ -267,7 +273,7 @@ def unchanged(config: Config, state: State, reader: Csv.Reader) -> Result[Void]
   info = try within(reader, File.stat(config.path, config.timeout_ms))
   try regular(reader, info)
   if info.modified_seconds != state.modified or info.size_bytes != state.size
-    return located(reader, "csv.changed", "csv: the file changed while it was read")
+    return located(reader, CHANGED, "csv: the file changed while it was read")
   end
 
   ok()
