@@ -174,12 +174,23 @@ def test_a_member_that_catches_up_with_a_snapshot_goes_on_under_the_version_of_t
   Group.finish(group)
 end
 
+# Gives ticks until the member has ended (its calls are `raft.closed`), at most `ticks`. How many it takes is for the
+# seeds of the members to say: n2 comes back with a term that is ahead of the leader's, which has to give way and be
+# elected again (64 ticks at most in 600 seeds), so a number of ticks that fits one run is too few for another.
+def ends_within(group: Group.Group, name: String, ticks: Int) -> Result[Void]
+  for _ in 1..ticks
+    try group.clock.advance.call(1)
+    return ok() if Sites.kind_of(Raft.leader(group.members[name])) == Raft.CLOSED
+  end
+
+  error("#{name} was still running after #{ticks} ticks")
+end
+
 def test_a_member_on_an_older_program_that_is_sent_a_snapshot_of_a_newer_version_ends_with_unsupported_version() -> Result[Void]
   cut = try cut_off()
   group = try Group.restart(cut, "n2", 1)
   Group.heal(group, "n2")
-  try group.clock.advance.call(30)
-  try Test.eq(Sites.kind_of(Raft.leader(group.members["n2"])), Raft.CLOSED)
+  try ends_within(group, "n2", 300)
   try Test.eq(Sites.kind_of(Raft.stop(group.members["n2"])), Raft.UNSUPPORTED_VERSION)
   Group.finish(group.with(members: group.members.delete("n2")))
 end
