@@ -7,9 +7,10 @@
 ## `Core` is the front of the parts: `node` has the state and its words (re-exported here), `election` the elections of
 ## sections 5.2 and 5.4.1 of the Raft paper, `replication` the log (5.3), the commit rule of 5.4.2 and the durability of
 ## the replies, and `reads` the reads of the leader (thesis 6.4). The order of the effects (`SaveVote`, `Deposed`,
-## `Persist`, `Send`, `Apply`, then the reads) is made in three places: `step` puts `SaveVote` first, `received` puts
-## `Deposed` before what the message did (the `Apply` of its entries), and `Replication.serve` puts the sends of a read
-## round ahead of what the step did and `ReadReady` after it.
+## `Persist`, `Send`, the replay of a recover, `Apply`, then the reads, then `SaveCommit` and `Snapshot`) is made in
+## four places: `step` puts `SaveVote` first, the replay before the first `Apply` and `SaveCommit` after the step,
+## `received` puts `Deposed` before what the message did (the `Apply` of its entries), and `Replication.serve` puts the
+## sends of a read round ahead of what the step did and `ReadReady` after it.
 
 import Ports from "../ports"
 import Types from "../types"
@@ -107,7 +108,7 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     incoming: none,
     logged_version: Types.MACHINE_VERSION,
     outpaced: false,
-    removed: saved.removed,
+    removed: removed_at(config, saved),
     resume: resumed(saved),
     refused: 0,
     now: now,
@@ -214,7 +215,9 @@ def status(node: Node, applied: Int, version: Int) -> Types.Status
 end
 
 ## The next node and the effects of one input. The first step after a `recover` that has a commit index past the base
-## of the log starts with the `Apply` of the entries between them.
+## of the log has the `Apply` of the entries between them (the replay) after the sends of the step and before what the
+## step applied itself, and none when the step restores a snapshot. The shell does the replay in one go, so a log of
+## many entries keeps the member from answering until the machine has applied them all.
 def step(start: Node, input: Input) -> Stepped
   node = resumed_at(start)
   stepped = case input
@@ -232,11 +235,27 @@ def step(start: Node, input: Input) -> Stepped
   after = marked(node, stepped.node)
   Stepped(
     node: after,
-    effects: replay(start) + saving(node, after) + stepped.effects + keeping(node, after) + snapshotting(input, after),
+    effects: (
+      saving(node, after) +
+      replayed(start, stepped.effects) +
+      keeping(node, after) +
+      snapshotting(input, after)
+    ),
   )
 end
 
 private
+
+# A flag that was written before the snapshot that the node holds may be older than what the snapshot says: a list that
+# has the node again clears it.
+def removed_at(config: Config, saved: Ports.Saved) -> Bool
+  base = Log.base_index(saved.log)
+  if saved.commit >= base or not saved.removed
+    saved.removed
+  else
+    not Types.names(Members.at(saved.log, base, saved.snapshot, Nodes.starting(config))).include?(config.me)
+  end
+end
 
 def resumed(saved: Ports.Saved) -> Optional[Int]
   if saved.commit > Log.base_index(saved.log)
@@ -254,6 +273,35 @@ def resumed_at(node: Node) -> Node
   end
 end
 
+# The effects of a step with the replay of a recover put in: after the sends, so that a long log delays no vote or
+# reply, and before the entries that the step applies, which follow it in the log. A snapshot from the leader replaces
+# the state that the replay would build.
+def replayed(start: Node, effects: List[Effect]) -> List[Effect]
+  if start.resume.none? or effects.any?(->(effect) { restores?(effect) })
+    effects
+  else
+    before = effects.take_while(->(effect) { not applies?(effect) })
+    before + replay(start) + effects.drop(before.size)
+  end
+end
+
+def restores?(effect: Effect) -> Bool
+  case effect
+    Effect.Restore(_) -> true
+    _ -> false
+  end
+end
+
+def applies?(effect: Effect) -> Bool
+  case effect
+    Effect.Apply(_) -> true
+    Effect.ReadReady(_, _) -> true
+    Effect.ReadFailed(_, _) -> true
+    Effect.Snapshot(_, _) -> true
+    _ -> false
+  end
+end
+
 # The entries that the state machine lacks after a recover, from its snapshot to the commit index.
 def replay(node: Node) -> List[Effect]
   case node.resume
@@ -262,14 +310,18 @@ def replay(node: Node) -> List[Effect]
   end
 end
 
-# Whether a commit that this step made took the node out of the group, or put it back: the committed members before
-# and after, when a `Config` entry or a snapshot came in the commit.
+# Whether the commits of this step took the node out of the group, or put it back: by the last committed list that the
+# step went through, and by whether any list before it had the node, as one step may commit the entry that adds a node
+# and the one that removes it.
 def marked(before: Node, after: Node) -> Node
-  if after.commit_index == before.commit_index or not Members.committed_changed?(before, after)
+  return after if after.commit_index == before.commit_index
+
+  verdicts = Members.committed_verdicts(before, after, after.config.me)
+  if verdicts.empty?
     after
-  elsif Members.committed_has?(after, after.config.me)
+  elsif verdicts.last
     after.with(removed: false)
-  elsif Members.committed_has?(before, before.config.me)
+  elsif Members.committed_has?(before, before.config.me) or verdicts.any?(->(listed) { listed })
     after.with(removed: true)
   else
     after

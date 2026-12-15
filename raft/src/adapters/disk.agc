@@ -342,7 +342,9 @@ def flag(on: Bool) -> Int
 end
 
 # The commit that was given and is not on the disk yet: written when `forced` or when `commit_ms` have passed since the
-# last time, so a stream of writes that keeps changing it costs one file in that time. After the entries of the batch,
+# last time, so a stream of writes that keeps changing it costs one file in that time. A write that fails is no failure
+# of the store, as the file is a hint: it stays pending and goes again at the next time. It goes after the entries of
+# the batch,
 # which `run` has fsynced, so the file is never ahead of them.
 def write_commit(writer: Writer, forced: Bool) -> Void
   now = Time.monotonic_ms()
@@ -352,12 +354,14 @@ def write_commit(writer: Writer, forced: Bool) -> Void
       removed: writer.flags.get(COMMIT_REMOVED).unwrap_or(0) == 1,
     )
 
+    writer.flags.put(COMMIT_AT, now)
     case Commit.save(writer.dir, commit)
-      ok(_) ->
-        writer.flags.delete(DIRTY)
-        writer.flags.put(COMMIT_AT, now)
-
-      error(e) -> fail(writer, e)
+      ok(_) -> writer.flags.delete(DIRTY)
+      error(e) ->
+        Logger.warning(
+          "raft: the commit file was not written, it will be again",
+          {"dir": writer.dir, "error": e.message},
+        )
     end
   end
 end

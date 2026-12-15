@@ -105,7 +105,8 @@ end
 ## `save_commit(index, removed)` gives the last index that the member knows to be committed, always at or below the
 ## last entry whose `done` was called (or the snapshot), and whether a committed change removed the member from the
 ## group (it was listed and no longer is: the fact is kept apart from the log, which a snapshot cuts). It has no `done`
-## and no fsync of its own: the storage keeps the latest pair, may write it when it is cheap to (a disk does it at most
+## and no fsync of its own: the storage keeps the last pair that it was given, whatever it holds (the core never gives
+## an index below an earlier one), may write it when it is cheap to (a disk does it at most
 ## once a second while it changes, and at `close`), and a `load` after a `close` gives the last pair it was given. A
 ## value that is behind is harmless (the member applies the entries again, and a member that was removed may not know it
 ## yet); one that is ahead of the log means that durable entries are gone, so `Raft.start` is `raft.corrupt` for it. A

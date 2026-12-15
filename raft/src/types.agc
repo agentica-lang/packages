@@ -102,12 +102,13 @@ enum Role
 end
 
 ## A look at a member for an operator: its role and term, the leader it knows (itself when it leads, none during an
-## election), the last index it knows to be committed and the last one its state machine applied (the same today: the member
-## applies what it learns is committed in the same step), and the version of the group at that index, which an operator
-## reads to see that a rolling upgrade is done. `blocked` are the members that have the log up to their target and are
-## not made voters, and why. `refused` counts the messages dropped since this member started because their `uid` is not
-## the one that the record of their sender holds (a member that lost its data, or a name that was replaced): a number
-## that keeps growing says that a node talks as a member that it is not.
+## election), the last index it knows to be committed and the last one its state machine applied (the same, but for a
+## member that started on a commit index that its storage kept: it applies those entries with its first step), and the
+## version of the group at that index, which an operator reads to see that a rolling upgrade is done. `blocked` are the
+## members that have the log up to their target and are not made voters, and why. `refused` counts the messages dropped
+## since this member started because their `uid` is not the one that the record of their sender holds (a member that
+## lost its data, or a name that was replaced): a number that keeps growing says that a node talks as a member that it
+## is not.
 struct Status
   role: Role
   term: Int

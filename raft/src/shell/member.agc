@@ -59,14 +59,16 @@ struct Ref[S]
   ended: ATS[String, String]
 end
 
-## Starts a member with what the storage holds, as a follower. An error when the options do not hold
-## (`raft.argument`), what the storage holds cannot be (`raft.corrupt`), the storage says that the group removed this
-## member (`raft.removed`: nothing is written, and it never starts on that storage) or the address is taken
-## (`raft.argument`). On an error the caller still owns the storage and closes it; after an ok the member closes it
-## when it is gone. A member whose storage does not know yet that it was removed (the commit of the change was not
+## Starts a member with what the storage holds, as a follower. An error when the options do not hold (`raft.argument`),
+## what the storage holds cannot be (`raft.corrupt`), the storage says that the group removed this member
+## (`raft.removed`: nothing of its own is written, the storage made its folder and lock when it opened, and it never
+## starts on that storage, also when the group lists its name again: it needs an empty directory) or the address is
+## taken (`raft.argument`). On an error the caller still owns the storage and closes it; after an ok the member closes
+## it when it is gone. A member whose storage does not know yet that it was removed (the commit of the change was not
 ## kept: a kill in the last second, or a storage that keeps none) starts and asks for votes as a member that a change
 ## that is not committed removed, until its leader tells it the commit. The entries up to the commit index that the
-## storage kept go to the machine with the first message or tick that the member handles, not before `start` returns.
+## storage kept go to the machine with the first message or tick that the member handles, not before `start` returns, so
+## `Status.commit` is above `applied` until then.
 def start[S](
   config: Ports.Config,
   machine: Ports.Machine[S],

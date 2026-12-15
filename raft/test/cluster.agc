@@ -33,8 +33,8 @@ struct Flight
   message: Rpc.Message
 end
 
-## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a snapshot
-## too).
+## `every` is the `snapshot_every` of the nodes and `bytes` their `max_bytes` (which is the size of a chunk of a
+## snapshot too).
 ##
 ## `initial` is how many of the nodes, the first ones, are members of the group at the start: the others know it but
 ## are not in it, and wait for a `Config` entry that has them: they start as nodes that are joining.
@@ -44,10 +44,12 @@ end
 ##
 ## `saved` is the disk of each node: what the effects `SaveVote` wrote, and what a restart keeps. A `Persist` or
 ## `SaveSnapshot` effect waits in `writes` until the disk gets to it (`Flush`), and a restart loses what waits;
-## `enqueued` counts what was put there, for the node. `history` is what the rules
-## remember of the run. `starts` counts the restarts, which give the entropy of the seed of the new node, `proposals`
-## the commands given, `reads` the reads asked, and `batch` is the most entries of a message. `shells` hold what each
-## node does for the callers that wait (see `shell.agc`) and `ledger` the calls that clients made to them.
+## `enqueued` counts what was put there, for the node. `reports` are the pairs of commit index and flag that the node
+## asked its storage to keep (the file of a restart is any of them, or none), and `forgot` that a restart of the node
+## took an older one. `history` is what the rules remember of the run. `starts` counts the restarts, which give the
+## entropy of the seed of the new node, `proposals` the commands given, `reads` the reads asked, and `batch` is the most
+## entries of a message. `shells` hold what each node does for the callers that wait (see `shell.agc`) and `ledger` the
+## calls that clients made to them.
 struct Cluster
   names: List[String]
   initial: Int
@@ -64,6 +66,8 @@ struct Cluster
   nodes: List[Core.Node]
   saved: List[Core.Saved]
   writes: List[List[Core.Effect]]
+  reports: List[List[Core.Saved]]
+  forgot: List[Bool]
   enqueued: List[Int]
   wire: List[Flight]
   history: Invariants.History
@@ -141,8 +145,8 @@ end
 ## The nodes n0, n1, ... with what each has on its disk, at tick 0, and a silent network.
 def build(seed: Int, batch: Int, saved: List[Core.Saved]) -> Cluster = shaped(seed, batch, saved, 4_096, 262_144)
 
-## The same, with a node that asks for a snapshot every `every` entries and sends at most `bytes` of a snapshot or of the
-## entries of a message.
+## The same, with a node that asks for a snapshot every `every` entries and sends at most `bytes` of a snapshot or of
+## the entries of a message.
 def shaped(
   seed: Int,
   batch: Int,
@@ -183,6 +187,8 @@ def shaped(
     nodes: nodes,
     saved: saved,
     writes: saved.map(->(_) { [] }),
+    reports: saved.map(->(_) { [] }),
+    forgot: saved.map(->(_) { false }),
     enqueued: saved.map(->(_) { 0 }),
     wire: [],
     history: Invariants.empty(saved.size).with(initial: named),
@@ -296,7 +302,8 @@ def deliver(c: Cluster, k: Int) -> Result[Cluster]
   end
 end
 
-## `rounds` ticks of every node (of the nodes in `live`, when it is given), each followed by the delivery of what it sent.
+## `rounds` ticks of every node (of the nodes in `live`, when it is given), each followed by the delivery of what it
+## sent.
 def fair(start: Cluster, rounds: Int, live: Optional[List[Int]] = none) -> Result[Cluster]
   running = live.unwrap_or((0...start.nodes.size).map(->(i) { i }))
   current = start
@@ -361,8 +368,8 @@ end
 
 def ops_text(ops: List[Op]) -> String = ops.map(->(op) { "#{op}" }).join(" ")
 
-## Rounds of the fair network (`fair`, with `live`) until `done` holds of the cluster, or the rounds are over: the cluster
-## is given then, and `done` says whether it holds.
+## Rounds of the fair network (`fair`, with `live`) until `done` holds of the cluster, or the rounds are over: the
+## cluster is given then, and `done` says whether it holds.
 def fair_until(
   start: Cluster,
   rounds: Int,
@@ -454,6 +461,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
   try keeping(history, c.names[i], replayed.saved, stepped.effects)
+  try strict(history, c, i, stepped.node)
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
@@ -466,6 +474,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     nodes: nodes,
     saved: disks,
     writes: c.writes.set(i, replayed.writes),
+    reports: c.reports.set(i, c.reports[i] + reported(stepped.effects, replayed.saved)),
     enqueued: c.enqueued.set(i, c.enqueued[i] + replayed.writes.size - c.writes[i].size),
     wire: c.wire + sent,
     history: history,
@@ -497,6 +506,32 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   )
 
   snapshotted(shelled_up, i, stepped.effects)
+end
+
+# The flag is what the committed lists say: the node was in one and the last does not have it. A restart that took an
+# older pair of the file may not know it yet, and a snapshot cuts what an older pair would have told.
+def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node) -> Result[Void]
+  name = c.names[i]
+  entries = h.committed.take(node.commit_index).select(->(entry) { entry.kind == Types.EntryKind.Config })
+  states = entries.map(
+    ->(entry) { Invariants.members_after(h.committed, entry.index, initial_names(c)).any?(->(m) { m.name == name }) },
+  )
+
+  held = case initial_names(c).include?(name)
+    true -> [true] + states
+    _ -> states
+  end
+
+  expected = held.any?(->(listed) { listed }) and not held.last
+  try must(
+    not node.removed or expected,
+    "#{name} is flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
+  )
+
+  must(
+    node.removed or not expected or c.forgot[i],
+    "#{name} is not flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
+  )
 end
 
 # What the node asks its storage to keep, against what the run committed and what its disk holds.
@@ -536,10 +571,11 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
   before = c.nodes[i]
   entropy = c.seed + 7919 * (c.starts + 1)
   version = upgraded(c.versions[i], c.newest)
+  late = lagged(c.saved[i], c.reports[i], entropy, kept)
   node = try Core.recover(
     config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial, uid(c, i)),
     before.now,
-    c.saved[i],
+    late,
   )
 
   try must(
@@ -550,6 +586,9 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
   nodes = c.nodes.set(i, node)
   try Invariants.log_matching(nodes, i)
   back = c.with(
+    saved: c.saved.set(i, late),
+    reports: c.reports.set(i, [late]),
+    forgot: c.forgot.set(i, c.forgot[i] or late.commit != c.saved[i].commit or late.removed != c.saved[i].removed),
     nodes: nodes,
     versions: c.versions.set(i, version),
     writes: c.writes.set(i, []),
@@ -559,6 +598,32 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
 
   closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, Log.base_index(node.log))
   note_vote(try shelled(back, i, closed), i)
+end
+
+def reported(effects: List[Core.Effect], disk: Core.Saved) -> List[Core.Saved]
+  found: List[Core.Saved] = []
+  for effect in effects
+    case effect
+      Core.Effect.SaveCommit(index, removed) -> found = found.push(disk.with(commit: index, removed: removed))
+      _ -> next
+    end
+  end
+
+  found
+end
+
+# Any value that was reported, or the nothing of a file that was never written, as the file of a restart.
+def lagged(saved: Core.Saved, past: List[Core.Saved], entropy: Int, kept: Bool) -> Core.Saved
+  if not kept or past.empty?
+    saved
+  else
+    pick = entropy.bit_and(1023) % (past.size + 1)
+    if pick == past.size
+      saved.with(commit: 0, removed: false)
+    else
+      saved.with(commit: past[pick].commit, removed: past[pick].removed)
+    end
+  end
 end
 
 # The state machine of the node gives its state at the index that the core asked for: the entries that it was handed,

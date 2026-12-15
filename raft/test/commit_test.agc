@@ -11,8 +11,10 @@ import Types from "../src/types"
 # simulator check that what is kept is never past the log or what the run committed.
 private
 
-def config_entry(index: Int, members: List[String]) -> Types.Entry
-  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Config, data: Members.data(Types.voters(members)).unwrap!)
+def config_entry(index: Int, members: List[String]) -> Types.Entry = listed_entry(index, Types.voters(members))
+
+def listed_entry(index: Int, members: List[Types.Member]) -> Types.Entry
+  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Config, data: Members.data(members).unwrap!)
 end
 
 def command_entry(index: Int) -> Types.Entry
@@ -42,6 +44,21 @@ def saves(effects: List[Core.Effect]) -> List[Core.Effect]
       case effect
         Core.Effect.SaveCommit(_, _) -> true
         _ -> false
+      end
+    },
+  )
+end
+
+def shape(effects: List[Core.Effect]) -> List[String]
+  effects.map(
+    ->(effect) {
+      case effect
+        Core.Effect.SaveVote(_, _) -> "vote"
+        Core.Effect.Send(_, _) -> "send"
+        Core.Effect.Apply(entries) -> "apply#{entries.map(->(entry) { entry.index })}"
+        Core.Effect.Restore(_) -> "restore"
+        Core.Effect.SaveSnapshot(_, _) -> "save_snapshot"
+        _ -> "other"
       end
     },
   )
@@ -113,4 +130,74 @@ def test_a_node_that_a_committed_change_removed_keeps_it_with_its_commit_and_a_n
   back = Log.append(log, [config_entry(3, ["a", "b", "c"])])
   again = try recovered("c", Core.Saved(term: 1, voted_for: none, log: back, commit: 2, removed: true))
   Test.eq(saves(heard_commit(again, 3).effects), [Core.Effect.SaveCommit(3, false)])
+end
+
+def test_the_replay_of_a_node_that_came_back_follows_the_sends_of_its_first_step_and_a_snapshot_replaces_it() -> Result[Void]
+  log = Log.append(Log.empty(), [command_entry(1), command_entry(2), command_entry(3)])
+  node = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: 2))
+  ask = Rpc.RequestVote(term: 2, candidate: "a", last_log_index: 3, last_log_term: 1)
+  voted = Core.step(node, Core.Input.Received("a", Rpc.Message.Request(ask)))
+  try Test.eq(shape(voted.effects), ["vote", "send", "apply[1, 2]"])
+  # The entries that the step applies itself come after the replay, in order.
+  try Test.eq(shape(heard_commit(node, 3).effects), ["send", "apply[1, 2]", "apply[3]", "other"])
+  install = Rpc.InstallSnapshot(
+    term: 1,
+    leader: "a",
+    last_index: 5,
+    last_term: 1,
+    members: Types.voters(["a", "b", "c"]),
+    offset: 0,
+    data: "state".bytes,
+    done: true,
+    machine_version: 0,
+  )
+
+  installed = Core.step(node, Core.Input.Received("a", Rpc.Message.Install(install)))
+  try Test.eq(applies(installed.effects), [])
+  try Test.eq(shape(installed.effects).include?("restore"), true)
+  Test.eq(applies(Core.step(installed.node, Core.Input.Tick(2)).effects), [])
+end
+
+def test_what_the_committed_lists_of_a_step_say_of_the_node_is_flagged_by_the_last_one_and_by_any_before() -> Result[Void]
+  all = ["a", "b", "c"]
+  less = ["a", "b"]
+  # A listed node that was only a non-voter counts as listed, and the entry that drops it removes it.
+  quiet = Types.Member(name: "c", membership: Types.Membership.NonVoter)
+  learner = Log.append(Log.empty(), [listed_entry(1, Types.voters(less) + [quiet]), config_entry(2, less)])
+  try Test.eq(
+    heard_commit(try recovered("c", Core.Saved(term: 1, voted_for: none, log: learner)), 2).node.removed,
+    true,
+  )
+
+  # One commit that passes a removal and the add again leaves the node in the group.
+  again = Log.append(Log.empty(), [config_entry(1, all), config_entry(2, less), config_entry(3, all)])
+  back = heard_commit(try recovered("c", Core.Saved(term: 1, voted_for: none, log: again)), 3)
+  try Test.eq(back.node.removed, false)
+  try Test.eq(saves(back.effects), [Core.Effect.SaveCommit(3, false)])
+  # A node that was added and removed inside one commit was in the group.
+  grown = Log.append(Log.empty(), [config_entry(1, all), config_entry(2, all + ["d"]), config_entry(3, all)])
+  joined = try recovered("d", Core.Saved(term: 1, voted_for: none, log: grown), true)
+  try Test.eq(heard_commit(joined, 3).node.removed, true)
+  # A snapshot of the leader that lacks a node that its commit listed removes it, and one that lacks a node that was
+  # never listed does not.
+  install = Rpc.InstallSnapshot(
+    term: 1,
+    leader: "a",
+    last_index: 5,
+    last_term: 1,
+    members: Types.voters(less),
+    offset: 0,
+    data: "state".bytes,
+    done: true,
+    machine_version: 0,
+  )
+
+  taken = Core.step(
+    try recovered("c", Core.Saved(term: 1, voted_for: none, log: Log.empty())),
+    Core.Input.Received("a", Rpc.Message.Install(install)),
+  )
+
+  try Test.eq(taken.node.removed, true)
+  stranger = try recovered("d", Core.Saved(term: 1, voted_for: none, log: Log.empty()), true)
+  Test.eq(Core.step(stranger, Core.Input.Received("a", Rpc.Message.Install(install))).node.removed, false)
 end

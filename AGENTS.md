@@ -245,8 +245,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      no `done` that the core asks for with `Effect.SaveCommit` (the commit index capped by `persisted`, so never past the
                      disk, and the removed flag, which `Node.removed` sets when a commit takes the node out of a committed list that
                      listed it and which a snapshot would cut): `Saved.commit` makes `recover` start at that commit index and the first
-                     step apply the entries up to it (`Node.resume`), a commit past the log is `raft.corrupt`, and `Saved.removed` makes
-                     `Raft.start` fail `raft.removed` before it writes anything; `Node.refused` counts the messages dropped for their uid
+                     step apply the entries up to it (`Node.resume`, after the sends of that step, none when it restores a snapshot), a commit
+                     past the log is `raft.corrupt`, and `Saved.removed` makes
+                     `Raft.start` fail `raft.removed` before it writes anything of its own; `Node.refused` counts the messages dropped for their uid
                      (`Status.refused`, with `Status.blocked`);
                      adapters/record.agc the record format of the disk log
                      (pure, with `std/binary` as its only import; its one user is the disk store, which reads the facts
@@ -386,7 +387,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      for a log behind its own since the last leader it heard, read from what it sent and from the
                      message that made it a follower; `ballots`: a candidate counts only the votes of the voters of its
                      list; `changing`: a leader that is no voter was elected as a listed member, has committed no entry of
-                     its term, and retires only when it has), and those
+                     its term, and retires only when it has; `keeping` and `Cluster.strict`: what a node asks its storage to keep
+                     is never past its disk log or what the run committed, and its removed flag is what the committed lists say, where
+                     a restart takes any earlier pair that the node reported, or none, from the seed), and those
                      of the versions (a plan has `versions` for the nodes and a restart upgrades one by `newest`;
                      `applying` checks that no node is handed an entry under a version that it does not support, that
                      the version never goes down and that a snapshot has the version of its entries);

@@ -56,16 +56,31 @@ end
 ## Whether the log holds a `Config` entry that does not hold members.
 def corrupt?(log: Log.Log) -> Bool = not sound?(Log.of_kind(log, Types.EntryKind.Config))
 
-## Whether the commit of `after` went past a `Config` entry or took a snapshot that `before` did not have.
-def committed_changed?(before: Node, after: Node) -> Bool
-  moved = Log.from(after.log, before.commit_index + 1).take(after.commit_index - before.commit_index)
-  snapshot_at(before) != snapshot_at(after) or moved.any?(->(entry) { entry.kind == Types.EntryKind.Config })
+## Whether `name` is listed by each committed list that the commit of `after` went through after that of `before`, in
+## order: the list of a snapshot that `after` took, and the list at each `Config` entry that it committed. None when no
+## list was committed.
+def committed_verdicts(before: Node, after: Node, name: String) -> List[Bool]
+  taken = snapshot_at(after)
+  first = [before.commit_index, taken].max.unwrap!
+  held = case snapshot_at(before) != taken
+    true -> [listed_at(after, taken, name)]
+    _ -> []
+  end
+
+  entries = Log.of_kind(after.log, Types.EntryKind.Config)
+  (
+    held +
+    entries.select(->(entry) { entry.index > first and entry.index <= after.commit_index })
+      .map(->(entry) { listed_at(after, entry.index, name) })
+  )
 end
 
 ## Whether the members that the node knows to be committed, those of its last `Config` entry up to the commit index, else
 ## of its snapshot, else the options, hold `name`.
-def committed_has?(node: Node, name: String) -> Bool
-  Types.names(at(node.log, node.commit_index, node.snapshot, starting(node.config))).include?(name)
+def committed_has?(node: Node, name: String) -> Bool = listed_at(node, node.commit_index, name)
+
+def listed_at(node: Node, index: Int, name: String) -> Bool
+  Types.names(at(node.log, index, node.snapshot, starting(node.config))).include?(name)
 end
 
 ## Whether `members` may be those of a snapshot: a list that a group can have, or none (a snapshot of 0.2.0 does not

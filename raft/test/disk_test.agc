@@ -1,6 +1,7 @@
 import Cluster from "cluster"
 import Group from "group"
 import Core from "../src/core/core"
+import Commit from "../src/adapters/disk/commit"
 import Disk from "../src/adapters/disk"
 import Log from "../src/core/log"
 import Memnet from "../src/adapters/memnet"
@@ -533,6 +534,69 @@ def test_the_commit_file_gives_back_what_was_kept_and_a_missing_or_damaged_one_i
       end
 
       ok()
+    },
+  )
+end
+
+# A commit file that is older than the snapshot gives way to it: the node starts at the snapshot, and a flag that it
+# holds is cleared by the list of the snapshot, as the entry that listed the node again was cut.
+def test_a_commit_file_that_is_older_than_the_snapshot_starts_the_node_at_the_snapshot() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 2), entries(3, 4), entries(5, 6)], 100)
+      try Commit.save(dir, Commit.Commit(index: 2, removed: true))
+      try Snapshot.save(dir, snapshot_at(4, 1), Types.Tail.Keep)
+      saved = (try loaded_saved(dir)).with(term: 1)
+      try Test.eq(saved.commit, 2)
+      try Test.eq(Log.base_index(saved.log), 4)
+      node = try Core.recover(Cluster.config(["a", "b", "c"], "c", 1), 0, saved)
+      try Test.eq(node.commit_index, 4)
+      try Test.eq(node.resume, none)
+      try Test.eq(node.removed, false)
+      # The snapshot lacks a node that the flag says was removed: it stays so.
+      lacking = saved.with(snapshot: some(snapshot_at(4, 1).with(members: Types.voters(["a", "b"]))))
+      Test.eq((try Core.recover(Cluster.config(["a", "b", "c"], "c", 1), 0, lacking)).removed, true)
+    },
+  )
+end
+
+# A commit that counts an entry that a torn tail dropped means that durable entries are gone.
+def test_a_commit_that_counts_an_entry_of_a_torn_tail_is_corrupt() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 3)])
+      disk = try Disk.storage(dir)
+      disk.save_commit.call(3, false)
+      disk.close.call()
+      path = path_of(dir, 0)
+      bytes = try File.binread(path)
+      try File.replace(path, bytes.take(bytes.size - 3))
+      saved = (try loaded_saved(dir)).with(term: 1)
+      try Test.eq(Log.last_index(saved.log), 2)
+      try Test.eq(saved.commit, 3)
+      try Test.eq(Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved.with(commit: 2)).ok?, true)
+      Test.eq(kind_of(Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved)), Types.CORRUPT)
+    },
+  )
+end
+
+# The commit file is a hint: a write of it that fails is no failure of the store, and the commit stays pending until a
+# write goes through.
+def test_a_commit_file_that_cannot_be_written_does_not_fail_the_store_and_is_written_when_it_can() -> Result[Void]
+  within(
+    ->(dir: String) {
+      disk = try Disk.storage(dir, Disk.Options(commit_ms: 1))
+      try disk.write.call(none, entries(1, 2), -> { nil })
+      try Dir.mkdir("#{dir}/commit.tmp", 1_000)
+      disk.save_commit.call(2, false)
+      Task.sleep(50)
+      try disk.write.call(none, [entry(3)], -> { nil })
+      try Test.eq(disk.failed.call(), false)
+      try Path.remove("#{dir}/commit.tmp")
+      Task.sleep(50)
+      disk.close.call()
+      try Test.eq((try loaded_saved(dir)).commit, 2)
+      Test.eq(Log.to_list((try loaded_saved(dir)).log), entries(1, 3))
     },
   )
 end

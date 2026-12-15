@@ -58,8 +58,7 @@ end
 
 def save_commit(store: Store, closed: ATS[String, Int], index: Int, removed: Bool) -> Void
   if not closed.get(CLOSED).ok?
-    held = saved(store)
-    store.saved.put(KEY, held.with(commit: [held.commit, index].max.unwrap!, removed: removed))
+    store.saved.put(KEY, saved(store).with(commit: index, removed: removed))
   end
 end
 

@@ -503,6 +503,27 @@ def test_a_plan_with_a_change_commits_it_and_the_run_counts_it() -> Result[Void]
   Test.eq(played.changes, 2)
 end
 
+# A node that joins and is removed again before it hears of either: the one step that commits both entries has it
+# listed and then not, and it is flagged as removed, as `Cluster.strict` checks after every step.
+def test_a_node_that_gets_its_add_and_its_remove_in_one_commit_is_flagged_removed() -> Result[Void]
+  plan = Sim.Plan(
+    size: 2,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 1_000_000,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 0, disk: 0),
+    moves: [Sim.Move(gap: 0, act: Sim.Act.Isolate(0, 8)), Sim.Move(gap: 0, act: Sim.Act.Change(1))],
+    tail: 0,
+    versions: [0, 3],
+    newest: 0,
+    spare: 1,
+    grow: true,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
+end
+
 # A change that is taken while the leader is cut off, and that the next leader cuts from a log: the node goes back to
 # the members before it, which `Invariants.changing` checks at the step that cuts. The plan is the one that a core that
 # kept the members of a cut log shrank to.

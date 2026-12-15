@@ -559,7 +559,22 @@ def keeps_the_commit(place: Place) -> Result[Void]
       saved = try disk.load.call()
       try expect(saved.commit == 0 and not saved.removed, "no commit and no flag in a new place")
       try disk.write.call(none, entries(1, 4, 1), nothing())
-      disk.save_commit.call(2, false)
+      disk.save_commit.call(2, true)
+      disk.save_commit.call(3, false)
+      ok()
+    },
+  )
+
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      saved = try disk.load.call()
+      try expect(
+        saved.commit == 3 and not saved.removed,
+        "the last pair that was given, flag included, after a reopen",
+      )
+
+      try expect(saved.commit <= Log.last_index(saved.log), "a commit that is not past the log")
       disk.save_commit.call(3, true)
       ok()
     },
@@ -568,8 +583,7 @@ def keeps_the_commit(place: Place) -> Result[Void]
   disk = try place.open.call()
   saved = try disk.load.call()
   disk.close.call()
-  try expect(saved.commit == 3 and saved.removed, "the last commit and flag that were given, after a reopen")
-  try expect(saved.commit <= Log.last_index(saved.log), "a commit that is not past the log")
+  try expect(saved.commit == 3 and saved.removed, "the flag that was given last, after another reopen")
   disk.save_commit.call(4, false)
   using(
     place,
