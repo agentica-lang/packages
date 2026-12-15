@@ -9,7 +9,7 @@
 import Types from "../types"
 import Log from "log"
 import Rpc from "rpc"
-import {Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
+import {Config, Node, Progress, Role, foreign?, peers, progress_of, starting} from "node"
 
 ## What a `Config` entry holds.
 struct Change
@@ -56,10 +56,10 @@ end
 ## Whether the log holds a `Config` entry that does not hold members.
 def corrupt?(log: Log.Log) -> Bool = not sound?(Log.of_kind(log, Types.EntryKind.Config))
 
-## Whether `name` is listed by each committed list that the commit of `after` went through after that of `before`, in
+## Whether the node is held (`holds?`) by each committed list that the commit of `after` went through after that of `before`, in
 ## order: the list of a snapshot that `after` took, and the list at each `Config` entry that it committed. None when no
 ## list was committed. It reads only the entries that the step committed.
-def committed_verdicts(before: Node, after: Node, name: String) -> List[Bool]
+def committed_verdicts(before: Node, after: Node) -> List[Bool]
   taken = snapshot_at(after)
   first = case before.commit_index > taken
     true -> before.commit_index
@@ -68,19 +68,34 @@ def committed_verdicts(before: Node, after: Node, name: String) -> List[Bool]
 
   moved = Log.from(after.log, first + 1).take(after.commit_index - first)
   configs = moved.select(->(entry) { entry.kind == Types.EntryKind.Config })
-  listed = configs.map(->(entry) { listed_at(after, entry.index, name) })
+  listed = configs.map(->(entry) { listed_at(after, entry.index) })
   case snapshot_at(before) == taken
     true -> listed
-    _ -> [listed_at(after, taken, name)] + listed
+    _ -> [listed_at(after, taken)] + listed
   end
 end
 
 ## Whether the members that the node knows to be committed, those of its last `Config` entry up to the commit index, else
-## of its snapshot, else the options, hold `name`.
-def committed_has?(node: Node, name: String) -> Bool = listed_at(node, node.commit_index, name)
+## of its snapshot, else the options, hold this node (`holds?`).
+def committed_has?(node: Node) -> Bool = listed_at(node, node.commit_index)
 
-def listed_at(node: Node, index: Int, name: String) -> Bool
-  Types.names(at(node.log, index, node.snapshot, starting(node.config))).include?(name)
+def listed_at(node: Node, index: Int) -> Bool
+  holds?(node.config, at(node.log, index, node.snapshot, starting(node.config)))
+end
+
+## Whether `members` hold the node of `config`: one of them is its own data, and not only a member of its name. A
+## node that is `joining` and knows its `uid` is held only by a record with that `uid`: the lists of the group before
+## its own `Add` hold the data that had the name before, whose record has another `uid` or none (a member of the
+## options has none), and the entries of that history reach it when its leader sends it the log. A joiner that knows no
+## `uid` (only tests: nothing sets it yet) cannot tell, and is held by the name. A node that is not joining is held by
+## a record with its `uid` or with none.
+def holds?(config: Config, members: List[Types.Member]) -> Bool = members.any?(->(member) { own?(config, member) })
+
+def own?(config: Config, member: Types.Member) -> Bool
+  return false if member.name != config.me
+  return member.uid == config.uid if config.joining and not config.uid.empty?
+
+  config.joining or Types.same_data?(member, config.uid)
 end
 
 ## Whether `members` may be those of a snapshot: a list that a group can have, or none (a snapshot of 0.2.0 does not

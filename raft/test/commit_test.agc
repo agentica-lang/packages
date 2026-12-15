@@ -25,6 +25,10 @@ def recovered(me: String, saved: Core.Saved, joining: Bool = false) -> Result[Co
   Core.recover(Cluster.config(["a", "b", "c"], me, 3, joining: joining), 0, saved)
 end
 
+def with_data(me: String, saved: Core.Saved, joining: Bool, uid: String) -> Result[Core.Node]
+  Core.recover(Cluster.config(["a", "b", "c"], me, 3, joining: joining, uid: uid), 0, saved)
+end
+
 def heard_commit(node: Core.Node, upto: Int) -> Core.Stepped
   append = Rpc.AppendEntries(
     term: 1,
@@ -227,4 +231,117 @@ end
 def test_the_steps_that_a_commit_costs_do_not_grow_with_the_log() -> Result[Void]
   try Test.eq(try steps_of_commit(4_096), try steps_of_commit(256))
   Test.assert(try steps_of_commit(256) < 1_500, "a commit of one entry costs the steps of the entries it commits")
+end
+
+def record(name: String, uid: String) -> Types.Member = Types.Member(name: name, uid: uid)
+
+def history(first: String, later: String) -> List[Types.Entry]
+  stay = [record("a", ""), record("b", "")]
+  [
+    listed_entry(1, stay + [record("c", first)]),
+    listed_entry(2, stay),
+    listed_entry(3, stay + [record("c", later)]),
+    listed_entry(4, stay),
+  ]
+end
+
+def start_at(entries: List[Types.Entry], upto: Int, uid: String, joining: Bool, removed: Bool) -> Result[Core.Node]
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), entries), commit: upto, removed: removed)
+  with_data("c", saved, joining, uid)
+end
+
+# A name that a group reuses: the new node replays what the group said of the old one, and what holds it is its own
+# data. The log is the one of the group (Add of the old node, its removal, the Add of the new one, its removal); the
+# node restarts after each prefix of it, as the pair that it kept said, and is refused only after its own removal. The
+# first members of a group have no uid, and a node that was in a list with another uid is not the one that it names.
+def test_a_node_that_joins_under_a_name_that_the_group_removed_is_held_only_by_its_own_data() -> Result[Void]
+  for old in ["", "u1"]
+    entries = history(old, "u2")
+    for upto in [0, 1, 2, 3]
+      node = try start_at(entries, upto, "u2", true, false)
+      stepped = heard_commit(node, upto)
+      try Test.eq(Core.removed?(node), false)
+      try Test.eq(Core.removed?(stepped.node), false)
+      # What it keeps for its storage is never the removed flag until its own removal.
+      try Test.eq(Core.saved(stepped.node).removed, false)
+    end
+
+    gone = heard_commit(try start_at(entries, 3, "u2", true, false), 4)
+    try Test.eq(Core.removed?(gone.node), true)
+    try Test.eq(saves(gone.effects), [Core.Effect.SaveCommit(4, true)])
+    # A step that commits the Add of the old node and its removal, and stops before its own Add, flags nothing.
+    stopped = heard_commit(try start_at(entries, 0, "u2", true, false), 2)
+    try Test.eq(Core.removed?(stopped.node), false)
+    try Test.eq(saves(stopped.effects), [Core.Effect.SaveCommit(2, false)])
+    # One step that goes through the removal of the old node and its own Add.
+    through = heard_commit(try start_at(entries, 0, "u2", true, false), 3)
+    try Test.eq(Core.removed?(through.node), false)
+    try Test.eq(Core.removed?(heard_commit(try start_at(entries, 0, "u2", true, false), 4).node), true)
+    # A flag that was kept before its own Add came is not there, and the one after its own removal is.
+    try Test.eq(Core.removed?(try start_at(entries, 4, "u2", true, true)), true)
+  end
+
+  ok()
+end
+
+# The other direction: the old node, which kept its data, is removed for good and the list that has a new one under its
+# name does not bring it back.
+def test_a_node_that_the_group_removed_is_not_held_by_a_new_node_of_its_name() -> Result[Void]
+  for old in ["", "u1"]
+    entries = history(old, "u2")
+    uid = case old.empty?
+      true -> ""
+      _ -> old
+    end
+
+    node = try start_at(entries, 0, uid, false, false)
+    try Test.eq(Core.removed?(heard_commit(node, 1).node), false)
+    try Test.eq(Core.removed?(heard_commit(node, 2).node), true)
+    try Test.eq(Core.removed?(heard_commit(node, 3).node), true)
+    kept = try start_at(entries, 3, uid, false, true)
+    try Test.eq(Core.removed?(kept), true)
+    try Test.eq(Core.removed?(heard_commit(kept, 3).node), true)
+  end
+
+  ok()
+end
+
+# The same through a snapshot of the leader, which is only the list at its index.
+def test_a_snapshot_holds_a_node_only_by_its_own_data() -> Result[Void]
+  stay = [record("a", ""), record("b", "")]
+  install = ->(members: List[Types.Member]) {
+    Rpc.InstallSnapshot(
+      term: 1,
+      leader: "a",
+      last_index: 5,
+      last_term: 1,
+      members: members,
+      offset: 0,
+      data: "state".bytes,
+      done: true,
+      machine_version: 0,
+    )
+  }
+
+  hear = ->(node: Core.Node, members: List[Types.Member]) {
+    Core.step(node, Core.Input.Received("a", Rpc.Message.Install(install.call(members)))).node
+  }
+
+  empty = Core.Saved(term: 1, voted_for: none, log: Log.empty())
+  # The new node is not held by the list of the snapshot that has the old one, nor flagged by it, and is by its own.
+  fresh = try with_data("c", empty, true, "u2")
+  try Test.eq(Core.removed?(hear.call(fresh, stay + [record("c", "u1")])), false)
+  try Test.eq(Core.removed?(hear.call(fresh, stay)), false)
+  held = hear.call(fresh, stay + [record("c", "u2")])
+  try Test.eq(Core.removed?(held), false)
+  try Test.eq(Core.removed?(hear.call(held, stay)), false)
+  # The old node, which was in the list of the options, is removed by a snapshot that has the new one, and stays so.
+  old = try with_data("c", empty, false, "u1")
+  try Test.eq(Core.removed?(hear.call(old, stay + [record("c", "u2")])), true)
+  try Test.eq(Core.removed?(hear.call(old, stay + [record("c", "u1")])), false)
+  # A pair older than the snapshot that it holds: the list of the snapshot says who the node is.
+  cut = Types.Snapshot(index: 2, term: 1, members: stay + [record("c", "u2")], bytes: "state".bytes)
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.based(2, 1), snapshot: some(cut), removed: true)
+  try Test.eq(Core.removed?(try with_data("c", saved, true, "u2")), false)
+  Test.eq(Core.removed?(try with_data("c", saved, true, "u1")), true)
 end

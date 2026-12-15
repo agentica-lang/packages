@@ -388,7 +388,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      message that made it a follower; `ballots`: a candidate counts only the votes of the voters of its
                      list; `changing`: a leader that is no voter was elected as a listed member, has committed no entry of
                      its term, and retires only when it has; `keeping` and `Cluster.strict`: what a node asks its storage to keep
-                     is never past its disk log or what the run committed, and its removed flag is what the committed lists say, where
+                     is never past its disk log or what the run committed, and its removed flag is what the committed lists say for the data that the run gave the node (by the uid of its disk, not by the name), where
                      a restart takes any earlier pair that the node reported, or none, from the seed), and those
                      of the versions (a plan has `versions` for the nodes and a restart upgrades one by `newest`;
                      `applying` checks that no node is handed an entry under a version that it does not support, that

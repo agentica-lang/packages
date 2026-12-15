@@ -345,9 +345,8 @@ end
 # The commit that was given and is not on the disk yet: written when `forced` or when `commit_ms` have passed since the
 # last time, so a stream of writes that keeps changing it costs one file in that time. It goes after the entries of the
 # batch, which `run` has fsynced, so the file is never ahead of them. A write that fails is no failure of the store, as
-# the file is a hint: it stays pending and goes again every `commit_ms`, with one warning when it starts to fail
-# and one
-# when it works again.
+# the file is a hint: it stays pending and goes again every `commit_ms`, with one warning when it starts to fail and
+# one when it works again.
 def write_commit(writer: Writer, forced: Bool) -> Void
   now = Time.monotonic_ms()
   if writer.flags.has_key?(DIRTY) and not writer.flags.get(FAILED).ok? and (forced or due?(writer, now))

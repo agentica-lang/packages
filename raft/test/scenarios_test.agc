@@ -360,9 +360,8 @@ end
 
 # A follower that kept a commit index above its base and whose leader has a snapshot past it: the first message that it
 # handles is the whole snapshot (a spare node makes the chunks big enough for one), so its first step restores it and
-# applies nothing of the replay, which `Invariants.applied_as_committed` checks. The seed is one where the file
-# that the
-# restart takes has a commit index.
+# applies nothing of the replay, which `Invariants.applied_as_committed` checks. The seed is one where the file that
+# the restart takes has a commit index.
 def test_a_node_that_comes_back_with_a_commit_index_and_is_sent_a_snapshot_applies_no_replay() -> Result[Void]
   s = try Sim.until(Sim.start(quiet(4, 3, 3, 1)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
   f = (leader_of(s) + 1) % 3
@@ -698,6 +697,48 @@ def test_a_member_that_comes_back_wiped_counts_for_nothing_until_it_is_removed_a
   )
 
   Test.eq(Log.last_index(replaced.cluster.nodes[3].log), Log.last_index(replaced.cluster.nodes[leader].log))
+end
+
+# The name of a node that the group removed is used by a node with another disk: it replays the log of the group, which
+# lists and removes the old one before it has the Add of its own, and the leader sends two entries in a message, so
+# that it commits the removal of the old one and not yet its own Add. It is flagged by its own data only, which
+# `Cluster.strict` checks after every step by the disk that it gave the node.
+def test_a_node_that_takes_the_name_of_one_that_was_removed_is_not_flagged_by_the_removal_of_the_old_one() -> Result[Void]
+  s = try Sim.until(
+    Sim.start(quiet(4, 31, 1_000_000, 1).with(batch: 2)),
+    300,
+    ->(x) { Sim.stable?(x) },
+    "no stable leader",
+  )
+
+  added = try Sim.act(s, Sim.Act.Change(3))
+  four = try Sim.until(
+    added,
+    added.clock + 400,
+    ->(x) { whole?(x) and Invariants.members_of(x.cluster.names, leader_of_node(x)).size == 4 },
+    "the group of four did not settle",
+  )
+
+  removed = try Sim.act(four, Sim.Act.Change(3))
+  three = try Sim.until(removed, removed.clock + 300, ->(x) { whole?(x) and Sim.leaders(x).size == 1 }, "not removed")
+  wiped = try Sim.act(three, Sim.Act.Wipe(3, 5))
+  back = try Sim.until(wiped, wiped.clock + 100, ->(x) { x.up[3] }, "the node did not come back")
+  again = try Sim.act(back, Sim.Act.Change(3))
+  replaced = try Sim.until(
+    again,
+    again.clock + 600,
+    ->(x) {
+      (
+        whole?(x) and
+        record_uid(leader_of_node(x), "n3") == "u3.1" and
+        Log.last_index(x.cluster.nodes[3].log) == Log.last_index(leader_of_node(x).log)
+      )
+    },
+    "the node was not taken back with its own data",
+  )
+
+  try Test.eq(Core.removed?(replaced.cluster.nodes[3]), false)
+  Test.eq(replaced.cluster.nodes[3].commit_index, replaced.cluster.nodes[leader_of(replaced)].commit_index)
 end
 
 # The state of packages#523. n2 led term 2 and is gone for good. n0 has an entry of term 1 that makes n3 a voter, which

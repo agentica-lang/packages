@@ -142,8 +142,8 @@ end
 
 ## `up` says which nodes run, `gone` which never will again, and `crashes` counts the crashes of each. `forgot` says
 ## which nodes came back when the run had committed their removal, or on a wiped disk: such a node may know no commit
-## (its disk keeps the commit index lazily, and a wiped one has none) and may ask for votes again. `wiping` says which nodes come back wiped,
-## and `wiped` which have been or will be: the group does not count on them. `blocked` says,
+## (its disk keeps the commit index lazily, and a wiped one has none) and may ask for votes again. `wiping` says which nodes come back
+## wiped, and `wiped` which have been or will be: the group does not count on them. `blocked` says,
 ## for the node of each row, which nodes it cannot send to (empty: nothing is lost). `cuts` counts the cuts, `queue`
 ## has the events of each time in the order they were made, and `events` counts what happened. `calm` is true when the
 ## faults have stopped, and `since` is, for each node, the clock of the last time that its term changed or that the

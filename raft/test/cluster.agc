@@ -479,10 +479,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     _ -> c.reports.set(i, remembered(c.reports[i], replayed.given))
   end
 
-  forgot = case matched and c.forgot[i]
-    true -> c.forgot.set(i, false)
-    _ -> c.forgot
-  end
+  forgot = forgetting(c, i, matched, restores(stepped.effects) > 0)
 
   moved = c.with(
     nodes: nodes,
@@ -523,30 +520,58 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   snapshotted(shelled_up, i, stepped.effects)
 end
 
-# The flag is what the committed lists say: the node was in one and the last does not have it. A restart that took an
-# older pair of the file may not know it yet, until it does: then it is held to it again. Says whether it was
-# right. It is called when the commit index or the flag moved, as the committed lists cannot say more than that.
-def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node) -> Result[Bool]
-  name = c.names[i]
-  entries = h.committed.take(node.commit_index).select(->(entry) { entry.kind == Types.EntryKind.Config })
+# What `forgot` is for node `i` after a step: a snapshot that it restored makes it not know, and a step that it was
+# right in makes it know again.
+def forgetting(c: Cluster, i: Int, matched: Bool, restored: Bool) -> List[Bool]
+  if restored
+    c.forgot.set(i, true)
+  elsif matched and c.forgot[i]
+    c.forgot.set(i, false)
+  else
+    c.forgot
+  end
+end
+
+# Whether a record of a list is the data that node `i` has now, which the run knows by the disk that it gave it (a
+# wipe makes another uid): a record with its uid, or one with none for a member of the options. It does not read the
+# rules of the core, so a name that another disk held before is not the node.
+def own_record?(c: Cluster, i: Int, member: Types.Member) -> Bool
+  member.name == c.names[i] and (member.uid == uid(c, i) or (member.uid.empty? and i < c.initial))
+end
+
+# Whether each committed list up to `commit` holds node `i`, in order, the options first for a member of them.
+def lists_with(h: Invariants.History, c: Cluster, i: Int, commit: Int) -> List[Bool]
+  entries = h.committed.take(commit).select(->(entry) { entry.kind == Types.EntryKind.Config })
   states = entries.map(
-    ->(entry) { Invariants.members_after(h.committed, entry.index, initial_names(c)).any?(->(m) { m.name == name }) },
+    ->(entry) {
+      Invariants.members_after(h.committed, entry.index, initial_names(c)).any?(->(m) { own_record?(c, i, m) })
+    },
   )
 
-  held = case initial_names(c).include?(name)
+  case i < c.initial
     true -> [true] + states
     _ -> states
   end
+end
 
-  expected = held.any?(->(listed) { listed }) and not held.last
+# The node was in a list and the last one up to `commit` does not have it.
+def left?(held: List[Bool]) -> Bool = held.any?(->(listed) { listed }) and not held.last
+
+# The flag is what the committed lists say: the node was in one and the last does not have it. A restart that took an
+# older pair of the file, or a snapshot of the leader, which shows the list of it and not the entries below, may not
+# know it yet, until it does: then it is held to it again. Says whether it was right. It is called when the commit
+# index or the flag moved, as the committed lists cannot say more than that.
+def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node) -> Result[Bool]
+  held = lists_with(h, c, i, node.commit_index)
+  expected = left?(held)
   try must(
     not node.removed or expected,
-    "#{name} is flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
+    "#{c.names[i]} is flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
   )
 
   try must(
     node.removed or not expected or c.forgot[i],
-    "#{name} is not flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
+    "#{c.names[i]} is not flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
   )
 
   ok(node.removed == expected)
@@ -636,12 +661,23 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
     "#{c.names[i]} came back in term #{node.term} from term #{before.term}",
   )
 
+  older = (kept and c.forgot[i]) or late.commit != c.saved[i].commit or late.removed != c.saved[i].removed
+
+  # `Raft.start` refuses by this flag, so it must say what the lists say, unless the pair was older or a joiner took a
+  # snapshot that has the lists below it only as one.
+  try must(
+    older or
+    (node.snapshot.some? and i >= c.initial) or
+    Core.removed?(node) == left?(lists_with(c.history, c, i, node.commit_index)),
+    "#{c.names[i]} came back at commit #{node.commit_index} with the flag #{Core.removed?(node)}, against the lists",
+  )
+
   nodes = c.nodes.set(i, node)
   try Invariants.log_matching(nodes, i)
   back = c.with(
     saved: c.saved.set(i, late),
     reports: c.reports.set(i, [late]),
-    forgot: c.forgot.set(i, c.forgot[i] or late.commit != c.saved[i].commit or late.removed != c.saved[i].removed),
+    forgot: c.forgot.set(i, older),
     nodes: nodes,
     versions: c.versions.set(i, version),
     writes: c.writes.set(i, []),

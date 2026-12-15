@@ -234,9 +234,8 @@ def resuming(start: Node, input: Input) -> Stepped
   Stepped(node: stepped.node, effects: replayed(start, stepped.effects))
 end
 
-# One step. The flag changes only with the commit index, and what is durable of it only with that or `persisted`:
-# a step
-# that moves neither, which is most of them, looks at neither.
+# One step. The flag changes only with the commit index, and what is durable of it only with that or `persisted`: a
+# step that moves neither, which is most of them, looks at neither.
 def advanced(node: Node, input: Input) -> Stepped
   stepped = case input
     Input.Tick(now) -> tick(advance(node, now))
@@ -274,7 +273,7 @@ def removed_at(config: Config, saved: Ports.Saved) -> Bool
   if saved.commit >= base
     saved.removed
   else
-    listed = Types.names(Members.at(saved.log, base, saved.snapshot, Nodes.starting(config))).include?(config.me)
+    listed = Members.holds?(config, Members.at(saved.log, base, saved.snapshot, Nodes.starting(config)))
     not listed and (saved.removed or not config.joining)
   end
 end
@@ -331,12 +330,12 @@ end
 def marked(before: Node, after: Node) -> Node
   return after if after.commit_index == before.commit_index
 
-  verdicts = Members.committed_verdicts(before, after, after.config.me)
+  verdicts = Members.committed_verdicts(before, after)
   if verdicts.empty?
     after
   elsif verdicts.last
     after.with(removed: false)
-  elsif Members.committed_has?(before, before.config.me) or verdicts.any?(->(listed) { listed })
+  elsif Members.committed_has?(before) or verdicts.any?(->(listed) { listed })
     after.with(removed: true)
   else
     after

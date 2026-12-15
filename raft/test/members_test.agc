@@ -915,10 +915,9 @@ def test_a_node_campaigns_for_an_uncommitted_entry_only_when_the_entry_took_it_o
   Test.eq(asked.node.role, Core.Role.Candidate([]))
 end
 
-# A node whose storage kept no commit index (a kill in the last second, or a storage that keeps none) that restarts on
-# a log whose last `Config` entry removes it takes the entry for one that is not committed. The group is not moved by
-# it: a
-# node whose log is not ahead is not heard.
+# A node whose storage kept no commit index (a kill in the last second, or a storage that keeps none) that restarts
+# on a log whose last `Config` entry removes it takes the entry for one that is not committed. The group is not moved
+# by it: a node whose log is not ahead is not heard.
 def test_a_member_that_its_log_removes_campaigns_again_after_a_restart_and_the_group_does_not_hear_it() -> Result[Void]
   removed = Log.append(Log.empty(), [command_entry(1, 1), config_entry(2, 1, ["a", "b"])])
   back = node_of("c", Core.Saved(term: 1, voted_for: none, log: removed))

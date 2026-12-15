@@ -48,9 +48,9 @@ def test_a_group_is_upgraded_one_member_at_a_time_while_commands_go_on() -> Resu
 end
 
 # A storage that kept no commit index (a kill in the last second), so the version entry is applied when the leader
-# commits it: it comes back on version 1 with its disk held, leads, and takes a command that waits for the disk,
-# and the
-# log that the disk lets through holds the version 2 that the program cannot apply. The caller gets the error too.
+# commits it: it comes back on version 1 with its disk held, leads, and takes a command that waits for the disk, and
+# the log that the disk lets through holds the version 2 that the program cannot apply. The caller gets the error
+# too.
 def test_a_member_on_an_older_program_than_its_group_ends_with_unsupported_version_and_its_callers_get_it() -> Result[Void]
   before = Task.pending_count()
   group = try Group.start(1, version: 2)
