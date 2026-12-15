@@ -96,10 +96,10 @@ def test_a_write_is_reported_after_the_fsync_of_its_segment_and_the_directory_th
   ordered("append", ->(dir: String) { ["mark begin", "fsync #{dir} ", "fdatasync #{segment(dir, 1)}", "mark done1"] })
 end
 
-# The commit index is kept lazily: sixty changes, each after a write that was reported, cost a few files, every one of
-# them after the fsync of the entries
+# The commit index is kept lazily: sixty changes, each after a write that was reported, cost one file or two (the
+# driver sets an interval of an hour, so the count is the same on a slow machine), each after the fsync of the entries
 # that it counts, and the last value is the one on the disk (`Disk.storage` loads it).
-def test_the_commit_file_is_written_a_few_times_and_after_the_fsync_of_the_entries_it_counts() -> Result[Void]
+def test_the_commit_file_is_written_once_or_twice_and_after_the_fsync_of_the_entries_it_counts() -> Result[Void]
   return Test.skip("the fsync shim is for Linux") if System.os() != "linux"
 
   base = Places.fresh_dir()
@@ -107,7 +107,7 @@ def test_the_commit_file_is_written_a_few_times_and_after_the_fsync_of_the_entri
   dir = "#{base}/store"
   lines = try trace("commit", base, dir)
   written = lines.select(->(line) { line.start_with?("fsync #{dir}/commit.tmp ") }).size
-  try Test.assert(written >= 1 and written <= 6, "the commit file was fsynced #{written} times for 60 changes")
+  try Test.assert(written >= 1 and written <= 2, "the commit file was fsynced #{written} times for 60 changes")
   first = lines.find_index(->(line) { line.start_with?("fsync #{dir}/commit.tmp ") }).unwrap!
   reported = lines.find_index(->(line) { line == "mark done1" }).unwrap!
   try Test.assert(

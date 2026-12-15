@@ -59,16 +59,18 @@ struct Ref[S]
   ended: ATS[String, String]
 end
 
-## Starts a member with what the storage holds, as a follower. An error when the options do not hold (`raft.argument`),
-## what the storage holds cannot be (`raft.corrupt`), the storage says that the group removed this member
-## (`raft.removed`: nothing of its own is written, the storage made its folder and lock when it opened, and it never
-## starts on that storage, also when the group lists its name again: it needs an empty directory) or the address is
-## taken (`raft.argument`). On an error the caller still owns the storage and closes it; after an ok the member closes
-## it when it is gone. A member whose storage does not know yet that it was removed (the commit of the change was not
-## kept: a kill in the last second, or a storage that keeps none) starts and asks for votes as a member that a change
-## that is not committed removed, until its leader tells it the commit. The entries up to the commit index that the
-## storage kept go to the machine with the first message or tick that the member handles, not before `start` returns, so
-## `Status.commit` is above `applied` until then.
+## Starts a member with what the storage holds, as a follower. An error when the options do not hold
+## (`raft.argument`), what the storage holds cannot be (`raft.corrupt`), the group removed this member
+## (`raft.removed`) or the address is taken (`raft.argument`). The member is removed when the node that `Core.recover`
+## makes of the storage says so: it kept the flag, or its snapshot is newer than its commit index and lacks it, unless
+## that snapshot lists it again. Nothing of its own is written, as the storage made its folder and lock when it opened
+## and cleaned its `.tmp` files, and it never starts on that storage, also when the group lists its name again: it
+## needs an empty directory. On an error the caller still owns the storage and closes it; after an ok the member
+## closes it when it is gone. A member whose storage does not know yet that it was removed (the commit of the change
+## was not kept: a kill in the last second, or a storage that keeps none) starts and asks for votes as a member that a
+## change that is not committed removed, until its leader tells it the commit. The entries up to the commit index that
+## the storage kept go to the machine with the first message or tick that the member handles, not before `start`
+## returns, so `Status.commit` is above `applied` until then.
 def start[S](
   config: Ports.Config,
   machine: Ports.Machine[S],
@@ -81,13 +83,6 @@ def start[S](
   end
 
   saved = try storage.load.call()
-  if saved.removed
-    return error(
-      "raft: #{transport.me} was removed from the group #{config.group}, and its storage says so",
-      kind: Types.REMOVED,
-    )
-  end
-
   overhead = max(
     try Rpc.append_overhead(config.group, transport.me),
     try Rpc.install_overhead(config.group, transport.me, Types.voters(config.members)),
@@ -116,6 +111,13 @@ def start[S](
   )
 
   node = try Core.recover(core, 0, saved)
+  if Core.removed?(node)
+    return error(
+      "raft: #{transport.me} was removed from the group #{config.group}, and its storage says so",
+      kind: Types.REMOVED,
+    )
+  end
+
   try Effects.ensure_supported(machine.version, transport.me, Versions.of_snapshot(saved.snapshot))
   state = try started_state(machine, saved)
   ended: ATS[String, String] = ATS.new()

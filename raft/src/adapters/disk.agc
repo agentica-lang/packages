@@ -127,6 +127,7 @@ DIRTY = "dirty"
 COMMIT_INDEX = "commit"
 COMMIT_REMOVED = "removed"
 COMMIT_AT = "commit_at"
+COMMIT_FAILING = "commit_failing"
 
 struct Disk
   dir: String
@@ -342,10 +343,11 @@ def flag(on: Bool) -> Int
 end
 
 # The commit that was given and is not on the disk yet: written when `forced` or when `commit_ms` have passed since the
-# last time, so a stream of writes that keeps changing it costs one file in that time. A write that fails is no failure
-# of the store, as the file is a hint: it stays pending and goes again at the next time. It goes after the entries of
-# the batch,
-# which `run` has fsynced, so the file is never ahead of them.
+# last time, so a stream of writes that keeps changing it costs one file in that time. It goes after the entries of the
+# batch, which `run` has fsynced, so the file is never ahead of them. A write that fails is no failure of the store, as
+# the file is a hint: it stays pending and goes again every `commit_ms`, with one warning when it starts to fail
+# and one
+# when it works again.
 def write_commit(writer: Writer, forced: Bool) -> Void
   now = Time.monotonic_ms()
   if writer.flags.has_key?(DIRTY) and not writer.flags.get(FAILED).ok? and (forced or due?(writer, now))
@@ -356,12 +358,21 @@ def write_commit(writer: Writer, forced: Bool) -> Void
 
     writer.flags.put(COMMIT_AT, now)
     case Commit.save(writer.dir, commit)
-      ok(_) -> writer.flags.delete(DIRTY)
+      ok(_) ->
+        writer.flags.delete(DIRTY)
+        if writer.flags.has_key?(COMMIT_FAILING)
+          writer.flags.delete(COMMIT_FAILING)
+          Logger.warning("raft: the commit file is written again", {"dir": writer.dir})
+        end
+
       error(e) ->
-        Logger.warning(
-          "raft: the commit file was not written, it will be again",
-          {"dir": writer.dir, "error": e.message},
-        )
+        if not writer.flags.has_key?(COMMIT_FAILING)
+          writer.flags.put(COMMIT_FAILING, 1)
+          Logger.warning(
+            "raft: the commit file was not written, it will be tried again",
+            {"dir": writer.dir, "error": e.message},
+          )
+        end
     end
   end
 end

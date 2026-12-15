@@ -247,7 +247,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      listed it and which a snapshot would cut): `Saved.commit` makes `recover` start at that commit index and the first
                      step apply the entries up to it (`Node.resume`, after the sends of that step, none when it restores a snapshot), a commit
                      past the log is `raft.corrupt`, and `Saved.removed` makes
-                     `Raft.start` fail `raft.removed` before it writes anything of its own; `Node.refused` counts the messages dropped for their uid
+                     `Raft.start` fail `raft.removed` (from `Core.removed?` of the recovered node, which a snapshot newer than the commit file may change) before it writes anything of its own; `Node.refused` counts the messages dropped for their uid
                      (`Status.refused`, with `Status.blocked`);
                      adapters/record.agc the record format of the disk log
                      (pure, with `std/binary` as its only import; its one user is the disk store, which reads the facts

@@ -17,8 +17,10 @@ import Snapshots from "snapshots"
 ## starts with no members at all, whatever `members` says (the join path lists the group, or only itself, there): a
 ## group of one made from its own options would elect it, and it would lead a group that is not the one it joins. It
 ## learns the members from the `Config` entry or the snapshot that its leader sends, which has it as a `Promotable`
-## and then as a voter. `seed` starts the random numbers of the
-## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
+## and then as a voter. A node that is not `joining` is a member from the start: one that joins and is started
+## without it can be taken for a removed member, when a snapshot that lacks it commits before its own entry does (its
+## storage then says `removed`, and `Raft.start` is `raft.removed`). `seed` starts the random numbers of the timeouts;
+## only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
 ## The shell sets `max_bytes` to what one frame can hold (see `Rpc.append_frames` and `Rpc.install_overhead`), and a

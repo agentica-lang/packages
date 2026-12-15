@@ -9,6 +9,7 @@ import Places from "places"
 import Ports from "../src/ports"
 import Raft from "../src/raft"
 import Record from "../src/adapters/record"
+import Sites from "sites"
 import Snapshot from "../src/adapters/disk/snapshot"
 import Types from "../src/types"
 import Logger from "std/logger"
@@ -25,6 +26,8 @@ OLD_SNAPSHOT = (
 )
 
 TERM = Types.EntryKind.Command
+FAILING = "raft: the commit file was not written, it will be tried again"
+AGAIN = "raft: the commit file is written again"
 
 def entry(index: Int, term: Int = 1) -> Types.Entry
   Types.Entry(index: index, term: term, kind: TERM, data: "entry #{index}".bytes)
@@ -580,22 +583,30 @@ def test_a_commit_that_counts_an_entry_of_a_torn_tail_is_corrupt() -> Result[Voi
   )
 end
 
-# The commit file is a hint: a write of it that fails is no failure of the store, and the commit stays pending until a
-# write goes through.
+# The commit file is a hint: a write of it that fails is no failure of the store and is tried again, with one warning
+# when it starts to fail and one when it works again, and the commit is written once a write goes through.
 def test_a_commit_file_that_cannot_be_written_does_not_fail_the_store_and_is_written_when_it_can() -> Result[Void]
   within(
     ->(dir: String) {
+      seen: ATS[String, Int] = ATS.new()
+      try Logger.attach("raft-commit-test", Logger.Level.Warning) do |event|
+        seen.put(event.message, seen.get(event.message).unwrap_or(0) + 1)
+      end
+
       disk = try Disk.storage(dir, Disk.Options(commit_ms: 1))
       try disk.write.call(none, entries(1, 2), -> { nil })
       try Dir.mkdir("#{dir}/commit.tmp", 1_000)
       disk.save_commit.call(2, false)
-      Task.sleep(50)
+      try Sites.eventually("the warning", -> { ok(seen.get(FAILING).ok?) })
       try disk.write.call(none, [entry(3)], -> { nil })
       try Test.eq(disk.failed.call(), false)
       try Path.remove("#{dir}/commit.tmp")
-      Task.sleep(50)
+      try Sites.eventually("the commit file", -> { ok(Commit.load(dir).index == 2) })
+      try Sites.eventually("the second warning", -> { ok(seen.get(AGAIN).ok?) })
       disk.close.call()
-      try Test.eq((try loaded_saved(dir)).commit, 2)
+      _ = Logger.detach("raft-commit-test")
+      try Test.eq(seen.get(FAILING), ok(1))
+      try Test.eq(seen.get(AGAIN), ok(1))
       Test.eq(Log.to_list((try loaded_saved(dir)).log), entries(1, 3))
     },
   )

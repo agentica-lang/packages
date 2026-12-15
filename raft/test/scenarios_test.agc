@@ -358,6 +358,28 @@ def test_a_follower_that_was_cut_off_for_long_catches_up_with_a_snapshot_in_chun
   Test.assert(Log.base_index(node.log) > 0, "the follower has no snapshot")
 end
 
+# A follower that kept a commit index above its base and whose leader has a snapshot past it: the first message that it
+# handles is the whole snapshot (a spare node makes the chunks big enough for one), so its first step restores it and
+# applies nothing of the replay, which `Invariants.applied_as_committed` checks. The seed is one where the file
+# that the
+# restart takes has a commit index.
+def test_a_node_that_comes_back_with_a_commit_index_and_is_sent_a_snapshot_applies_no_replay() -> Result[Void]
+  s = try Sim.until(Sim.start(quiet(4, 3, 3, 1)), 300, ->(x) { Sim.stable?(x) }, "no stable leader")
+  f = (leader_of(s) + 1) % 3
+  current = try Sim.act(s, Sim.Act.Propose(0))
+  current = try Sim.until(current, current.clock + 300, ->(x) { whole?(x) }, "the group did not commit")
+  current = try Sim.act(current, Sim.Act.Crash(f, 150))
+  for _ in 0...4
+    current = try Sim.act(current, Sim.Act.Propose(0))
+    at = current.clock + 20
+    current = try Sim.until(current, at + 30, ->(x) { x.clock >= at }, "the clock did not move")
+  end
+
+  try Test.assert(Log.base_index(current.cluster.nodes[leader_of(current)].log) > 2, "the leader has no snapshot")
+  healed = try Sim.until(current, current.clock + 1_000, ->(x) { whole?(x) }, "the group did not heal")
+  Test.eq(healed.cluster.installs, 1)
+end
+
 def configs(node: Core.Node) -> Int
   Log.to_list(node.log).select(->(entry) { entry.kind == Types.EntryKind.Config }).size
 end

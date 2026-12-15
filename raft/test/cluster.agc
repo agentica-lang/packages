@@ -460,8 +460,8 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   nodes = c.nodes.set(i, stepped.node)
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
-  try keeping(history, c.names[i], replayed.saved, stepped.effects)
-  try strict(history, c, i, stepped.node)
+  try keeping(history, c.names[i], replayed.saved, before, stepped, c.reports[i])
+  matched = try strict(history, c, i, before, stepped.node)
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
@@ -474,7 +474,8 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     nodes: nodes,
     saved: disks,
     writes: c.writes.set(i, replayed.writes),
-    reports: c.reports.set(i, c.reports[i] + reported(stepped.effects, replayed.saved)),
+    reports: c.reports.set(i, remembered(c.reports[i], reported(stepped.effects, replayed.saved))),
+    forgot: c.forgot.set(i, c.forgot[i] and not matched),
     enqueued: c.enqueued.set(i, c.enqueued[i] + replayed.writes.size - c.writes[i].size),
     wire: c.wire + sent,
     history: history,
@@ -509,8 +510,12 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
 end
 
 # The flag is what the committed lists say: the node was in one and the last does not have it. A restart that took an
-# older pair of the file may not know it yet, and a snapshot cuts what an older pair would have told.
-def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node) -> Result[Void]
+# older pair of the file may not know it yet, until it does: then it is held to it again. Says whether it was
+# right, and
+# looks only when the commit index or the flag moved, as the committed lists cannot say more than that.
+def strict(h: Invariants.History, c: Cluster, i: Int, before: Core.Node, node: Core.Node) -> Result[Bool]
+  return ok(false) if node.commit_index == before.commit_index and node.removed == before.removed
+
   name = c.names[i]
   entries = h.committed.take(node.commit_index).select(->(entry) { entry.kind == Types.EntryKind.Config })
   states = entries.map(
@@ -528,22 +533,49 @@ def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node) -> Result
     "#{name} is flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
   )
 
-  must(
+  try must(
     node.removed or not expected or c.forgot[i],
     "#{name} is not flagged removed at commit #{node.commit_index}, but the committed lists say #{held}",
   )
+
+  ok(node.removed == expected)
 end
 
-# What the node asks its storage to keep, against what the run committed and what its disk holds.
-def keeping(h: Invariants.History, name: String, disk: Core.Saved, effects: List[Core.Effect]) -> Result[Void]
-  for effect in effects
+# What the node asks its storage to keep, against what the run committed and what its disk holds: pairs that never go
+# back from the last one it gave, and one whenever what is durable of its commit index grew or the flag changed.
+# `past` are the pairs that it gave since it started.
+def keeping(
+  h: Invariants.History,
+  name: String,
+  disk: Core.Saved,
+  before: Core.Node,
+  stepped: Core.Stepped,
+  past: List[Core.Saved],
+) -> Result[Void]
+  last = case past.empty?
+    true -> 0
+    _ -> past.last.commit
+  end
+
+  said = false
+  for effect in stepped.effects
     case effect
-      Core.Effect.SaveCommit(index, removed) -> try Invariants.keeping(h, name, disk, index, removed)
+      Core.Effect.SaveCommit(index, removed) ->
+        try Invariants.keeping(h, name, disk, index, removed)
+        try must(index >= last, "#{name} keeps the commit index #{index} after #{last}")
+        last = index
+        said = true
+
       _ -> next
     end
   end
 
-  ok()
+  node = stepped.node
+  grew = [node.commit_index, node.persisted].min.unwrap! > [before.commit_index, before.persisted].min.unwrap!
+  must(
+    said or not (grew or node.removed != before.removed),
+    "#{name} gave no commit index to keep at commit #{node.commit_index}, durable up to #{node.persisted}",
+  )
 end
 
 # The leader makes the record of a member that left when it takes a change or comes to lead, and the steps with the
@@ -598,6 +630,14 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
 
   closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, Log.base_index(node.log))
   note_vote(try shelled(back, i, closed), i)
+end
+
+# The last few pairs are enough for a restart to pick from, and keep a step from growing with the run.
+def remembered(past: List[Core.Saved], found: List[Core.Saved]) -> List[Core.Saved]
+  case found.empty?
+    true -> past
+    _ -> (past + found).drop([past.size + found.size - 6, 0].max.unwrap!)
+  end
 end
 
 def reported(effects: List[Core.Effect], disk: Core.Saved) -> List[Core.Saved]

@@ -1328,9 +1328,9 @@ def expected_applies(log: Log.Log, before: Int, after: Int) -> List[Core.Effect]
   end
 end
 
-# What a step that commits did for the state machine: the entries that it committed are `Apply`, in order, or
-# the commit
-# is a snapshot that the node restored, with no entry.
+# What a step that commits did for the state machine: the entries that it committed are `Apply`, in order, after the
+# replay of a node that came back, or the commit is a snapshot that the node restored, with no entry (not even the
+# replay, which the snapshot replaces).
 def applied_as_committed(name: String, before: Core.Node, stepped: Core.Stepped) -> Result[Void]
   node = stepped.node
   applies = stepped.effects.select(
@@ -1358,9 +1358,7 @@ def applied_as_committed(name: String, before: Core.Node, stepped: Core.Stepped)
     )
   else
     must(
-      applies == replayed(before.log, before) and
-      node.commit_index == Log.base_index(node.log) and
-      node.commit_index > before.commit_index,
+      applies.empty? and node.commit_index == Log.base_index(node.log) and node.commit_index > before.commit_index,
       "#{name} restored a snapshot and went from commit #{before.commit_index} to #{node.commit_index}",
     )
   end

@@ -246,14 +246,16 @@ end
 
 private
 
-# A flag that was written before the snapshot that the node holds may be older than what the snapshot says: a list that
-# has the node again clears it.
+# The pair of the commit file may be older than the snapshot that the node holds, which cut the entry that listed the
+# node or removed it: the list of the snapshot then says what the flag would. A node that is not joining is in the
+# group from the start, so a snapshot that lacks it removed it; one that is joining may not be listed yet.
 def removed_at(config: Config, saved: Ports.Saved) -> Bool
   base = Log.base_index(saved.log)
-  if saved.commit >= base or not saved.removed
+  if saved.commit >= base
     saved.removed
   else
-    not Types.names(Members.at(saved.log, base, saved.snapshot, Nodes.starting(config))).include?(config.me)
+    listed = Types.names(Members.at(saved.log, base, saved.snapshot, Nodes.starting(config))).include?(config.me)
+    not listed and (saved.removed or not config.joining)
   end
 end
 

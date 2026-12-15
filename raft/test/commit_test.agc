@@ -201,3 +201,30 @@ def test_what_the_committed_lists_of_a_step_say_of_the_node_is_flagged_by_the_la
   stranger = try recovered("d", Core.Saved(term: 1, voted_for: none, log: Log.empty()), true)
   Test.eq(Core.step(stranger, Core.Input.Received("a", Rpc.Message.Install(install))).node.removed, false)
 end
+
+# A commit file older than the snapshot gives no flag: the list of the snapshot is what says whether a member that was
+# in the group from the start is out of it, and a node that is joining may not be listed yet.
+def test_a_snapshot_that_is_newer_than_the_commit_file_removes_the_node_that_it_lacks_unless_it_is_joining() -> Result[Void]
+  cut = Types.Snapshot(index: 2, term: 1, members: Types.voters(["a", "b"]), bytes: "state".bytes)
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.based(2, 1), snapshot: some(cut))
+  try Test.eq((try recovered("c", saved)).removed, true)
+  try Test.eq((try recovered("c", saved, true)).removed, false)
+  try Test.eq((try recovered("c", saved.with(removed: true), true)).removed, true)
+  Test.eq((try recovered("b", saved.with(removed: true))).removed, false)
+end
+
+def steps_of_commit(size: Int) -> Result[Int]
+  log = Log.append(Log.empty(), (1..size).map(->(index) { command_entry(index) }))
+  node = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: size - 10))
+  first = Core.step(node, Core.Input.Tick(1)).node
+  before = System.Profile.steps()
+  _ = heard_commit(first, size - 9)
+  ok(System.Profile.steps() - before)
+end
+
+# The commit of a step reads the entries that it committed, not the log: a log of 4096 entries costs the steps of one
+# of 256 (867 here; the whole log cost 21314 and 2114).
+def test_the_steps_that_a_commit_costs_do_not_grow_with_the_log() -> Result[Void]
+  try Test.eq(try steps_of_commit(4_096), try steps_of_commit(256))
+  Test.assert(try steps_of_commit(256) < 1_500, "a commit of one entry costs the steps of the entries it commits")
+end

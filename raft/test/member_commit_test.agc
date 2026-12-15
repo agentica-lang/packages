@@ -5,6 +5,7 @@ import Memstore from "../src/adapters/memstore"
 import Places from "places"
 import Raft from "../src/raft"
 import Sites from "sites"
+import Types from "../src/types"
 
 # What a member does with the commit index and the removed flag that its storage kept, on real actors.
 private
@@ -107,4 +108,40 @@ def test_a_member_whose_storage_kept_a_commit_past_its_log_is_corrupt() -> Resul
   )
 
   Test.eq(Sites.kind_of(started), Raft.CORRUPT)
+end
+
+# What the commit file holds is older than the snapshot that the storage has: the snapshot decides, as the entry that
+# said it was cut. `a` is a member of the options: a snapshot without it removed it, and one with it clears the flag.
+def started_on_a_snapshot(flag: Bool, members: List[String]) -> Result[Bool]
+  disk = Memstore.storage(Memstore.new())
+  try disk.save_vote.call(1, none)
+  try disk.write.call(none, [entry(1, 1), entry(2, 1)], -> { nil })
+  disk.save_commit.call(2, flag)
+  state = Group.machine().snapshot.call([1, 2], 0)
+  cut = Raft.Snapshot(index: 4, term: 1, members: Types.voters(members), bytes: state)
+  try disk.save_snapshot.call(cut, Raft.Tail.Drop, -> { nil })
+  started = Raft.start(
+    Raft.Config(members: ["a", "b"]),
+    Group.machine(),
+    Memnet.transport(Memnet.new(), "a"),
+    disk,
+    Raft.manual().ticks,
+  )
+
+  case started
+    ok(member) ->
+      try Raft.stop(member)
+      ok(true)
+
+    error(e) ->
+      try Test.eq(e.kind, Raft.REMOVED)
+      ok(false)
+  end
+end
+
+def test_a_member_whose_commit_file_is_older_than_its_snapshot_is_removed_or_not_by_the_list_of_the_snapshot() -> Result[Void]
+  try Test.eq(try started_on_a_snapshot(false, ["b"]), false)
+  try Test.eq(try started_on_a_snapshot(true, ["b"]), false)
+  try Test.eq(try started_on_a_snapshot(false, ["a", "b"]), true)
+  Test.eq(try started_on_a_snapshot(true, ["a", "b"]), true)
 end

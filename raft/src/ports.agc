@@ -111,7 +111,8 @@ end
 ## value that is behind is harmless (the member applies the entries again, and a member that was removed may not know it
 ## yet); one that is ahead of the log means that durable entries are gone, so `Raft.start` is `raft.corrupt` for it. A
 ## storage that keeps none gives `commit: 0` and `removed: false` and the member starts as one of raft 0.2.0 did, but it
-## does not pass `Conformance`. A call after `close` does nothing.
+## does not pass `Conformance`. A storage that keeps the pair before the entries it counts are durable cannot start
+## after a crash that loses them (`raft.corrupt`). A call after `close` does nothing.
 struct Storage
   load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]

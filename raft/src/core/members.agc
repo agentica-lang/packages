@@ -58,7 +58,7 @@ def corrupt?(log: Log.Log) -> Bool = not sound?(Log.of_kind(log, Types.EntryKind
 
 ## Whether `name` is listed by each committed list that the commit of `after` went through after that of `before`, in
 ## order: the list of a snapshot that `after` took, and the list at each `Config` entry that it committed. None when no
-## list was committed.
+## list was committed. It reads only the entries that the step committed.
 def committed_verdicts(before: Node, after: Node, name: String) -> List[Bool]
   taken = snapshot_at(after)
   first = [before.commit_index, taken].max.unwrap!
@@ -67,10 +67,10 @@ def committed_verdicts(before: Node, after: Node, name: String) -> List[Bool]
     _ -> []
   end
 
-  entries = Log.of_kind(after.log, Types.EntryKind.Config)
+  moved = Log.from(after.log, first + 1).take(after.commit_index - first)
   (
     held +
-    entries.select(->(entry) { entry.index > first and entry.index <= after.commit_index })
+    moved.select(->(entry) { entry.kind == Types.EntryKind.Config })
       .map(->(entry) { listed_at(after, entry.index, name) })
   )
 end
