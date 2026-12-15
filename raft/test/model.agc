@@ -5,7 +5,7 @@
 ## the core, whether a live node could win.
 ##
 ## The bounds of the model: two terms and one fork, two changes in A and one in B, every node at the term of its last
-## entry and with no vote, no snapshots, members added as `Promotable` and made voters by a second change (no direct
+## entry (0 for an empty log) and with no vote but the one that elected a leader, no snapshots, members added as `Promotable` and made voters by a second change (no direct
 ## `Voter`, no demotion), and a member added again once, with a new uid: a node of new data is always one that was
 ## added again, with a disk that holds a prefix of the log or none. What it finds holds within these bounds.
 
@@ -58,6 +58,12 @@ struct State
   shape: Shape
   holds: List[Hold]
   live: List[Int]
+end
+
+## The term that a node voted in, and the leader that it voted for.
+struct Vote
+  term: Int
+  leader: Int
 end
 
 ## `Winners` are the live nodes that could win. `Blocked` says that none can, and that the longest live log holds a change
@@ -116,18 +122,43 @@ def lives(s: Shape, holds: List[Hold], size: Int) -> List[List[Int]]
   out
 end
 
-## A node wins if the live voters of its own latest list, itself included whether or not it is one, that are not ahead
-## of its log are a majority of that list (Figure 2 and thesis 4.2.2). When none does, the longest log is the strongest
-## candidate, and the state must be of the limit: a change that its log holds and that no commit covers took the live
-## majority away.
+## A node wins if the live voters of its own latest list whose logs are not ahead of its log are a majority of that list
+## (Figure 2 and thesis 4.2.2): a node that is no voter of its own list counts no vote of its own, and may win with
+## those of others. When none does, the state must be of the limit: the longest log holds a change that no commit of
+## the state covers, and with the list as it was before that change somebody would win.
 def judge(s: Shape, holds: List[Hold], live: List[Int]) -> Verdict
   winners = live.select(->(x) { wins?(holds, live, x) })
   return Verdict.Winners(winners) if not winners.empty?
 
-  if raised?(s, holds, live)
+  if cured?(s, holds, live)
     Verdict.Blocked
   else
     Verdict.Unexplained
+  end
+end
+
+## The votes that a disk keeps, as a leader of a term is elected by votes that were saved: every voter of the options
+## that did not lose its data voted for the leader of A in term 1, and the voters of the list at the fork that did not
+## lose it or hold more of A than the fork voted for the leader of B in term 2, so no other node can win either term.
+## A node is at its own term otherwise: the term of its last entry.
+def votes(s: Shape, holds: List[Hold]) -> List[Optional[Vote]]
+  leader_a = holds.find_index(->(h) { not h.on_b and h.len == s.a.entries.size }).unwrap!
+  first = (0...holds.size).map(
+    ->(k) { vote_if(k < INITIAL and holds[k].wipes == 0 and holds[k].term <= 1, 1, leader_a, none) },
+  )
+
+  case s.b
+    some(b) ->
+      leader_b = holds.find_index(->(h) { h.on_b and h.len == b.entries.size }).unwrap!
+      electors = voters_of(s.a.lists[s.fork]).map(->(m) { index_of(m.name) })
+      (0...holds.size).map(
+        ->(k) {
+          second = electors.include?(k) and holds[k].wipes == 0 and (holds[k].on_b or holds[k].len <= s.fork)
+          vote_if(second, 2, leader_b, first[k])
+        },
+      )
+
+    none -> first
   end
 end
 
@@ -187,6 +218,14 @@ end
 private
 
 def initial() -> List[Types.Member] = Types.voters(NAMES.take(INITIAL))
+
+def vote_if(cast: Bool, term: Int, leader: Int, other: Optional[Vote]) -> Optional[Vote]
+  if cast
+    some(Vote(term: term, leader: leader))
+  else
+    other
+  end
+end
 
 def noop(index: Int, term: Int) -> Types.Entry
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)
@@ -256,30 +295,29 @@ def voters_of(members: List[Types.Member]) -> List[Types.Member]
   members.select(->(m) { m.membership == Types.Membership.Voter })
 end
 
-# Whether the longest live log holds a change above every commit index that the state rests on (held by the voters of
-# its list, a majority of whom live: `lives`), so it is not committed as far as the state says, and the live voters of
-# the list before it are a majority.
-def raised?(s: Shape, holds: List[Hold], live: List[Int]) -> Bool
-  longest = holds[live.max_by(->(x) { holds[x].term * 100 + holds[x].len }).unwrap!]
+# Whether the longest live log holds a change above every commit index that the state rests on (`lives`), so it is not
+# committed as far as the state says, and somebody wins when that node has the list as it was before its first one.
+def cured?(s: Shape, holds: List[Hold], live: List[Int]) -> Bool
+  longest = live.reduce(live[0], ->(best, x) { newer(holds, best, x) })
   branch = s.a
-  if longest.on_b
+  if holds[longest].on_b
     branch = s.b.unwrap!
   end
 
   top = commit_range(s).select(->(c) { rests?(s, holds, live, c) }).max.unwrap_or(0)
-  (
-    branch.entries
-      .take(longest.len)
-      .any?(
-        ->(e) {
-          (
-            e.kind == Types.EntryKind.Config and
-            e.index > top and
-            majority_of(voters_of(branch.lists[e.index - 1]), holds, live)
-          )
-        },
-      )
-  )
+  open = branch.entries.take(holds[longest].len).select(->(e) { e.kind == Types.EntryKind.Config and e.index > top })
+  return false if open.empty?
+
+  before = holds.set(longest, holds[longest].with(members: branch.lists[open[0].index - 1]))
+  live.any?(->(x) { wins?(before, live, x) })
+end
+
+def newer(holds: List[Hold], best: Int, x: Int) -> Int
+  if later?(holds[x], holds[best])
+    x
+  else
+    best
+  end
 end
 
 # The members after one change, or none when it is not one that a leader takes: a removal never takes the last voter,
@@ -441,9 +479,9 @@ def wins?(holds: List[Hold], live: List[Int], x: Int) -> Bool
   granting.size >= majority(voters.size)
 end
 
-# What a set of holds must be for the shape to have happened: the leader of A had its whole log somewhere (or it never
-# was one), and so did the leader of B, which was elected by a majority of the voters of the list at the fork that did
-# not hold more of A than the fork.
+# What a set of holds must be for the shape to have happened: the leader of A had its whole log somewhere, and so did
+# the leader of B, which was elected by a majority of the voters of the list at the fork that did not hold more of A
+# than the fork.
 def valid?(s: Shape, holds: List[Hold]) -> Bool
   return false if commit_range(s).empty? or not held_through?(s, holds, commit_range(s)[0])
   return false if not holds.any?(->(h) { not h.on_b and h.len == s.a.entries.size })

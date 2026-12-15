@@ -217,7 +217,7 @@ end
 
 ## A fair network and fair disks: every message that is in flight is delivered, in order, with those that it causes,
 ## and when none is left, the disk of a node does its first write, and so on until nothing is left. When `live` is
-## given, only those nodes run: a message to or from another is lost.
+## given, a message to or from another node is lost; the disks of all the nodes still write.
 def drain(start: Cluster, live: Optional[List[Int]] = none) -> Result[Cluster]
   current = start
   for _ in 0...2000
