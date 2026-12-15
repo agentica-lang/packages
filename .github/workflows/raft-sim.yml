@@ -1,8 +1,12 @@
 name: Raft simulator
 
 # The properties of the raft simulator (raft/test/sim_test.agc) with 2000 runs each and no step limit, every night: the
-# pull request gate runs 5 runs a property to stay inside the step budget of a test file. A failure prints the plan
+# pull request gate runs 4 runs a property to stay inside the step budget of a test file. A failure prints the plan
 # that `prop` shrank it to and the seed of the check (`Prop.Config(seed: some(N))` replays it).
+#
+# The model of the elections after membership changes (raft/test/model_test.agc) in a job of its own: the whole of it
+# (4 nodes, and 5 sampled), where the pull request gate runs a small part. A failure prints the stuck states, and a
+# line of them is replayed with RAFT_MODEL_REPLAY.
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -39,3 +43,31 @@ jobs:
         env:
           RAFT_SIM_RUNS: '2000'
         run: agentica test --max-steps unlimited --test-timeout-ms 900000 test/sim_test.agc
+
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Read the Agentica version of raft
+        run: |
+          read -r version sha256 rest < raft/AGENTICA_VERSION
+          echo "AGENTICA_VERSION=$version" >> "$GITHUB_ENV"
+          echo "AGENTICA_SHA256=$sha256" >> "$GITHUB_ENV"
+
+      - name: Install the Agentica release of raft
+        uses: agentica-lang/setup-agentica@v1
+        with:
+          version: ${{ env.AGENTICA_VERSION }}
+          sha256: ${{ env.AGENTICA_SHA256 }}
+
+      - name: Install the packages of raft
+        working-directory: raft
+        run: agentica install
+
+      - name: Model of the elections
+        working-directory: raft
+        env:
+          RAFT_MODEL: full
+        run: agentica test --max-steps unlimited --test-timeout-ms 2400000 test/model_test.agc
