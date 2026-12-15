@@ -216,7 +216,7 @@ end
 ## apply it, so the ones that the version of the group waits for.
 def peers(node: Node) -> List[String] = Types.names(node.members).select(->(name) { name != node.config.me })
 
-## The peers that vote: the ones that are asked for votes and counted in a commit and a read.
+## The peers that vote: the ones whose votes are counted, and that are counted in a commit and a read.
 def voter_peers(node: Node) -> List[String]
   Types.names(node.members.select(&Types.voter?)).select(->(name) { name != node.config.me })
 end

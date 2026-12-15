@@ -1024,6 +1024,11 @@ def test_a_member_that_does_not_vote_asks_for_votes_only_after_refusing_a_voter_
   try Test.eq(listen(d, "b", Cluster.request(1, "b", 2, 1)).node.outpaced, false)
   refused = listen(d, "b", Cluster.request(3, "b", 2, 1)).node
   try Test.eq(refused.outpaced, true)
+  # A flagged node that hears a higher term and refuses nobody (it grants a request ahead of its log) loses the leave.
+  higher = listen(refused, "c", Cluster.request(4, "c", 4, 2))
+  try Test.eq(sent_to(higher, "c"), [Rpc.Message.Voted(Rpc.VoteReply(term: 4, granted: true))])
+  try Test.eq(higher.node.outpaced, false)
+  try Test.eq(requests_to(Core.step(higher.node, Core.Input.Tick(higher.node.deadline))), [])
   # The leave is for one election, and ends with the leader that it hears, and with a restart.
   once = Core.step(refused, Core.Input.Tick(refused.deadline)).node
   try Test.eq(once.outpaced, false)

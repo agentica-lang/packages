@@ -741,6 +741,10 @@ def leave(h: History, i: Int, before: Core.Node, stepped: Core.Stepped, input: C
   case input
     Core.Input.Tick(_) ->
       campaign = node.term == before.term + 1 and node.voted_for == some(me) and node.role != Core.Role.Follower(none)
+      if campaign
+        try must(not other_data?(before), "#{me} asked for votes, and its record names other data than its own")
+      end
+
       if campaign and not needed?(before)
         try must(h.outpaced[i], "#{me} asked for votes as a member that does not vote, and refused no voter before")
       end
@@ -914,10 +918,23 @@ end
 
 private
 
-# A member that does not vote and that leads: it was elected with the votes of the voters of its list (`majority`), and
+# A member that does not vote, of its own data, and that leads: it was elected with the votes of the voters of its list
+# (`majority`), and
 # steps down in the step that commits an entry of its term (`commits`), so it is never seen leading after it.
 def elected_outside?(leader: Core.Node) -> Bool
-  listed?(leader.members, leader.config.me) and Log.term_at(leader.log, leader.commit_index) != some(leader.term)
+  (
+    listed?(leader.members, leader.config.me) and
+    not other_data?(leader) and
+    Log.term_at(leader.log, leader.commit_index) != some(leader.term)
+  )
+end
+
+# The record of the node's own name has a uid and it is not the node's: the node is not that member.
+def other_data?(node: Core.Node) -> Bool
+  case record_of(node.members, node.config.me)
+    some(member) -> not member.uid.empty? and member.uid != node.config.uid
+    none -> false
+  end
 end
 
 # A node that is a voter of the list that its log has committed, or of one that a change that is not committed holds

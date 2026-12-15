@@ -367,6 +367,14 @@ def test_a_leader_that_is_no_voter_and_no_leader_that_was_taken_out_has_committe
   try Invariants.changing(h, leading, leading)
   try refused(Invariants.changing(h, leading, leading.with(commit_index: 2)), "committed an entry of its term")
   try refused(Invariants.changing(h, leading, leading.with(members: Types.voters(["n1", "n2"]))), "not a voter of")
+  # A leader whose record names other data is not that member: it was elected by no rule.
+  strange = (
+    [Types.Member(name: "n0", membership: Types.Membership.NonVoter, uid: "other")] +
+    Types.voters(["n1", "n2"])
+  )
+
+  alien = leader_with([config_entry(1, strange), own]).with(commit_index: 1)
+  try refused(Invariants.changing(h, alien, alien), "not a voter of")
   try Invariants.changing(h, leading, leading.with(commit_index: 2, role: Core.Role.Follower(none)))
   # It does not retire before an entry of its term is committed, though the entry of its list is.
   refused(
@@ -382,6 +390,23 @@ def test_a_member_that_does_not_vote_asks_for_votes_only_after_it_refused_a_vote
   asking = Core.Stepped(node: node.with(term: 4, voted_for: some("n0"), role: Core.Role.Candidate([])), effects: [])
 
   try refused(Invariants.leave(h, 0, node, asking, Core.Input.Tick(9)), "refused no voter")
+  # A node whose record names other data than its own asks for nothing, whatever it refused.
+  strange = (
+    [Types.Member(name: "n0", membership: Types.Membership.NonVoter, uid: "other")] +
+    Types.voters(["n1", "n2"])
+  )
+
+  alien = node_with([config_entry(1, strange)]).with(commit_index: 1)
+  alien_asking = Core.Stepped(
+    node: alien.with(term: 4, voted_for: some("n0"), role: Core.Role.Candidate([])),
+    effects: [],
+  )
+
+  try refused(
+    Invariants.leave(h.with(outpaced: [true, false, false]), 0, alien, alien_asking, Core.Input.Tick(9)),
+    "other data",
+  )
+
   # It counts no vote of its own, and none of a node that is no voter.
   try Invariants.ballots(asking)
   counting = Core.Stepped(node: asking.node.with(role: Core.Role.Candidate(["n1"])), effects: [])

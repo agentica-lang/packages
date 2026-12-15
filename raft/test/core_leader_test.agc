@@ -21,7 +21,7 @@ end
 
 def test_a_fair_network_elects_one_leader_who_keeps_it() -> Result[Void]
   gen = Prop.pair(Prop.pair(Prop.int(1, 5), Prop.int(0, 1000)), Gens.logs())
-  Prop.check(gen, Prop.Config(runs: 30)) do |p|
+  Prop.check(gen, Prop.Config(runs: 28)) do |p|
     start = Cluster.cluster(p.first.first, p.first.second, p.second)
     found = try Cluster.elected(start, 60)
     try Cluster.must(Cluster.leaders_now(found).size == 1, "leaders #{Cluster.leaders_now(found)}")

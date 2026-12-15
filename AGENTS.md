@@ -322,12 +322,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      machine supports the version of the group: `Replication.promoting` makes the first whose change is
                      accepted a voter once no change is open (`outdated` and `Core.blocked` name the ones that wait and
                      why); only
-                     voters count in a majority and are asked for votes (a member that does not vote grants one only to
-                     a candidate whose log is ahead; one that refused a voter of its list for that reason is `outpaced`
-                     (`Node.outpaced`, set in `Election.vote`, cleared by the next leader it hears, by a step down and
-                     by a restart) and campaigns at its timeout, counting none of its own vote and only the voters of
-                     its list (a candidate asks every member, the ones that do not vote too, so that such a member is asked: their
-                     answers are never heard); if elected it leads until an entry of its term is committed and steps down then, as
+                     voters count in a majority and in the votes of a candidate, which asks every member (a member that
+                     does not vote grants one only to a candidate whose log is ahead; one that refused a voter of its list for that reason is `outpaced`
+                     (`Node.outpaced`, set in `Election.vote`, cleared by its election, the next leader it hears, a step
+                     down and a restart) and campaigns at its timeout, counting none of its own vote and only the voters of
+                     its list (the answers of the members that do not vote are never heard); if elected it leads until an entry of its term is committed and steps down then, as
                      the leader that its removal took out: one that refused nobody, a joining node and a node of other
                      data (`foreign?`) stay quiet; the limit that stays: a group in which no node can win by these rules
                      although a majority of its committed voters lives, as an uncommitted change raised the majority
@@ -436,10 +435,11 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      average (1.7 at most: 0.7 and 1.6 for a run of the changes property). The two random properties
                      of core_test.agc (the election safety, with 12 other tests) and core_leader_test.agc (the fair
                      network, with 7), the files closest to their budget (two files pool 23 million steps where
-                     one had 22), run 40 and 30 times, a run costing about 0.25 million (45 and 36 failed one run in
-                     30; at 0.8 million a file fails one run in four), and `logs()` is in gens_test.agc, the one
+                     one had 22), run 40 and 28 times, a run costing about 0.25 million (45 and 36 failed one run in
+                     30; at 0.8 million core_test fails one run in four and core_leader_test one in ten), and `logs()` is in gens_test.agc, the one
                      test file that `prop` allows to hold it for the others.
-                     sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default:
+                     sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default (measured again
+                     with the non-voter election):
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
                      `--max-steps 2000000` runs one test alone with `--only`). `prop` cannot be imported by a module

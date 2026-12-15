@@ -10,7 +10,7 @@ import Rpc from "rpc"
 import Versions from "versions"
 import {
   Effect, Node, Progress, Role, Stepped, arm, foreign?, idle, non_voting?, own_ballots, own_votes, peers, quorum,
-  relinquished, voter_peers,
+  relinquished,
 } from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself when it is a voter: a node
@@ -73,7 +73,7 @@ def vote(node: Node, candidate: String, request: Rpc.RequestVote) -> Stepped
   eligible = not foreign?(node) and (not non_voting?(node) or ahead?(node.log, request))
   granted = eligible and request.term == node.term and free and up_to_date?(node.log, request)
   # Granting a vote restarts the timer: the candidate may win, and we should give it time.
-  voter = grant(node, candidate, granted).with(outpaced: node.outpaced or outpaces?(node, candidate, request))
+  voter = grant(node, candidate, granted).with(outpaced: node.outpaced or outpaces?(node, request))
 
   reply = Rpc.VoteReply(term: voter.term, granted: granted, uid: node.config.uid)
   Stepped(node: voter, effects: [Effect.Send(candidate, Rpc.Message.Voted(reply))])
@@ -134,14 +134,10 @@ def lead(node: Node) -> Stepped
   Stepped(node: raised.node, effects: noop.effects + raised.effects)
 end
 
-# A voter of the list of the node asks, in the term of the node, with a log behind its own.
-def outpaces?(node: Node, candidate: String, request: Rpc.RequestVote) -> Bool
-  (
-    non_voting?(node) and
-    request.term == node.term and
-    voter_peers(node).include?(candidate) and
-    not up_to_date?(node.log, request)
-  )
+# A request in the term of the node with a log behind its own. It is a voter's: `heard_from?` heard it, and it hears no
+# other with a log behind the node's.
+def outpaces?(node: Node, request: Rpc.RequestVote) -> Bool
+  non_voting?(node) and request.term == node.term and not up_to_date?(node.log, request)
 end
 
 def grant(node: Node, candidate: String, granted: Bool) -> Node
