@@ -21,8 +21,8 @@ import Snapshots from "snapshots"
 ## it can be taken for a removed member, when a snapshot that lacks it commits before its own entry does (its storage
 ## then says `removed`, and `Raft.start` is `raft.removed`). A node must be started as `joining` after every restart, not
 ## only the first start, until it has seen the `Config` entry that adds it: the lists that it replays before it hold the
-## data that had its name, and a node that knows its `uid` is held only by a record with that `uid` (`Members.holds?`;
-## one that knows none, as no `Raft.start` yet does, is held by its name). `seed` starts the random numbers of the
+## data that had its name, and a node that knows its `uid` is held only by a record with that `uid` (`own?`; one that
+## knows none, as no `Raft.start` yet does, is held by its name). `seed` starts the random numbers of the
 ## timeouts; only its low 32 bits count, and the name `me` is mixed in. See `recover` for what to pass.
 ##
 ## An AppendEntries carries at most `max_entries` entries and, after the first, at most `max_bytes` of their `Term` bytes.
@@ -40,9 +40,9 @@ import Snapshots from "snapshots"
 ##
 ## `uid` names the data of this node, which it puts in every message that votes or answers (the storage that makes and
 ## keeps it is a later work; the options give it for now). The record of its own name in its members that has another
-## `uid` is of another member (the data of this one was lost): the node does not campaign nor vote as it. A record
-## with no `uid` is not checked. `Raft.start` does not set it yet, so until the storage does, no member checks
-## anything.
+## `uid` is of another member (the data of this one was lost): the node does not campaign nor vote as it, and a node
+## that is `joining` is held only by a record with its `uid` (`own?`). A record with no `uid` is not checked. `Raft.start`
+## does not set it yet, so until the storage does, no member checks anything.
 struct Config
   me: String
   members: List[String]
@@ -245,10 +245,11 @@ end
 ## Whether `member` is the node of `config`: its record, and not only a record of its name. A node that is `joining` and
 ## knows its `uid` is held only by a record with that `uid`: the lists of the group before its own `Add` hold the data
 ## that had the name before, whose record has another `uid` or none (a member of the options has none), and the
-## entries of that history reach it when its leader sends it the log. A joiner that knows no `uid` (only tests:
-## nothing sets it yet) cannot tell, and is held by the name. A node that is not joining is held by a record with its
-## `uid` or with none. A record with no `uid` never holds a joiner that has one, so whoever adds a node must write the
-## `uid` of the node into its record. This is the one rule for every question about the record of the node.
+## entries of that history reach it when its leader sends it the log. A joiner that knows no `uid` is held by the name,
+## but its messages carry none, so a node whose record of it has a `uid` refuses them (`Members.trusts?`): only tests
+## make one. A node that is not joining is held by a record with its `uid` or with none. A record with no `uid` never
+## holds a joiner that has one, so whoever adds a node must write the `uid` of the node into its record. This is the one
+## rule for every question about the record of the node.
 def own?(config: Config, member: Types.Member) -> Bool
   return false if member.name != config.me
   return member.uid == config.uid if config.joining and not config.uid.empty?

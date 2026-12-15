@@ -217,9 +217,9 @@ def test_a_snapshot_that_is_newer_than_the_commit_file_removes_the_node_that_it_
   Test.eq((try recovered("b", saved.with(removed: true))).removed, false)
 end
 
-# A commit file below the base of the snapshot says nothing past it: the node has given its base already, so it gives
-# no pair until something changes, and the one that it gives when only the flag changes is the base and not the lower
-# index of its file.
+# Pins what was so before this change (the `given` of #532): a commit file below the base of the snapshot says nothing
+# past it. The node has given its base already, so it gives no pair until something changes, and the one that it gives
+# when only the flag changes is the base and not the lower index of its file.
 def test_a_node_that_recovers_with_a_commit_below_its_snapshot_has_given_its_base_and_gives_it_with_a_new_flag() -> Result[Void]
   cut = Types.Snapshot(index: 3, term: 1, members: Types.voters(["a", "b", "c"]), bytes: "state".bytes)
   saved = Core.Saved(term: 1, voted_for: none, log: Log.based(3, 1), snapshot: some(cut), commit: 1)

@@ -404,7 +404,7 @@ def uid(c: Cluster, i: Int) -> String = Invariants.uid_of(i, c.history.wipes[i])
 def restart(c: Cluster, i: Int) -> Result[Cluster] = come_back(c, i, true)
 
 ## The node comes back on an empty disk with another uid, having lost its votes and its entries. The simulator wipes
-## only the nodes that the options do not list, whose records in a `Config` entry have a uid.
+## only the nodes that the group does not list now (a record of the options has no uid, so it would hold the new disk).
 def wipe(c: Cluster, i: Int) -> Result[Cluster]
   lost = c.with(saved: c.saved.set(i, fresh()), history: Invariants.wiped(c.history, i, c.saved[i]))
 
