@@ -219,7 +219,25 @@ end
 ## step applied itself, and none when the step restores a snapshot. The shell does the replay in one go, so a log of
 ## many entries keeps the member from answering until the machine has applied them all.
 def step(start: Node, input: Input) -> Stepped
-  node = resumed_at(start)
+  case start.resume
+    none -> advanced(start, input)
+    some(_) -> resuming(start, input)
+  end
+end
+
+private
+
+# The first step after a `recover` that has a commit index past the base of the log: the step of a node that has
+# nothing to resume, with the replay put in its effects.
+def resuming(start: Node, input: Input) -> Stepped
+  stepped = advanced(start.with(resume: none), input)
+  Stepped(node: stepped.node, effects: replayed(start, stepped.effects))
+end
+
+# One step. The flag changes only with the commit index, and what is durable of it only with that or `persisted`:
+# a step
+# that moves neither, which is most of them, looks at neither.
+def advanced(node: Node, input: Input) -> Stepped
   stepped = case input
     Input.Tick(now) -> tick(advance(node, now))
     Input.Received(from, message) -> received(node, from, message)
@@ -232,19 +250,21 @@ def step(start: Node, input: Input) -> Stepped
     Input.Change(members) -> Replication.change(node, members)
   end
 
+  same = stepped.node
+  case same.commit_index == node.commit_index and same.persisted == node.persisted
+    true -> Stepped(node: same, effects: saving(node, same) + stepped.effects + snapshotting(input, same))
+    _ -> committing(node, input, stepped)
+  end
+end
+
+# A step that moved the commit index or what the disk has of the log: the flag, and the pair for the storage.
+def committing(node: Node, input: Input, stepped: Stepped) -> Stepped
   after = marked(node, stepped.node)
   Stepped(
     node: after,
-    effects: (
-      saving(node, after) +
-      replayed(start, stepped.effects) +
-      keeping(node, after) +
-      snapshotting(input, after)
-    ),
+    effects: saving(node, after) + stepped.effects + keeping(node, after) + snapshotting(input, after),
   )
 end
-
-private
 
 # The pair of the commit file may be older than the snapshot that the node holds, which cut the entry that listed the
 # node or removed it: the list of the snapshot then says what the flag would. A node that is not joining is in the
@@ -267,19 +287,11 @@ def resumed(saved: Ports.Saved) -> Optional[Int]
   end
 end
 
-def resumed_at(node: Node) -> Node
-  if node.resume.some?
-    node.with(resume: none)
-  else
-    node
-  end
-end
-
 # The effects of a step with the replay of a recover put in: after the sends, so that a long log delays no vote or
 # reply, and before the entries that the step applies, which follow it in the log. A snapshot from the leader replaces
 # the state that the replay would build.
 def replayed(start: Node, effects: List[Effect]) -> List[Effect]
-  if start.resume.none? or effects.any?(->(effect) { restores?(effect) })
+  if effects.any?(->(effect) { restores?(effect) })
     effects
   else
     before = effects.take_while(->(effect) { not applies?(effect) })
@@ -299,6 +311,7 @@ def applies?(effect: Effect) -> Bool
     Effect.Apply(_) -> true
     Effect.ReadReady(_, _) -> true
     Effect.ReadFailed(_, _) -> true
+    Effect.SaveCommit(_, _) -> true
     Effect.Snapshot(_, _) -> true
     _ -> false
   end
@@ -333,14 +346,21 @@ end
 # The commit index that the storage may keep: what the disk has reported of the log, up to the commit index; and the
 # fact that the node was removed, which a snapshot would otherwise cut with the entry. Only what changes is said.
 def keeping(before: Node, after: Node) -> List[Effect]
-  if kept(after) > kept(before) or after.removed != before.removed
-    [Effect.SaveCommit(kept(after), after.removed)]
+  grown = kept(after)
+  if grown > kept(before) or after.removed != before.removed
+    [Effect.SaveCommit(grown, after.removed)]
   else
     []
   end
 end
 
-def kept(node: Node) -> Int = [node.commit_index, node.persisted].min.unwrap!
+def kept(node: Node) -> Int
+  if node.commit_index < node.persisted
+    node.commit_index
+  else
+    node.persisted
+  end
+end
 
 def check(config: Config) -> Result[Void]
   if config.members.uniq.size != config.members.size

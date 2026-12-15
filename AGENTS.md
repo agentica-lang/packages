@@ -460,7 +460,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      with the non-voter election):
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;
-                     `--max-steps 2000000` runs one test alone with `--only`). The model of the elections after
+                     `--max-steps 2000000` runs one test alone with `--only`). The same holds for core_test.agc (28 runs of the election property) and core_leader_test.agc (22 runs of the fair network), which go through `Cluster.drive` too: with the commit-index checks a run costs 4 to 5 percent more, and they were cut from 40 and 28 so that 80 runs of each file at the default budget pass. The model of the elections after
                      membership changes (packages#525): test/model.agc lists the logs that single-server changes can
                      leave on 4 nodes (a branch A of term 1 with up to two changes, a branch B of term 2 that leaves it
                      at a fork with up to one, each prefix that a node may hold, a member added again once with a new

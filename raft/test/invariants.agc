@@ -485,13 +485,17 @@ end
 ## that it has, and the flag that it was removed says what the committed entries did: the node was listed, and a
 ## committed `Config` entry left it out. The flag may lag a later change that lists it again.
 def keeping(h: History, name: String, disk: Core.Saved, index: Int, removed: Bool) -> Result[Void]
-  try must(index <= h.committed.size, "#{name} keeps the commit index #{index}, the run committed #{h.committed.size}")
-  try must(
-    index <= Log.last_index(disk.log),
-    "#{name} keeps the commit index #{index}, ahead of the log on its disk, which ends at #{Log.last_index(disk.log)}",
-  )
+  if index > h.committed.size
+    return error("#{name} keeps the commit index #{index}, the run committed #{h.committed.size}")
+  elsif index > Log.last_index(disk.log)
+    return error(
+      "#{name} keeps the commit index #{index}, ahead of the log on its disk, which ends at #{Log.last_index(disk.log)}",
+    )
+  elsif removed and not departed?(h, name)
+    return error("#{name} keeps that it was removed, and no committed entry removed it")
+  end
 
-  must(not removed or departed?(h, name), "#{name} keeps that it was removed, and no committed entry removed it")
+  ok()
 end
 
 ## Whether a prefix of the committed entries lists the member and a later one does not.

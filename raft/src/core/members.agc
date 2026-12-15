@@ -61,18 +61,18 @@ def corrupt?(log: Log.Log) -> Bool = not sound?(Log.of_kind(log, Types.EntryKind
 ## list was committed. It reads only the entries that the step committed.
 def committed_verdicts(before: Node, after: Node, name: String) -> List[Bool]
   taken = snapshot_at(after)
-  first = [before.commit_index, taken].max.unwrap!
-  held = case snapshot_at(before) != taken
-    true -> [listed_at(after, taken, name)]
-    _ -> []
+  first = case before.commit_index > taken
+    true -> before.commit_index
+    _ -> taken
   end
 
   moved = Log.from(after.log, first + 1).take(after.commit_index - first)
-  (
-    held +
-    moved.select(->(entry) { entry.kind == Types.EntryKind.Config })
-      .map(->(entry) { listed_at(after, entry.index, name) })
-  )
+  configs = moved.select(->(entry) { entry.kind == Types.EntryKind.Config })
+  listed = configs.map(->(entry) { listed_at(after, entry.index, name) })
+  case snapshot_at(before) == taken
+    true -> listed
+    _ -> [listed_at(after, taken, name)] + listed
+  end
 end
 
 ## Whether the members that the node knows to be committed, those of its last `Config` entry up to the commit index, else

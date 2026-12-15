@@ -460,8 +460,12 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   nodes = c.nodes.set(i, stepped.node)
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
-  try keeping(history, c.names[i], replayed.saved, before, stepped, c.reports[i])
-  matched = try strict(history, c, i, before, stepped.node)
+  try keeping(history, c.names[i], replayed, before, stepped.node, c.reports[i])
+  matched = case stepped.node.commit_index == before.commit_index and stepped.node.removed == before.removed
+    true -> false
+    _ -> try strict(history, c, i, stepped.node)
+  end
+
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
@@ -470,12 +474,22 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
     try Invariants.recorded(history, stepped.node)
   end
 
+  reports = case replayed.given.empty?
+    true -> c.reports
+    _ -> c.reports.set(i, remembered(c.reports[i], replayed.given))
+  end
+
+  forgot = case matched and c.forgot[i]
+    true -> c.forgot.set(i, false)
+    _ -> c.forgot
+  end
+
   moved = c.with(
     nodes: nodes,
     saved: disks,
     writes: c.writes.set(i, replayed.writes),
-    reports: c.reports.set(i, remembered(c.reports[i], reported(stepped.effects, replayed.saved))),
-    forgot: c.forgot.set(i, c.forgot[i] and not matched),
+    reports: reports,
+    forgot: forgot,
     enqueued: c.enqueued.set(i, c.enqueued[i] + replayed.writes.size - c.writes[i].size),
     wire: c.wire + sent,
     history: history,
@@ -511,11 +525,8 @@ end
 
 # The flag is what the committed lists say: the node was in one and the last does not have it. A restart that took an
 # older pair of the file may not know it yet, until it does: then it is held to it again. Says whether it was
-# right, and
-# looks only when the commit index or the flag moved, as the committed lists cannot say more than that.
-def strict(h: Invariants.History, c: Cluster, i: Int, before: Core.Node, node: Core.Node) -> Result[Bool]
-  return ok(false) if node.commit_index == before.commit_index and node.removed == before.removed
-
+# right. It is called when the commit index or the flag moved, as the committed lists cannot say more than that.
+def strict(h: Invariants.History, c: Cluster, i: Int, node: Core.Node) -> Result[Bool]
   name = c.names[i]
   entries = h.committed.take(node.commit_index).select(->(entry) { entry.kind == Types.EntryKind.Config })
   states = entries.map(
@@ -542,40 +553,49 @@ def strict(h: Invariants.History, c: Cluster, i: Int, before: Core.Node, node: C
 end
 
 # What the node asks its storage to keep, against what the run committed and what its disk holds: pairs that never go
-# back from the last one it gave, and one whenever what is durable of its commit index grew or the flag changed.
-# `past` are the pairs that it gave since it started.
+# back from the last one it gave (`past` are the ones since it started), and one whenever what is durable of its commit
+# index grew or the flag changed. It runs at each step, so a step with no pair and no change looks at two numbers.
 def keeping(
   h: Invariants.History,
   name: String,
-  disk: Core.Saved,
+  replayed: Replayed,
   before: Core.Node,
-  stepped: Core.Stepped,
+  node: Core.Node,
   past: List[Core.Saved],
 ) -> Result[Void]
-  last = case past.empty?
+  if replayed.given.empty?
+    return ok() if node.commit_index == before.commit_index and node.persisted == before.persisted
+    return ok() if node.removed == before.removed and durable(node) <= durable(before)
+
+    return error(
+      "#{name} gave no commit index to keep at commit #{node.commit_index}, durable up to #{node.persisted}",
+    )
+  end
+
+  last = past_commit(past)
+  for pair in replayed.given
+    try Invariants.keeping(h, name, replayed.saved, pair.commit, pair.removed)
+    return error("#{name} keeps the commit index #{pair.commit} after #{last}") if pair.commit < last
+
+    last = pair.commit
+  end
+
+  ok()
+end
+
+def past_commit(past: List[Core.Saved]) -> Int
+  case past.empty?
     true -> 0
     _ -> past.last.commit
   end
+end
 
-  said = false
-  for effect in stepped.effects
-    case effect
-      Core.Effect.SaveCommit(index, removed) ->
-        try Invariants.keeping(h, name, disk, index, removed)
-        try must(index >= last, "#{name} keeps the commit index #{index} after #{last}")
-        last = index
-        said = true
-
-      _ -> next
-    end
+def durable(node: Core.Node) -> Int
+  if node.commit_index < node.persisted
+    node.commit_index
+  else
+    node.persisted
   end
-
-  node = stepped.node
-  grew = [node.commit_index, node.persisted].min.unwrap! > [before.commit_index, before.persisted].min.unwrap!
-  must(
-    said or not (grew or node.removed != before.removed),
-    "#{name} gave no commit index to keep at commit #{node.commit_index}, durable up to #{node.persisted}",
-  )
 end
 
 # The leader makes the record of a member that left when it takes a change or comes to lead, and the steps with the
@@ -592,6 +612,7 @@ private
 struct Replayed
   saved: Core.Saved
   writes: List[Core.Effect]
+  given: List[Core.Saved]
 end
 
 struct Taken
@@ -638,18 +659,6 @@ def remembered(past: List[Core.Saved], found: List[Core.Saved]) -> List[Core.Sav
     true -> past
     _ -> (past + found).drop([past.size + found.size - 6, 0].max.unwrap!)
   end
-end
-
-def reported(effects: List[Core.Effect], disk: Core.Saved) -> List[Core.Saved]
-  found: List[Core.Saved] = []
-  for effect in effects
-    case effect
-      Core.Effect.SaveCommit(index, removed) -> found = found.push(disk.with(commit: index, removed: removed))
-      _ -> next
-    end
-  end
-
-  found
 end
 
 # Any value that was reported, or the nothing of a file that was never written, as the file of a restart.
@@ -785,11 +794,14 @@ end
 def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   now = c.saved[i]
   writes = c.writes[i]
+  given: List[Core.Saved] = []
   deposed = false
   for effect in stepped.effects
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
-      Core.Effect.SaveCommit(index, removed) -> now = now.with(commit: index, removed: removed)
+      Core.Effect.SaveCommit(index, removed) ->
+        now = now.with(commit: index, removed: removed)
+        given = given.push(now)
 
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
       Core.Effect.SaveSnapshot(_, _) -> writes = writes.push(effect)
@@ -810,7 +822,7 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
     end
   end
 
-  ok(Replayed(saved: now, writes: writes))
+  ok(Replayed(saved: now, writes: writes, given: given))
 end
 
 # A message that goes out before the `Deposed` of a step that retires a leader is the leader's: it led when it sent it
