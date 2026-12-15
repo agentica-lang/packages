@@ -1,0 +1,116 @@
+import Cluster from "cluster"
+import Core from "../src/core/core"
+import Log from "../src/core/log"
+import Members from "../src/core/members"
+import Rpc from "../src/core/rpc"
+import Sites from "sites"
+import Types from "../src/types"
+
+# The commit index that a storage keeps: what the first step of a node that comes back does with it, and the flag that
+# says that the group removed the node, which a snapshot would cut with the entry that says it. The runs of the
+# simulator check that what is kept is never past the log or what the run committed.
+private
+
+def config_entry(index: Int, members: List[String]) -> Types.Entry
+  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Config, data: Members.data(Types.voters(members)).unwrap!)
+end
+
+def command_entry(index: Int) -> Types.Entry
+  Types.Entry(index: index, term: 1, kind: Types.EntryKind.Command, data: Cluster.command(index))
+end
+
+def recovered(me: String, saved: Core.Saved, joining: Bool = false) -> Result[Core.Node]
+  Core.recover(Cluster.config(["a", "b", "c"], me, 3, joining: joining), 0, saved)
+end
+
+def heard_commit(node: Core.Node, upto: Int) -> Core.Stepped
+  append = Rpc.AppendEntries(
+    term: 1,
+    leader: "a",
+    prev_index: Log.last_index(node.log),
+    prev_term: 1,
+    entries: [],
+    leader_commit: upto,
+  )
+
+  Core.step(node, Core.Input.Received("a", Rpc.Message.Append(append)))
+end
+
+def saves(effects: List[Core.Effect]) -> List[Core.Effect]
+  effects.select(
+    ->(effect) {
+      case effect
+        Core.Effect.SaveCommit(_, _) -> true
+        _ -> false
+      end
+    },
+  )
+end
+
+def applies(effects: List[Core.Effect]) -> List[List[Int]]
+  (
+    effects.map(
+      ->(effect) {
+        case effect
+          Core.Effect.Apply(entries) -> entries.map(->(entry) { entry.index })
+          _ -> []
+        end
+      },
+    )
+      .select(->(indexes) { not indexes.empty? })
+  )
+end
+
+def test_a_node_that_comes_back_with_a_commit_index_applies_the_entries_up_to_it_with_its_first_step_and_only_then() -> Result[Void]
+  log = Log.append(Log.empty(), [command_entry(1), command_entry(2), command_entry(3)])
+  node = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: 2))
+  try Test.eq(node.commit_index, 2)
+  first = Core.step(node, Core.Input.Tick(1))
+  try Test.eq(applies(first.effects), [[1, 2]])
+  try Test.eq(applies(Core.step(first.node, Core.Input.Tick(2)).effects), [])
+  # A commit that the leader announces goes on from there.
+  try Test.eq(applies(heard_commit(first.node, 3).effects), [[3]])
+  # A node that kept no commit index applies everything when it hears the leader, as before.
+  plain = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log))
+  try Test.eq(applies(Core.step(plain, Core.Input.Tick(1)).effects), [])
+  try Test.eq(applies(heard_commit(plain, 3).effects), [[1, 2, 3]])
+  # A commit past the log means that durable entries are gone.
+  past = recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: 4))
+  Test.eq(Sites.kind_of(past), Types.CORRUPT)
+end
+
+def test_a_node_that_a_committed_change_removed_keeps_it_with_its_commit_and_a_node_that_was_never_listed_does_not() -> Result[Void]
+  log = Log.append(Log.empty(), [config_entry(1, ["a", "b", "c"]), config_entry(2, ["a", "b"])])
+  saved = Core.Saved(term: 1, voted_for: none, log: log, commit: 1)
+  removed = try recovered("c", saved)
+  try Test.eq(removed.removed, false)
+  # The change is not committed here yet: nothing is kept but the commit index (the entry is on the disk).
+  try Test.eq(saves(heard_commit(removed, 1).effects), [])
+  told = heard_commit(removed, 2)
+  try Test.eq(told.node.removed, true)
+  try Test.eq(saves(told.effects), [Core.Effect.SaveCommit(2, true)])
+  try Test.eq(Core.saved(told.node).removed, true)
+  try Test.eq(Core.saved(told.node).commit, 2)
+  # A member that stays is not marked, and a node that joins, which no committed list has yet, is not either.
+  try Test.eq(heard_commit(try recovered("b", saved), 2).node.removed, false)
+  joining = try recovered(
+    "d",
+    Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), [config_entry(1, ["a"])])),
+    true,
+  )
+
+  try Test.eq(heard_commit(joining, 1).node.removed, false)
+  # What it knew comes back with the node, and a snapshot that cut the entry does not take it away.
+  cut = Types.Snapshot(index: 2, term: 1, members: Types.voters(["a", "b"]), bytes: "state".bytes)
+  held = try recovered(
+    "c",
+    Core.Saved(term: 1, voted_for: none, log: Log.based(2, 1), snapshot: some(cut), commit: 2, removed: true),
+  )
+
+  try Test.eq(held.removed, true)
+  try Test.eq(Core.saved(held).removed, true)
+  # A committed change that lists it again clears the flag, and the new pair is kept.
+  back = Log.append(log, [config_entry(3, ["a", "b", "c"])])
+  again = try recovered("c", Core.Saved(term: 1, voted_for: none, log: back, commit: 2, removed: true))
+  Test.eq(saves(heard_commit(again, 3).effects), [Core.Effect.SaveCommit(3, false)])
+end

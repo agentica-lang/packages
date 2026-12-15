@@ -17,7 +17,9 @@ CORE_FILES = [
 SHELL_FILES = ["effects", "held", "inbound", "mailbox", "member"]
 ADAPTER_FILES = [
   "chunked_io",
+  "commit",
   "disk",
+  "framed",
   "memnet",
   "memstore",
   "net",

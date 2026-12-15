@@ -800,7 +800,9 @@ def test_a_message_of_other_data_than_its_record_must_change_nothing_and_say_not
   spoke = Core.Stepped(node: node, effects: [Core.Effect.Deposed])
   try refused(Invariants.stranger(h, node, moved, voted.call("u1.1")), "of the data u1.1")
   try refused(Invariants.stranger(h, node, spoke, voted.call("u1.1")), "of the data u1.1")
-  try Invariants.stranger(h, node, Core.Stepped(node: node, effects: []), voted.call("u1.1"))
+  try Invariants.stranger(h, node, Core.Stepped(node: node.with(refused: 1), effects: []), voted.call("u1.1"))
+
+  try refused(Invariants.stranger(h, node, Core.Stepped(node: node, effects: []), voted.call("u1.1")), "of the data")
   # The data that the record names may change it, and so may a message from a name that has no uid in its record.
   try Invariants.stranger(h, node, moved, voted.call("u1.0"))
   other = Core.Input.Received("n2", Rpc.Message.Voted(Rpc.VoteReply(term: 5, granted: true, uid: "u2.1")))
@@ -855,7 +857,7 @@ def test_a_message_of_other_data_than_its_record_must_change_nothing_and_say_not
     "of the data u3.0",
   )
 
-  Invariants.stranger(h, bare, Core.Stepped(node: bare, effects: []), ack.call("u3.0"))
+  Invariants.stranger(h, bare, Core.Stepped(node: bare.with(refused: 1), effects: []), ack.call("u3.0"))
 end
 
 def test_what_a_leader_keeps_of_a_member_that_left_is_the_record_that_its_list_held_before_its_removal() -> Result[Void]

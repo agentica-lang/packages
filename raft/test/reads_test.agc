@@ -48,6 +48,7 @@ def shape(effects: List[Core.Effect]) -> List[String]
     ->(effect) {
       case effect
         Core.Effect.SaveVote(_, _) -> "save"
+        Core.Effect.SaveCommit(_, _) -> "commit"
         Core.Effect.Persist(_, _) -> "persist"
         Core.Effect.Send(_, Rpc.Message.Append(append)) -> "send #{append.round}"
         Core.Effect.Send(_, _) -> "send"
@@ -126,7 +127,7 @@ def test_a_commit_with_a_read_ready_and_a_round_due_sends_then_applies_then_answ
   durable = Core.step(proposed.node, Core.Input.Persisted(2, 1))
   committing = hear(durable.node, "b", reply(1, true, 2))
   try Test.eq(committing.node.commit_index, 2)
-  Test.eq(shape(committing.effects), ["send 2", "send 2", "apply 1", "ready 7"])
+  Test.eq(shape(committing.effects), ["send 2", "send 2", "apply 1", "ready 7", "commit"])
 end
 
 def test_the_sends_of_a_round_go_before_the_read_that_an_ack_answers() -> Result[Void]

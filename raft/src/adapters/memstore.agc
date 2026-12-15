@@ -7,7 +7,7 @@ import Log from "../core/log"
 import Ports from "../ports"
 import Types from "../types"
 
-## What a member keeps: its term and vote, its snapshot and the log after it.
+## What a member keeps: its term and vote, its snapshot and the log after it, and its commit index.
 struct Store
   saved: ATS[String, Ports.Saved]
 end
@@ -33,6 +33,7 @@ def storage(store: Store) -> Ports.Storage
     save_snapshot: ->(snapshot: Types.Snapshot, tail: Types.Tail, done: Fn[Void]) {
       save_snapshot(store, closed, snapshot, tail, done)
     },
+    save_commit: ->(index: Int, removed: Bool) { save_commit(store, closed, index, removed) },
     failed: -> { false },
     close: -> { closed.put(CLOSED, 1) },
   )
@@ -53,6 +54,13 @@ def save_vote(store: Store, closed: ATS[String, Int], term: Int, vote: Optional[
   try ensure_open(closed)
   store.saved.put(KEY, saved(store).with(term: term, voted_for: vote))
   ok()
+end
+
+def save_commit(store: Store, closed: ATS[String, Int], index: Int, removed: Bool) -> Void
+  if not closed.get(CLOSED).ok?
+    held = saved(store)
+    store.saved.put(KEY, held.with(commit: [held.commit, index].max.unwrap!, removed: removed))
+  end
 end
 
 def write(

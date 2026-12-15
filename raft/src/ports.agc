@@ -7,12 +7,16 @@ import Types from "types"
 
 ## What a node keeps across a crash: the term and the vote that `SaveVote` wrote, the log that `Persist` wrote (what
 ## the shell has made durable, not what it was asked to write), and the snapshot that it starts after, if any: then the
-## log is based at the snapshot (`Log.based`), so it holds the entries after `snapshot.index`.
+## log is based at the snapshot (`Log.based`), so it holds the entries after `snapshot.index`. `commit` is the last
+## index that `save_commit` was given, or less (0 when it was never given), and `removed` its last flag: the member
+## starts with the entries up to `commit` applied, and a storage that keeps neither says 0 and false.
 struct Saved
   term: Int
   voted_for: Optional[String]
   log: Log.Log
   snapshot: Optional[Types.Snapshot] = none
+  commit: Int = 0
+  removed: Bool = false
 end
 
 ## What `apply` gives: the next state and the reply of the command, the bytes that its caller gets.
@@ -97,11 +101,22 @@ end
 ## caller has, and the log is based at the term of the snapshot). After a snapshot the log starts at its index
 ## plus one, and `load` gives the snapshot, with the entries after it in a log based at it. The storage may keep the
 ## entries below the snapshot a while, but never after it is durable and `done` was called, and no `load` gives them.
+##
+## `save_commit(index, removed)` gives the last index that the member knows to be committed, always at or below the
+## last entry whose `done` was called (or the snapshot), and whether a committed change removed the member from the
+## group (it was listed and no longer is: the fact is kept apart from the log, which a snapshot cuts). It has no `done`
+## and no fsync of its own: the storage keeps the latest pair, may write it when it is cheap to (a disk does it at most
+## once a second while it changes, and at `close`), and a `load` after a `close` gives the last pair it was given. A
+## value that is behind is harmless (the member applies the entries again, and a member that was removed may not know it
+## yet); one that is ahead of the log means that durable entries are gone, so `Raft.start` is `raft.corrupt` for it. A
+## storage that keeps none gives `commit: 0` and `removed: false` and the member starts as one of raft 0.2.0 did, but it
+## does not pass `Conformance`. A call after `close` does nothing.
 struct Storage
   load: Fn[Result[Saved]]
   save_vote: Fn[Int, Optional[String], Result[Void]]
   write: Fn[Optional[Int], List[Types.Entry], Fn[Void], Result[Void]]
   save_snapshot: Fn[Types.Snapshot, Types.Tail, Fn[Void], Result[Void]]
+  save_commit: Fn[Int, Bool, Void]
   failed: Fn[Bool]
   close: Fn[Void]
 end

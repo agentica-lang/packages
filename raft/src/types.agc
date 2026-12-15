@@ -15,6 +15,8 @@ BUSY = "raft.busy"
 # A change of the members that the leader cannot start yet: another is not committed, or no entry of its term is.
 CHANGE_NOT_PERMITTED = "raft.change_not_permitted"
 UNSUPPORTED_VERSION = "raft.unsupported_version"
+# A member whose storage says that the group removed it: it never starts again on that storage.
+REMOVED = "raft.removed"
 # The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
@@ -102,7 +104,10 @@ end
 ## A look at a member for an operator: its role and term, the leader it knows (itself when it leads, none during an
 ## election), the last index it knows to be committed and the last one its state machine applied (the same today: the member
 ## applies what it learns is committed in the same step), and the version of the group at that index, which an operator
-## reads to see that a rolling upgrade is done.
+## reads to see that a rolling upgrade is done. `blocked` are the members that have the log up to their target and are
+## not made voters, and why. `refused` counts the messages dropped since this member started because their `uid` is not
+## the one that the record of their sender holds (a member that lost its data, or a name that was replaced): a number
+## that keeps growing says that a node talks as a member that it is not.
 struct Status
   role: Role
   term: Int
@@ -110,6 +115,8 @@ struct Status
   commit: Int
   applied: Int
   version: Int
+  blocked: List[Blocked] = []
+  refused: Int = 0
 end
 
 ## Whether the data of `uid` is the one that the record of `member` names: a record with no `uid` names any.

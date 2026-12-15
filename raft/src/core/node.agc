@@ -110,7 +110,11 @@ end
 ## kept up to date while the node leads. `outpaced` is set when a node that does not vote refused the request of a voter
 ## because its own log is ahead of the voter's, and it is cleared by the election that it starts, by the next leader
 ## that the node hears and when it steps down: it is the leave to ask for votes without being a voter, once for each
-## request that a voter makes (`Election.vote`).
+## request that a voter makes (`Election.vote`). `removed` says that a committed change took this node out of the group
+## (it was listed and no longer is), until a committed change lists it again: the storage keeps it, since a snapshot
+## cuts the entries that say it. `resume` is, after a `recover` whose commit index is past the log base, the index that
+## the state machine is at (the base): the first step applies the entries after it up to the commit index, then it is
+## none. `refused` counts the messages dropped because their `uid` is not the one of the record of their sender.
 struct Node
   config: Config
   members: List[Types.Member]
@@ -129,6 +133,9 @@ struct Node
   incoming: Optional[Snapshots.Incoming]
   logged_version: Int
   outpaced: Bool
+  removed: Bool
+  resume: Optional[Int]
+  refused: Int
   now: Int
   deadline: Int
   heartbeat_at: Int
@@ -136,8 +143,11 @@ struct Node
 end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
-## follow it, so a message never leaves before the term and vote it depends on are safe. `Persist` is the entries to
-## write to the disk after cutting the log after an index, when there is one: the shell does not wait for it to carry
+## follow it, so a message never leaves before the term and vote it depends on are safe. `SaveCommit(index, removed)` is
+## the commit index to keep, never past what the disk has reported (`Persisted`), and whether a committed change took
+## the node out of the group: the shell hands it to the storage, which writes it when it is cheap to. `Persist` is the
+## entries to write to the disk after cutting the log after an index, when there is one: the shell does not wait for it
+## to carry
 ## out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to send to a
 ## member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine applies in
 ## order, none empty and the indexes consecutive: the shell does it after the sends, so a slow state machine never
@@ -165,6 +175,7 @@ end
 ## of its own: the sender is wrong, which Raft cannot make happen, and only its replies show it.
 enum Effect
   SaveVote(Int, Optional[String])
+  SaveCommit(Int, Bool)
   Persist(Optional[Int], List[Types.Entry])
   Send(String, Rpc.Message)
   Apply(List[Types.Entry])

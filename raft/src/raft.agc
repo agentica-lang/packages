@@ -27,6 +27,8 @@ export Types.Tail
 export Types.EntryKind
 export Types.Role
 export Types.Status
+export Types.Blocked
+export Types.Blocker
 export Types.ARGUMENT
 export Types.BUSY
 export Types.CHANGE_NOT_PERMITTED
@@ -36,6 +38,7 @@ export Types.NOT_LEADER
 export Types.TIMEOUT
 export Types.TOO_LARGE
 export Types.UNKNOWN
+export Types.REMOVED
 export Types.UNSUPPORTED_VERSION
 export Member.Ref
 export Member.command

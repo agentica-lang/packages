@@ -459,7 +459,8 @@ def idle_leader_on_a_failing_disk(dir: String) -> Result[Void]
   before = Task.pending_count()
   clock = Raft.manual()
   # One record to a segment, so each entry after the first needs a new file.
-  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1))
+  # The commit file waits, so that the one write that fails is the one of the command.
+  disk = try Disk.storage(dir, Disk.Options(segment_bytes: 1, commit_ms: 600_000))
   config = Raft.Config(members: ["a"])
   member = try Raft.start(config, Group.machine(), Memnet.transport(Memnet.new(), "a"), disk, clock.ticks)
   try leader_alone(member, clock)
@@ -501,6 +502,37 @@ def test_a_snapshot_file_of_raft_0_2_0_is_read_with_the_members_of_the_options()
       try Test.eq(Log.base_index(saved.log), 5)
       node = try Core.recover(Cluster.config(["a", "b", "c"], "a", 1), 0, saved.with(term: 2))
       Test.eq(node.members, Types.voters(["a", "b", "c"]))
+    },
+  )
+end
+
+# The commit file is a hint: what it holds comes back, and a file that is missing, short or damaged is no commit, with
+# no error, as a member that knows less applies more. The directories of raft 0.2.0 have none.
+def test_the_commit_file_gives_back_what_was_kept_and_a_missing_or_damaged_one_is_no_commit() -> Result[Void]
+  within(
+    ->(dir: String) {
+      try written(dir, [entries(1, 3)])
+      saved = try loaded_saved(dir)
+      try Test.eq(saved.commit, 0)
+      try Test.eq(saved.removed, false)
+      disk = try Disk.storage(dir)
+      disk.save_commit.call(2, false)
+      disk.save_commit.call(3, true)
+      disk.close.call()
+      kept = try loaded_saved(dir)
+      try Test.eq(kept.commit, 3)
+      try Test.eq(kept.removed, true)
+      file = "#{dir}/commit"
+      good = try File.binread(file, 1_000)
+      flipped = Bytes.concat([good.slice(0, good.size - 1), Bytes.from_list([good[good.size - 1] + 1]).unwrap!])
+      for broken in [good.slice(0, 3), flipped, good.slice(0, 0)]
+        try File.open(file, "write", 1_000) do |handle| File.write_bytes(handle, broken, 1_000) end
+        none_kept = try loaded_saved(dir)
+        try Test.eq(none_kept.commit, 0)
+        try Test.eq(none_kept.removed, false)
+      end
+
+      ok()
     },
   )
 end

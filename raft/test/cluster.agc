@@ -453,6 +453,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   nodes = c.nodes.set(i, stepped.node)
   history = try Invariants.commits(accepted(heard, input, stepped), c.names, i, before, stepped, disks)
   history = try Invariants.applying(history, c.names, i, stepped, c.versions[i])
+  try keeping(history, c.names[i], replayed.saved, stepped.effects)
   history = try Invariants.reading(history, c.names, i, before, input, stepped)
   try Invariants.append_only(before, stepped.node)
   # `changing` reads what `commits` has just recorded, so it goes after it.
@@ -496,6 +497,18 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   )
 
   snapshotted(shelled_up, i, stepped.effects)
+end
+
+# What the node asks its storage to keep, against what the run committed and what its disk holds.
+def keeping(h: Invariants.History, name: String, disk: Core.Saved, effects: List[Core.Effect]) -> Result[Void]
+  for effect in effects
+    case effect
+      Core.Effect.SaveCommit(index, removed) -> try Invariants.keeping(h, name, disk, index, removed)
+      _ -> next
+    end
+  end
+
+  ok()
 end
 
 # The leader makes the record of a member that left when it takes a change or comes to lead, and the steps with the
@@ -544,7 +557,7 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
     history: Invariants.restarted(c.history, i, c.saved[i]),
   )
 
-  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, node.commit_index)
+  closed = try Shell.closing(held_by(back, i), i, back.history, back.starts, Log.base_index(node.log))
   note_vote(try shelled(back, i, closed), i)
 end
 
@@ -671,6 +684,8 @@ def replay(c: Cluster, i: Int, stepped: Core.Stepped) -> Result[Replayed]
   for effect in stepped.effects
     case effect
       Core.Effect.SaveVote(term, voted_for) -> now = now.with(term: term, voted_for: voted_for)
+      Core.Effect.SaveCommit(index, removed) -> now = now.with(commit: index, removed: removed)
+
       Core.Effect.Persist(_, _) -> writes = writes.push(effect)
       Core.Effect.SaveSnapshot(_, _) -> writes = writes.push(effect)
       Core.Effect.Deposed -> deposed = true

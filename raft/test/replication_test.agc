@@ -240,10 +240,10 @@ def test_a_leader_counts_itself_only_for_what_its_disk_has_and_a_follower_replie
   # a's disk has the entry 1, then 2: now it counts, and the entries are for the state machine.
   one = Core.step(waiting.node, Core.Input.Persisted(1, 1))
   try Test.eq(one.node.commit_index, 1)
-  try Test.eq(one.effects, [applying(one.node, 1)])
+  try Test.eq(one.effects, [applying(one.node, 1), Core.Effect.SaveCommit(1, false)])
   both = Core.step(one.node, Core.Input.Persisted(2, 1))
   try Test.eq(both.node.commit_index, 2)
-  Test.eq(both.effects, [applying(both.node, 2)])
+  Test.eq(both.effects, [applying(both.node, 2), Core.Effect.SaveCommit(2, false)])
 end
 
 def test_a_follower_replies_when_the_entries_are_on_its_disk_and_not_before() -> Result[Void]
@@ -262,13 +262,16 @@ def test_a_follower_replies_when_the_entries_are_on_its_disk_and_not_before() ->
   durable = Core.step(heard.node, Core.Input.Persisted(1, 1))
   try Test.eq(
     durable.effects,
-    [Core.Effect.Send("a", Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 1)))],
+    [
+      Core.Effect.Send("a", Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 1))),
+      Core.Effect.SaveCommit(1, false),
+    ],
   )
 
   # The same message again changes nothing and is answered at once: what it vouches for is on the disk.
   again = Core.step(durable.node, Core.Input.Received("a", Rpc.Message.Append(append)))
   try Test.eq(again.node.log, durable.node.log)
-  Test.eq(again.effects, durable.effects)
+  Test.eq(again.effects, durable.effects.take(1))
 end
 
 def test_a_follower_does_not_delete_a_committed_entry_even_when_a_leader_asks_it() -> Result[Void]
@@ -350,11 +353,11 @@ def test_a_single_node_commits_what_its_disk_has() -> Result[Void]
   led = Core.step(node, Core.Input.Tick(node.deadline))
   try Test.eq(led.node.commit_index, 0)
   written = Core.step(led.node, Core.Input.Persisted(1, 1))
-  try Test.eq(written.effects, [applying(written.node, 1)])
+  try Test.eq(written.effects, [applying(written.node, 1), Core.Effect.SaveCommit(1, false)])
   proposed = Core.step(written.node, Core.Input.Propose(Cluster.command(4)))
   try Test.eq(proposed.effects[0], Core.Effect.Accepted(2, 1))
   stored = Core.step(proposed.node, Core.Input.Persisted(2, 1))
-  Test.eq(stored.effects, [applying(stored.node, 2)])
+  Test.eq(stored.effects, [applying(stored.node, 2), Core.Effect.SaveCommit(2, false)])
 end
 
 # The effect that hands the state machine the entry at `index` of the log of the node.
@@ -491,7 +494,7 @@ def test_a_new_entry_goes_to_a_peer_with_nothing_in_flight_and_the_heartbeat_is_
   # b has the first of them on disk: it gets the rest in one message, before the entries that this commits are applied.
   written = Core.step(beat.node, Core.Input.Persisted(6, 1)).node
   reply = Core.step(written, Core.Input.Received("b", success(1, 2)))
-  try Test.eq(reply.effects.size, 2)
+  try Test.eq(reply.effects.size, 3)
   try Test.eq(reply.effects[1], applying(reply.node, 2))
   case reply.effects[0]
     Core.Effect.Send("b", Rpc.Message.Append(append)) -> Test.eq(append.entries.map(->(e) { e.index }), [3, 4, 5, 6])
@@ -530,7 +533,10 @@ def test_a_follower_sends_its_reply_before_it_applies() -> Result[Void]
   first = Core.step(Cluster.voter(Cluster.fresh()), Core.Input.Received("a", appended(1, "a", 0, 0, [entry(1, 1)], 0)))
   durable = Core.step(first.node, Core.Input.Persisted(1, 1))
   committed = Core.step(durable.node, Core.Input.Received("a", appended(1, "a", 1, 1, [], 1)))
-  Test.eq(committed.effects, [Core.Effect.Send("a", success(1, 1)), applying(committed.node, 1)])
+  Test.eq(
+    committed.effects,
+    [Core.Effect.Send("a", success(1, 1)), applying(committed.node, 1), Core.Effect.SaveCommit(1, false)],
+  )
 end
 
 def test_a_leader_sends_a_peer_whose_link_came_up_what_it_lacks_and_moves_no_other_time() -> Result[Void]

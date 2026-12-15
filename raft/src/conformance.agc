@@ -21,6 +21,10 @@
 ## that ends below its index is `raft.argument` (the index alone says what is kept: the term is the caller's business,
 ## and the base of the log takes the one of the snapshot), it is reported in the order of the writes, and one over
 ## 1 MiB is whole.
+##
+## The pair that `save_commit` was given last (a commit index and the removed flag) is what `load` gives after a
+## `close` and a new storage, never past the log that `load` gives, and a `save_commit` after `close` changes nothing.
+## A storage that keeps none fails that case: the member then starts as one of raft 0.2.0 did.
 
 import Log from "core/log"
 import Ports from "ports"
@@ -107,6 +111,7 @@ def cases() -> List[Case]
     Case(name: "a snapshot over 1 MiB is whole", body: &holds_a_big_snapshot),
     Case(name: "a snapshot keeps the version of the machine that made it", body: &keeps_the_machine_version),
     Case(name: "a snapshot keeps its members and a config entry its data", body: &keeps_the_members),
+    Case(name: "the commit index and the removed flag are what load gives after a close", body: &keeps_the_commit),
   ]
 end
 
@@ -543,6 +548,34 @@ def keeps_the_members(place: Place) -> Result[Void]
     ->(disk: Ports.Storage) {
       try expect(try snapshot_of(disk) == some(held), "the members after a reopen")
       expect(try log_of(disk) == [config], "the config entry after a reopen")
+    },
+  )
+end
+
+def keeps_the_commit(place: Place) -> Result[Void]
+  try using(
+    place,
+    ->(disk: Ports.Storage) {
+      saved = try disk.load.call()
+      try expect(saved.commit == 0 and not saved.removed, "no commit and no flag in a new place")
+      try disk.write.call(none, entries(1, 4, 1), nothing())
+      disk.save_commit.call(2, false)
+      disk.save_commit.call(3, true)
+      ok()
+    },
+  )
+
+  disk = try place.open.call()
+  saved = try disk.load.call()
+  disk.close.call()
+  try expect(saved.commit == 3 and saved.removed, "the last commit and flag that were given, after a reopen")
+  try expect(saved.commit <= Log.last_index(saved.log), "a commit that is not past the log")
+  disk.save_commit.call(4, false)
+  using(
+    place,
+    ->(again: Ports.Storage) {
+      held = try again.load.call()
+      expect(held.commit == 3 and held.removed, "a commit given after close changes nothing")
     },
   )
 end

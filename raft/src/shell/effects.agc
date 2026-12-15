@@ -17,6 +17,7 @@ import {GONE, Mailbox, Msg, tell} from "mailbox"
 ## input.
 def run[S](held: Held[S], input: Core.Input, client: Optional[Calls.Who]) -> Result[Held[S]]
   stepped = Core.step(held.node, input)
+  warn_refused(held.node, stepped.node)
   current = held.with(node: stepped.node)
   for effect in stepped.effects
     current = try carry(current, effect, client)
@@ -45,6 +46,11 @@ def close[S](held: Held[S]) -> Void
   _ = enact(held, Calls.Step(calls: held.calls, actions: actions))
 end
 
+## Whether the count of the messages dropped for their `uid` going from `before` to `after` is logged: the first, and
+## then one in each thousand, so a node that keeps talking as a member that it is not does not fill the log.
+## `Status.refused` has the count.
+def log_refused?(before: Int, after: Int) -> Bool = after != before and (after == 1 or after % REFUSED_LOG_EVERY == 0)
+
 ## A machine that supports versions up to `supported` cannot read a snapshot or a `Version` entry above it: it logs
 ## that and gives the error that ends the member, instead of applying what the others apply under rules that it does
 ## not have.
@@ -63,14 +69,30 @@ end
 
 private
 
+REFUSED_LOG_EVERY = 1_000
+
 # A report of the storage waits for room as long as REPORT_MS and is never dropped silently: when it cannot come in
 # the member ends.
 REPORT_MS = 5_000
+
+def warn_refused(before: Core.Node, node: Core.Node) -> Void
+  count = Core.refused(node)
+  if log_refused?(Core.refused(before), count)
+    Logger.warning(
+      "raft: dropped messages whose uid is not the one of their sender",
+      {"member": Core.me(node), "count": count.to_s},
+    )
+  end
+end
 
 def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Calls.Who]) -> Result[Held[S]]
   case effect
     Core.Effect.SaveVote(term, vote) ->
       try held.storage.save_vote.call(term, vote)
+      ok(held)
+
+    Core.Effect.SaveCommit(index, removed) ->
+      held.storage.save_commit.call(index, removed)
       ok(held)
 
     Core.Effect.Persist(after, entries) -> persist(held, after, entries)

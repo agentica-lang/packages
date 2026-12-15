@@ -1,5 +1,6 @@
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Effects from "../src/shell/effects"
 import Log from "../src/core/log"
 import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
@@ -31,6 +32,12 @@ end
 
 def hear(node: Core.Node, from: String, message: Rpc.Message) -> Core.Node
   Core.step(node, Core.Input.Received(from, message)).node
+end
+
+# The message was dropped and counted, and nothing else moved.
+def dropped(before: Core.Node, after: Core.Node) -> Result[Void]
+  try Test.eq(after.refused, before.refused + 1)
+  Test.eq(after.with(refused: before.refused), before)
 end
 
 def vote(uid: String, term: Int = 2) -> Rpc.Message
@@ -80,17 +87,17 @@ end
 def test_a_vote_counts_only_from_the_data_that_the_record_of_its_sender_names() -> Result[Void]
   asking = candidate()
   try Test.eq(asking.role, Core.Role.Candidate(["a"]))
-  try Test.eq(hear(asking, "b", vote("other")), asking)
-  try Test.eq(hear(asking, "b", vote("")), asking)
+  try dropped(asking, hear(asking, "b", vote("other")))
+  try dropped(asking, hear(asking, "b", vote("")))
   try Test.eq(hear(asking, "b", vote("ub")).role, Core.Role.Leader)
   # A vote that is not of the node that the group lists under that name does not even move the term.
-  try Test.eq(hear(asking, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 9, granted: false, uid: "other"))), asking)
+  try dropped(asking, hear(asking, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 9, granted: false, uid: "other"))))
   Test.eq(hear(asking, "b", Rpc.Message.Voted(Rpc.VoteReply(term: 9, granted: false, uid: "ub"))).term, 9)
 end
 
 def test_a_reply_moves_the_commit_only_from_the_data_that_the_record_of_its_sender_names() -> Result[Void]
   written = leader()
-  try Test.eq(hear(written, "b", ack(2, "other")), written)
+  try dropped(written, hear(written, "b", ack(2, "other")))
   try Test.eq(hear(written, "b", ack(2, "other")).commit_index, 0)
   Test.eq(hear(written, "b", ack(2, "ub")).commit_index, 2)
 end
@@ -99,7 +106,7 @@ def test_a_message_of_other_data_moves_no_term_and_is_not_answered() -> Result[V
   leading = committed()
   for message in [vote("other", term: 9), ack(2, "other", term: 9), chunk("other", 9), request("other", 9)]
     ignored = Core.step(leading, Core.Input.Received("b", message))
-    try Test.eq(ignored.node, leading)
+    try dropped(leading, ignored.node)
     try Test.eq(ignored.effects, [])
   end
 
@@ -108,10 +115,9 @@ def test_a_message_of_other_data_moves_no_term_and_is_not_answered() -> Result[V
   end
 
   follower = node_of("c", "uc")
-  try Test.eq(
-    Core.step(follower, Core.Input.Received("b", request("other", 3))),
-    Core.Stepped(node: follower, effects: []),
-  )
+  refused = Core.step(follower, Core.Input.Received("b", request("other", 3)))
+  try dropped(follower, refused.node)
+  try Test.eq(refused.effects, [])
 
   Test.eq(hear(follower, "b", request("ub", 3)).voted_for, some("b"))
 end
@@ -122,10 +128,10 @@ end
 
 def test_a_candidate_of_other_data_is_heard_only_when_its_log_is_ahead_and_the_node_does_not_lead() -> Result[Void]
   follower = node_of("c", "uc")
-  try Test.eq(hear(follower, "b", request("other", 9)), follower)
+  try dropped(follower, hear(follower, "b", request("other", 9)))
   try Test.eq(hear(follower, "b", ahead_request("other", 9)).term, 9)
   leading = committed()
-  try Test.eq(hear(leading, "b", ahead_request("other", 9)), leading)
+  try dropped(leading, hear(leading, "b", ahead_request("other", 9)))
   Test.eq(hear(leading, "b", ahead_request("ub", 9)).term, 9)
 end
 
@@ -305,11 +311,11 @@ def test_a_member_that_left_is_still_checked_after_a_snapshot_past_its_removal()
   made = Types.Snapshot(index: 3, term: 2, members: Core.members_at(settled, 3), bytes: "state".bytes)
   taken = Core.step(settled, Core.Input.Snapshotted(made)).node
   try Test.eq(taken.snapshot, some(made))
-  try Test.eq(hear(taken, "c", ack(3, "other", term: 9, round: round)), taken)
+  try dropped(taken, hear(taken, "c", ack(3, "other", term: 9, round: round)))
   try Test.eq(beat(hear(taken, "c", ack(3, "other", round: round))).progress.has_key?("c"), true)
   try Test.eq(beat(hear(taken, "c", ack(3, "uc", round: round))).progress.has_key?("c"), false)
   nothing = taken.with(progress: taken.progress.put("c", taken.progress["c"].with(record: none)))
-  Test.eq(hear(nothing, "c", ack(3, "uc", term: 9, round: round)), nothing)
+  dropped(nothing, hear(nothing, "c", ack(3, "uc", term: 9, round: round)))
 end
 
 # A leader that restarts, or is elected, with the removal of a member not committed in its log makes the progress of
@@ -322,7 +328,7 @@ def test_a_new_leader_keeps_the_record_of_a_member_whose_removal_it_inherits() -
   leading = hear(asking, "b", vote("ub"))
   try Test.eq(leading.role, Core.Role.Leader)
   try Test.eq(leading.progress["c"].record, some(record("c", "uc")))
-  try Test.eq(hear(leading, "c", ack(2, "other", term: 9)), leading)
+  try dropped(leading, hear(leading, "c", ack(2, "other", term: 9)))
   Test.eq(hear(leading, "c", ack(2, "uc", term: 9)).term, 9)
 end
 
@@ -384,4 +390,17 @@ def test_every_message_that_a_node_sends_carries_its_uid() -> Result[Void]
   )
 
   Test.eq(sent_uids(Core.step(success.node, Core.Input.Persisted(2, 2))), ["ub"])
+end
+
+# The messages that are dropped for their uid are counted, shown in the status, and logged the first time and once in a
+# thousand.
+def test_the_messages_dropped_for_their_uid_are_counted_in_the_status_and_logged_once_in_a_while() -> Result[Void]
+  node = candidate()
+  try Test.eq(Core.status(node, 0, 0).refused, 0)
+  once = hear(node, "b", vote("other"))
+  twice = hear(once, "b", vote("other"))
+  try Test.eq(Core.status(twice, 0, 0).refused, 2)
+  try Test.eq(Core.status(twice, 0, 0).blocked, [])
+  logged = (0..2_001).select(->(count) { Effects.log_refused?(count, count + 1) })
+  Test.eq(logged, [0, 999, 1_999])
 end
