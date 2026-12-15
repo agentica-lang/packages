@@ -2,7 +2,6 @@ import Cluster from "pkg/cluster/cluster"
 import Memstore from "../src/adapters/memstore"
 import Net from "../src/adapters/net"
 import Raft from "../src/raft"
-import Registry from "../src/adapters/registry"
 import Rpc from "../src/core/rpc"
 import Sites from "sites"
 
@@ -33,10 +32,11 @@ end
 
 def test_a_delivery_goes_to_the_member_of_its_group_and_to_no_one_else() -> Result[Void]
   heard: ATS[String, Int] = ATS.new()
-  groups: Registry.Registry[Net.Inbox] = Registry.new()
-  _ = Registry.put_new(groups, "one", held(heard, "one", ok()))
-  _ = Registry.put_new(groups, "two", held(heard, "two", ok()))
-  _ = Registry.put_new(groups, "full", held(heard, "full", error("full", kind: Raft.BUSY)))
+  groups = {
+    "one": held(heard, "one", ok()),
+    "two": held(heard, "two", ok()),
+    "full": held(heard, "full", error("full", kind: Raft.BUSY)),
+  }
 
   try Net.route(groups, delivery("a", envelope("two", "a")))
   try Test.eq(heard.to_map, {"two": 1})
@@ -119,7 +119,6 @@ def fits_at(max_frame_bytes: Int) -> Result[Void]
   try Test.eq(inbox.recv(Sites.WAIT_MS).unwrap!.body.size, transport.max_bytes)
   try Test.eq(String.from_bytes(inbox.recv(Sites.WAIT_MS).unwrap!.body).unwrap!, "last")
   try Test.eq(Sites.kind_of(transport.send.call("b", over)), Raft.TOO_LARGE)
-  try Test.eq(Sites.kind_of(transport.send.call("nobody", "x".bytes)), Raft.CLOSED)
   try Test.eq(Net.stats(net).failed, 0)
   Net.stop(net)
   try Cluster.stop(sender, 5_000)
@@ -190,7 +189,6 @@ def test_the_close_of_a_member_that_is_gone_leaves_the_member_that_took_its_plac
   try Test.eq(Sites.kind_of(Net.transport(net, "raft").listen.call(taker)), Raft.ARGUMENT)
   fresh.close.call()
   try Net.transport(net, "raft").listen.call(taker)
-  try Test.eq(Sites.kind_of(old.send.call("c", "x".bytes)), Raft.CLOSED)
   Net.stop(net)
   try Cluster.stop(node, 5_000)
   Sites.quiet(before)
@@ -248,5 +246,61 @@ def test_stop_frees_the_mailbox_and_the_watch_so_a_second_start_hears_each_event
   try Sites.eventually("the late message to be dropped", -> { ok(Cluster.dropped(node) == 1) })
   try Cluster.stop(node, 5_000)
   try Cluster.stop(peer, 5_000)
+  Sites.quiet(before)
+end
+
+# The ways in and out of a group that changes: a name that no group listed gets a writer with its first message, a
+# joiner that lists nobody answers the member that sent to it, and the writers end with the transport. Real sockets;
+# nothing waits for a time but a deadline. The idle time is long, so what is listed depends on what was sent and not
+# on the load; the end of an idle writer is in net_writers_test.agc and keeper_test.agc.
+def listening(net: Net.Net, heard: Channel[Bytes]) -> Result[Void]
+  Net.transport(net, "raft").listen.call(->(bytes: Bytes) { heard.send(bytes, 0) })
+end
+
+def writes_of(net: Net.Net, names: List[String]) -> Result[Void]
+  Sites.eventually("the writers #{names}", -> { ok(Net.writers(net) == names) })
+end
+
+def test_a_name_that_no_one_listed_gets_a_writer_with_its_first_message_and_the_writers_end_with_the_transport() -> Result[Void]
+  before = Task.pending_count()
+  a = try Sites.node("a")
+  c = try Sites.node("c")
+  # `a` lists "b", which does not exist, and `c` lists no one.
+  net_a = try Net.start(a, ["b"])
+  net_c = try Net.start(c, [])
+  at_a: Channel[Bytes] = Channel.new(8)
+  at_c: Channel[Bytes] = Channel.new(8)
+  try listening(net_a, at_a)
+  try listening(net_c, at_c)
+  try Sites.link(a, c)
+  try Test.eq(Net.writers(net_c), [])
+  try Test.eq(Net.writers(net_a), ["b"])
+
+  # Two groups of the node send to the same name: one writer, and the messages arrive in the order they were sent.
+  one = Net.transport(net_a, "raft")
+  two = Net.transport(net_a, "other")
+  try one.send.call("c", envelope("raft", "a"))
+  try two.send.call("c", envelope("raft", "a"))
+  try one.send.call("c", envelope("raft", "a"))
+  try writes_of(net_a, ["b", "c"])
+  for _ in 1..3
+    try Test.eq(at_c.recv(Sites.WAIT_MS), ok(envelope("raft", "a")))
+  end
+
+  # A node that lists no one answers the one that sent to it, and the answer opens its writer.
+  try Net.transport(net_c, "raft").send.call("a", envelope("raft", "c"))
+  try writes_of(net_c, ["a"])
+  try Test.eq(at_a.recv(Sites.WAIT_MS), ok(envelope("raft", "c")))
+  try Test.eq(Net.alive?(net_a), true)
+
+  # Stopping ends them all, and nothing starts one after it.
+  Net.stop(net_a)
+  try Test.eq(Net.writers(net_a), [])
+  try Test.eq(Sites.kind_of(one.send.call("c", envelope("raft", "a"))), Raft.CLOSED)
+  try Test.eq(Net.writers(net_a), [])
+  Net.stop(net_c)
+  try Test.eq(Net.writers(net_c), [])
+  try Cluster.stop(c, 5_000)
+  try Cluster.stop(a, 5_000)
   Sites.quiet(before)
 end

@@ -3,23 +3,28 @@
 
 import Types from "../types"
 
+## The key under which an outbox counts what it drops in the table it is given.
+DROPPED = "dropped"
+
 struct Outbox
   queue: Channel[Bytes]
   counts: ATS[String, Int]
   lock: Channel[Bool]
 end
 
-## An outbox that holds `capacity` messages, from 1.
-def new(capacity: Int) -> Outbox
+## An outbox that holds `capacity` messages, from 1. It counts what it drops in `counts` (under "dropped"), which a
+## transport shares among its outboxes, so that the count of the whole is one number that is right at every moment.
+def new(capacity: Int, counts: ATS[String, Int]) -> Outbox
   queue: Channel[Bytes] = Channel.new(capacity)
   lock: Channel[Bool] = Channel.new(1)
   _ = lock.send(true, 0)
-  Outbox(queue: queue, counts: ATS.new(), lock: lock)
+  Outbox(queue: queue, counts: counts, lock: lock)
 end
 
 ## Queues `bytes` after the ones that wait. A message that does not fit takes the place of the oldest, which is counted
-## as dropped, so the newest message always stays in. Many tasks may push: one at a time makes room and fills it. An
-## error says the outbox is closed.
+## as dropped, so the newest message always stays in. Many tasks may push: one at a time makes room and fills it, and a
+## task that is cancelled while it pushes leaves the outbox stuck (`raft.busy`), so a member never pushes: the transport
+## has one task that does. An error says the outbox is closed.
 def push(outbox: Outbox, bytes: Bytes) -> Result[Void]
   if not outbox.lock.recv(LOCK_MS).ok?
     # Only a pusher that was cancelled while it held the lock leaves it taken: the message is lost and counted.
@@ -43,12 +48,11 @@ def close(outbox: Outbox) -> Void
   outbox.queue.close
 end
 
-## How many messages were dropped for lack of room.
+## How many messages were dropped for lack of room, among all the outboxes that share the count.
 def dropped(outbox: Outbox) -> Int = outbox.counts.get(DROPPED).unwrap_or(0)
 
 private
 
-DROPPED = "dropped"
 # The wait for the lock is for the time of a pusher that is not run for a moment: what it holds takes no wait.
 LOCK_MS = 1_000
 

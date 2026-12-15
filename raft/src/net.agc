@@ -4,6 +4,7 @@ import Adapter from "adapters/net"
 
 export Adapter.MAILBOX
 export Adapter.QUEUE
+export Adapter.MAX_QUEUE
 export Adapter.Stats
 export Adapter.Inbox
 export Adapter.Net

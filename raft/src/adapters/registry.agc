@@ -1,5 +1,7 @@
 ## A table of names that tasks share, for values that an `ATS` cannot hold (functions): a channel of one item is the
-## lock, and a task that wants the table takes it and puts it back.
+## lock, and a task that wants the table takes it and puts it back. A task that is cancelled between the two leaves the
+## table taken for ever (about half of the cancels, packages#538), and the next one crashes: only `Memnet` and `Ticks`
+## use it, and no transport on a network does.
 
 struct Registry[V]
   cell: Channel[Map[String, V]]

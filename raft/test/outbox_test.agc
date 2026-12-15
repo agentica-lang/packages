@@ -28,6 +28,11 @@ struct Taker
   pushing: ATS[String, Int]
 end
 
+def fresh(capacity: Int) -> Outbox.Outbox
+  counts: ATS[String, Int] = ATS.new()
+  Outbox.new(capacity, counts)
+end
+
 def message(number: Int) -> Bytes = Bytes.from_list([number]).unwrap!
 
 def number_of(bytes: Bytes) -> Int = bytes[0]
@@ -54,7 +59,7 @@ end
 
 # A move below 0 takes the oldest message, the others push their number.
 def follows(capacity: Int, moves: List[Int]) -> Result[Void]
-  outbox = Outbox.new(capacity)
+  outbox = fresh(capacity)
   model = Model(held: [], dropped: 0)
   for move in moves
     if move < 0
@@ -83,7 +88,7 @@ def test_an_outbox_holds_the_newest_messages_in_order_and_counts_what_it_drops()
 end
 
 def test_a_closed_outbox_refuses_messages_and_gives_what_it_held() -> Result[Void]
-  outbox = Outbox.new(2)
+  outbox = fresh(2)
   try Outbox.push(outbox, message(1))
   Outbox.close(outbox)
   try Test.eq(Outbox.push(outbox, message(2)).ok?, false)
@@ -146,7 +151,7 @@ def run_pushers(outbox: Outbox.Outbox) -> Result[Void]
 end
 
 def test_many_pushers_leave_the_newest_messages_in_order_with_no_gap_and_the_drops_exact() -> Result[Void]
-  outbox = Outbox.new(CAPACITY)
+  outbox = fresh(CAPACITY)
   try run_pushers(outbox)
   left = leave(outbox)
   try Test.eq(left.size, CAPACITY)
@@ -164,7 +169,7 @@ def test_many_pushers_leave_the_newest_messages_in_order_with_no_gap_and_the_dro
 end
 
 def test_a_reader_and_many_pushers_lose_nothing_but_what_is_counted_and_keep_the_order() -> Result[Void]
-  outbox = Outbox.new(CAPACITY)
+  outbox = fresh(CAPACITY)
   pushing: ATS[String, Int] = ATS.new()
   taker = Task.spawn(&take_all, Taker(outbox: outbox, pushing: pushing))
   try run_pushers(outbox)
