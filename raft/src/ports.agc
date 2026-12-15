@@ -9,7 +9,11 @@ import Types from "types"
 ## the shell has made durable, not what it was asked to write), and the snapshot that it starts after, if any: then the
 ## log is based at the snapshot (`Log.based`), so it holds the entries after `snapshot.index`. `commit` is the last
 ## index that `save_commit` was given, or less (0 when it was never given), and `removed` its last flag: the member
-## starts with the entries up to `commit` applied, and a storage that keeps neither says 0 and false.
+## starts with the entries up to `commit` applied, and a storage that keeps neither says 0 and false. `uid` names the
+## data of this storage, made when the storage is first opened on an empty place and the same for ever after: a member
+## puts it in what it says to the others, and a member that is added to a group is told apart by it from one that had
+## its name before. A storage that keeps none, or one that was filled by raft 0.2.0, says "" and its member is as it
+## was: it is held by its name. A copy of the files of a member is the same data: do not run two members on it.
 struct Saved
   term: Int
   voted_for: Optional[String]
@@ -17,6 +21,7 @@ struct Saved
   snapshot: Optional[Types.Snapshot] = none
   commit: Int = 0
   removed: Bool = false
+  uid: String = ""
 end
 
 ## What `apply` gives: the next state and the reply of the command, the bytes that its caller gets.
@@ -148,6 +153,13 @@ end
 ## draws fresh entropy on each start, as the contract of the core asks, and with a number its election timeouts
 ## repeat. A member holds at most `max_pending` commands and as many reads that wait for an answer (those of its
 ## callers, and those that followers forward to it); one more is refused with `raft.busy` and nothing is done.
+##
+## `join` starts a member that is not one of the first members of its group: its `members` are the ones to be reached,
+## and it need not be in them. It starts with no members of its own, so it never campaigns and never makes a group,
+## whatever `members` says (`Status.joined` is false), until its storage holds a list of the group that has it by its
+## uid. Keep `join` in the options of that member on every start: it is of no effect once the list is there. It needs a
+## storage that keeps a uid (`raft.argument` for one that does not). With no `join` a member is one of the first
+## members of its group, so `members` hold it.
 struct Config
   members: List[String]
   group: String = "raft"
@@ -157,4 +169,5 @@ struct Config
   seed: Optional[Int] = none
   max_pending: Int = 1_024
   snapshot_every: Int = 4_096
+  join: Bool = false
 end

@@ -17,6 +17,9 @@ CHANGE_NOT_PERMITTED = "raft.change_not_permitted"
 UNSUPPORTED_VERSION = "raft.unsupported_version"
 # A member whose storage says that the group removed it: it never starts again on that storage.
 REMOVED = "raft.removed"
+# A member that starts as one that the group lists under its name with other data: its storage is not the one of that
+# member.
+IDENTITY = "raft.identity"
 # The version that a group has before its first `Version` entry: 0, which every machine supports.
 MACHINE_VERSION = 0
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
@@ -108,7 +111,8 @@ end
 ## members that have the log up to their target and are not made voters, and why. `refused` counts the messages dropped
 ## since this member started because their `uid` is not the one that the record of their sender holds (a member that
 ## lost its data, or a name that was replaced): a number that keeps growing says that a node talks as a member that it
-## is not.
+## is not. `joined` is whether the members that the node knows hold it: false for a member that started with `join`
+## and has not been added, which waits (it never campaigns), and for one that the group removed.
 struct Status
   role: Role
   term: Int
@@ -118,6 +122,7 @@ struct Status
   version: Int
   blocked: List[Blocked] = []
   refused: Int = 0
+  joined: Bool = true
 end
 
 ## Whether the data of `uid` is the one that the record of `member` names: a record with no `uid` names any.

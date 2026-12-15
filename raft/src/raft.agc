@@ -39,6 +39,7 @@ export Types.TIMEOUT
 export Types.TOO_LARGE
 export Types.UNKNOWN
 export Types.REMOVED
+export Types.IDENTITY
 export Types.UNSUPPORTED_VERSION
 export Member.Ref
 export Member.command
@@ -47,6 +48,7 @@ export Member.local_query
 export Member.query
 export Member.status
 export Member.stop
+export Member.uid
 
 ## Starts this member of the group, as a follower, with what its storage holds. The members of the group are
 ## `config.members` and this one is the address of the transport. Start the members from the task that will stop

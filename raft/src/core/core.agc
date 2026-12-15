@@ -158,6 +158,15 @@ def blocked(node: Node) -> List[Types.Blocked] = Replication.blocked(node)
 ## How many messages the node dropped because their `uid` is not the one of the record of their sender.
 def refused(node: Node) -> Int = node.refused
 
+## Whether the storage `saved` holds a list that has the member `me` with the data `uid`, which a member that joins has
+## to see before it is held by the lists of the group.
+def listed?(me: String, uid: String, saved: Ports.Saved) -> Bool
+  Members.listed_with?(me, uid, saved.log, saved.snapshot)
+end
+
+## Whether the record of the node's own name in its members is of other data than its own (see `Node.foreign?`).
+def stranger?(node: Node) -> Bool = foreign?(node)
+
 ## Whether a committed change took the node out of the group (see `Node.removed`).
 def removed?(node: Node) -> Bool = node.removed
 
@@ -213,6 +222,7 @@ def status(node: Node, applied: Int, version: Int) -> Types.Status
     version: version,
     blocked: blocked(node),
     refused: node.refused,
+    joined: Members.holds?(node.config, node.members),
   )
 end
 

@@ -26,6 +26,15 @@ def vote(dir: String, log: String) -> Result[Void]
   ok()
 end
 
+# The uid of an empty directory is durable before the storage is given, so before the member says anything.
+def made(dir: String, log: String) -> Result[Void]
+  mark(log, "begin")
+  disk = try Disk.storage(dir)
+  mark(log, "opened")
+  disk.close.call()
+  ok()
+end
+
 def append(dir: String, log: String) -> Result[Void]
   disk = try Disk.storage(dir)
   mark(log, "begin")
@@ -171,6 +180,7 @@ def run(scenario: String, dir: String, log: String) -> Result[Void]
   case scenario
     "vote" -> vote(dir, log)
     "append" -> append(dir, log)
+    "uid" -> made(dir, log)
     "commit" -> commit(dir, log)
     "roll" -> roll(dir, log)
     "cut" -> cut(dir, log)

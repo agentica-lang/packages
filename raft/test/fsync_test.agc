@@ -92,6 +92,10 @@ def test_a_vote_is_fsynced_with_its_directory_before_save_vote_returns() -> Resu
   ordered("vote", ->(dir: String) { ["mark begin", "fsync #{dir}/vote.tmp ", "fsync #{dir} ", "mark voted"] })
 end
 
+def test_the_uid_is_fsynced_with_its_directory_before_the_storage_is_given() -> Result[Void]
+  ordered("uid", ->(dir: String) { ["mark begin", "fsync #{dir}/uid.tmp ", "fsync #{dir} ", "mark opened"] })
+end
+
 def test_a_write_is_reported_after_the_fsync_of_its_segment_and_the_directory_that_holds_it() -> Result[Void]
   ordered("append", ->(dir: String) { ["mark begin", "fsync #{dir} ", "fdatasync #{segment(dir, 1)}", "mark done1"] })
 end

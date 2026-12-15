@@ -30,11 +30,17 @@
 ## directory may be lost with it. The fsync of a directory is that of `Path.replace`, which is none on Windows, and a
 ## failure of it is not reported by std.
 ##
+## `uid` is the data of the directory (`disk/identity`): the first open of an empty directory makes the file `uid` and
+## fsyncs it and the directory before the storage is given, so the member has it before its first message, and a crash
+## after it finds the same one. A directory with data and no such file (raft 0.2.0) has none and keeps none. Copy no
+## directory of a member to another machine to start a second member: the copy has the same uid, and the group would
+## see one member.
+##
 ## `load` gives the commit that the file holds (0 for a directory of raft 0.2.0, or a file that is missing or damaged,
 ## with a warning), whatever the log is; the member refuses a commit past it.
 ##
 ## `load` is `raft.corrupt` for a sealed segment that is not whole, a gap or an overlap of the indexes, or a vote file
-## that is damaged or cannot be read (only a missing one is no vote): the log was damaged after it was made durable,
+## or a uid file that is damaged or cannot be read (only a missing one is no vote, and no uid): the log was damaged after it was made durable,
 ## and nothing here repairs it. The operator keeps the directory and does not edit the segments by hand. Starting
 ## the member on an empty directory is a member with no memory: it may vote again in a term in which it voted (see
 ## the page of the package for when that is acceptable).
@@ -42,6 +48,7 @@
 import Log from "../core/log"
 import Ports from "../ports"
 import Commit from "disk/commit"
+import Identity from "disk/identity"
 import Segments from "disk/segments"
 import Snapshot from "disk/snapshot"
 import Types from "../types"
@@ -280,8 +287,15 @@ end
 def serve(writer: Writer) -> Result[Void]
   case lock(writer.dir)
     ok(_) ->
-      _ = writer.started.send(true, SEND_MS)
-      work(writer)
+      case Identity.ensure(writer.dir)
+        ok(_) ->
+          _ = writer.started.send(true, SEND_MS)
+          work(writer)
+
+        error(e) ->
+          writer.started.close(e)
+          error(e)
+      end
 
     error(e) ->
       writer.started.close(e)
@@ -558,6 +572,7 @@ def saved(dir: String, snapshot: Optional[Types.Snapshot], entries: List[Types.E
   end
 
   commit = Commit.load(dir)
+  uid = try Identity.load(dir)
   ok(
     Ports.Saved(
       term: vote.term,
@@ -566,6 +581,7 @@ def saved(dir: String, snapshot: Optional[Types.Snapshot], entries: List[Types.E
       snapshot: snapshot,
       commit: commit.index,
       removed: commit.removed,
+      uid: uid,
     ),
   )
 end

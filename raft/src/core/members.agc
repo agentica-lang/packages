@@ -86,6 +86,17 @@ end
 ## Whether `members` hold the node of `config`: one of them is its own record (`Node.own?`).
 def holds?(config: Config, members: List[Types.Member]) -> Bool = members.any?(->(member) { own?(config, member) })
 
+## Whether a list of the log or of the snapshot that a storage holds has the member `me` with the data `uid`: the node
+## has seen the entry that adds it. The lists count when they are appended, as they take effect then.
+def listed_with?(me: String, uid: String, log: Log.Log, snapshot: Optional[Types.Snapshot]) -> Bool
+  held = snapshot.map(->(taken) { taken.members }).unwrap_or([])
+  lists: List[List[Types.Member]] = Log.of_kind(log, Types.EntryKind.Config).map(
+    ->(entry) { read(entry).unwrap_or([]) },
+  )
+
+  ([held] + lists).any?(->(members) { members.any?(->(member) { member.name == me and member.uid == uid }) })
+end
+
 ## Whether `members` may be those of a snapshot: a list that a group can have, or none (a snapshot of 0.2.0 does not
 ## say, and the options do).
 def listed?(members: List[Types.Member]) -> Bool = members.empty? or valid?(members)
