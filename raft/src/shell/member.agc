@@ -206,6 +206,28 @@ def command[S](member: Ref[S], bytes: Bytes, timeout_ms: Int = 5_000) -> Result[
   answer
 end
 
+## Adds the member `name`, whose storage has the uid `uid` (`Raft.uid` of that member), to the group: the leader
+## takes it as a `Promotable` that gets the log and is made a voter when it has caught up (`Status.members` shows it),
+## and the call is answered when the change is committed and applied by this member. From any member: a follower that
+## knows the leader forwards it, one hop. The member must be started with `join` and the uid of its storage. A name or
+## uid that is not valid, or no uid, is `raft.argument`, and the name of a member of the group with another uid is
+## `raft.already_member`. The same call again, as after a timeout, is ok when the record is there with this uid,
+## once its entry is committed. `raft.change_not_permitted` when another change is not committed yet or the leader has
+## not committed an entry of its term, and `raft.not_leader` with no leader known: nothing was done, ask again.
+## `raft.unknown` or `raft.timeout` say that the change may have been done: ask again or read `Status.members`.
+def add_member[S](member: Ref[S], name: String, uid: String, timeout_ms: Int = 5_000) -> Result[Void]
+  edited(member, Types.Edit.Add(name, uid), timeout_ms)
+end
+
+## Removes the member `name` from the group, on the same terms as `add_member`. A name that the group has not is ok,
+## so that the call again after a timeout does not look like a failure. The last voter cannot be removed
+## (`raft.argument`). The leader may be removed, by itself or by another: it leads until the change is committed. The
+## group needs a majority of the members that stay: a removal while another member is down can leave one that no
+## change can commit, and the call times out.
+def remove_member[S](member: Ref[S], name: String, timeout_ms: Int = 5_000) -> Result[Void]
+  edited(member, Types.Edit.Remove(name), timeout_ms)
+end
+
 ## A linearizable read: `read` applied to a state that has every command that was answered before the call. The
 ## leader confirms with a round of heartbeats that it still leads, and a follower asks the leader for the point to wait
 ## for in its own state. `raft.not_leader` when there is no leader or it changed on the way: ask again, a read has no
@@ -283,6 +305,13 @@ def max(a: Int, b: Int) -> Int
   end
 end
 
+def edited[S](member: Ref[S], edit: Types.Edit, timeout_ms: Int) -> Result[Void]
+  try Types.check_edit(edit)
+  answer = try asked(Actor.call(member.actor.address, timeout_ms) do |reply| Msg.Edit(edit, reply) end)
+  _ = try answer
+  ok()
+end
+
 def asked[T](result: Result[T]) -> Result[T]
   case result
     ok(_) -> result
@@ -323,7 +352,8 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
     Msg.Rpc(bytes) -> go_on(held, Inbound.receive(held, bytes))
     Msg.Persisted(index, term) -> go_on(held, Effects.run(held, Core.Input.Persisted(index, term), none))
     Msg.Tick -> beat(held)
-    Msg.Command(bytes, reply) -> command_of(held, bytes, reply)
+    Msg.Command(bytes, reply) -> call_of(held, Rpc.Ask.Command(bytes), reply)
+    Msg.Edit(edit, reply) -> call_of(held, Rpc.Ask.Edit(edit), reply)
     Msg.Query(reply) -> query_of(held, reply)
     Msg.State(reply) ->
       _ = Actor.reply(reply, held.state)
@@ -341,10 +371,11 @@ def serve[S](held: Held[S], message: Msg[S]) -> Actor.Step[Held[S]]
   end
 end
 
-def command_of[S](held: Held[S], bytes: Bytes, reply: Actor.Reply[Result[Bytes]]) -> Actor.Step[Held[S]]
+# A command, or an edit of the members, whose caller waits in the table of the commands.
+def call_of[S](held: Held[S], ask: Rpc.Ask, reply: Actor.Reply[Result[Bytes]]) -> Actor.Step[Held[S]]
   issued = Calls.issue(held.calls)
   waiting = held.with(calls: issued.calls, commands: held.commands.put(issued.id, reply))
-  case Inbound.call(waiting, Calls.Who.Local(issued.id), Rpc.Ask.Command(bytes))
+  case Inbound.call(waiting, Calls.Who.Local(issued.id), ask)
     ok(next) -> Actor.continue(next)
     error(e) ->
       _ = Actor.reply(reply, error(e.message, kind: e.kind))

@@ -85,11 +85,15 @@ struct SnapshotReply
   uid: String = ""
 end
 
-## What a follower asks of the leader for a caller of its own: to take a command, or to say how far the log must be
-## applied for a read to be linearizable (the read index, thesis 6.4.1).
+## What a follower asks of the leader for a caller of its own: to take a command, to say how far the log must be
+## applied for a read to be linearizable (the read index, thesis 6.4.1), or to make an edit of the members. The leader
+## answers an edit with the index of its `Config` entry (`Answer.Index`) once that entry is applied.
+## A member of a version that has no `Edit` does not decode the message and drops it, so the follower that asked gets
+## `raft.timeout`.
 enum Ask
   Command(Bytes)
   Read
+  Edit(Types.Edit)
 end
 
 ## A call that a follower hands to the leader. The `id` is the follower's and comes back in the answer. A node that

@@ -110,6 +110,9 @@ def arrive(c: Carried, i: Int, h: Invariants.History, node: Core.Node, who: Call
     Calls.Arrival.Propose(bytes, caller) ->
       ok(c.with(inputs: c.inputs.push(Next(input: Core.Input.Propose(bytes), client: some(caller)))))
 
+    Calls.Arrival.Edit(edit, caller) ->
+      ok(c.with(inputs: c.inputs.push(Next(input: Core.Input.Edit(edit), client: some(caller)))))
+
     Calls.Arrival.Ask(calls, id) ->
       held = c.with(shell: c.shell.with(calls: calls))
       ok(held.with(inputs: held.inputs.push(Next(input: Core.Input.Read(id), client: none))))

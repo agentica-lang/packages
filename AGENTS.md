@@ -408,7 +408,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a
                      time, uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of
-                     data), calls_test.agc the rules of the pure `Calls` (forwarding, term moved, timeouts, parked
+                     data), calls_test.agc the rules of the pure `Calls` (the edits of the members too: `Calls.applied_change`, `Settled`, `Kind.Change`; forwarding, term moved, timeouts, parked
                      reads, deposed, admission), and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
@@ -506,7 +506,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
-                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity) the
+                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity), member_change_test.agc (`Raft.add_member` and `remove_member` through followers and the leader, with a leader that falls) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
                      versions_test.agc the rules of the versions scripted (every member, not a majority; a new leader
                      does not write the version again; what a reply says), member_versions_test.agc a rolling upgrade on

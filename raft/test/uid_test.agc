@@ -305,7 +305,7 @@ def rejected(stepped: Core.Stepped) -> List[String]
   stepped.effects.flat_map(
     ->(effect) {
       case effect
-        Core.Effect.Rejected(kind) -> [kind]
+        Core.Effect.Rejected(kind, _) -> [kind]
         _ -> []
       end
     },

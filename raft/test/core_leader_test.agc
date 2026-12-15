@@ -112,7 +112,15 @@ def test_the_accessors_tell_the_role_the_leader_and_and_who_a_call_is_forwarded_
   try Test.eq(Core.forward_to(leader), none)
   Test.eq(
     Core.status(leader, 0, 0),
-    Types.Status(role: Types.Role.Leader, term: 1, leader: some("a"), commit: 0, applied: 0, version: 0),
+    Types.Status(
+      role: Types.Role.Leader,
+      term: 1,
+      leader: some("a"),
+      commit: 0,
+      applied: 0,
+      version: 0,
+      members: Types.voters(["a"]),
+    ),
   )
 end
 

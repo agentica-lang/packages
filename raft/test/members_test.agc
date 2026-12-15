@@ -58,7 +58,7 @@ def rejected(stepped: Core.Stepped) -> List[String]
   stepped.effects.flat_map(
     ->(effect) {
       case effect
-        Core.Effect.Rejected(kind) -> [kind]
+        Core.Effect.Rejected(kind, _) -> [kind]
         _ -> []
       end
     },
@@ -118,6 +118,38 @@ def test_a_leader_takes_one_change_at_a_time_and_of_one_member() -> Result[Void]
   end
 
   ok()
+end
+
+def edited(node: Core.Node, edit: Types.Edit) -> Core.Stepped = Core.step(node, Core.Input.Edit(edit))
+
+# A leader makes the list of an edit from its own, and one that changes nothing says where the entry that holds it is.
+def test_a_leader_plans_an_edit_from_its_own_list_and_one_that_changes_nothing_waits_for_its_entry() -> Result[Void]
+  leader = committed()
+  added = edited(leader, Types.Edit.Add("d", "ud"))
+  try Test.assert(added.effects.any?(->(effect) { effect == Core.Effect.Accepted(2, 1) }), "no Accepted")
+  d = added.node.members.select(->(member) { member.name == "d" })
+  try Test.eq(d.map(->(member) { member.membership }), [Types.Membership.Promotable])
+  try Test.eq(d.map(->(member) { member.uid }), ["ud"])
+  try Test.eq(d.map(->(member) { member.target }), [some(2)])
+  # Asked again while the entry is not committed: the same record, so it waits for that entry. The options say it is
+  # committed when the log has no entry.
+  try Test.eq(edited(added.node, Types.Edit.Add("d", "ud")).effects, [Core.Effect.Settled(2)])
+  try Test.eq(edited(leader, Types.Edit.Remove("z")).effects, [Core.Effect.Settled(0)])
+  removed = edited(leader, Types.Edit.Remove("c"))
+  try Test.eq(Types.names(removed.node.members), ["a", "b"])
+  # The refusals: another uid for a name, the last voter, a name or uid that is not valid, and a change that is open.
+  try Test.eq(rejected(edited(added.node, Types.Edit.Add("d", "other"))), [Types.ALREADY_MEMBER])
+  try Test.eq(rejected(edited(leader, Types.Edit.Add("a", "x"))), [Types.ALREADY_MEMBER])
+  try Test.eq(rejected(edited(added.node, Types.Edit.Add("e", "ue"))), [Types.CHANGE_NOT_PERMITTED])
+  for bad in [Types.Edit.Add("e", ""), Types.Edit.Add("e", "a b"), Types.Edit.Add("", "u"), Types.Edit.Add("e f", "u")]
+    try Test.eq(rejected(edited(leader, bad)), [Types.ARGUMENT])
+  end
+
+  single = Core.recover(Cluster.config(["a"], "a", 3), 0, Cluster.fresh()).unwrap!
+  alone = Core.step(single, Core.Input.Tick(single.deadline)).node
+  try Test.eq(alone.role, Core.Role.Leader)
+  try Test.eq(rejected(edited(alone, Types.Edit.Remove("a"))), [Types.ARGUMENT])
+  Test.eq(edited(node_of("b", Cluster.fresh()), Types.Edit.Remove("c")).effects, [Core.Effect.NotLeader(none)])
 end
 
 def test_a_node_that_does_not_lead_takes_no_change() -> Result[Void]

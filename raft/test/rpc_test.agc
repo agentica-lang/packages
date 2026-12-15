@@ -106,9 +106,14 @@ def appends() -> Prop.Gen[Rpc.AppendEntries]
   end
 end
 
+# A read, or by the size of the bytes a command, an addition or a removal.
 def ask_of(read: Bool, bytes: Bytes) -> Rpc.Ask
   if read
     Rpc.Ask.Read
+  elsif bytes.size % 3 == 1
+    Rpc.Ask.Edit(Types.Edit.Add("n#{bytes.size}", "u#{bytes.size}"))
+  elsif bytes.size % 3 == 2
+    Rpc.Ask.Edit(Types.Edit.Remove("n#{bytes.size}"))
   else
     Rpc.Ask.Command(bytes)
   end
@@ -201,6 +206,16 @@ def test_every_message_is_read_back_as_it_was_written() -> Result[Void]
   Prop.roundtrip(envelopes(), ->(e) { Rpc.encode(e).unwrap! }, Prop.Config(runs: 100), ->(bytes) { Rpc.decode(bytes) })
 end
 
+def test_an_edit_that_a_follower_forwards_is_read_back_as_it_was_written() -> Result[Void]
+  for edit in [Types.Edit.Add("n3", "9f3a"), Types.Edit.Remove("n3")]
+    message = Rpc.Message.Forward(Rpc.Forward(id: 7, ask: Rpc.Ask.Edit(edit)))
+    bytes = try Rpc.encode(Rpc.Envelope(group: "g", from: "n1", message: message))
+    try Test.eq((try Rpc.decode(bytes)).message, message)
+  end
+
+  ok()
+end
+
 def failure_of(kind: String) -> Result[Rpc.Answer]
   answer = Rpc.Message.Forwarded(Rpc.Forwarded(id: 1, answer: Rpc.Answer.Failed(kind)))
   bytes = try Rpc.encode(Rpc.Envelope(group: "g", from: "a", message: answer))
@@ -214,6 +229,7 @@ def test_a_failed_answer_keeps_the_kinds_of_the_package_and_any_other_kind_is_un
   try Test.eq(try failure_of(Types.BUSY), Rpc.Answer.Failed(Types.BUSY))
   try Test.eq(try failure_of(Types.NOT_LEADER), Rpc.Answer.Failed(Types.NOT_LEADER))
   try Test.eq(try failure_of(Types.CHANGE_NOT_PERMITTED), Rpc.Answer.Failed(Types.CHANGE_NOT_PERMITTED))
+  try Test.eq(try failure_of(Types.ALREADY_MEMBER), Rpc.Answer.Failed(Types.ALREADY_MEMBER))
   try Test.eq(try failure_of("raft.invented"), Rpc.Answer.Failed(Types.UNKNOWN))
   # A member that ends with it answers nothing: a peer that sends it is wrong.
   try Test.eq(try failure_of(Types.UNSUPPORTED_VERSION), Rpc.Answer.Failed(Types.UNKNOWN))

@@ -505,7 +505,7 @@ end
 def test_a_command_over_the_limit_is_rejected_and_one_under_it_is_taken() -> Result[Void]
   leader = leader_with(Cluster.config(["a", "b", "c"], "a", 3).with(max_bytes: 80))
   big = Core.step(leader, Core.Input.Propose(Bytes.from_list(List.repeat(1, 100)).unwrap!))
-  try Test.eq(big.effects, [Core.Effect.Rejected(Types.TOO_LARGE)])
+  try Test.eq(big.effects, [Core.Effect.Rejected(Types.TOO_LARGE, "raft: the command is too large for a frame")])
   try Test.eq(big.node.log, leader.log)
   small = Core.step(leader, Core.Input.Propose(Cluster.command(1)))
   Test.eq(small.effects[0], Core.Effect.Accepted(2, 1))
@@ -516,7 +516,7 @@ end
 def test_a_command_that_cannot_be_encoded_is_rejected_even_when_the_limit_is_above_what_term_writes() -> Result[Void]
   leader = leader_with(Cluster.config(["a", "b", "c"], "a", 3).with(max_bytes: 100_000_000))
   huge = Core.step(leader, Core.Input.Propose(("x" * 67_108_864).bytes))
-  try Test.eq(huge.effects, [Core.Effect.Rejected(Types.TOO_LARGE)])
+  try Test.eq(huge.effects, [Core.Effect.Rejected(Types.TOO_LARGE, "raft: the command is too large for a frame")])
   try Test.eq(huge.node.log, leader.log)
   small = Core.step(leader, Core.Input.Propose(Cluster.command(1)))
   Test.eq(small.effects[0], Core.Effect.Accepted(2, 1))

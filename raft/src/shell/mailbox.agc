@@ -30,6 +30,7 @@ enum Msg[S]
   Persisted(Int, Int)
   Tick
   Command(Bytes, Actor.Reply[Result[Bytes]])
+  Edit(Types.Edit, Actor.Reply[Result[Bytes]])
   State(Actor.Reply[S])
   Query(Actor.Reply[Result[S]])
   Leader(Actor.Reply[Optional[String]])
@@ -45,6 +46,7 @@ def counted?[S](message: Msg[S]) -> Bool
     Msg.Persisted(_, _) -> true
     Msg.Tick -> true
     Msg.Command(_, _) -> false
+    Msg.Edit(_, _) -> false
     Msg.State(_) -> false
     Msg.Query(_) -> false
     Msg.Leader(_) -> false
