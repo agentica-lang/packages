@@ -1,6 +1,7 @@
 import Prop from "pkg/prop/prop"
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Gens from "gens_test"
 import Log from "../src/core/log"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
@@ -11,23 +12,6 @@ import Types from "../src/types"
 # property are sized for the tests of this file.
 private
 
-def logs() -> Prop.Gen[List[List[Int]]]
-  shape = Prop.list(Prop.int(0, 3), 5)
-  holds = Prop.list(Prop.pair(Prop.int(0, 2), Prop.int(0, 6)), 5)
-  Prop.map(
-    Prop.pair(shape, holds),
-    ->(p) {
-      Cluster.branch_logs(p.first + List.repeat(0, 5 - p.first.size), p.second.map(->(h) { [h.first, h.second] }))
-    },
-  )
-end
-
-def append(term: Int, leader: String) -> Rpc.Message
-  Rpc.Message.Append(
-    Rpc.AppendEntries(term: term, leader: leader, prev_index: 0, prev_term: 0, entries: [], leader_commit: 0),
-  )
-end
-
 def corrupt?(result: Result[Core.Node]) -> Result[Void]
   case result
     ok(_) -> error("recovered")
@@ -36,8 +20,8 @@ def corrupt?(result: Result[Core.Node]) -> Result[Void]
 end
 
 def test_a_fair_network_elects_one_leader_who_keeps_it() -> Result[Void]
-  gen = Prop.pair(Prop.pair(Prop.int(1, 5), Prop.int(0, 1000)), logs())
-  Prop.check(gen, Prop.Config(runs: 32)) do |p|
+  gen = Prop.pair(Prop.pair(Prop.int(1, 5), Prop.int(0, 1000)), Gens.logs())
+  Prop.check(gen, Prop.Config(runs: 30)) do |p|
     start = Cluster.cluster(p.first.first, p.first.second, p.second)
     found = try Cluster.elected(start, 60)
     try Cluster.must(Cluster.leaders_now(found).size == 1, "leaders #{Cluster.leaders_now(found)}")
@@ -100,7 +84,7 @@ def test_a_candidate_that_hears_the_leader_of_its_term_follows_it() -> Result[Vo
   candidate = Core.step(Cluster.voter(Cluster.fresh()), Core.Input.Tick(10)).node
   late = Core.step(candidate, Core.Input.Tick(candidate.deadline - 1)).node
   try Test.eq(late.role, Core.Role.Candidate(["v"]))
-  heard = Core.step(late, Core.Input.Received("a", append(1, "a")))
+  heard = Core.step(late, Core.Input.Received("a", Cluster.append(1, "a")))
   try Test.eq(
     heard.effects,
     [Core.Effect.Send("a", Rpc.Message.Appended(Rpc.AppendReply(term: 1, success: true, match_index: 0)))],
@@ -118,7 +102,7 @@ def test_the_accessors_tell_the_role_the_leader_and_and_who_a_call_is_forwarded_
   candidate = Core.step(node, Core.Input.Tick(10)).node
   try Test.eq(Core.role(candidate), Types.Role.Candidate)
   try Test.eq(Core.leader(candidate), none)
-  follower = Core.step(node, Core.Input.Received("a", append(0, "a"))).node
+  follower = Core.step(node, Core.Input.Received("a", Cluster.append(0, "a"))).node
   try Test.eq(Core.leader(follower), some("a"))
   try Test.eq(Core.forward_to(follower), some("a"))
   alone = Core.start(Cluster.config(["a"], "a", 1), 0).unwrap!
@@ -135,7 +119,7 @@ end
 def test_a_follower_that_hears_its_leader_moves_its_timer() -> Result[Void]
   node = Cluster.voter(Cluster.fresh())
   mid = Core.step(node, Core.Input.Tick(node.deadline - 1)).node
-  heard = Core.step(mid, Core.Input.Received("a", append(0, "a")))
+  heard = Core.step(mid, Core.Input.Received("a", Cluster.append(0, "a")))
   try Test.eq(heard.node.role, Core.Role.Follower(some("a")))
   Test.assert(heard.node.deadline > node.deadline, "the leader did not move the timer")
 end

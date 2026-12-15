@@ -1,15 +1,14 @@
 import Prop from "pkg/prop/prop"
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Gens from "gens_test"
 import Log from "../src/core/log"
 import Rpc from "../src/core/rpc"
 
-# The election rules of the core, the votes: first a property over a small simulated cluster (the full simulator
-# comes in
-# P1.4), the safety rules under a random schedule of ticks, deliveries, drops, duplicates and restarts, and then the
-# rules of a vote and of a candidate one by one, as scripts. The leaders and the roles are in core_leader_test.agc. A
-# test file runs with a budget of a million steps for each test it has, pooled, so the runs of a property are sized for
-# the tests of its file.
+# The election rules of the core, the votes: first a property over a small simulated cluster, the safety rules under a
+# random schedule of ticks, deliveries, drops, duplicates and restarts, and then the rules of a vote and of a candidate
+# one by one, as scripts. The leaders and the roles are in core_leader_test.agc. A test file runs with a budget of a
+# million steps for each test it has, pooled, so the runs of a property are sized for the tests of its file.
 private
 
 struct Case
@@ -28,21 +27,10 @@ end
 
 def show_case(c: Case) -> String = "#{c.size} nodes, seed #{c.seed}, logs #{c.logs}: #{Cluster.ops_text(c.ops)}"
 
-def logs() -> Prop.Gen[List[List[Int]]]
-  shape = Prop.list(Prop.int(0, 3), 5)
-  holds = Prop.list(Prop.pair(Prop.int(0, 2), Prop.int(0, 6)), 5)
-  Prop.map(
-    Prop.pair(shape, holds),
-    ->(p) {
-      Cluster.branch_logs(p.first + List.repeat(0, 5 - p.first.size), p.second.map(->(h) { [h.first, h.second] }))
-    },
-  )
-end
-
 def cases() -> Prop.Gen[Case]
   step = Prop.pair(Prop.int(0, 15), Prop.pair(Prop.int(0, 4), Prop.int(0, 19)))
   head = Prop.pair(Prop.one_of([3, 5]), Prop.int(0, 1000))
-  Prop.map_shown(Prop.pair(head, Prop.pair(logs(), Prop.list(step, 120))), &show_case) do |p|
+  Prop.map_shown(Prop.pair(head, Prop.pair(Gens.logs(), Prop.list(step, 120))), &show_case) do |p|
     size = p.first.first
     Case(
       size: size,
@@ -88,12 +76,6 @@ def hears(node: Core.Node, from: String, message: Rpc.Message) -> Core.Node
 end
 
 def vote(term: Int) -> Rpc.Message = Rpc.Message.Voted(Rpc.VoteReply(term: term, granted: true))
-
-def append(term: Int, leader: String) -> Rpc.Message
-  Rpc.Message.Append(
-    Rpc.AppendEntries(term: term, leader: leader, prev_index: 0, prev_term: 0, entries: [], leader_commit: 0),
-  )
-end
 
 def test_election_safety_and_the_rules_of_a_vote_hold_under_any_schedule() -> Result[Void]
   Prop.check(cases(), Prop.Config(runs: 40)) do |c|
@@ -195,7 +177,7 @@ def test_a_stale_term_is_refused_and_a_later_term_makes_a_follower() -> Result[V
   try Test.eq(stale.effects, [Core.Effect.Send("a", Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: false)))])
   refused = Rpc.AppendReply(term: 3, success: false, match_index: 0)
   try Test.eq(
-    Core.step(ahead, Core.Input.Received("a", append(2, "a"))).effects,
+    Core.step(ahead, Core.Input.Received("a", Cluster.append(2, "a"))).effects,
     [Core.Effect.Send("a", Rpc.Message.Appended(refused))],
   )
 

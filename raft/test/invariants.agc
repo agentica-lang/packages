@@ -26,7 +26,7 @@ LEFT_UNKNOWN = "-"
 ## disk was lost and it came back as a member of other data: a vote is kept for each of them, as the node has not voted
 ## in any term that its data did not see. `counted` has, by "voter/term", the candidate that counted the vote of the
 ## voter in that term. `outpaced` is, for each node, whether it has refused a voter of its members for a log behind its
-## own since the last leader it heard: the leave of a member that does not vote to start an election.
+## own since the last leader it heard and not used: the leave of a member that does not vote to start one election.
 struct History
   leaders: Map[Int, String]
   votes: Map[String, String]
@@ -349,6 +349,13 @@ end
 ## so it goes after `commits` in the step of a node (`Cluster.drive`).
 def changing(h: History, before: Core.Node, after: Core.Node) -> Result[Void]
   name = after.config.me
+  if retired_in_term(before, after) and after.role != Core.Role.Leader
+    try must(
+      Log.term_at(after.log, after.commit_index) == some(after.term),
+      "#{name} stopped leading in term #{after.term} with no entry of the term committed",
+    )
+  end
+
   if after.role == Core.Role.Leader
     try must(
       leads_as_voter?(after) or led_out?(h, after) or elected_outside?(after),
@@ -738,7 +745,8 @@ def leave(h: History, i: Int, before: Core.Node, stepped: Core.Stepped, input: C
         try must(h.outpaced[i], "#{me} asked for votes as a member that does not vote, and refused no voter before")
       end
 
-      ok(h)
+      # The leave is for one election: the next needs another request of a voter that it refuses.
+      ok(h.with(outpaced: h.outpaced.set(i, h.outpaced[i] and not campaign)))
 
     Core.Input.Received(from, message) ->
       cleared = node.term > before.term or hears_leader?(node, from, message)

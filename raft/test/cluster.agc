@@ -235,6 +235,13 @@ end
 ## The command of the n-th proposal.
 def command(n: Int) -> Bytes = Bytes.from_list([n % 256]).unwrap!
 
+## The heartbeat of the leader `leader` of `term`, which holds nothing.
+def append(term: Int, leader: String) -> Rpc.Message
+  Rpc.Message.Append(
+    Rpc.AppendEntries(term: term, leader: leader, prev_index: 0, prev_term: 0, entries: [], leader_commit: 0),
+  )
+end
+
 ## The no-op that a leader of `term` writes at `index`.
 def noop(index: Int, term: Int) -> Types.Entry
   Types.Entry(index: index, term: term, kind: Types.EntryKind.Noop, data: Bytes.from_list([]).unwrap!)

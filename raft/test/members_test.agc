@@ -298,11 +298,11 @@ def test_a_member_that_does_not_vote_gets_the_log_and_is_not_counted_in_a_commit
   try Test.eq(hear(written, "b", reply(1, 2)).commit_index, 2)
   # The one that does not vote and has the entry makes no majority with the leader.
   try Test.eq(hear(written, "d", reply(1, 2)).commit_index, 1)
-  # A node that comes back on that log asks the voters only, and wins with one of them.
+  # A node that comes back on that log asks every member, and counts the votes of the voters only: it wins with one.
   log = Log.append(Log.empty(), [config_entry_of(1, 1, Types.voters(names()) + [learner()])])
   back = node_of("a", Core.Saved(term: 1, voted_for: none, log: log))
   asking = Core.step(back, Core.Input.Tick(back.deadline))
-  try Test.eq(requests_to(asking).sort, ["b", "c"])
+  try Test.eq(requests_to(asking).sort, ["b", "c", "d"])
   vote = Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: true))
   try Test.eq(hear(asking.node, "d", vote).role == Core.Role.Leader, false)
   Test.eq(hear(asking.node, "b", vote).role, Core.Role.Leader)
@@ -1024,15 +1024,72 @@ def test_a_member_that_does_not_vote_asks_for_votes_only_after_refusing_a_voter_
   try Test.eq(listen(d, "b", Cluster.request(1, "b", 2, 1)).node.outpaced, false)
   refused = listen(d, "b", Cluster.request(3, "b", 2, 1)).node
   try Test.eq(refused.outpaced, true)
-  # The leave ends with the leader that it hears, and with a restart.
+  # The leave is for one election, and ends with the leader that it hears, and with a restart.
+  once = Core.step(refused, Core.Input.Tick(refused.deadline)).node
+  try Test.eq(once.outpaced, false)
+  try Test.eq(requests_to(Core.step(once, Core.Input.Tick(once.deadline))), [])
   append = Rpc.AppendEntries(term: 3, leader: "a", prev_index: 0, prev_term: 0, entries: [], leader_commit: 0)
   followed = hear(refused, "a", Rpc.Message.Append(append))
   try Test.eq(followed.outpaced, false)
   try Test.eq(requests_to(Core.step(followed, Core.Input.Tick(followed.deadline))), [])
+  install = Rpc.InstallSnapshot(
+    term: 3,
+    leader: "a",
+    last_index: 0,
+    last_term: 0,
+    members: [],
+    offset: 0,
+    data: "".bytes,
+    done: true,
+  )
+
+  try Test.eq(hear(refused, "a", Rpc.Message.Install(install)).outpaced, false)
+  # A voter that refuses a log behind its own is no cause, and the member that a committed entry made a learner asks no
+  # vote.
+  voter = listen(behind("a", false), "b", Cluster.request(2, "b", 1, 1))
+  try Test.eq(sent_to(voter, "b"), [Rpc.Message.Voted(Rpc.VoteReply(term: 2, granted: false))])
+  try Test.eq(voter.node.outpaced, false)
+  demoted = hears_entries(
+    [
+      config_entry_of(
+        1,
+        1,
+        Types.voters(["a", "b"]) + [Types.Member(name: "c", membership: Types.Membership.NonVoter)],
+      ),
+    ],
+    1,
+  )
+
+  try Test.eq(requests_to(Core.step(demoted, Core.Input.Tick(demoted.deadline))), [])
   back = Core.recover(Cluster.config(names(), "d", 3), 0, Core.saved(refused)).unwrap!
   try Test.eq(requests_to(Core.step(back, Core.Input.Tick(back.deadline))), [])
   # A node that holds the record of other data under its name is not that member: it asks for nothing.
   other = stray(record: "x", uid: "u")
   asked = listen(other, "b", Cluster.request(3, "b", 2, 1)).node
   Test.eq(requests_to(Core.step(asked, Core.Input.Tick(asked.deadline))), [])
+end
+
+# The entries that list `d` as a member that catches up are committed on `d` (the open change held it as a leader
+# in the
+# test above): it retires when an entry of its own term is, and not at an ack or a write before.
+def test_a_member_that_does_not_vote_retires_only_when_an_entry_of_its_term_is_committed() -> Result[Void]
+  entries = [Cluster.noop(1, 1), config_entry_of(2, 1, Types.voters(names()) + [joining()])]
+  append = Rpc.AppendEntries(term: 1, leader: "a", prev_index: 0, prev_term: 0, entries: entries, leader_commit: 2)
+  heard = Core.step(node_of("d", Cluster.fresh()), Core.Input.Received("a", Rpc.Message.Append(append))).node
+  d = Core.step(heard, Core.Input.Persisted(2, 1)).node
+  try Test.eq(d.commit_index, 2)
+  refused = listen(d, "b", Cluster.request(2, "b", 1, 1)).node
+  asked = Core.step(refused, Core.Input.Tick(refused.deadline)).node
+  vote = Rpc.Message.Voted(Rpc.VoteReply(term: 3, granted: true))
+  led = listen(listen(asked, "a", vote).node, "b", vote).node
+  try Test.eq(led.role, Core.Role.Leader)
+  try Test.eq(Log.last_term(led.log), 3)
+  written = Core.step(led, Core.Input.Persisted(3, 3)).node
+  try Test.eq(written.role, Core.Role.Leader)
+  first = hear(written, "a", reply(3, 3))
+  try Test.eq(first.role, Core.Role.Leader)
+  try Test.eq(first.commit_index, 2)
+  done = hear(first, "b", reply(3, 3))
+  try Test.eq(done.commit_index, 3)
+  Test.eq(done.role, Core.Role.Follower(none))
 end

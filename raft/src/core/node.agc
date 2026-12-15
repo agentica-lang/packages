@@ -108,8 +108,9 @@ end
 ## that a leader is sending; the term changing drops them. `logged_version` is the version of the last `Version` entry
 ## of the log, or of the snapshot when it has none, that a leader keeps to raise it and never lower it: it is only
 ## kept up to date while the node leads. `outpaced` is set when a node that does not vote refused the request of a voter
-## because its own log is ahead of the voter's, and it is cleared by the next leader that the node hears or when it
-## steps down: it is the leave to ask for votes without being a voter (`Election.vote`).
+## because its own log is ahead of the voter's, and it is cleared by the election that it starts, by the next leader
+## that the node hears and when it steps down: it is the leave to ask for votes without being a voter, once for each
+## request that a voter makes (`Election.vote`).
 struct Node
   config: Config
   members: List[Types.Member]

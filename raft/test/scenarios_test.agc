@@ -689,6 +689,38 @@ def test_a_member_that_does_not_vote_with_the_longest_log_leads_until_it_commits
   Test.eq(c.nodes[3].commit_index >= 3, true)
 end
 
+# The state that asks for no vote of the member with the longest log. n1 is gone for good. n2 committed the addition of
+# n3 and then appended its own removal, which no one else has; n0 has nothing; n3 has the no-op of term 2 that
+# n1 wrote.
+# None of n0 and n2 can win without n3 (its log is the longest), and n3 is no voter of its list: it must be asked, to
+# refuse n2 and to start its own election, and the voters of its list elect it.
+def test_a_member_that_does_not_vote_is_asked_for_a_vote_and_refuses_the_candidate_that_its_log_is_ahead_of() -> Result[Void]
+  adding = (
+    Types.voters(["n0", "n1", "n2"]) +
+    [Types.Member(name: "n3", membership: Types.Membership.Promotable, target: some(2), uid: Invariants.uid_of(3, 0))]
+  )
+
+  removing = adding.select(->(member) { member.name != "n2" })
+  base = [
+    Cluster.noop(1, 1),
+    Types.Entry(index: 2, term: 1, kind: Types.EntryKind.Config, data: Members.data(adding).unwrap!),
+  ]
+
+  leaving = base + [Types.Entry(index: 3, term: 1, kind: Types.EntryKind.Config, data: Members.data(removing).unwrap!)]
+  disks = [
+    Core.Saved(term: 2, voted_for: some("n1"), log: Log.empty()),
+    Core.Saved(term: 2, voted_for: none, log: Log.empty()),
+    Core.Saved(term: 1, voted_for: none, log: Log.append(Log.empty(), leaving)),
+    Core.Saved(term: 2, voted_for: none, log: Log.append(Log.empty(), base + [Cluster.noop(3, 2)])),
+  ]
+
+  c = try settle(Cluster.shaped(3, 64, disks, 1_000_000, 262_144, spare: 1), [0, 2, 3], 1)
+  try Test.eq(c.history.leaders.values.include?("n3"), true)
+  leaders = Cluster.leaders_now(c)
+  try Test.eq(leaders.size, 1)
+  Test.eq(leaders.include?("n3"), false)
+end
+
 def first_plan() -> Sim.Plan
   Sim.Plan(
     size: 4,

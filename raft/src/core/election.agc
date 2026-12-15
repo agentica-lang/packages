@@ -14,7 +14,9 @@ import {
 } from "node"
 
 ## A new term in which the node asks for the votes of its peers, after voting for itself when it is a voter: a node
-## that its own latest list leaves out asks them as well and counts only theirs (thesis 4.2.2). Only a leader has a
+## that its own latest list leaves out asks them as well and counts only theirs (thesis 4.2.2). The members that do not
+## vote are asked too, and their answers count for nothing (`heard_from?`): one whose log is ahead of the candidate's
+## is `outpaced` by it, and may be the only one that can win. Only a leader has a
 ## progress, and `catch_up` is the only way out of leading, so there is none to clear.
 def campaign(node: Node) -> Stepped
   candidate = arm(
@@ -24,6 +26,7 @@ def campaign(node: Node) -> Stepped
       role: Role.Candidate(own_ballots(node)),
       ack: none,
       incoming: none,
+      outpaced: false,
     ),
   )
 
@@ -40,7 +43,7 @@ def campaign(node: Node) -> Stepped
 
     Stepped(
       node: candidate,
-      effects: voter_peers(candidate).map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
+      effects: peers(candidate).map(->(peer) { Effect.Send(peer, Rpc.Message.Request(request)) }),
     )
   end
 end
@@ -135,8 +138,6 @@ end
 def outpaces?(node: Node, candidate: String, request: Rpc.RequestVote) -> Bool
   (
     non_voting?(node) and
-    not foreign?(node) and
-    node.role != Role.Leader and
     request.term == node.term and
     voter_peers(node).include?(candidate) and
     not up_to_date?(node.log, request)

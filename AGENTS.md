@@ -326,9 +326,12 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      a candidate whose log is ahead; one that refused a voter of its list for that reason is `outpaced`
                      (`Node.outpaced`, set in `Election.vote`, cleared by the next leader it hears, by a step down and
                      by a restart) and campaigns at its timeout, counting none of its own vote and only the voters of
-                     its list; if elected it leads until an entry of its term is committed and steps down then, as
+                     its list (a candidate asks every member, the ones that do not vote too, so that such a member is asked: their
+                     answers are never heard); if elected it leads until an entry of its term is committed and steps down then, as
                      the leader that its removal took out: one that refused nobody, a joining node and a node of other
-                     data (`foreign?`) stay quiet), every member gets the log and holds the version back; a node that
+                     data (`foreign?`) stay quiet; the limit that stays: a group in which no node can win by these rules
+                     although a majority of its committed voters lives, as an uncommitted change raised the majority
+                     that the longest log needs), every member gets the log and holds the version back; a node that
                      is `joining` (`Config.joining`) starts with no members and never elects itself from its options; the
                      uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
                      carry it; `trusts?` says whether a message is of the data that the record of its sender names (a
@@ -369,8 +372,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that does not vote and that no uncommitted change took out campaigns only after it refused a voter
                      for a log behind its own since the last leader it heard, read from what it sent and from the
                      message that made it a follower; `ballots`: a candidate counts only the votes of the voters of its
-                     list; `changing`: a leader that is no voter was elected as a listed member and has committed no
-                     entry of its term), and those
+                     list; `changing`: a leader that is no voter was elected as a listed member, has committed no entry of
+                     its term, and retires only when it has), and those
                      of the versions (a plan has `versions` for the nodes and a restart upgrades one by `newest`;
                      `applying` checks that no node is handed an entry under a version that it does not support, that
                      the version never goes down and that a snapshot has the version of its entries);
@@ -433,7 +436,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      average (1.7 at most: 0.7 and 1.6 for a run of the changes property). The two random properties
                      of core_test.agc (the election safety, with 12 other tests) and core_leader_test.agc (the fair
                      network, with 7), the files closest to their budget (two files pool 23 million steps where
-                     one had 22), run 40 and 32 times, a run costing about 0.25 million: 45 and 36 failed one run in 30.
+                     one had 22), run 40 and 30 times, a run costing about 0.25 million (45 and 36 failed one run in
+                     30; at 0.8 million a file fails one run in four), and `logs()` is in gens_test.agc, the one
+                     test file that `prop` allows to hold it for the others.
                      sim_test.agc and scenarios_test.agc at 4 runs a property passed 60 runs in a row at the default:
                      size the `prop` runs for the file (4 a property, 2 for the calls, the changes and every fault at
                      once; RAFT_SIM_RUNS and the nightly workflow raise them, with `--max-steps unlimited`;

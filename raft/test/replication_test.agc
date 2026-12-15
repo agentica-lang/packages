@@ -1,6 +1,7 @@
 import Prop from "pkg/prop/prop"
 import Cluster from "cluster"
 import Core from "../src/core/core"
+import Gens from "gens_test"
 import Log from "../src/core/log"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
@@ -25,22 +26,10 @@ def show_case(c: Case) -> String
   "#{c.size} nodes, batch #{c.batch}, seed #{c.seed}, logs #{c.logs}: #{Cluster.ops_text(c.ops)}"
 end
 
-# Logs that a cluster could hold, from the branches of `Cluster.branch_logs`.
-def logs() -> Prop.Gen[List[List[Int]]]
-  shape = Prop.list(Prop.int(0, 3), 5)
-  holds = Prop.list(Prop.pair(Prop.int(0, 2), Prop.int(0, 6)), 5)
-  Prop.map(
-    Prop.pair(shape, holds),
-    ->(p) {
-      Cluster.branch_logs(p.first + List.repeat(0, 5 - p.first.size), p.second.map(->(h) { [h.first, h.second] }))
-    },
-  )
-end
-
 def cases() -> Prop.Gen[Case]
   step = Prop.pair(Prop.int(0, 15), Prop.pair(Prop.int(0, 4), Prop.int(0, 19)))
   head = Prop.pair(Prop.pair(Prop.one_of([3, 5]), Prop.one_of([1, 2, 64])), Prop.int(0, 1000))
-  Prop.map_shown(Prop.pair(head, Prop.pair(logs(), Prop.list(step, 120))), &show_case) do |p|
+  Prop.map_shown(Prop.pair(head, Prop.pair(Gens.logs(), Prop.list(step, 120))), &show_case) do |p|
     size = p.first.first.first
     Case(
       size: size,
@@ -66,7 +55,7 @@ end
 def test_a_fair_network_commits_every_command_on_every_member() -> Result[Void]
   gen = Prop.pair(
     Prop.pair(Prop.pair(Prop.int(1, 5), Prop.one_of([1, 2, 64])), Prop.int(0, 1000)),
-    Prop.pair(logs(), Prop.int(1, 4)),
+    Prop.pair(Gens.logs(), Prop.int(1, 4)),
   )
 
   Prop.check(gen, Prop.Config(runs: 15)) do |p|

@@ -367,7 +367,12 @@ def test_a_leader_that_is_no_voter_and_no_leader_that_was_taken_out_has_committe
   try Invariants.changing(h, leading, leading)
   try refused(Invariants.changing(h, leading, leading.with(commit_index: 2)), "committed an entry of its term")
   try refused(Invariants.changing(h, leading, leading.with(members: Types.voters(["n1", "n2"]))), "not a voter of")
-  Invariants.changing(h, leading, leading.with(commit_index: 2, role: Core.Role.Follower(none)))
+  try Invariants.changing(h, leading, leading.with(commit_index: 2, role: Core.Role.Follower(none)))
+  # It does not retire before an entry of its term is committed, though the entry of its list is.
+  refused(
+    Invariants.changing(h, leading, leading.with(role: Core.Role.Follower(none))),
+    "no entry of the term committed",
+  )
 end
 
 def test_a_member_that_does_not_vote_asks_for_votes_only_after_it_refused_a_voter_behind_its_log() -> Result[Void]
@@ -395,7 +400,9 @@ def test_a_member_that_does_not_vote_asks_for_votes_only_after_it_refused_a_vote
   behind = Cluster.request(3, "n1", 0, 0)
   noted = try Invariants.leave(h, 0, node, refusing, Core.Input.Received("n1", behind))
   try Test.eq(noted.outpaced, [true, false, false])
-  try Invariants.leave(noted, 0, node, asking, Core.Input.Tick(9))
+  used = try Invariants.leave(noted, 0, node, asking, Core.Input.Tick(9))
+  try Test.eq(used.outpaced[0], false)
+  try refused(Invariants.leave(used, 0, node, asking, Core.Input.Tick(9)), "refused no voter")
   level = Cluster.request(3, "n1", 1, 1)
   try Test.eq(Invariants.leave(h, 0, node, refusing, Core.Input.Received("n1", level)).unwrap!.outpaced[0], false)
   try Test.eq(Invariants.leave(h, 0, node, refusing, Core.Input.Received("n2", behind)).unwrap!.outpaced[0], false)
