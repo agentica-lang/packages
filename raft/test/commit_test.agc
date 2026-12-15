@@ -217,6 +217,64 @@ def test_a_snapshot_that_is_newer_than_the_commit_file_removes_the_node_that_it_
   Test.eq((try recovered("b", saved.with(removed: true))).removed, false)
 end
 
+# A commit file below the base of the snapshot says nothing past it: the node has given its base already, so it gives
+# no pair until something changes, and the one that it gives when only the flag changes is the base and not the lower
+# index of its file.
+def test_a_node_that_recovers_with_a_commit_below_its_snapshot_has_given_its_base_and_gives_it_with_a_new_flag() -> Result[Void]
+  cut = Types.Snapshot(index: 3, term: 1, members: Types.voters(["a", "b", "c"]), bytes: "state".bytes)
+  saved = Core.Saved(term: 1, voted_for: none, log: Log.based(3, 1), snapshot: some(cut), commit: 1)
+  node = try recovered("c", saved)
+  try Test.eq(node.commit_index, 3)
+  grown = Rpc.AppendEntries(
+    term: 1,
+    leader: "a",
+    prev_index: 3,
+    prev_term: 1,
+    entries: [command_entry(4)],
+    leader_commit: 3,
+  )
+
+  held = Core.step(node, Core.Input.Received("a", Rpc.Message.Append(grown))).node
+  try Test.eq(saves(Core.step(held, Core.Input.Persisted(4, 1)).effects), [])
+  install = Rpc.InstallSnapshot(
+    term: 1,
+    leader: "a",
+    last_index: 5,
+    last_term: 1,
+    members: Types.voters(["a", "b"]),
+    offset: 0,
+    data: "state".bytes,
+    done: true,
+    machine_version: 0,
+  )
+
+  taken = Core.step(node, Core.Input.Received("a", Rpc.Message.Install(install)))
+  try Test.eq(taken.node.removed, true)
+  Test.eq(saves(taken.effects), [Core.Effect.SaveCommit(3, true)])
+end
+
+# What a node saves has the commit index that it gave, which does not dip while a snapshot of the leader replaces the
+# log and the disk has reported nothing of it.
+def test_what_a_node_saves_has_the_commit_index_that_it_gave_while_a_snapshot_replaces_its_log() -> Result[Void]
+  log = Log.append(Log.empty(), [command_entry(1), command_entry(2), command_entry(3)])
+  node = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: 3))
+  install = Rpc.InstallSnapshot(
+    term: 2,
+    leader: "a",
+    last_index: 8,
+    last_term: 2,
+    members: Types.voters(["a", "b", "c"]),
+    offset: 0,
+    data: "state".bytes,
+    done: true,
+    machine_version: 0,
+  )
+
+  taken = Core.step(node, Core.Input.Received("a", Rpc.Message.Install(install)))
+  try Test.eq(taken.node.persisted, 0)
+  Test.eq(Core.saved(taken.node).commit, 3)
+end
+
 def steps_of_commit(size: Int) -> Result[Int]
   log = Log.append(Log.empty(), (1..size).map(->(index) { command_entry(index) }))
   node = try recovered("b", Core.Saved(term: 1, voted_for: none, log: log, commit: size - 10))

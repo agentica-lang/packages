@@ -78,13 +78,13 @@ end
 ## hears and cannot answer), and `Deafen` what the leader would hear, so that it still sends.
 ## `Wipe(n, ticks)` takes the node `n` (modulo the group) down and brings it back after the ticks on an empty disk and
 ## with another uid: it has lost its votes and its entries. A wipe loses data, which no rule of Raft survives for more
-## than a minority of the voters, so it is done only to a node that the options do not list (the records of the
-## members of the options have no uid, and a record with none is not checked), that runs, and whose disk the group
-## does not need: the other members of the quorum of each committed entry hold it by themselves, and more than half of
-## the voters of every list that the run may go back to are neither gone nor wiped (as for `Gone`). A node that was
-## wiped comes back into the group by a removal and an addition, two changes; until then it is no member that the
-## rules wait for. It comes back as a node that is joining, so it never campaigns here: what a wiped node that
-## campaigns does to the others is covered by `uid_test` only.
+## than a minority of the voters, so it is done only to a node that the group does not list now (a member of the options
+## has a record with no uid, which is not checked, so while it is listed a wiped disk would be taken for it), that
+## runs, and whose disk the group does not need: the other members of the quorum of each committed entry hold it by
+## themselves, and more than half of the voters of every list that the run may go back to are neither gone nor wiped
+## (as for `Gone`). A node that was wiped comes back into the group by a removal and an addition, two changes; until
+## then it is no member that the rules wait for. It comes back as a node that is joining, with the lists of the group
+## that name the old data before its own record: it must not campaign by them (`Invariants.campaigning`).
 enum Act
   Propose(Int)
   Read(Int)
@@ -869,10 +869,12 @@ def wipe(s: Sim, i: Int, ticks: Int) -> Sim
 end
 
 def wipeable?(s: Sim, i: Int) -> Bool
-  return false if i < s.cluster.initial or not s.up[i] or s.gone[i]
+  return false if not s.up[i] or s.gone[i]
 
   history = s.cluster.history
   committed = Invariants.members_after(history.committed, history.committed.size, Cluster.initial_names(s.cluster))
+  return false if i < s.cluster.initial and Types.names(committed).include?(s.cluster.names[i])
+
   lists = s.cluster.nodes.map(->(node) { node.members }).select(->(members) { not members.empty? })
   emptied = s.cluster.saved.set(i, Cluster.fresh())
   name = s.cluster.names[i]

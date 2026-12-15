@@ -8,6 +8,7 @@
 
 import Core from "../src/core/core"
 import Log from "../src/core/log"
+import Members from "../src/core/members"
 import Rpc from "../src/core/rpc"
 import Types from "../src/types"
 import Versions from "../src/core/versions"
@@ -670,22 +671,17 @@ def counted_only?(before: Core.Node, stepped: Core.Stepped) -> Bool
   )
 end
 
-# The step has no effect, but for the replay that the first step of a node that came back puts in.
+# The step has no effect, but for the one `Apply` of the replay that the first step of a node that came back puts in:
+# the entries after the base that its state machine is at, up to its commit index.
 def replay_only?(before: Core.Node, stepped: Core.Stepped) -> Bool
-  (
-    stepped.effects.empty? or
-    (
-      before.resume.some? and
-      stepped.effects.all?(
-        ->(effect) {
-          case effect
-            Core.Effect.Apply(_) -> true
-            _ -> false
-          end
-        },
-      )
-    )
-  )
+  stepped.effects.empty? or replayed_by?(before, stepped.effects)
+end
+
+def replayed_by?(before: Core.Node, effects: List[Core.Effect]) -> Bool
+  case before.resume
+    some(at) -> effects == [Core.Effect.Apply(Log.from(before.log, at + 1).take(before.commit_index - at))]
+    none -> false
+  end
 end
 
 ## The uid of the record that a node holds under a name, empty when it holds none or the record has none. A member that
@@ -768,6 +764,32 @@ def says(uid: String, me: String, effect: Core.Effect) -> Result[Void]
 
     _ -> ok()
   end
+end
+
+## A node asks for votes only by a record that names its own data: the data of its disk in a list of its log or of its
+## snapshot, or the options when the disk is the one that the run started with (their records have no uid). A node that
+## took the name of another disk, and replays the lists that held that one, is not that member, whatever the lists say.
+def campaigning(uid: String, started: Bool, stepped: Core.Stepped) -> Result[Void]
+  asking = stepped.effects.any?(
+    ->(effect) {
+      case effect
+        Core.Effect.Send(_, Rpc.Message.Request(_)) -> true
+        _ -> false
+      end
+    },
+  )
+
+  node = stepped.node
+  lists: List[List[Types.Member]] = Log.of_kind(node.log, Types.EntryKind.Config).map(
+    ->(entry) { Members.read(entry).unwrap_or([]) },
+  )
+
+  snapshot = node.snapshot.map(->(snapshot) { snapshot.members }).unwrap_or([])
+  named = ([snapshot] + lists).any?(
+    ->(members) { members.any?(->(member) { member.name == node.config.me and member.uid == uid }) },
+  )
+
+  must(not asking or started or named, "#{node.config.me} asks for votes, and no list names its data #{uid}")
 end
 
 ## One vote is counted by one candidate in a term: the voter of data that a candidate counted for a term is counted by no

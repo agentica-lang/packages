@@ -451,6 +451,7 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
   try must(stepped.node.term >= before.term, "#{c.names[i]} went from term #{before.term} to #{stepped.node.term}")
   try Invariants.stranger(c.history, before, stepped, input)
   try Invariants.signed(uid(c, i), stepped)
+  try Invariants.campaigning(uid(c, i), listed_at_start?(c, i), stepped)
   heard = try Invariants.counting(Invariants.hearing(c.history, stepped, input), before, stepped, input)
   heard = try Invariants.leave(heard, i, before, stepped, input)
   try Invariants.ballots(stepped)
@@ -522,9 +523,8 @@ def drive(c: Cluster, i: Int, input: Core.Input, client: Optional[Calls.Who] = n
 end
 
 # What `forgot` is for node `i` after a step: a snapshot that it restored makes it not know when the entries that it
-# skipped hold something that its list does not (an Add and a Remove of its data inside it), and a step that it
-# was right
-# in makes it know again.
+# skipped hold something that its list does not (an Add and a Remove of its data inside it), and a step that it was
+# right in makes it know again.
 def forgetting(c: Cluster, i: Int, matched: Bool, blind: Bool) -> List[Bool]
   if blind
     c.forgot.set(i, true)
@@ -535,9 +535,8 @@ def forgetting(c: Cluster, i: Int, matched: Bool, blind: Bool) -> List[Bool]
   end
 end
 
-# Whether the step restored a snapshot after which the lists that the node saw (those up to its old commit index,
-# and the
-# one of the snapshot) say something else than every committed entry does.
+# Whether the step restored a snapshot after which the lists that the node saw (those up to its old commit index, and
+# the one of the snapshot) say something else than every committed entry does.
 def blinded(h: Invariants.History, c: Cluster, i: Int, before: Core.Node, stepped: Core.Stepped) -> Bool
   return false if restores(stepped.effects) == 0
 
@@ -551,8 +550,12 @@ end
 # wipe makes another uid): a record with its uid, or one with none for a member of the options. It does not read the
 # rules of the core, so a name that another disk held before is not the node.
 def own_record?(c: Cluster, i: Int, member: Types.Member) -> Bool
-  member.name == c.names[i] and (member.uid == uid(c, i) or (member.uid.empty? and i < c.initial))
+  member.name == c.names[i] and (member.uid == uid(c, i) or (member.uid.empty? and listed_at_start?(c, i)))
 end
+
+# The node is a member of the options with the disk that it started with: a wiped one is no longer the record that the
+# options made.
+def listed_at_start?(c: Cluster, i: Int) -> Bool = i < c.initial and c.history.wipes[i] == 0
 
 # Whether each committed list up to `commit` holds node `i`, in order, the options first for a member of them.
 def lists_with(h: Invariants.History, c: Cluster, i: Int, commit: Int) -> List[Bool]
@@ -563,7 +566,7 @@ def lists_with(h: Invariants.History, c: Cluster, i: Int, commit: Int) -> List[B
     },
   )
 
-  case i < c.initial
+  case listed_at_start?(c, i)
     true -> [true] + states
     _ -> states
   end
@@ -594,9 +597,9 @@ end
 
 # What the node asks its storage to keep, against what the run committed and what its disk holds: pairs that never go
 # back from the last one it gave (`past` are the ones since it started), and one whenever what is durable of its commit
-# index went past the last one it gave (`given`: what is durable of it may dip while a snapshot replaces the log)
-# or the
-# flag changed. It runs at each step, so a step with no pair and no change looks at two numbers.
+# index went past the last one that the run saw it give or the base that its disk had then (what is durable of the
+# commit index may dip while a snapshot replaces the log), or the flag changed, and only then. It runs at each step, so
+# a step with no pair and no change looks at two numbers.
 def keeping(
   h: Invariants.History,
   name: String,
@@ -605,15 +608,18 @@ def keeping(
   node: Core.Node,
   past: List[Core.Saved],
 ) -> Result[Void]
+  seen = given_up_to(past)
+  due = durable(node) > seen or node.removed != before.removed
   if replayed.given.empty?
     return ok() if node.commit_index == before.commit_index and node.persisted == before.persisted
-    return ok() if node.removed == before.removed and durable(node) <= before.given
+    return ok() if not due
 
     return error(
       "#{name} gave no commit index to keep at commit #{node.commit_index}, durable up to #{node.persisted}",
     )
   end
 
+  try must(due, "#{name} gave a commit index to keep at #{node.commit_index}, which it had given up to #{seen}")
   last = past_commit(past)
   for pair in replayed.given
     try Invariants.keeping(h, name, replayed.saved, pair.commit, pair.removed)
@@ -623,6 +629,14 @@ def keeping(
   end
 
   ok()
+end
+
+# The commit index that a node starts with, or that it has given: the larger of the last pair and its snapshot base.
+def given_up_to(past: List[Core.Saved]) -> Int
+  case past.empty?
+    true -> 0
+    _ -> [past.last.commit, past.last.snapshot.map(->(snapshot) { snapshot.index }).unwrap_or(0)].max.unwrap!
+  end
 end
 
 def past_commit(past: List[Core.Saved]) -> Int
@@ -668,7 +682,17 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
   version = upgraded(c.versions[i], c.newest)
   late = lagged(c.saved[i], c.reports[i], entropy, kept)
   node = try Core.recover(
-    config(initial_names(c), c.names[i], entropy, c.batch, c.every, c.bytes, version, i >= c.initial, uid(c, i)),
+    config(
+      initial_names(c),
+      c.names[i],
+      entropy,
+      c.batch,
+      c.every,
+      c.bytes,
+      version,
+      not listed_at_start?(c, i),
+      uid(c, i),
+    ),
     before.now,
     late,
   )
@@ -680,14 +704,11 @@ def come_back(c: Cluster, i: Int, kept: Bool) -> Result[Cluster]
 
   older = (kept and c.forgot[i]) or late.commit != c.saved[i].commit or late.removed != c.saved[i].removed
 
-  # `Raft.start` refuses by this flag, so it must say what the lists say, unless the pair was older. A joiner that
-  # has a
-  # snapshot may have skipped an Add and a Remove of its data inside it, so only a flag that the lists do not
-  # support is
-  # wrong there.
+  # `Raft.start` refuses by this flag, so it must say what the lists say, unless the pair was older, or the node does
+  # not know what a snapshot that it restored skipped, such as an Add and a Remove of its data (`forgot`).
   left = left?(lists_with(c.history, c, i, node.commit_index))
   try must(
-    older or Core.removed?(node) == left or (node.snapshot.some? and i >= c.initial and not Core.removed?(node)),
+    older or c.forgot[i] or Core.removed?(node) == left,
     "#{c.names[i]} came back at commit #{node.commit_index} with the flag #{Core.removed?(node)}, against the lists",
   )
 

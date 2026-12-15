@@ -119,7 +119,9 @@ end
 ## (it was listed and no longer is), until a committed change lists it again: the storage keeps it, since a snapshot
 ## cuts the entries that say it. `resume` is, after a `recover` whose commit index is past the log base, the index that
 ## the state machine is at (the base): the first step applies the entries after it up to the commit index, then it is
-## none. `refused` counts the messages dropped because their `uid` is not the one of the record of their sender. `given` is the last commit index that a `SaveCommit` carried, or the commit index at the start: the next one is never below it.
+## none. `refused` counts the messages dropped because their `uid` is not the one of the record of their sender.
+## `given` is the last commit index that a `SaveCommit` carried, or the commit index at the start: the next one is never
+## below it.
 struct Node
   config: Config
   members: List[Types.Member]
@@ -150,8 +152,9 @@ end
 
 ## `SaveVote` is the term and the vote to write to disk. The shell writes it before it carries out the effects that
 ## follow it, so a message never leaves before the term and vote it depends on are safe. `SaveCommit(index, removed)` is
-## the commit index to keep, never past what the disk has reported (`Persisted`), and whether a committed change took
-## the node out of the group: the shell hands it to the storage, which writes it when it is cheap to. `Persist` is the
+## the commit index to keep, never past what the disk has reported (`Persisted`) nor below the last one given, and
+## whether a committed change took the node out of the group, given when the index goes past the last one given or the
+## flag changes: the shell hands it to the storage, which writes it when it is cheap to. `Persist` is the
 ## entries to write to the disk after cutting the log after an index, when there is one: the shell does not wait for it
 ## to carry out the effects that follow, and tells the core with `Persisted` when it is done. `Send` is a message to
 ## send to a member, at most once. `Apply(entries)` are the entries that are now committed and that the state machine
@@ -239,26 +242,33 @@ def voter_peers(node: Node) -> List[String]
   Types.names(node.members.select(&Types.voter?)).select(->(name) { name != node.config.me })
 end
 
-## Whether the node is a voter of its members, with the data that the record names: it starts no election if not.
-def voting?(node: Node) -> Bool
-  node.members.any?(
-    ->(member) {
-      member.name == node.config.me and Types.voter?(member) and Types.same_data?(member, node.config.uid)
-    },
-  )
+## Whether `member` is the node of `config`: its record, and not only a record of its name. A node that is `joining` and
+## knows its `uid` is held only by a record with that `uid`: the lists of the group before its own `Add` hold the data
+## that had the name before, whose record has another `uid` or none (a member of the options has none), and the
+## entries of that history reach it when its leader sends it the log. A joiner that knows no `uid` (only tests:
+## nothing sets it yet) cannot tell, and is held by the name. A node that is not joining is held by a record with its
+## `uid` or with none. A record with no `uid` never holds a joiner that has one, so whoever adds a node must write the
+## `uid` of the node into its record. This is the one rule for every question about the record of the node.
+def own?(config: Config, member: Types.Member) -> Bool
+  return false if member.name != config.me
+  return member.uid == config.uid if config.joining and not config.uid.empty?
+
+  config.joining or Types.same_data?(member, config.uid)
 end
 
-## Whether the record of the node's own name names other data than its own: it is not that member, so it neither
-## campaigns nor votes.
+## Whether the node is a voter of its members, by a record that is its own: it starts no election if not.
+def voting?(node: Node) -> Bool = node.members.any?(->(member) { own?(node.config, member) and Types.voter?(member) })
+
+## Whether the record of the node's own name is not its own: it is not that member, so it neither campaigns nor votes.
 def foreign?(node: Node) -> Bool
-  node.members.any?(->(member) { member.name == node.config.me and not Types.same_data?(member, node.config.uid) })
+  node.members.any?(->(member) { member.name == node.config.me and not own?(node.config, member) })
 end
 
-## Whether the node is a member that does not vote (a `NonVoter` or a `Promotable`): it grants no vote. A node that is
-## in no list yet may be a voter by an entry that it has not got, and the group may need its vote to elect a leader that
-## has that entry, so it votes.
+## Whether the node is a member that does not vote (a `NonVoter` or a `Promotable`), by a record that is its own: it
+## grants no vote. A node that is in no list yet may be a voter by an entry that it has not got, and the group may need
+## its vote to elect a leader that has that entry, so it votes.
 def non_voting?(node: Node) -> Bool
-  node.members.any?(->(member) { member.name == node.config.me and not Types.voter?(member) })
+  node.members.any?(->(member) { own?(node.config, member) and not Types.voter?(member) })
 end
 
 ## How many voters make a majority: the one rule for elections, commits and reads.

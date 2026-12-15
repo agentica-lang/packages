@@ -95,8 +95,9 @@ def test_the_leader_is_stopped_a_new_one_is_elected_and_committed_state_survives
   try Group.add(group, first, 4)
   try Group.add(group, first, 6)
   # No heartbeat has told the followers about the commit: they hold the entries, and the next leader must too.
+  # With a follower behind the election takes up to 226 ticks in 20,000 seeds: it keeps pushing the other's timer back.
   stopped = try Group.kill(group, first)
-  second = try Group.elect(stopped)
+  second = try Group.elect(stopped, 400)
   try Test.assert(second != first, "the stopped member leads")
   try Test.eq(try Group.add(stopped, second, 1), 11)
   try Group.converge(stopped, 3)
