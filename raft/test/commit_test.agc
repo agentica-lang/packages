@@ -309,11 +309,11 @@ end
 # The same through a snapshot of the leader, which is only the list at its index.
 def test_a_snapshot_holds_a_node_only_by_its_own_data() -> Result[Void]
   stay = [record("a", ""), record("b", "")]
-  install = ->(members: List[Types.Member]) {
+  install = ->(members: List[Types.Member], index: Int) {
     Rpc.InstallSnapshot(
       term: 1,
       leader: "a",
-      last_index: 5,
+      last_index: index,
       last_term: 1,
       members: members,
       offset: 0,
@@ -323,22 +323,23 @@ def test_a_snapshot_holds_a_node_only_by_its_own_data() -> Result[Void]
     )
   }
 
-  hear = ->(node: Core.Node, members: List[Types.Member]) {
-    Core.step(node, Core.Input.Received("a", Rpc.Message.Install(install.call(members)))).node
+  hear = ->(node: Core.Node, members: List[Types.Member], index: Int) {
+    Core.step(node, Core.Input.Received("a", Rpc.Message.Install(install.call(members, index)))).node
   }
 
   empty = Core.Saved(term: 1, voted_for: none, log: Log.empty())
   # The new node is not held by the list of the snapshot that has the old one, nor flagged by it, and is by its own.
   fresh = try with_data("c", empty, true, "u2")
-  try Test.eq(Core.removed?(hear.call(fresh, stay + [record("c", "u1")])), false)
-  try Test.eq(Core.removed?(hear.call(fresh, stay)), false)
-  held = hear.call(fresh, stay + [record("c", "u2")])
+  try Test.eq(Core.removed?(hear.call(fresh, stay + [record("c", "u1")], 5)), false)
+  try Test.eq(Core.removed?(hear.call(fresh, stay, 5)), false)
+  held = hear.call(fresh, stay + [record("c", "u2")], 5)
   try Test.eq(Core.removed?(held), false)
-  try Test.eq(Core.removed?(hear.call(held, stay)), false)
+  # A later snapshot (the same index would be ignored) that lacks it removes it.
+  try Test.eq(Core.removed?(hear.call(held, stay, 6)), true)
   # The old node, which was in the list of the options, is removed by a snapshot that has the new one, and stays so.
   old = try with_data("c", empty, false, "u1")
-  try Test.eq(Core.removed?(hear.call(old, stay + [record("c", "u2")])), true)
-  try Test.eq(Core.removed?(hear.call(old, stay + [record("c", "u1")])), false)
+  try Test.eq(Core.removed?(hear.call(old, stay + [record("c", "u2")], 5)), true)
+  try Test.eq(Core.removed?(hear.call(old, stay + [record("c", "u1")], 5)), false)
   # A pair older than the snapshot that it holds: the list of the snapshot says who the node is.
   cut = Types.Snapshot(index: 2, term: 1, members: stay + [record("c", "u2")], bytes: "state".bytes)
   saved = Core.Saved(term: 1, voted_for: none, log: Log.based(2, 1), snapshot: some(cut), removed: true)

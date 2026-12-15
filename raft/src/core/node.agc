@@ -119,7 +119,7 @@ end
 ## (it was listed and no longer is), until a committed change lists it again: the storage keeps it, since a snapshot
 ## cuts the entries that say it. `resume` is, after a `recover` whose commit index is past the log base, the index that
 ## the state machine is at (the base): the first step applies the entries after it up to the commit index, then it is
-## none. `refused` counts the messages dropped because their `uid` is not the one of the record of their sender.
+## none. `refused` counts the messages dropped because their `uid` is not the one of the record of their sender. `given` is the last commit index that a `SaveCommit` carried, or the commit index at the start: the next one is never below it.
 struct Node
   config: Config
   members: List[Types.Member]
@@ -141,6 +141,7 @@ struct Node
   removed: Bool
   resume: Optional[Int]
   refused: Int
+  given: Int
   now: Int
   deadline: Int
   heartbeat_at: Int

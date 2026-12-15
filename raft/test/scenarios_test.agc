@@ -741,6 +741,94 @@ def test_a_node_that_takes_the_name_of_one_that_was_removed_is_not_flagged_by_th
   Test.eq(replaced.cluster.nodes[3].commit_index, replaced.cluster.nodes[leader_of(replaced)].commit_index)
 end
 
+# The plan that the simulator shrank to: a node that a snapshot of its leader takes out of the group in the step that
+# replaces its log has `persisted` at 0 until the snapshot is on the disk, and what it asks its storage to keep
+# must not
+# go back from the 5 that it asked before.
+def test_a_node_that_a_snapshot_removes_keeps_the_commit_index_that_it_had() -> Result[Void]
+  plan = Sim.Plan(
+    size: 2,
+    sim_seed: 315,
+    batch: 64,
+    snapshot_every: 3,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 2, disk: 0),
+    moves: [
+      Sim.Move(gap: 6, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Read(0)),
+      Sim.Move(gap: 4, act: Sim.Act.Read(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Change(1)),
+      Sim.Move(gap: 2, act: Sim.Act.Read(31)),
+      Sim.Move(gap: 3, act: Sim.Act.Read(7)),
+      Sim.Move(gap: 5, act: Sim.Act.Change(19)),
+    ],
+    tail: 9,
+    versions: [3, 3],
+    newest: 0,
+    spare: 1,
+    grow: true,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
+end
+
+# The plan that the simulator shrank to for the commit index that a node gave and its disk then dipped below: a node
+# that gave 3 has no reason to give it again when its log is durable up to 3 once more.
+def test_a_node_whose_durable_log_dips_below_the_commit_index_that_it_gave_gives_none_when_it_is_back() -> Result[Void]
+  plan = Sim.Plan(
+    size: 3,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 3,
+    rates: Sim.Rates(drop: 0, duplicate: 1, jitter: 0, disk: 17),
+    moves: [
+      Sim.Move(gap: 5, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 3, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 0, act: Sim.Act.Crash(2, 8)),
+      Sim.Move(gap: 5, act: Sim.Act.Crash(0, 16)),
+      Sim.Move(gap: 6, act: Sim.Act.CrashLeader(5, 34)),
+      Sim.Move(gap: 3, act: Sim.Act.CrashLeader(3, 44)),
+      Sim.Move(gap: 3, act: Sim.Act.Read(26)),
+    ],
+    tail: 0,
+    versions: [0, 1, 2],
+    newest: 0,
+    spare: 0,
+    grow: false,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
+end
+
+# The plan that the simulator shrank to for a message of a wiped node that is the first one that a node hears after it
+# comes back: the node drops it as a stranger, and the step has the replay of its commit index and its first step
+# clears `resume`, which is no hearing of the stranger.
+def test_the_first_message_that_a_node_hears_after_it_comes_back_may_be_a_stranger_and_the_replay_is_no_hearing() -> Result[Void]
+  plan = Sim.Plan(
+    size: 4,
+    sim_seed: 0,
+    batch: 64,
+    snapshot_every: 6,
+    rates: Sim.Rates(drop: 0, duplicate: 0, jitter: 2, disk: 0),
+    moves: [
+      Sim.Move(gap: 0, act: Sim.Act.Wipe(6, 2)),
+      Sim.Move(gap: 3, act: Sim.Act.Propose(0)),
+      Sim.Move(gap: 5, act: Sim.Act.Crash(0, 4)),
+      Sim.Move(gap: 2, act: Sim.Act.Propose(0)),
+    ],
+    tail: 0,
+    versions: [0, 0, 3, 3],
+    newest: 3,
+    spare: 2,
+    grow: true,
+  )
+
+  _ = try Sim.play(plan)
+  ok()
+end
+
 # The state of packages#523. n2 led term 2 and is gone for good. n0 has an entry of term 1 that makes n3 a voter, which
 # n2 never had, so n3 is a voter to n0 and needs 3 of 4 votes; n1 has the entries up to the addition of n3, and n3 has
 # the no-op of n2, which is ahead of both. n3 is no voter in its own list, and no one else can win.

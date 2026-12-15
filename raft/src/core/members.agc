@@ -88,7 +88,8 @@ end
 ## its own `Add` hold the data that had the name before, whose record has another `uid` or none (a member of the
 ## options has none), and the entries of that history reach it when its leader sends it the log. A joiner that knows no
 ## `uid` (only tests: nothing sets it yet) cannot tell, and is held by the name. A node that is not joining is held by
-## a record with its `uid` or with none.
+## a record with its `uid` or with none. A record with no `uid` never holds a joiner that has one, so whoever adds a node
+## must write the `uid` of the node into its record.
 def holds?(config: Config, members: List[Types.Member]) -> Bool = members.any?(->(member) { own?(config, member) })
 
 def own?(config: Config, member: Types.Member) -> Bool

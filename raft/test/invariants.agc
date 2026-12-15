@@ -654,7 +654,7 @@ def stranger(h: History, before: Core.Node, stepped: Core.Stepped, input: Core.I
         held.empty? or
         said == held or
         heard_ahead?(before, message) or
-        (counted_only?(before, stepped) and stepped.effects.empty?),
+        (counted_only?(before, stepped) and replay_only?(before, stepped)),
         "#{before.config.me} heard #{from} of the data #{said}, and its record of #{from} names #{held}",
       )
 
@@ -664,7 +664,28 @@ end
 
 # The node is as it was, and counted the message that it dropped.
 def counted_only?(before: Core.Node, stepped: Core.Stepped) -> Bool
-  stepped.node.refused == before.refused + 1 and stepped.node.with(refused: before.refused) == before
+  (
+    stepped.node.refused == before.refused + 1 and
+    stepped.node.with(refused: before.refused) == before.with(resume: none)
+  )
+end
+
+# The step has no effect, but for the replay that the first step of a node that came back puts in.
+def replay_only?(before: Core.Node, stepped: Core.Stepped) -> Bool
+  (
+    stepped.effects.empty? or
+    (
+      before.resume.some? and
+      stepped.effects.all?(
+        ->(effect) {
+          case effect
+            Core.Effect.Apply(_) -> true
+            _ -> false
+          end
+        },
+      )
+    )
+  )
 end
 
 ## The uid of the record that a node holds under a name, empty when it holds none or the record has none. A member that

@@ -111,6 +111,7 @@ def recover(config: Config, now: Int, saved: Ports.Saved) -> Result[Node]
     removed: removed_at(config, saved),
     resume: resumed(saved),
     refused: 0,
+    given: [saved.commit, Log.base_index(saved.log)].max.unwrap!,
     now: now,
     deadline: now,
     heartbeat_at: now,
@@ -258,10 +259,11 @@ end
 
 # A step that moved the commit index or what the disk has of the log: the flag, and the pair for the storage.
 def committing(node: Node, input: Input, stepped: Stepped) -> Stepped
-  after = marked(node, stepped.node)
+  marked_node = marked(node, stepped.node)
+  kept = keeping(node, marked_node)
   Stepped(
-    node: after,
-    effects: saving(node, after) + stepped.effects + keeping(node, after) + snapshotting(input, after),
+    node: kept.node,
+    effects: saving(node, kept.node) + stepped.effects + kept.effects + snapshotting(input, kept.node),
   )
 end
 
@@ -343,13 +345,16 @@ def marked(before: Node, after: Node) -> Node
 end
 
 # The commit index that the storage may keep: what the disk has reported of the log, up to the commit index; and the
-# fact that the node was removed, which a snapshot would otherwise cut with the entry. Only what changes is said.
-def keeping(before: Node, after: Node) -> List[Effect]
+# fact that the node was removed, which a snapshot would otherwise cut with the entry. Only what changes is said, and
+# never an index below the last one given: `persisted` is 0 for a step while a snapshot of the leader replaces the log.
+def keeping(before: Node, after: Node) -> Stepped
   grown = kept(after)
-  if grown > kept(before) or after.removed != before.removed
-    [Effect.SaveCommit(grown, after.removed)]
+  if grown > before.given
+    Stepped(node: after.with(given: grown), effects: [Effect.SaveCommit(grown, after.removed)])
+  elsif after.removed != before.removed
+    Stepped(node: after, effects: [Effect.SaveCommit(before.given, after.removed)])
   else
-    []
+    Stepped(node: after, effects: [])
   end
 end
 
