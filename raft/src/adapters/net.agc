@@ -14,10 +14,11 @@
 ## the writer of a name, and a name that is sent to while it is down keeps its writer. The names of `start` are made at
 ## once.
 ##
-## The pump and the keeper are children of the task that calls `start`, and end with it: from then on every send is
-## `raft.closed` (and the mailbox stays in the node until `stop`), so call `stop` before that task ends. A `Net` may
-## start on a node whose peers are linked already: the watch of `cluster` tells a `NodeUp` for each of them. A node has
-## one live `Net`, since `stop` unregisters the mailbox by its name.
+## The pump and the keeper are children of the task that calls `start`: they end when it is cancelled or crashes (they
+## go on when it returns), and from then on every send and `listen` is `raft.closed` (and the mailbox stays in the node
+## until `stop`), so call `stop` before that task ends. A `Net` may start on a node whose peers are linked already: the
+## watch of `cluster` tells a `NodeUp` for each of them. A node has one live `Net`, since `stop` unregisters the mailbox
+## by its name.
 ##
 ## What the transport holds is bounded by a count of messages, each as large as `max_bytes` at most: 1024 deliveries
 ## wait for the pump, 1024 sends wait for the keeper, and for each name that has a writer `capacity` messages wait in
@@ -167,8 +168,13 @@ end
 ## (which is logged). A writer that ends on its own is logged too, and its name gets another with its next message.
 def alive?(net: Net) -> Bool = net.pump.alive? and net.keeper.alive?
 
-## The names of the peers that have a writer now, one that is ending included.
-def writers(net: Net) -> List[String] = net.live.keys.sort
+## The names of the peers that have a writer now, one that is ending included. None once the keeper has ended, as its
+## writers end with it.
+def writers(net: Net) -> List[String]
+  return [] if not net.keeper.alive?
+
+  net.live.keys.sort
+end
 
 ## What the transport lost so far.
 def stats(net: Net) -> Stats
@@ -181,8 +187,9 @@ end
 
 ## Stops the tasks of the transport and refuses what the members send after it: when it returns the pump, the keeper
 ## and every writer have ended, none starts again, `writers` is empty, and every message that a send took is written,
-## refused by `cluster`, or counted as dropped (the one that a writer was writing when it was cancelled is both
-## written or not and counted). What a keeper that died by itself held in its queues is not counted: it is logged.
+## refused by `cluster`, or counted as dropped, but for the one that each writer held when it was cancelled: it is
+## counted when the writer was writing it, written or not, and not when the writer had just taken it. What a keeper that
+## died by itself held in its queues is not counted: it is logged.
 ## The node is not stopped: its mailbox and its watch are gone, so what comes to the mailbox is dropped and counted
 ## by `Cluster.dropped`, and a `Net` that starts again on the node hears each event once. Stopping twice does nothing.
 def stop(net: Net) -> Void
@@ -223,9 +230,8 @@ private
 MAIL = 1_024
 LOST = "lost"
 POLL_MS = 1_000
-# The wait of a member for the pump to take a call or answer it, of `start` for the keeper to make its first
-# writers, and
-# of `stop`: a few steps of a task that never waits for anything else.
+# The wait of a member for the pump to take a call or answer it, and of `start` for the keeper to make its first
+# writers: a few steps of a task that never waits for anything else.
 OPEN_MS = 5_000
 CALL_MS = 5_000
 # What `stop` gives the keeper to end its writers, which a cancel does at once.
@@ -273,36 +279,44 @@ def push(net: Net, to: String, bytes: Bytes) -> Result[Void]
 
   return error("raft: #{to} is this node", kind: Types.CLOSED) if to == net.node.name
 
-  if net.counts.has_key?(Keeper.STOPPING) or not net.keeper.alive? or not net.pump.alive?
-    return error("raft: the transport is stopped", kind: Types.CLOSED)
-  end
+  return closed() if stopped?(net)
 
   if net.ops.send(Keeper.Op.Send(to, bytes), 0).ok?
     ok()
   elsif net.ops.closed?
-    error("raft: the transport is stopped", kind: Types.CLOSED)
+    closed()
   else
     _ = net.counts.add(Keeper.DROPPED, 1)
     ok()
   end
 end
 
+# A member does not start on a transport that cannot send. A claim that the pump did not answer in time may be taken
+# later, with no member to close it: the release that follows it in the mail of the pump frees the group.
 def claim(net: Net, group: String, inbox: Inbox) -> Result[Void]
+  return closed() if stopped?(net)
+
   reply: Channel[Result[Void]] = Channel.new(1)
   try call(net, Inbound.Claim(group, inbox, reply))
   case reply.recv(CALL_MS)
     ok(answer) -> answer
-    error(_) -> error("raft: the transport is busy", kind: Types.BUSY)
+    error(_) ->
+      release(net, group, inbox.owner)
+      error("raft: the transport is busy", kind: Types.BUSY)
   end
 end
 
+def stopped?(net: Net) -> Bool = net.counts.has_key?(Keeper.STOPPING) or not net.keeper.alive? or not net.pump.alive?
+
+def closed() -> Result[Void] = error("raft: the transport is stopped", kind: Types.CLOSED)
+
 def call(net: Net, message: Inbound) -> Result[Void]
   if net.mail.closed? or not net.pump.alive?
-    error("raft: the transport is stopped", kind: Types.CLOSED)
+    closed()
   elsif net.mail.send(message, CALL_MS).ok?
     ok()
   elsif net.mail.closed?
-    error("raft: the transport is stopped", kind: Types.CLOSED)
+    closed()
   else
     error("raft: the transport is busy", kind: Types.BUSY)
   end

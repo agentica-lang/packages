@@ -3,9 +3,8 @@ import Keeper from "../src/adapters/keeper"
 import Net from "../src/adapters/net"
 import Sites from "sites"
 
-# The steps of the keeper that a run of `Net` reaches by chance, taken on purpose: the keeper is driven by hand
-# here, in
-# the order that a test chooses, on a real socket. A writer that is told to end while messages come, one that is
+# The steps of the keeper that a run of `Net` reaches by chance, taken on purpose: the keeper is driven by hand here,
+# in the order that a test chooses, on a real socket. A writer that is told to end while messages come, one that is
 # cancelled, and the messages that wait for the next one.
 private
 

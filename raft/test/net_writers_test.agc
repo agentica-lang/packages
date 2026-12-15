@@ -164,9 +164,8 @@ def drain(job: Drain) -> Result[Void]
 end
 
 # Stop while four tasks are sending: every message that a send took is written (the peer has it), refused by `cluster`,
-# or dropped and counted, and a send after the stop is refused. At most one more is counted than was taken: the
-# one that
-# the writer was writing when it was cancelled. The race is tried a few times, on the same node and peer.
+# or dropped and counted, and a send after the stop is refused. At most one more is counted than was taken: the one
+# that the writer was writing when it was cancelled. The race is tried a few times, on the same node and peer.
 def race_the_stop(a: Cluster.Node, c: Peer) -> Result[Void]
   net = try Net.start(a, [])
   counts: ATS[String, Int] = ATS.new()
@@ -228,9 +227,10 @@ def test_a_send_to_a_name_that_nobody_listed_and_nobody_answers_is_counted_as_fa
   Sites.quiet(before)
 end
 
-def test_a_capacity_or_an_idle_time_under_one_is_refused() -> Result[Void]
+def test_a_capacity_out_of_range_or_an_idle_time_under_one_is_refused() -> Result[Void]
   before = Task.pending_count()
   a = try Sites.node("a")
+  try Test.eq(Sites.kind_of(Net.start(a, [], Net.MAX_QUEUE + 1, 1_000)), Raft.ARGUMENT)
   try Test.eq(Sites.kind_of(Net.start(a, [], 32, 0)), Raft.ARGUMENT)
   try Test.eq(Sites.kind_of(Net.start(a, [], 0, 1_000)), Raft.ARGUMENT)
   try Test.eq(Sites.kind_of(Net.start(a, [], 32, -5)), Raft.ARGUMENT)
@@ -238,10 +238,9 @@ def test_a_capacity_or_an_idle_time_under_one_is_refused() -> Result[Void]
   Sites.quiet(before)
 end
 
-# A writer ends once its peer had nothing for the idle time, and a message that comes while it ends waits for it
-# and goes
-# to the next one: sent every few ms around the idle time, every message arrives, once and in order, and the writers
-# that ended were more than one.
+# A writer ends once its peer had nothing for the idle time, and a message that comes while it ends waits for it and
+# goes to the next one: sent every few ms around the idle time, every message arrives, once and in order, and the
+# writers that ended were more than one.
 def test_a_writer_that_goes_idle_ends_and_the_messages_that_come_around_its_end_arrive_in_order() -> Result[Void]
   before = Task.pending_count()
   a = try Sites.node("a")
@@ -290,8 +289,8 @@ def wait_for_the_flag(counts: ATS[String, Int]) -> Result[Void]
 end
 
 # The channel to the keeper is full and nobody reads it: the sends over its bound are dropped and counted, each one ok,
-# and `stop` does not wait for room to tell the keeper (the flag ends it), then counts the ones that were in
-# the channel.
+# and `stop` does not wait for room to tell the keeper (the flag ends it), then counts the ones that were in the
+# channel.
 def test_the_sends_over_the_bound_are_dropped_and_stop_does_not_wait_for_room_in_a_full_channel() -> Result[Void]
   before = Task.pending_count()
   a = try Sites.node("a")
@@ -314,4 +313,36 @@ def test_the_sends_over_the_bound_are_dropped_and_stop_does_not_wait_for_room_in
   Net.stop(real)
   try Cluster.stop(a, 5_000)
   Sites.quiet(before)
+end
+
+# One of the two tasks of the transport is gone: nothing is sent, no member starts on it, and `stop` ends the rest.
+def refuses_all(a: Cluster.Node, net: Net.Net, before: Int) -> Result[Void]
+  transport = Net.transport(net, "raft")
+  try Test.eq(Net.alive?(net), false)
+  try Test.eq(Sites.kind_of(transport.send.call("b", "x".bytes)), Raft.CLOSED)
+  try Test.eq(Sites.kind_of(transport.listen.call(->(_bytes: Bytes) { ok() })), Raft.CLOSED)
+  Net.stop(net)
+  try Test.eq(Net.writers(net), [])
+  try Cluster.stop(a, 5_000)
+  Sites.quiet(before)
+end
+
+def test_a_transport_whose_keeper_ended_refuses_sends_and_members_and_lists_no_writer() -> Result[Void]
+  before = Task.pending_count()
+  a = try Sites.node("a")
+  net = try Net.start(a, ["b"])
+  try Test.eq(Net.writers(net), ["b"])
+  Task.cancel(net.keeper)
+  _ = Task.await(net.keeper)
+  try Test.eq(Net.writers(net), [])
+  refuses_all(a, net, before)
+end
+
+def test_a_transport_whose_pump_ended_refuses_sends_and_members() -> Result[Void]
+  before = Task.pending_count()
+  a = try Sites.node("a")
+  net = try Net.start(a, ["b"])
+  Task.cancel(net.pump)
+  _ = Task.await(net.pump)
+  refuses_all(a, net, before)
 end
