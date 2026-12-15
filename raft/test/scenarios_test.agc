@@ -175,6 +175,52 @@ def test_a_command_and_a_read_given_to_any_node_are_answered_through_the_leader(
   Test.eq(done.cluster.history.committed.size, Log.last_index(done.cluster.nodes[leader_of(done)].log))
 end
 
+# An edit of the members is a call: asked of a follower it goes to the leader, and its ok is checked by the ledger
+# against the lists that the run committed. The same removal again changes nothing and is answered after a round.
+def waited(s: Sim.Sim, ticks: Int) -> Result[Sim.Sim]
+  Sim.until(s, s.clock + ticks + 5, ->(x) { x.clock >= s.clock + ticks }, "the clock did not move")
+end
+
+def test_an_edit_given_to_a_follower_is_answered_once_and_one_that_changes_nothing_after_a_round() -> Result[Void]
+  s = try stable(3, 7)
+  follower = (leader_of(s) + 1) % 3
+  # The bits 4 and 5 of the second number make it an edit, `kind / 64` says which node, and the parity add or remove.
+  gone = 112
+  asked = try Sim.act(s, Sim.Act.Call(follower, gone))
+  asked = try answered(asked, 80)
+  asked = try Sim.act(asked, Sim.Act.Call(follower, gone))
+  asked = try answered(asked, 80)
+  Test.eq(outcomes(asked), ["done", "done"])
+end
+
+# The leader that is cut off and does not know that it was replaced is asked to remove a node that the new leader
+# added: its own list does not have it, and an answer from that list would be ok to what is no longer so. The ledger
+# fails the run if it says ok, and the call is never answered ok, as it cannot confirm that it leads.
+def test_an_edit_that_changes_nothing_asked_of_a_replaced_leader_is_not_answered_ok() -> Result[Void]
+  s = try stable(4, 11, 1)
+  old = leader_of(s)
+  cut = try Sim.act(s, Sim.Act.Isolate(old, 400))
+  replaced = try Sim.until(cut, cut.clock + 150, ->(x) { Sim.leaders(x).size == 2 }, "no new leader")
+  new = Sim.leaders(replaced).select(->(node) { node != old })[0]
+  # The spare is the node 3: `kind / 64` and the node asked say which node, the parity says to add it.
+  adds = 48 + 64 * ((3 - new + 4) % 4) + 1
+  asked = try waited(replaced, 40)
+  for _ in 1..8
+    if not outcomes(asked).include?("done")
+      asked = try Sim.act(asked, Sim.Act.Call(new, adds))
+      asked = try answered(asked, 100)
+      asked = try waited(asked, 10)
+    end
+  end
+
+  try Test.assert(outcomes(asked).include?("done"), "the new leader did not add the node: #{outcomes(asked)}")
+  removes = 48 + 64 * ((3 - old + 4) % 4)
+  stale = try Sim.act(asked, Sim.Act.Call(old, removes))
+  done = try answered(stale, 300)
+  try Test.eq(outcomes(done).select(->(outcome) { outcome == "done" }).size, 1)
+  Test.eq(outcomes(done).size, outcomes(asked).size + 1)
+end
+
 def test_calls_given_to_followers_of_a_leader_that_is_cut_off_are_each_answered_once_or_given_up() -> Result[Void]
   s = try stable(3, 9)
   cut = try Sim.act(s, Sim.Act.Isolate(0, 200))

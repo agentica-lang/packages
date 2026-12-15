@@ -26,7 +26,7 @@ enum Who
 end
 
 ## What a call asks for: `Change` is an edit of the members (`Rpc.Ask.Edit`), which waits as a command does and is
-## answered with no reply of the machine.
+## answered with no reply of the machine. An edit that changes nothing is answered as a read is.
 enum Kind
   Command
   Read
@@ -41,17 +41,22 @@ enum Lane
   Forwards
 end
 
-## A read that the core holds, whose caller is given up on at tick `until`.
+## A read that the core holds, whose caller is given up on at tick `until`. A `Change` is an edit that asks for what
+## the list has already: it is a read, and once confirmed it waits for `floor`, the index of the last `Config` entry,
+## to be applied too.
 struct Asked
   who: Who
   until: Int
+  kind: Kind
+  floor: Int
 end
 
-## A call that waits for `applied` to reach its index, for the caller of a token: a read, which is then served with the
-## state, or a change that the leader told, which is then done.
+## A call that waits for `applied` to reach its index, until tick `until`: a read, which is then served with the state,
+## or a change, which is then done (a member that forwarded it is told the index). The caller of a read is of this
+## member.
 struct Parked
   index: Int
-  token: Int
+  who: Who
   until: Int
   kind: Kind
 end
@@ -65,14 +70,13 @@ struct Outbound
   token: Int
 end
 
-## `waiting` are the callers of the commands and changes that this member took, by the index of the entry (a change
-## that is asked twice has two callers at one index), and `reads` those of its
-## reads, by the id that the core was given. `outbound` are the calls that this follower handed to the leader, by the
-## id that the leader answers with. `next_id` numbers tokens, reads and forwarded calls.
+## `waiting` are the callers of the commands and changes that this member took, by the index of the entry, and `reads`
+## those of its reads, by the id that the core was given. `outbound` are the calls that this follower handed to the
+## leader, by the id that the leader answers with. `next_id` numbers tokens, reads and forwarded calls.
 struct Calls
   next_id: Int
   max_pending: Int
-  waiting: Map[Int, List[Who]]
+  waiting: Map[Int, Who]
   reads: Map[Int, Asked]
   parked: List[Parked]
   outbound: Map[Int, Outbound]
@@ -91,7 +95,8 @@ end
 ## What the shell does. `Done` answers the command of a token, `Serve` the read of a token with the state, and `Fail`
 ## either with an error (the `Kind` says which table of reply handles holds the token). `Tell` answers a call that a
 ## member forwarded, and `Hand` forwards a call to the leader: if it does not go, `unsent` says so. `Abandon` tells the
-## core the reads that nobody waits for any more.
+## core the reads that nobody waits for any more, and `Confirm` gives the core the read of an edit that changes
+## nothing.
 enum Action
   Done(Int, Bytes)
   Fail(Kind, Int, String, String)
@@ -99,6 +104,7 @@ enum Action
   Tell(String, Int, Rpc.Answer)
   Hand(String, Rpc.Forward)
   Abandon(List[Int])
+  Confirm(Int)
 end
 
 ## What `arrive` makes of a call: a step (the call was handed to the leader or refused), or a call for the core to take
@@ -196,12 +202,20 @@ end
 
 ## The state machine applied the command at `index` and answered `reply`: its caller gets it.
 def applied(calls: Calls, index: Int, reply: Bytes) -> Step
-  answered_at(calls, index, ->(who: Who) { done(who, reply) })
+  case calls.waiting.get(index)
+    some(who) -> Step(calls: calls.with(waiting: calls.waiting.delete(index)), actions: [done(who, reply)])
+    none -> idle(calls)
+  end
 end
 
 ## The `Config` entry at `index` is applied, so it is committed: the callers that wait for it are told. A caller of this
 ## member is done, and a member that forwarded the call is told the index, which it waits to apply in its own state.
-def applied_change(calls: Calls, index: Int) -> Step = answered_at(calls, index, ->(who: Who) { changed(who, index) })
+def applied_change(calls: Calls, index: Int) -> Step
+  case calls.waiting.get(index)
+    some(who) -> Step(calls: calls.with(waiting: calls.waiting.delete(index)), actions: [changed(who, index)])
+    none -> idle(calls)
+  end
+end
 
 ## What the leader answered a call of this follower: its caller gets the answer, or a read waits for the index.
 def answered(calls: Calls, view: View, from: String, reply: Rpc.Forwarded) -> Step
@@ -231,11 +245,11 @@ end
 ## (`raft.unsupported_version`), which is its kind and its text.
 def closed(calls: Calls, kind: String = Types.CLOSED, text: String = ENDED_TEXT) -> List[Action]
   gone = ->(call: Kind, token: Int) { Action.Fail(call, token, kind, text) }
-  commands = callers(calls).flat_map(->(who) { local(who) }).map(->(token) { gone.call(Kind.Command, token) })
-  parked = calls.parked.map(->(read) { gone.call(read.kind, read.token) })
-  reads = calls.reads.values.flat_map(->(asked) { local(asked.who) })
+  commands = calls.waiting.values.flat_map(->(who) { local(who) }).map(->(token) { gone.call(Kind.Command, token) })
+  reads = calls.reads.values.flat_map(->(asked) { local(asked.who).map(->(token) { gone.call(asked.kind, token) }) })
+  parked = calls.parked.flat_map(->(read) { local(read.who).map(->(token) { gone.call(read.kind, token) }) })
   forwarded = calls.outbound.values.map(->(out) { gone.call(out.kind, out.token) })
-  commands + reads.map(->(token) { gone.call(Kind.Read, token) }) + parked + forwarded
+  commands + reads + parked + forwarded
 end
 
 private
@@ -244,20 +258,15 @@ def idle(calls: Calls) -> Step = Step(calls: calls, actions: [])
 
 def pending(calls: Calls, lane: Lane) -> Int
   case lane
-    Lane.Commands -> callers(calls).size
+    Lane.Commands -> calls.waiting.size
     Lane.Reads -> calls.reads.size + calls.parked.size
     Lane.Forwards -> calls.outbound.size + calls.parked.size
   end
 end
 
-def callers(calls: Calls) -> List[Who] = calls.waiting.values.flat_map(->(held) { held })
-
-# The callers at `index` are answered, each by `answer`, and no longer wait.
-def answered_at(calls: Calls, index: Int, answer: Fn[Who, Action]) -> Step
-  case calls.waiting.get(index)
-    some(held) -> Step(calls: calls.with(waiting: calls.waiting.delete(index)), actions: held.map(answer))
-    none -> idle(calls)
-  end
+# The call of `who` waits for `applied` to reach `index`.
+def park(calls: Calls, index: Int, who: Who, until: Int, kind: Kind) -> Calls
+  calls.with(parked: calls.parked.push(Parked(index: index, who: who, until: until, kind: kind)))
 end
 
 def changed(who: Who, index: Int) -> Action
@@ -347,7 +356,7 @@ def take(calls: Calls, view: View, who: Who, ask: Rpc.Ask) -> Arrival
     Rpc.Ask.Read ->
       if room?(calls, Lane.Reads)
         issued = issue(calls)
-        asked = Asked(who: who, until: view.until)
+        asked = Asked(who: who, until: view.until, kind: Kind.Read, floor: 0)
         Arrival.Ask(issued.calls.with(reads: issued.calls.reads.put(issued.id, asked)), issued.id)
       else
         Arrival.Settled(busy(calls, Kind.Read, who))
@@ -357,19 +366,26 @@ end
 
 def accepted(calls: Calls, index: Int, client: Optional[Who]) -> Step
   case client
-    some(who) -> idle(calls.with(waiting: calls.waiting.put(index, calls.waiting.get(index).unwrap_or([]).push(who))))
+    some(who) -> idle(calls.with(waiting: calls.waiting.put(index, who)))
     none -> idle(calls)
   end
 end
 
-# An edit that asks for what the list has already: its caller waits for the entry that says it, if that is not applied.
-def settled(calls: Calls, view: View, index: Int, client: Optional[Who]) -> Step
+# An edit that asks for what the list has already is answered as a read is: not before a majority confirms that this
+# member still leads, and then when the last `Config` entry is applied. A leader that was replaced and does not know it
+# would otherwise say ok to what is no longer so.
+def settled(calls: Calls, view: View, floor: Int, client: Optional[Who]) -> Step
   case client
     some(who) ->
-      if index <= view.applied
-        Step(calls: calls, actions: [changed(who, index)])
+      if room?(calls, Lane.Reads)
+        issued = issue(calls)
+        asked = Asked(who: who, until: view.until, kind: Kind.Change, floor: floor)
+        Step(
+          calls: issued.calls.with(reads: issued.calls.reads.put(issued.id, asked)),
+          actions: [Action.Confirm(issued.id)],
+        )
       else
-        accepted(calls, index, client)
+        busy(calls, Kind.Change, who)
       end
 
     none -> idle(calls)
@@ -384,20 +400,17 @@ def refused(calls: Calls, client: Optional[Who], kind: String, text: String) -> 
 end
 
 # A read that a majority has confirmed: the leader gives the index to the member that asked, or answers its own caller
-# once it has applied up to it (`released`).
+# once it has applied up to it (`released`). An edit that changes nothing waits here for the last `Config` entry too,
+# also for a member that forwarded it, as a leader that is replaced before it applies that entry must not answer ok.
 def ready(calls: Calls, view: View, id: Int, index: Int) -> Step
   case calls.reads.get(id)
     some(asked) ->
       dropped = calls.with(reads: calls.reads.delete(id))
       case asked.who
-        Who.Local(token) ->
-          idle(
-            dropped.with(
-              parked: dropped.parked.push(Parked(index: index, token: token, until: view.until, kind: Kind.Read)),
-            ),
-          )
+        Who.Remote(from, remote) if asked.kind == Kind.Read ->
+          Step(calls: dropped, actions: [Action.Tell(from, remote, Rpc.Answer.Index(index))])
 
-        Who.Remote(from, remote) -> Step(calls: dropped, actions: [Action.Tell(from, remote, Rpc.Answer.Index(index))])
+        _ -> idle(park(dropped, [index, asked.floor].max.unwrap!, asked.who, view.until, asked.kind))
       end
 
     none -> idle(calls)
@@ -409,24 +422,31 @@ def unread(calls: Calls, id: Int, text: String) -> Step
     some(asked) ->
       Step(
         calls: calls.with(reads: calls.reads.delete(id)),
-        actions: [refuse(Kind.Read, asked.who, Types.NOT_LEADER, text)],
+        actions: [refuse(asked.kind, asked.who, Types.NOT_LEADER, text)],
       )
 
     none -> idle(calls)
   end
 end
 
-# A member that stopped leading holds no caller's call: a read has no effect and can be asked again, but the entry of
-# a command that it took may be committed by its successor, or lost, and nobody here will learn which.
+# A member that stopped leading holds no caller's call: a read has no effect and can be asked again, and nor has
+# an edit
+# that changes nothing, which waits for an entry that its successor may replace. But the entry of a command or change
+# that it took may be committed by its successor, or lost, and nobody here will learn which.
 def deposed(calls: Calls) -> Step
-  commands = callers(calls).map(
+  commands = calls.waiting.values.map(
     ->(who) {
       refuse(Kind.Command, who, Types.UNKNOWN, "raft: the leader was deposed before the command or change was applied")
     },
   )
 
-  reads = calls.reads.values.map(->(asked) { refuse(Kind.Read, asked.who, Types.NOT_LEADER, not_leader(none)) })
-  Step(calls: calls.with(waiting: {}, reads: {}), actions: commands + reads)
+  reads = calls.reads.values.map(->(asked) { refuse(asked.kind, asked.who, Types.NOT_LEADER, not_leader(none)) })
+  edits = calls.parked.select(->(read) { read.kind == Kind.Change })
+  waiting = edits.map(->(read) { refuse(Kind.Change, read.who, Types.NOT_LEADER, not_leader(none)) })
+  Step(
+    calls: calls.with(waiting: {}, reads: {}, parked: calls.parked.select(->(read) { read.kind != Kind.Change })),
+    actions: commands + reads + waiting,
+  )
 end
 
 def finish(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step
@@ -435,12 +455,7 @@ def finish(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step
     Kind.Change -> change_answer(calls, view, out, answer)
     Kind.Read ->
       case answer
-        Rpc.Answer.Index(index) ->
-          idle(
-            calls.with(
-              parked: calls.parked.push(Parked(index: index, token: out.token, until: view.until, kind: Kind.Read)),
-            ),
-          )
+        Rpc.Answer.Index(index) -> idle(park(calls, index, Who.Local(out.token), view.until, Kind.Read))
 
         Rpc.Answer.Failed(kind) ->
           Step(calls: calls, actions: [Action.Fail(Kind.Read, out.token, kind, "raft: the leader refused the read")])
@@ -457,12 +472,7 @@ end
 # The leader tells the index of the entry of the change, and the caller waits until its own state has applied it.
 def change_answer(calls: Calls, view: View, out: Outbound, answer: Rpc.Answer) -> Step
   case answer
-    Rpc.Answer.Index(index) ->
-      idle(
-        calls.with(
-          parked: calls.parked.push(Parked(index: index, token: out.token, until: view.until, kind: Kind.Change)),
-        ),
-      )
+    Rpc.Answer.Index(index) -> idle(park(calls, index, Who.Local(out.token), view.until, Kind.Change))
 
     Rpc.Answer.Failed(kind) ->
       Step(calls: calls, actions: [Action.Fail(Kind.Change, out.token, kind, "raft: the leader refused the change")])
@@ -484,10 +494,10 @@ def command_answer(token: Int, answer: Rpc.Answer) -> Action
   end
 end
 
-def reached(read: Parked) -> Action
+def reached(read: Parked) -> List[Action]
   case read.kind
-    Kind.Change -> Action.Done(read.token, "".bytes)
-    _ -> Action.Serve(read.token)
+    Kind.Read -> local(read.who).map(->(token) { Action.Serve(token) })
+    _ -> [changed(read.who, read.index)]
   end
 end
 
@@ -495,7 +505,7 @@ def released(calls: Calls, applied: Int) -> Step
   due = calls.parked.select(->(read) { read.index <= applied })
   Step(
     calls: calls.with(parked: calls.parked.select(->(read) { read.index > applied })),
-    actions: due.map(->(read) { reached(read) }),
+    actions: due.flat_map(&reached),
   )
 end
 
@@ -524,14 +534,14 @@ def expired(calls: Calls, view: View) -> Step
 
   for read in calls.parked.select(->(read) { view.now >= read.until })
     actions = actions.push(
-      Action.Fail(read.kind, read.token, Types.TIMEOUT, "raft: the state did not reach the index in time"),
+      refuse(read.kind, read.who, Types.TIMEOUT, "raft: the state did not reach the index in time"),
     )
   end
 
   abandoned = calls.reads.keys.select(->(id) { view.now >= calls.reads[id].until })
   for id in abandoned
     actions = actions.push(
-      refuse(Kind.Read, calls.reads[id].who, Types.TIMEOUT, "raft: the read was not confirmed in time"),
+      refuse(calls.reads[id].kind, calls.reads[id].who, Types.TIMEOUT, "raft: the read was not confirmed in time"),
     )
   end
 

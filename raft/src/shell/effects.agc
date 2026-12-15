@@ -129,6 +129,7 @@ def act[S](held: Held[S], action: Calls.Action) -> Result[Held[S]]
 
     Calls.Action.Hand(leader, forward) -> hand(held, leader, forward)
     Calls.Action.Abandon(ids) -> ok(held.with(node: Core.step(held.node, Core.Input.Abandon(ids)).node))
+    Calls.Action.Confirm(id) -> run(held, Core.Input.Read(id), none)
   end
 end
 

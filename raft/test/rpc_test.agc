@@ -207,7 +207,14 @@ def test_every_message_is_read_back_as_it_was_written() -> Result[Void]
 end
 
 def test_an_edit_that_a_follower_forwards_is_read_back_as_it_was_written() -> Result[Void]
-  for edit in [Types.Edit.Add("n3", "9f3a"), Types.Edit.Remove("n3")]
+  longest = Types.Edit.Add("x" * 255, "u" * 64)
+  for edit in [
+    Types.Edit.Add("n3", "9f3a"),
+    Types.Edit.Remove("n3"),
+    longest,
+    Types.Edit.Add("ñandú", "u-_."),
+    Types.Edit.Remove("é"),
+  ]
     message = Rpc.Message.Forward(Rpc.Forward(id: 7, ask: Rpc.Ask.Edit(edit)))
     bytes = try Rpc.encode(Rpc.Envelope(group: "g", from: "n1", message: message))
     try Test.eq((try Rpc.decode(bytes)).message, message)

@@ -273,7 +273,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      a user who writes a storage runs it); src/memnet.agc, memstore.agc, disk.agc and
                      net.agc only re-export the adapters of the same name, to keep the paths `pkg/raft/net` and the
                      others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (start,
-                     `Member.command`, `query`, `local_query`, `leader`, `status` and `stop` re-exported, manual;
+                     `Member.command`, `query`, `local_query`, `leader`, `status`, `add_member`, `remove_member` and
+                     `stop` re-exported, manual;
                      re-exports the types and the error kinds), src/shell/member.agc the actor of one member (the API,
                      the loop and status; its `terminate` is `Effects.close`; a crash of the user's `apply` ends the
                      member; a follower that knows the leader forwards a command or a query to it, one hop: the leader
@@ -325,7 +326,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      whole list of `Types.Member` (name, membership, target, uid), as ra's cluster change does, and takes
                      effect when it is appended, not when it commits; `at` is the list after an index: the last `Config`
                      entry of the log, else the snapshot (empty in a snapshot of 0.2.0: the options), else the options;
-                     `permitted` is one change of one member at a time, never before an entry of the term is committed;
+                     `permitted` is one change of one member at a time, never before an entry of the term is committed; `plan` is
+                     the list of a caller's edit (add, remove) from the leader's own, or the entry that has it already;
                      the leader may be the voter: it leads until the entry commits, counts no vote of its own and steps
                      down in the step that commits it, as does a member that the entry takes out of the voters and that
                      campaigns before it commits (`removal_pending?`: one that never was a voter does not, nor one that
@@ -408,8 +410,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      checks that an answer shows what the run had committed when it was asked and that a deposed leader
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a
                      time, uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of
-                     data), calls_test.agc the rules of the pure `Calls` (the edits of the members too: `Calls.applied_change`, `Settled`, `Kind.Change`; forwarding, term moved, timeouts, parked
-                     reads, deposed, admission), and shell.agc the shell of a member for
+                     data), calls_test.agc the rules of the pure `Calls` (forwarding, term moved, timeouts, parked
+                     reads, deposed, admission, and the edits, `Kind.Change`: one that changes nothing is a read),
+                     and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
                      are joining nodes until a `Change` act adds them as `Promotable` (a plan that `grow`s opens with no
@@ -506,7 +509,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
-                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity), member_change_test.agc (`Raft.add_member` and `remove_member` through followers and the leader, with a leader that falls) the
+                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity) and member_change_test.agc (add and remove
+                     through followers and the leader, a leader that falls or is replaced) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
                      versions_test.agc the rules of the versions scripted (every member, not a majority; a new leader
                      does not write the version again; what a reply says), member_versions_test.agc a rolling upgrade on

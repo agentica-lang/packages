@@ -214,7 +214,10 @@ end
 ## `raft.already_member`. The same call again, as after a timeout, is ok when the record is there with this uid,
 ## once its entry is committed. `raft.change_not_permitted` when another change is not committed yet or the leader has
 ## not committed an entry of its term, and `raft.not_leader` with no leader known: nothing was done, ask again.
-## `raft.unknown` or `raft.timeout` say that the change may have been done: ask again or read `Status.members`.
+## `raft.unknown`, `raft.timeout`, `raft.closed` and `raft.unsupported_version` say that the change may have been
+## done: ask again or read `Status.members`. `raft.too_large` is for an addition whose entry or snapshot does not fit a
+## frame (nothing was done). An addition of a record that is there is answered as a read is (a majority confirms that
+## the leader still leads), so a leader that was replaced and does not know it never says ok.
 def add_member[S](member: Ref[S], name: String, uid: String, timeout_ms: Int = 5_000) -> Result[Void]
   edited(member, Types.Edit.Add(name, uid), timeout_ms)
 end

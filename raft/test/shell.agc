@@ -33,12 +33,14 @@ struct Shell
 end
 
 ## A call that a client made: a command with its bytes, or a read, which must show `floor` entries, and the index that
-## the leader gave it when it has (0 before).
+## the leader gave it when it has (0 before). An `edit` of the members is answered ok only when the last list that the
+## run had committed at the call, or one that it committed later, has what it asks for.
 struct Asked
   read: Bool
   payload: Bytes
   floor: Int
   index: Int
+  edit: Optional[Types.Edit] = none
 end
 
 ## The calls that clients made by "node/token", what became of each ("done", "serve" or the kind of its failure), and
@@ -87,11 +89,14 @@ def empty() -> Ledger = Ledger(asked: {}, outcomes: {}, made: 0, handed: 0)
 def pending(ledger: Ledger) -> List[String] = ledger.asked.keys.select(->(key) { not ledger.outcomes.has_key?(key) })
 
 ## A client makes a call to node `i`, when the run has committed `floor` entries.
-def asking(shell: Shell, ledger: Ledger, i: Int, read: Bool, floor: Int) -> Asking
+def asking(shell: Shell, ledger: Ledger, i: Int, read: Bool, floor: Int, edit: Optional[Types.Edit] = none) -> Asking
   issued = Calls.issue(shell.calls)
   payload = Bytes.from_list([(ledger.made / 256) % 256, ledger.made % 256]).unwrap!
   made = ledger.with(
-    asked: ledger.asked.put(key(i, issued.id), Asked(read: read, payload: payload, floor: floor, index: 0)),
+    asked: ledger.asked.put(
+      key(i, issued.id),
+      Asked(read: read, payload: payload, floor: floor, index: 0, edit: edit),
+    ),
     made: ledger.made + 1,
   )
 
@@ -99,7 +104,7 @@ def asking(shell: Shell, ledger: Ledger, i: Int, read: Bool, floor: Int) -> Aski
     shell: shell.with(calls: issued.calls),
     ledger: made,
     who: Calls.Who.Local(issued.id),
-    ask: ask_of(read, payload),
+    ask: ask_of(read, payload, edit),
   )
 end
 
@@ -224,6 +229,9 @@ def applying(c: Carried, i: Int, h: Invariants.History, node: Core.Node, entries
     end
 
     current = current.with(shell: current.shell.with(applied: entry.index))
+    if entry.kind == Types.EntryKind.Config
+      current = try enact(current, i, h, Calls.applied_change(current.shell.calls, entry.index))
+    end
   end
 
   ok(current)
@@ -262,6 +270,7 @@ def act(c: Carried, i: Int, h: Invariants.History, action: Calls.Action) -> Resu
       ok(c.with(sent: sent, ledger: c.ledger.with(handed: c.ledger.handed + 1)))
 
     Calls.Action.Abandon(ids) -> ok(c.with(inputs: c.inputs.push(Next(input: Core.Input.Abandon(ids), client: none))))
+    Calls.Action.Confirm(id) -> ok(c.with(inputs: c.inputs.push(Next(input: Core.Input.Read(id), client: none))))
   end
 end
 
@@ -295,11 +304,15 @@ def read_at(c: Carried, i: Int, id: Int, index: Int) -> Carried
   end
 end
 
-def ask_of(read: Bool, payload: Bytes) -> Rpc.Ask
-  if read
-    Rpc.Ask.Read
-  else
-    Rpc.Ask.Command(payload)
+def ask_of(read: Bool, payload: Bytes, edit: Optional[Types.Edit]) -> Rpc.Ask
+  case edit
+    some(change) -> Rpc.Ask.Edit(change)
+    none ->
+      if read
+        Rpc.Ask.Read
+      else
+        Rpc.Ask.Command(payload)
+      end
   end
 end
 
@@ -313,9 +326,42 @@ def asked_as(c: Carried, i: Int, token: Int, call: Calls.Kind) -> Result[Void]
   Invariants.must(asked.read == (call == Calls.Kind.Read), "node #{i} failed the call #{token} as another kind")
 end
 
+# An edit is answered ok only when a list that the run committed has what it asks for, and this node applied the entry:
+# the last list committed when it was asked, or one committed after that. An edit that changes nothing is answered
+# after the leader confirmed that it leads, so a leader that was replaced never says ok to what is no longer so.
+def edited(c: Carried, i: Int, h: Invariants.History, token: Int, edit: Types.Edit, floor: Int) -> Result[Void]
+  later = (
+    h.committed
+      .drop(floor)
+      .select(->(entry) { entry.kind == Types.EntryKind.Config and entry.index <= c.shell.applied })
+  )
+
+  lists = (
+    later.map(->(entry) { Invariants.decoded(entry).unwrap_or(Types.voters([])) }) +
+    [Invariants.members_after(h.committed, floor, h.initial)]
+  )
+
+  Invariants.must(
+    lists.any?(->(members) { asks?(edit, members) }),
+    "node #{i} answered ok to the edit #{token}, and no list that the run committed has it",
+  )
+end
+
+def asks?(edit: Types.Edit, members: List[Types.Member]) -> Bool
+  case edit
+    Types.Edit.Add(name, uid) -> members.any?(->(held) { held.name == name and held.uid == uid })
+    Types.Edit.Remove(name) -> not members.any?(->(held) { held.name == name })
+  end
+end
+
 # A command is answered with its own bytes, and only once the run has committed it.
 def commanded(c: Carried, i: Int, h: Invariants.History, token: Int, reply: Bytes) -> Result[Void]
   asked = try made(c, i, token)
+  case asked.edit
+    some(edit) -> return edited(c, i, h, token, edit, asked.floor)
+    none -> nil
+  end
+
   try Invariants.must(not asked.read, "node #{i} answered a read, #{token}, as a command")
   try Invariants.must(reply == asked.payload, "node #{i} answered the command #{token} with the bytes of another")
   committed = h.committed.select(->(entry) { entry.data == asked.payload }).size

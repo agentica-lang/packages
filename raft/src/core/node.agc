@@ -168,7 +168,8 @@ end
 ## it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and `Rejected(kind, text)` that
 ## the leader did not take the command or the change, with the error kind: `raft.too_large` for an entry over
 ## `max_bytes`. `Settled(index)` says that an edit asks for what the leader's list has already, in the `Config` entry at
-## `index` (0 when the list is the snapshot's or the options'): the caller waits until that entry is applied.
+## `index` (0 when the list is the snapshot's or the options'): the shell answers it as a read, once a majority has
+## confirmed that the leader still leads and that entry is applied.
 ## `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has applied up to
 ## `index` (a majority has confirmed that the leader still led after the read came), and `ReadFailed(id, leader)` that
 ## it cannot be: the node does not lead (`leader` is who it follows, if it knows). `Deposed` says that the node stopped

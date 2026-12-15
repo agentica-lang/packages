@@ -67,7 +67,9 @@ end
 ## cut the leader alone. A `Call` is a client that asks the node of that number (any node, a follower too) for a read
 ## or a command, by the parity of the second number: the shell of the node forwards it to the leader that it knows. The
 ## client waits for the node to lead or to know a leader (a call before that is refused at once, and says little), for
-## as many tries, 6 ticks apart, as the second number halved, modulo 8, says.
+## as many tries, 6 ticks apart, as the second number halved, modulo 8, says. When the bits 4 and 5 of the second
+## number are set the call is an edit of the members, to add or to remove a node (the parity says), whose answer the ledger
+## checks.
 ## A `Change(n)` asks the leader (or the node of that number when none leads) to add the node `n` of the group (modulo
 ## its size) if it is not a member, or to remove it if it is: a single-server change of the members.
 ## A node that is added goes in as a `Promotable` that the leader makes a voter once it has caught up, and the leader
@@ -780,7 +782,23 @@ def call(s: Sim, which: Int, kind: Int) -> Result[Sim]
   return ok(schedule(s, s.clock + 6, Event.Do(Act.Call(which, kind - 2)))) if patience > 0 and not served?(s, target)
 
   synced_to = synced(s, target)
-  ok(after(synced_to, target, try Cluster.call(synced_to.cluster, target, kind % 2 == 1)))
+  edit = edit_of(s, which, kind)
+  ok(after(synced_to, target, try Cluster.call(synced_to.cluster, target, kind % 2 == 1 and edit.none?, edit)))
+end
+
+# A call of the bits `kind / 16 % 4 == 3` is an edit of the members: by the parity of `kind`, to add the node that the
+# numbers name with the uid of its data, or to remove it.
+def edit_of(s: Sim, which: Int, kind: Int) -> Optional[Types.Edit]
+  if (kind / 16) % 4 != 3
+    none
+  else
+    at = (which + kind / 64) % s.cluster.names.size
+    if kind % 2 == 1
+      some(Types.Edit.Add(s.cluster.names[at], Cluster.uid(s.cluster, at)))
+    else
+      some(Types.Edit.Remove(s.cluster.names[at]))
+    end
+  end
 end
 
 # The node leads, or follows a leader that it can hand a call to.

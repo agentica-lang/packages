@@ -52,6 +52,7 @@ def shape(actions: List[Calls.Action]) -> List[String]
         Calls.Action.Tell(to, id, answer) -> "tell #{to} #{id} #{told(answer)}"
         Calls.Action.Hand(to, forward) -> "hand #{to} #{forward.id}"
         Calls.Action.Abandon(ids) -> "abandon #{ids}"
+        Calls.Action.Confirm(id) -> "confirm #{id}"
       end
     },
   )
@@ -188,30 +189,60 @@ end
 
 def edit() -> Rpc.Ask = Rpc.Ask.Edit(Types.Edit.Remove("c"))
 
-# An edit waits like a command, in the same lane, for the `Config` entry that says it, and each that asks for the same
-# entry gets its answer: the caller of this member is done, and a member that forwarded the call is told the index,
-# which it waits to apply in its own state. An edit that the list has already waits for the last entry, or is answered.
-def test_an_edit_that_the_leader_took_is_answered_to_each_asker_when_its_entry_is_applied() -> Result[Void]
+# An edit waits like a command, in the same lane, for the `Config` entry that it appended, and the member that asked
+# for it is told when that entry is applied: a caller of this member is done, and a member that forwarded the call
+# gets the index, which it waits to apply in its own state.
+def test_an_edit_that_the_leader_took_is_answered_when_its_entry_is_applied() -> Result[Void]
   lead = leading()
   mine = arrive(desk(), lead, local(1), edit())
   try Test.eq(mine.actions, ["edit #{local(1)}"])
   first = Calls.hear(mine.calls, lead, Core.Effect.Accepted(4, 1), some(local(1)))
-  again = Calls.hear(first.calls, lead, Core.Effect.Settled(4), some(remote(7)))
-  try Test.eq(again.actions, [])
-  try Test.eq(shape(Calls.applied_change(again.calls, 3).actions), [])
-  done = Calls.applied_change(again.calls, 4)
-  try Test.eq(shape(done.actions), ["done 1", "tell p 7 index 4"])
-  try Test.eq(done.calls.waiting, {})
-  settled = Calls.hear(done.calls, leading(applied: 4), Core.Effect.Settled(4), some(local(2)))
-  try Test.eq(shape(settled.actions), ["done 2"])
-  refused = Calls.hear(done.calls, lead, Core.Effect.Rejected(Types.ALREADY_MEMBER, "text"), some(local(3)))
+  second = Calls.hear(first.calls, lead, Core.Effect.Accepted(5, 1), some(remote(7)))
+  try Test.eq(shape(Calls.applied_change(second.calls, 3).actions), [])
+  one = Calls.applied_change(second.calls, 4)
+  try Test.eq(shape(one.actions), ["done 1"])
+  two = Calls.applied_change(one.calls, 5)
+  try Test.eq(shape(two.actions), ["tell p 7 index 5"])
+  try Test.eq(two.calls.waiting, {})
+  refused = Calls.hear(two.calls, lead, Core.Effect.Rejected(Types.ALREADY_MEMBER, "text"), some(local(3)))
   try Test.eq(shape(refused.actions), ["fail 3 raft.already_member"])
   # A leader that is deposed may have made the change: its callers are told so.
-  deposed = Calls.hear(again.calls, lead, Core.Effect.Deposed, none)
+  deposed = Calls.hear(second.calls, lead, Core.Effect.Deposed, none)
   try Test.eq(shape(deposed.actions), ["fail 1 raft.unknown", "tell p 7 raft.unknown"])
   full = desk(1)
   full = Calls.hear(full, lead, Core.Effect.Accepted(2, 1), some(local(1))).calls
   Test.eq(arrive(full, lead, local(9), edit()).actions, ["fail 9 raft.busy"])
+end
+
+# An edit that asks for what the list has already is a read: it waits for a majority to confirm that this member still
+# leads, and then for the last `Config` entry to be applied, whoever asked. A leader that does not confirm gives what
+# a read gives.
+def test_an_edit_that_changes_nothing_is_answered_as_a_read_and_after_its_entry_is_applied() -> Result[Void]
+  lead = leading()
+  mine = Calls.hear(desk(), lead, Core.Effect.Settled(4), some(local(1)))
+  try Test.eq(shape(mine.actions), ["confirm 100"])
+  theirs = Calls.hear(mine.calls, lead, Core.Effect.Settled(4), some(remote(7)))
+  try Test.eq(shape(theirs.actions), ["confirm 101"])
+  try Test.eq(theirs.calls.waiting, {})
+  # Confirmed at the index 3 of the commit, and the entry is the one at 4: nothing is told before it is applied.
+  ready = Calls.hear(theirs.calls, lead, Core.Effect.ReadReady(100, 3), none)
+  ready = Calls.hear(ready.calls, lead, Core.Effect.ReadReady(101, 3), none)
+  try Test.eq(shape(Calls.settle(ready.calls, leading(applied: 3)).actions), [])
+  told = Calls.settle(ready.calls, leading(applied: 4))
+  try Test.eq(shape(told.actions), ["done 1", "tell p 7 index 4"])
+  # Not confirmed: the call that a read would get, and the core is told to drop the round.
+  failed = Calls.hear(theirs.calls, lead, Core.Effect.ReadFailed(100, some("b")), none)
+  try Test.eq(shape(failed.actions), ["fail 1 raft.not_leader"])
+  late = Calls.settle(theirs.calls, leading(now: 50))
+  try Test.eq(shape(late.actions), ["fail 1 raft.timeout", "tell p 7 raft.timeout", "abandon [100, 101]"])
+  # A leader that is deposed after the confirmation, before it applied the entry, answers nothing that is true.
+  waiting = Calls.hear(theirs.calls, lead, Core.Effect.ReadReady(100, 3), none)
+  deposed = Calls.hear(waiting.calls, lead, Core.Effect.Deposed, none)
+  try Test.eq(shape(deposed.actions), ["tell p 7 raft.not_leader", "fail 1 raft.not_leader"])
+  try Test.eq(shape(Calls.settle(deposed.calls, leading(applied: 9)).actions), [])
+  full = desk(1)
+  full = Calls.hear(full, lead, Core.Effect.Settled(2), some(local(1))).calls
+  Test.eq(shape(Calls.hear(full, lead, Core.Effect.Settled(2), some(local(2))).actions), ["fail 2 raft.busy"])
 end
 
 def test_a_follower_hands_an_edit_to_the_leader_and_is_done_when_its_state_has_the_entry() -> Result[Void]
