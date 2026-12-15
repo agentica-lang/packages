@@ -49,6 +49,8 @@ export Nodes.Stepped
 ## `Read(id)` is a read that a caller asks for, whose `id` the shell chooses and keeps apart from the others, and
 ## `Abandon(ids)` drops the reads that nobody waits for any more, without an effect. `Reached(peer)` says that the way
 ## to a member came up: a leader sends it what it lacks at once, to it alone, and does not move the next heartbeat.
+## `Edit(edit)` is the same as a caller asks for it, by one name: the leader makes the list from its own (see
+## `Members.plan`), or says `Settled` when its list is what the edit asks for already.
 ## `Change(members)` is a change of the group that a caller asks for: the members that it has with one added or one
 ## removed or altered (a `Types.Member` each, all as they are but the one). A leader that may start it (see
 ## `Members.permitted`) appends a `Config` entry and says `Accepted` with its place, else says `Rejected` with the
@@ -66,6 +68,7 @@ enum Input
   Reached(String)
   Snapshotted(Types.Snapshot)
   Change(List[Types.Member])
+  Edit(Types.Edit)
 end
 
 ## A node that starts at tick `now` with an empty log, as a follower in term 0. A `me` that is not one of the voters of
@@ -218,6 +221,7 @@ def status(node: Node, applied: Int, version: Int) -> Types.Status
     blocked: blocked(node),
     refused: node.refused,
     joined: Members.committed_has?(node),
+    members: node.members,
   )
 end
 
@@ -254,6 +258,7 @@ def advanced(node: Node, input: Input) -> Stepped
     Input.Reached(peer) -> reached(node, peer)
     Input.Snapshotted(snapshot) -> Compaction.taken(node, snapshot)
     Input.Change(members) -> Replication.change(node, members)
+    Input.Edit(edit) -> Replication.edit(node, edit)
   end
 
   same = stepped.node

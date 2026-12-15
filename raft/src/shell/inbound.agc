@@ -28,6 +28,7 @@ def call[S](held: Held[S], who: Calls.Who, ask: Rpc.Ask) -> Result[Held[S]]
   case Calls.arrive(held.calls, Calls.view(held.node, held.applied), who, ask)
     Calls.Arrival.Settled(step) -> Effects.enact(held, step)
     Calls.Arrival.Propose(bytes, caller) -> Effects.run(held, Core.Input.Propose(bytes), some(caller))
+    Calls.Arrival.Edit(edit, caller) -> Effects.run(held, Core.Input.Edit(edit), some(caller))
     Calls.Arrival.Ask(calls, id) -> Effects.run(held.with(calls: calls), Core.Input.Read(id), none)
   end
 end

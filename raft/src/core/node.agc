@@ -165,8 +165,11 @@ end
 ## after it when the `tail` says so) and reports in the order of the writes with `Persisted(index, term)` of the
 ## snapshot; `Restore(snapshot)` says that the state machine is replaced by the snapshot from the leader, so that it has
 ## applied up to `snapshot.index`. `Accepted(index, term)` is where a command went in the log of the leader that took
-## it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and `Rejected(kind)` that
-## the leader did not take the command, with the error kind: `raft.too_large` for an entry over `max_bytes`.
+## it, `NotLeader(leader)` that the node is not the leader, and who it follows, if it knows, and `Rejected(kind, text)` that
+## the leader did not take the command or the change, with the error kind: `raft.too_large` for an entry over
+## `max_bytes`. `Settled(index)` says that an edit asks for what the leader's list has already, in the `Config` entry at
+## `index` (0 when the list is the snapshot's or the options'): the shell answers it as a read, once a majority has
+## confirmed that the leader still leads and that entry is applied.
 ## `ReadReady(id, index)` says that a read may be answered with the state of the machine once it has applied up to
 ## `index` (a majority has confirmed that the leader still led after the read came), and `ReadFailed(id, leader)` that
 ## it cannot be: the node does not lead (`leader` is who it follows, if it knows). `Deposed` says that the node stopped
@@ -194,7 +197,8 @@ enum Effect
   Restore(Types.Snapshot)
   Accepted(Int, Int)
   NotLeader(Optional[String])
-  Rejected(String)
+  Rejected(String, String)
+  Settled(Int)
   ReadReady(Int, Int)
   ReadFailed(Int, Optional[String])
   Deposed

@@ -106,7 +106,8 @@ def carry[S](held: Held[S], effect: Core.Effect, client: Optional[Calls.Who]) ->
     Core.Effect.Restore(snapshot) -> restore(held, snapshot)
     Core.Effect.Accepted(_, _) -> heard(held, effect, client)
     Core.Effect.NotLeader(_) -> heard(held, effect, client)
-    Core.Effect.Rejected(_) -> heard(held, effect, client)
+    Core.Effect.Rejected(_, _) -> heard(held, effect, client)
+    Core.Effect.Settled(_) -> heard(held, effect, client)
     Core.Effect.ReadReady(_, _) -> heard(held, effect, client)
     Core.Effect.ReadFailed(_, _) -> heard(held, effect, client)
     Core.Effect.Deposed -> heard(held, effect, client)
@@ -128,6 +129,7 @@ def act[S](held: Held[S], action: Calls.Action) -> Result[Held[S]]
 
     Calls.Action.Hand(leader, forward) -> hand(held, leader, forward)
     Calls.Action.Abandon(ids) -> ok(held.with(node: Core.step(held.node, Core.Input.Abandon(ids)).node))
+    Calls.Action.Confirm(id) -> run(held, Core.Input.Read(id), none)
   end
 end
 
@@ -162,16 +164,8 @@ end
 
 def refuse[S](held: Held[S], call: Calls.Kind, token: Int, kind: String, text: String) -> Held[S]
   case call
-    Calls.Kind.Command ->
-      case held.commands.get(token)
-        some(caller) ->
-          _ = Actor.reply(caller, error(text, kind: kind))
-          held.with(commands: held.commands.delete(token))
-
-        none ->
-          lost(token, kind)
-          held
-      end
+    Calls.Kind.Command -> refuse_command(held, token, kind, text)
+    Calls.Kind.Change -> refuse_command(held, token, kind, text)
 
     Calls.Kind.Read ->
       case held.queries.get(token)
@@ -183,6 +177,18 @@ def refuse[S](held: Held[S], call: Calls.Kind, token: Int, kind: String, text: S
           lost(token, kind)
           held
       end
+  end
+end
+
+def refuse_command[S](held: Held[S], token: Int, kind: String, text: String) -> Held[S]
+  case held.commands.get(token)
+    some(caller) ->
+      _ = Actor.reply(caller, error(text, kind: kind))
+      held.with(commands: held.commands.delete(token))
+
+    none ->
+      lost(token, kind)
+      held
   end
 end
 
@@ -348,6 +354,6 @@ def apply_entry[S](held: Held[S], entry: Types.Entry) -> Result[Held[S]]
     Types.EntryKind.Noop -> ok(held)
     Types.EntryKind.Config ->
       _ = try Members.read(entry)
-      ok(held)
+      enact(held, Calls.applied_change(held.calls, entry.index))
   end
 end

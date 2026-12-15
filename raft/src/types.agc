@@ -14,6 +14,9 @@ UNKNOWN = "raft.unknown"
 BUSY = "raft.busy"
 # A change of the members that the leader cannot start yet: another is not committed, or no entry of its term is.
 CHANGE_NOT_PERMITTED = "raft.change_not_permitted"
+# An addition of a name that the group has under another uid: the data of a name is replaced by a removal and
+# an addition.
+ALREADY_MEMBER = "raft.already_member"
 UNSUPPORTED_VERSION = "raft.unsupported_version"
 # A member whose storage says that the group removed it: it never starts again on that storage.
 REMOVED = "raft.removed"
@@ -24,10 +27,15 @@ IDENTITY = "raft.identity"
 MACHINE_VERSION = 0
 # The most bytes of a uid of a storage; it has letters, digits, `-`, `_` and `.` (see `uid?`).
 UID_BYTES = 64
+# The most bytes of the name of a member that is added: any bytes but control ones and the space.
+NAME_BYTES = 255
+NAME_TEXT = "raft: not a name of a member: 1 to 255 bytes, none a control character or a space"
 # The kinds that a peer may send as the answer to a forwarded call, for the code that gets one from outside and keeps
 # only the ones that it knows. `UNSUPPORTED_VERSION` is not one: a member that ends with it answers no call, so a peer
 # that sends it is wrong, and the caller gets `raft.unknown`.
-KINDS = Set.new([TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY, CHANGE_NOT_PERMITTED])
+KINDS = Set.new([
+  TOO_LARGE, CORRUPT, ARGUMENT, NOT_LEADER, TIMEOUT, CLOSED, UNKNOWN, BUSY, CHANGE_NOT_PERMITTED, ALREADY_MEMBER,
+])
 
 ## A `Version` entry holds the version that the group applies its commands under from its index on (see `Versions`).
 enum EntryKind
@@ -113,8 +121,10 @@ end
 ## members that have the log up to their target and are not made voters, and why. `refused` counts the messages dropped
 ## since this member started because their `uid` is not the one that the record of their sender holds (a member that
 ## lost its data, or a name that was replaced): a number that keeps growing says that a node talks as a member that it
-## is not. `joined` is whether the members that the node knows hold it: false for a member that started with `join`
-## and has not been added, which waits (it never campaigns), and for one that the group removed.
+## is not. `joined` is whether the last list that the node knows to be committed holds it: false for a member that
+## started with `join` and has not been added, which waits (it never campaigns), and for one that the group removed.
+## `members` are the members of the group as this node has them in force: the last list in its log or snapshot, with
+## its uid and `Membership` each, committed or not.
 struct Status
   role: Role
   term: Int
@@ -125,6 +135,14 @@ struct Status
   blocked: List[Blocked] = []
   refused: Int = 0
   joined: Bool = true
+  members: List[Member] = []
+end
+
+## What a caller asks to change in the group: to add the member `name` whose data has the uid, or to remove the member
+## `name`. The leader makes the list of the change from the one it has when it takes it (see `Members.plan`).
+enum Edit
+  Add(String, String)
+  Remove(String)
 end
 
 ## Whether `uid` is one that a storage may keep: none (a storage that keeps none), or up to `UID_BYTES` bytes of letters,
@@ -144,6 +162,37 @@ end
 
 ## Whether the data of `uid` is the one that the record of `member` names: a record with no `uid` names any.
 def same_data?(member: Member, uid: String) -> Bool = member.uid.empty? or member.uid == uid
+
+## Whether `name` is the name of a member that may be added: 1 to `NAME_BYTES` bytes, none a control byte or a space.
+def name?(name: String) -> Bool
+  bytes = name.bytes.to_a
+  not bytes.empty? and bytes.size <= NAME_BYTES and bytes.all?(->(byte) { byte > 32 and byte != 127 })
+end
+
+## `raft.argument` when an edit has a name that is not one (`name?`), or an addition has no uid or one that `uid?`
+## refuses: a caller and a leader both check, as a peer is not trusted with sizes.
+def check_edit(edit: Edit) -> Result[Void]
+  case edit
+    Edit.Add(name, uid) ->
+      if not name?(name)
+        error(NAME_TEXT, kind: ARGUMENT)
+      elsif uid.empty? or not uid?(uid)
+        error(
+          "raft: an added member needs the uid of its storage, up to #{UID_BYTES} bytes of - _ . and alphanumerics",
+          kind: ARGUMENT,
+        )
+      else
+        ok()
+      end
+
+    Edit.Remove(name) ->
+      if name?(name)
+        ok()
+      else
+        error(NAME_TEXT, kind: ARGUMENT)
+      end
+  end
+end
 
 ## The members that are all voters, with no `uid`: the group of the options of a member.
 def voters(names: List[String]) -> List[Member] = names.map(->(name) { Member(name: name) })

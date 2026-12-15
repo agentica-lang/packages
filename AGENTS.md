@@ -272,9 +272,10 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      `Storage` passes, on a `Place` that a `Maker` gives; it imports only ports, types and core/log, so
                      a user who writes a storage runs it); src/memnet.agc, memstore.agc, disk.agc and
                      net.agc only re-export the adapters of the same name, to keep the paths `pkg/raft/net` and the
-                     others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (start,
-                     `Member.command`, `query`, `local_query`, `leader`, `status` and `stop` re-exported, manual;
-                     re-exports the types and the error kinds), src/shell/member.agc the actor of one member (the API,
+                     others; test/layout_test.agc checks all of it from the imports. The API: src/raft.agc (`start`, manual,
+                     and `command`, `query`, `local_query`, `leader`, `status`, `add_member`, `remove_member` and `stop` of
+                     src/shell/member.agc re-exported; it re-exports the types and the error kinds), src/shell/member.agc
+                     the actor of one member (the API,
                      the loop and status; its `terminate` is `Effects.close`; a crash of the user's `apply` ends the
                      member; a follower that knows the leader forwards a command or a query to it, one hop: the leader
                      answers with the reply of `apply` or with the read index, which the follower waits for in its own
@@ -325,7 +326,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      whole list of `Types.Member` (name, membership, target, uid), as ra's cluster change does, and takes
                      effect when it is appended, not when it commits; `at` is the list after an index: the last `Config`
                      entry of the log, else the snapshot (empty in a snapshot of 0.2.0: the options), else the options;
-                     `permitted` is one change of one member at a time, never before an entry of the term is committed;
+                     `permitted` is one change of one member at a time, never before an entry of the term is committed; `plan` is
+                     the list of a caller's edit (add, remove) from the leader's own, or the entry that has it already;
                      the leader may be the voter: it leads until the entry commits, counts no vote of its own and steps
                      down in the step that commits it, as does a member that the entry takes out of the voters and that
                      campaigns before it commits (`removal_pending?`: one that never was a voter does not, nor one that
@@ -409,7 +411,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      says `Deposed` once and answers none), members_test.agc the rules of the members in the core one at a
                      time, uid_test.agc the rules of the uid (votes, acks, requests, promotion, farewell, the swap of
                      data), calls_test.agc the rules of the pure `Calls` (forwarding, term moved, timeouts, parked
-                     reads, deposed, admission), and shell.agc the shell of a member for
+                     reads, deposed, admission, and the edits, `Kind.Change`: one that changes nothing is a read),
+                     and shell.agc the shell of a member for
                      the simulator (the state machine of the simulator is the list of entries that it was handed, and
                      its snapshot their `Term` bytes: a plan has `snapshot_every` (never, 3 or 6), `spare` nodes that
                      are joining nodes until a `Change` act adds them as `Promotable` (a plan that `grow`s opens with no
@@ -450,7 +453,9 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      the rules of `Calls` with no actor, and a ledger of the calls that the `Call` act
                      makes to any node, a follower too, trying again while the node has no leader: each is answered
                      once, a command with its own bytes and only when committed once, a read only when the node has
-                     applied what the run had committed when it was made and the index that the leader gave it, and
+                     applied what the run had committed when it was made and the index that the leader gave it, an
+                     edit of the members (a call too) ok only when a list that the run committed has it, and a call
+                     that the node put in its log never gets an error that says that nothing was done, and
                      every call is answered or given up when the faults stop; a `Forward` is never repeated by the
                      simulated network, since the leader keeps no id of the calls it took, and memnet and net do not
                      repeat messages; what the simulator does not model: the reply handles, the state machine of the
@@ -506,7 +511,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every
                      message that a member sends against its storage and counts the forwarded calls), test/slow.agc a
-                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity) the
+                     disk that holds its writes, member_test.agc, member_reads_test.agc (reads, forwarding) and member_uid_test.agc (the uid, join, identity) and member_change_test.agc (add and remove
+                     through followers and the leader, a leader that falls or is replaced) the
                      integration tests, group_prop_test.agc a property of commands, stops and restarts against a model,
                      versions_test.agc the rules of the versions scripted (every member, not a majority; a new leader
                      does not write the version again; what a reply says), member_versions_test.agc a rolling upgrade on

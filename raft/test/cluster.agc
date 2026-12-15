@@ -436,9 +436,9 @@ def hear(c: Cluster, j: Int, from: Int, message: Rpc.Message) -> Result[Cluster]
   end
 end
 
-## A client makes a call to node `i`: a read, or a command with bytes of its own.
-def call(c: Cluster, i: Int, read: Bool) -> Result[Cluster]
-  asking = Shell.asking(c.shells[i], c.ledger, i, read, c.history.committed.size)
+## A client makes a call to node `i`: a read, a command with bytes of its own, or an edit of the members.
+def call(c: Cluster, i: Int, read: Bool, edit: Optional[Types.Edit] = none) -> Result[Cluster]
+  asking = Shell.asking(c.shells[i], c.ledger, i, read, c.history.committed.size, edit)
   held = Shell.carried(asking.shell, asking.ledger)
   shelled(c, i, try Shell.arrive(held, i, c.history, c.nodes[i], asking.who, asking.ask))
 end

@@ -22,6 +22,12 @@ struct Leaver
   record: Types.Member
 end
 
+## What a leader makes of an edit: a change to the list it has, or the `Config` entry that already says it.
+enum Planned
+  Change(List[Types.Member])
+  Settled(Int)
+end
+
 ## The data of a `Config` entry, an error when the list does not encode (over 64 MiB).
 def data(members: List[Types.Member]) -> Result[Bytes] = Term.encode(Change(members: members))
 
@@ -216,6 +222,40 @@ def ready(node: Node) -> List[String]
   node.members.select(->(member) { caught_up?(node, member) }).map(->(member) { member.name })
 end
 
+## The plan of a leader for an edit, from its list now (committed or not). An addition of a name that the list has
+## with the same uid, and a removal of a name that it has not, change nothing, so that a caller that asks again after
+## a timeout is told the same: they are `Settled` at the last `Config` entry of the log, that the caller waits to be
+## applied (0 when the log has none, as the list is the snapshot's or the options'). An addition of a name that the list
+## has under another uid is `raft.already_member`, the removal of the last voter `raft.argument`, and a name or a uid
+## that `Types.check_edit` refuses `raft.argument`. A new member is a `Promotable`, made a voter once it has the log.
+## The rules of `permitted` hold when the change is made.
+def plan(node: Node, edit: Types.Edit) -> Result[Planned]
+  try Types.check_edit(edit)
+  case edit
+    Types.Edit.Add(name, uid) ->
+      case record_of(node.members, name)
+        some(held) if held.uid == uid -> ok(Planned.Settled(last_config(node)))
+        some(_) -> error("raft: #{name} is in the group with the data of another uid", kind: Types.ALREADY_MEMBER)
+        none ->
+          ok(
+            Planned.Change(
+              node.members + [Types.Member(name: name, membership: Types.Membership.Promotable, uid: uid)],
+            ),
+          )
+      end
+
+    Types.Edit.Remove(name) ->
+      kept = node.members.select(->(member) { member.name != name })
+      if kept.size == node.members.size
+        ok(Planned.Settled(last_config(node)))
+      elsif not kept.any?(&Types.voter?)
+        error("raft: #{name} is the last voter of the group, which needs one", kind: Types.ARGUMENT)
+      else
+        ok(Planned.Change(kept))
+      end
+  end
+end
+
 ## Whether a leader may append a `Config` entry for `members` now. A `raft.argument` error when they are not a list
 ## that a group can have, when they are not the members it has with one added, removed or altered (the others as they
 ## are), when a `target` is below 1, and when a member that stays has another `uid`: the data of a name is replaced by
@@ -304,6 +344,15 @@ def room?(node: Node, members: List[Types.Member]) -> Bool
 end
 
 private
+
+def last_config(node: Node) -> Int
+  configs = Log.of_kind(node.log, Types.EntryKind.Config)
+  if configs.empty?
+    0
+  else
+    configs.last.index
+  end
+end
 
 def snapshot_at(node: Node) -> Int = node.snapshot.map(->(snapshot) { snapshot.index }).unwrap_or(0)
 

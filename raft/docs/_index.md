@@ -137,12 +137,13 @@ A member is an actor. It owns a node of the core (`Core.step`: an input in, the 
 
 - `Raft.command(member, bytes, timeout_ms)` gives a command to the leader and waits until the group has committed it and your `apply` has run on the leader; the answer is the reply of `apply`. A follower that knows the leader forwards it (see Reads). A command whose caller gave up is still applied.
 - `Raft.query(member, read)` is a linearizable read, and `Raft.local_query(member, read)` reads the state of that member, which may be behind the group (see Reads).
+- `Raft.add_member` and `Raft.remove_member` change the members of the group (see Members), and `Status.members` lists them: the name, `Membership` and uid of each, as this member has them in force.
 - `Raft.uid(member)` is the uid of its storage (see Identity). `Raft.status(member)` is a look at a member: its role, term, the leader it knows, the commit and applied indexes (the same, but for a member that started on a commit index that its storage kept: it applies those entries with its first message or tick, so `commit` is above `applied` until then) and `version`, the version of the group at the applied index, so an operator sees that a rolling upgrade is done when every member says the new one. It is for an operator or a health check, not a read of the state.
 - `Raft.stop(member)` ends it and returns when its address, its ticks and its storage are free: the callers that wait get `raft.closed`, and a member can start again on the same address and storage at once. Stopping a member leaves no task behind. A task that watches each member frees them (and closes the storage) even when the member did not stop, as when `apply` crashes.
 - A command that a caller retries after `raft.timeout` or `raft.unknown` may be applied twice: the group has no client sessions. A command that must not repeat carries an id, and `apply` keeps the ids that it has seen.
 - A member that starts again on the same storage keeps its term, its vote, its snapshot, the log after it and the commit index that the storage kept (see Disk storage: it may be a second behind). It restores the snapshot with `restore`, if there is one, and its first message or tick applies the entries after it up to that commit index, with no leader to tell it, and then it applies the others as it learns that they are committed, so `apply` sees every command that the snapshot does not cover again. The replay comes after the sends of that step (a vote or a reply never waits for it) and is one `Apply`, so a long log keeps the member from answering until the machine has applied it; a snapshot from the leader in that step replaces it. `Raft.start` does not wait for that: until the first step, `local_query` shows the state of the snapshot, and `Status.commit` is above `applied`. It must give the same answers: no clock, no random numbers, nothing of the machine it runs on.
 - A member that the group removed (a committed change took it out of the members) and that knew it when it stopped does not start again on its storage: `Raft.start` is `raft.removed`, writes nothing of its own (the storage makes its folder and its lock when it opens, and cleans its `.tmp` files) and leaves the log and the other files as they are. It comes back only with an empty directory, also when the group lists its name again: the new member is another one, and a storage of the old one holds a log that the group no longer counts. The storage keeps that fact apart from the log, as a snapshot cuts the entry that says it. A member that was never listed (one that is still joining) is not removed, and one that a later committed change lists again starts. A snapshot newer than the commit file says it too: it clears the flag when it lists the member, and removes a member that is not `joining` when it lacks it (the entry that said it was cut before the pair reached the disk); a joiner that is started without `joining` can be taken for removed that way. A name that the group reuses is not that member: what lists a node is its own data (the record has its `uid`; a first member has none), so a new node under the name of a removed one is not flagged by the lists of the old one, and the old one is not brought back by the list that has the new one. A member that was removed and does not know it (a kill in the last second before the commit reached the disk, a storage that keeps no commit index) starts, and campaigns as a member that an uncommitted change removed does, until a leader tells it the commit: the group does not hear it unless its log is ahead, and the pre-vote of a later phase will close that gap.
-- **A lost disk.** A member that starts on an empty storage while the group still lists it is, to the others, the member that it was: it has forgotten its vote and its log, so it may vote twice in a term before a list reaches it, and two leaders are possible. Never start it empty under its name while the group lists it; the group has to drop it first, and this version has no call to do that.
+- **A lost disk.** A member that starts on an empty storage while the group still lists it is, to the others, the member that it was: it has forgotten its vote and its log, so it may vote twice in a term before a list reaches it, and two leaders are possible. Never start it empty under its name while the group lists it; the group has to drop it first (`Raft.remove_member`), and then it joins again as a new member (`Raft.add_member`).
 - `Status.blocked` lists the members that have the log up to their target and are not made voters (their machine is older than the group's, or the change does not fit a frame), and `Status.joined` says whether the last committed list that the member knows holds it: false for one that started with `join` and is not added yet, which waits and never campaigns, and for one that the group removed (see Identity). `Status.refused` counts the messages that were dropped because their `uid` is not the one that the record of their sender holds, which the log shows for the first one and then once in a thousand: a number that keeps growing says that a node talks as a member that it is not.
 
 ## Identity
@@ -161,6 +162,108 @@ A log that only grows fills the disk and takes ever longer to read and to send t
 - **A member that is behind.** A leader does not have the entries that a snapshot replaced, so a follower whose next entry is one of them gets the snapshot instead (`InstallSnapshot`, section 7 and Figure 13 of the paper), in chunks of at most what a frame of the transport holds after the rest of the message, whose list of members grows with the group, one after the other: each reply says how many bytes the follower holds, the leader sends the next chunk from there, and a heartbeat repeats the chunk when a message was lost. A chunk that comes twice or out of order changes nothing, and a new snapshot starts again. When the last chunk is in, the follower makes the snapshot durable, drops the entries that it covers (and keeps the ones after it when its log has the entry that the snapshot ends with, else its whole log goes), restores its state machine from it, and only then tells the leader.
 - **On the disk.** See Disk storage. The memory store keeps the latest snapshot and the log after it, so a restart in the same program finds them.
 - **What to watch.** `Raft.status` gives the `applied` index of a member, which jumps to the index of the snapshot when a follower installs one. A follower that installs a snapshot again and again cannot keep up with `snapshot_every`: the leader replaces the entries before the follower reads them, so raise it. A storage that fails to save a snapshot ends the member, as any failed write does. A chunk of a snapshot is sent again with every heartbeat while it is unanswered, so a round trip longer than the heartbeat costs bandwidth: size `heartbeat` (or `max_bytes`) for the link. The latest snapshot is kept in memory as bytes by the leader and by the followers, besides the state of the machine, so a member holds about twice the size of the state. A `restore` that fails ends the member, and it does so again at every later start that finds that snapshot: fix the machine or remove the storage.
+
+## Members
+
+`Raft.add_member(member, name, uid, timeout_ms)` adds a member to the group and `Raft.remove_member(member, name, timeout_ms)` removes one. Ask any member: a follower that knows the leader forwards the call, one hop, and the leader makes the list of the change from its own at that moment, never from the caller's. The call is answered when the change is committed and applied by the member that was asked, so `Status.members` of that member shows it. A new member starts on a storage of its own with `join: true` and the members that it can reach (see Identity), and the call gives its name and the uid of its storage (`Raft.uid`). The leader adds it as a `Promotable`, which gets the log and does not count in quorums, and makes it a voter when it has the log up to the entry that added it and its machine supports the version of the group (that is a second change, so `Status.members` shows `Promotable` for a while). The names of the members are the addresses of their transports.
+
+```agentica
+import Memnet from "pkg/raft/memnet"
+import Memstore from "pkg/raft/memstore"
+import Raft from "pkg/raft/raft"
+
+struct Total
+  value: Int
+end
+
+def apply(total: Int, _command: Bytes, _version: Int) -> Raft.Applied[Int]
+  Raft.Applied(state: total + 1, reply: "".bytes)
+end
+
+def snapshot(total: Int, _version: Int) -> Bytes = Term.encode(Total(value: total)).unwrap!
+
+def restore(bytes: Bytes, _version: Int) -> Result[Int]
+  held = try Term.decode(bytes, Total)
+  ok(held.value)
+end
+
+def counter() -> Raft.Machine[Int]
+  Raft.Machine(init: -> { 0 }, apply: &apply, snapshot: &snapshot, restore: &restore, version: 1)
+end
+
+def start(config: Raft.Config, name: String, net: Memnet.Net, clock: Raft.Manual) -> Raft.Ref[Int]
+  storage = Memstore.storage(Memstore.new())
+  Raft.start(config, counter(), Memnet.transport(net, name), storage, clock.ticks).unwrap!
+end
+
+# The members that the member knows of, each with its membership.
+def listed(member: Raft.Ref[Int]) -> List[String]
+  Raft.status(member).unwrap!.members.map(->(held: Raft.Member) { "#{held.name} #{held.membership}" })
+end
+
+def main() -> Void
+  net = Memnet.new()
+  clock = Raft.manual()
+  names = ["a", "b", "c"]
+  members = names.map(->(name: String) { start(Raft.Config(members: names), name, net, clock) })
+  for _ in 1..40
+    clock.advance.call(1).unwrap!
+  end
+
+  leader = members.find(->(member: Raft.Ref[Int]) { Raft.status(member).unwrap!.role == Raft.Role.Leader }).unwrap!
+  # The new member waits to be added: it never makes a group of its own.
+  fresh = start(Raft.Config(members: names, join: true), "d", net, clock)
+  puts(Raft.add_member(leader, "d", Raft.uid(fresh)).ok?)
+  # It gets the log, and is made a voter with the next heartbeats.
+  for _ in 1..20
+    clock.advance.call(1).unwrap!
+  end
+
+  puts(listed(leader))
+  # The same call again, as a caller does after a timeout, is ok; with the uid of another storage it is not.
+  puts(Raft.add_member(leader, "d", Raft.uid(fresh)).ok?)
+  puts(Raft.add_member(leader, "d", "another").ok?)
+  puts(Raft.remove_member(leader, "d").ok?)
+  puts(Raft.remove_member(leader, "d").ok?)
+  puts(listed(leader))
+  _ = Raft.stop(fresh)
+  for member in members
+    _ = Raft.stop(member)
+  end
+end
+```
+
+```output
+true
+["a Membership.Voter", "b Membership.Voter", "c Membership.Voter", "d Membership.Voter"]
+true
+false
+true
+true
+["a Membership.Voter", "b Membership.Voter", "c Membership.Voter"]
+```
+
+What each call answers:
+
+| Call | Answer |
+|---|---|
+| a change that commits | ok, once the entry is committed and the asked member has applied it |
+| `add_member` of a name with the same uid as the record | ok, answered as a read is: a majority confirms that the leader still leads, and the entry that has the record is committed and applied (so a call that comes while that entry is not committed waits for it). A leader that cannot confirm, as one that was cut off and replaced, does not answer ok: `raft.timeout` or `raft.not_leader` |
+| `add_member` of a name that the group has with another uid (or none: a member of the options) | `raft.already_member`: remove the member first, then add it again |
+| `add_member` with no uid, one over 64 bytes or with other characters than letters, digits, `-`, `_` and `.`, or a name that is empty, over 255 bytes or has a control character or a space | `raft.argument`, checked by the member that is asked and again by the leader |
+| `remove_member` of a name that the group does not have | ok, in the same way as the line above, so that the call again after a timeout does not look like a failure |
+| `remove_member` of the last voter | `raft.argument`: a group needs a voter |
+| another change is not committed yet, or the leader has no entry of its term committed (just elected) | `raft.change_not_permitted` at once, and nothing was done: ask again after a heartbeat or two. The leader makes a voter of each new member with a change of its own, so a call right after an addition may get it |
+| no leader known | `raft.not_leader` |
+| `max_pending` calls wait already | `raft.busy` |
+| the leader was deposed, or replaced while the call was forwarded, before the commit | `raft.unknown`: the change may have been done, so ask again (the same call is ok if it was) or read `Status.members` |
+| no answer in time | `raft.timeout`, with the same doubt |
+| the change does not fit (the entry is over `max_bytes`, or a snapshot with the new list would leave no room in a frame) | `raft.too_large`, and nothing was done |
+| the member ended | `raft.closed`, or `raft.unsupported_version` when it ended for that: the change may have been done before |
+
+Some cases. The leader can be removed, by itself or by another member: it leads until the change is committed and steps down then, so the group elects another leader, and the call is answered by the member that was asked once that member has applied the entry, which for a follower waits for the new leader. A member that removes itself is answered when it applies the entry that removes it, which the leader sends it with the commit; if that does not come in time the call is `raft.timeout` though the change is done, so ask another member. The first member of a group of one is the last voter, and a second member is added to it as any other. A removal while another member is down can leave a group without a majority of the members that stay (three members, one down, remove one of the others): the change cannot commit, and the call times out until the member comes back. A member that is removed learns it from the entry when it can, and then never starts again on its storage (`raft.removed`); a member that is down when it is removed learns it with the first entries that it gets. A member that is added with a uid that is not the one of its storage is not held by what it sends, and waits for ever. A caller that gives up still holds its place in the `max_pending` of a leader that cannot commit, as for a command, until the leader is deposed or the entry commits.
+
+A group of members of this version only: a member of a version that has no changes by call does not understand a forwarded change and drops the message, so the follower that forwarded it gets `raft.timeout`.
 
 ## Reads
 
@@ -185,7 +288,7 @@ A program changes: a new release of your machine may treat a command in another 
 
 - **The version is in the log.** Every reply of a follower (to an AppendEntries or to a chunk of a snapshot) says the newest version it supports. A leader that has heard from every member in its term, not from a majority of them, writes a `Version` entry with the lowest of those versions (its own included), if that is higher than the version in its log. The entry is like any other: it is replicated, committed, snapshotted and, before it is committed, can be cut by a new leader. A group of one writes it at once, and a machine of version 0 never writes one.
 - **`apply` gets the version of the entry.** The entries before a `Version` entry are applied under the version before it, and the ones after it under the new one, on every member, a member that starts again or catches up included: so `apply` keeps the old rules for the lower versions for as long as old entries can be replayed (until a snapshot has replaced them, and for a member that restores one, `restore` gets the version of the snapshot).
-- **The version never goes down.** A group raises the version once every member supports it: while a member is on an older program, or is down and has not told the leader, the group stays where it is, and its new rules wait. A member that is down for good, or that is never upgraded, blocks the raise until the changes of the members of a later phase can remove it from the group. A rolling upgrade is then to start the members one by one on the new program, which can be done while commands go on, with the old rules until the last one is on it.
+- **The version never goes down.** A group raises the version once every member supports it: while a member is on an older program, or is down and has not told the leader, the group stays where it is, and its new rules wait. A member that is down for good, or that is never upgraded, blocks the raise until it is removed from the group (`Raft.remove_member`). A rolling upgrade is then to start the members one by one on the new program, which can be done while commands go on, with the old rules until the last one is on it.
 - **A program that is too old stops.** A member whose `version` is lower than the version of its snapshot, or of a `Version` entry that it applies, ends with `raft.unsupported_version`: its callers that wait get that kind, `Raft.start` gives it for a snapshot that it cannot read, and `Raft.stop` returns it. It never applies an entry that it cannot read, so it never diverges. Until it applies the `Version` entry it is a member like any other, and it may lead for a short time (its reply to the leader said that it supports the version that it does not yet have to apply); it ends when it gets to the entry or to a snapshot of the group.
 - **Rolling back.** Do not start a member again on a program older than the one it ran, and roll back only before the last member has been upgraded. The leader writes the version on what each member said in its term, so a member that is downgraded after its last reply, and before the entry is committed, gets the entry that it cannot apply and ends: a rollback is a stop of that member, never a different state.
 - **The version before this one.** Its replies have no `version` and do not decode, so they are dropped: a group of members of both does not run. Machine versions begin with this version, so the first upgrade is a restart of the whole group.
@@ -499,8 +602,10 @@ The kind of an error is a constant of `Raft`; branch on it, never on the text.
 | `raft.not_leader` | no leader is known, or the one that was asked does not lead; a read that was held by a leader that stepped down or whose leader changed (ask again) |
 | `raft.too_large` | the command does not fit a message of the transport; it was not taken |
 | `raft.busy` | the member holds `max_pending` calls already; nothing was done, ask again later |
-| `raft.timeout` | no answer in `timeout_ms`, or none from the leader of a forwarded call in time; the command may still be applied |
-| `raft.unknown` | the leader was deposed, or replaced while the command was forwarded, before it was applied: it may or may not take effect |
+| `raft.timeout` | no answer in `timeout_ms`, or none from the leader of a forwarded call in time; the command, or the change of the members, may still be done |
+| `raft.unknown` | the leader was deposed, or replaced while the command was forwarded, before it was applied: it may or may not take effect (a change of the members too) |
+| `raft.change_not_permitted` | a change of the members while another is not committed, or before the leader has committed an entry of its term; nothing was done, ask again (see Members) |
+| `raft.already_member` | `add_member` of a name that the group has with another uid (see Members) |
 | `raft.closed` | the member ended |
 | `raft.argument` | the members, the times or the address are wrong |
 | `raft.unsupported_version` | the machine of this member supports a version lower than the one of the group, so the member ended instead of applying what it cannot read (see Machine versions) |
@@ -520,4 +625,4 @@ The log and the messages follow the [Raft paper](https://raft.github.io/raft.pdf
 
 ## Not yet
 
-Changes of the members and many groups on a node; snapshots of a state larger than memory (they are read and sent whole). A member that starts again on an empty log is a new member that has lost what it promised, so restart one only on the storage it had. `cluster` has no TLS yet, so use a network that you trust.
+The `join` call that waits to be a member, the leave of a member by itself, and many groups on a node; snapshots of a state larger than memory (they are read and sent whole). A member that starts again on an empty log is a new member that has lost what it promised, so restart one only on the storage it had. `cluster` has no TLS yet, so use a network that you trust.

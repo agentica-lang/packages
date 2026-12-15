@@ -10,7 +10,7 @@
 
 import Clock from "adapters/ticks"
 import Ports from "ports"
-import Member from "shell/member"
+import Shell from "shell/member"
 import Types from "types"
 
 export Ports.Applied
@@ -28,7 +28,10 @@ export Types.EntryKind
 export Types.Role
 export Types.Status
 export Types.Blocked
+export Types.Member
+export Types.Membership
 export Types.Blocker
+export Types.ALREADY_MEMBER
 export Types.ARGUMENT
 export Types.BUSY
 export Types.CHANGE_NOT_PERMITTED
@@ -41,14 +44,16 @@ export Types.UNKNOWN
 export Types.REMOVED
 export Types.IDENTITY
 export Types.UNSUPPORTED_VERSION
-export Member.Ref
-export Member.command
-export Member.leader
-export Member.local_query
-export Member.query
-export Member.status
-export Member.stop
-export Member.uid
+export Shell.Ref
+export Shell.add_member
+export Shell.command
+export Shell.leader
+export Shell.local_query
+export Shell.query
+export Shell.remove_member
+export Shell.status
+export Shell.stop
+export Shell.uid
 
 ## Starts this member of the group, as a follower, with what its storage holds. The members of the group are
 ## `config.members` and this one is the address of the transport (a member that is to join, `config.join`, need not be
@@ -61,6 +66,6 @@ def start[S](
   transport: Ports.Transport,
   storage: Ports.Storage,
   ticks: Clock.Ticks,
-) -> Result[Member.Ref[S]]
-  Member.start(config, machine, transport, storage, Clock.clock(ticks))
+) -> Result[Shell.Ref[S]]
+  Shell.start(config, machine, transport, storage, Clock.clock(ticks))
 end

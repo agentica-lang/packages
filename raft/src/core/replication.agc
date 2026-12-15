@@ -65,7 +65,11 @@ def propose(node: Node, data: Bytes) -> Stepped
           own = own_entry(node, entry)
           Stepped(node: own.node, effects: [Effect.Accepted(entry.index, node.term)] + own.effects)
 
-        _ -> Stepped(node: node, effects: [Effect.Rejected(Types.TOO_LARGE)])
+        _ ->
+          Stepped(
+            node: node,
+            effects: [Effect.Rejected(Types.TOO_LARGE, "raft: the command is too large for a frame")],
+          )
       end
 
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
@@ -78,6 +82,21 @@ end
 def change(node: Node, members: List[Types.Member]) -> Stepped
   case node.role
     Role.Leader -> changed(node, members)
+    Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
+    Role.Candidate(_) -> Stepped(node: node, effects: [Effect.NotLeader(none)])
+  end
+end
+
+## An edit of the members that a caller asks for (see `Core.Input`): the leader plans the change from its own list.
+def edit(node: Node, edit: Types.Edit) -> Stepped
+  case node.role
+    Role.Leader ->
+      case Members.plan(node, edit)
+        ok(Members.Planned.Change(members)) -> changed(node, members)
+        ok(Members.Planned.Settled(index)) -> Stepped(node: node, effects: [Effect.Settled(index)])
+        error(e) -> Stepped(node: node, effects: [Effect.Rejected(e.kind, e.message)])
+      end
+
     Role.Follower(leader) -> Stepped(node: node, effects: [Effect.NotLeader(leader)])
     Role.Candidate(_) -> Stepped(node: node, effects: [Effect.NotLeader(none)])
   end
@@ -234,7 +253,7 @@ def changed(node: Node, members: List[Types.Member]) -> Stepped
     ok(done) ->
       Stepped(node: done.node, effects: [Effect.Accepted(Log.last_index(node.log) + 1, node.term)] + done.effects)
 
-    error(e) -> Stepped(node: node, effects: [Effect.Rejected(e.kind)])
+    error(e) -> Stepped(node: node, effects: [Effect.Rejected(e.kind, e.message)])
   end
 end
 

@@ -155,7 +155,7 @@ end
 ## repeat. A member holds at most `max_pending` commands and as many reads that wait for an answer (those of its
 ## callers, and those that followers forward to it); one more is refused with `raft.busy` and nothing is done.
 ##
-## `join` is for a member that is added to a group later, never for one of the first members: its `members` are the
+## `join` is for a member that is added to a group later (`Raft.add_member`), never for one of the first members: its `members` are the
 ## ones to be reached, and it need not be in them. It starts with no members of its own, so it never campaigns and never
 ## makes a group, whatever `members` says (`Status.joined` is false), until a list of its log or snapshot has it by its
 ## uid. Keep `join` in the options of that member on every start, also after it is listed: without it the member is a
