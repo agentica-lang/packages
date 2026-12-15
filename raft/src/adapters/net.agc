@@ -20,8 +20,10 @@
 ## one live `Net`, since `stop` unregisters the mailbox by its name.
 ##
 ## What the transport holds is bounded by a count of messages, each as large as `max_bytes` at most: 1024 deliveries
-## wait for the pump, 1024 sends wait for the keeper (a send over it is dropped and counted), and for each name that has
-## a writer `capacity` messages wait in its queue and `capacity` more while the writer ends. A send never waits.
+## wait for the pump, 1024 sends wait for the keeper, and for each name that has a writer `capacity` messages wait in
+## its queue and `capacity` more while the writer ends. The 1024 sends are for the whole node, all its groups and names
+## together: when they are all waiting the newest send is dropped and counted, whichever group sent it, so a flood of
+## one group can drop the heartbeats of another. A send never waits.
 
 import Cluster from "pkg/cluster/cluster"
 import Logger from "std/logger"
@@ -180,7 +182,7 @@ end
 ## Stops the tasks of the transport and refuses what the members send after it: when it returns the pump, the keeper
 ## and every writer have ended, none starts again, `writers` is empty, and every message that a send took is written,
 ## refused by `cluster`, or counted as dropped (the one that a writer was writing when it was cancelled is both
-## written or not and counted). The node is not stopped: its mailbox and its watch are gone, so what comes to the
+## written or not and counted). What a keeper that died by itself held in its queues is not counted: it is logged. The node is not stopped: its mailbox and its watch are gone, so what comes to the
 ## mailbox is dropped and counted by `Cluster.dropped`, and a `Net` that starts again on the node hears each event once.
 ## Stopping twice does nothing.
 def stop(net: Net) -> Void
@@ -192,8 +194,9 @@ def stop(net: Net) -> Void
   net.mail.close
   Task.cancel(net.pump)
   _ = Task.await(net.pump)
-  # The keeper takes a message in a few steps, so room comes at once; it ends at the next one that it takes.
-  _ = net.ops.send(Keeper.Op.Stop, CALL_MS)
+  # The flag ends the keeper: a keeper that waits in `recv` on an empty channel is woken by this message, and one with
+  # a full channel is not waiting, so it looks at the flag after the message that it takes. No wait for room is needed.
+  _ = net.ops.send(Keeper.Op.Stop, 0)
   case Task.await(net.keeper, STOP_MS)
     Await.Done(_) -> nil
     Await.TimedOut ->
@@ -294,7 +297,9 @@ def claim(net: Net, group: String, inbox: Inbox) -> Result[Void]
 end
 
 def call(net: Net, message: Inbound) -> Result[Void]
-  if net.mail.send(message, CALL_MS).ok?
+  if net.mail.closed? or not net.pump.alive?
+    error("raft: the transport is stopped", kind: Types.CLOSED)
+  elsif net.mail.send(message, CALL_MS).ok?
     ok()
   elsif net.mail.closed?
     error("raft: the transport is stopped", kind: Types.CLOSED)
@@ -318,7 +323,7 @@ end
 
 # How much of the tries a call took: one if the pump did not, and all of them when it did or the transport is stopped.
 def attempt(net: Net, message: Inbound) -> Int
-  if call(net, message).ok? or net.mail.closed?
+  if call(net, message).ok? or net.mail.closed? or not net.pump.alive?
     TRIES + 1
   else
     1

@@ -1,4 +1,5 @@
 import Cluster from "pkg/cluster/cluster"
+import Keeper from "../src/adapters/keeper"
 import Net from "../src/adapters/net"
 import Raft from "../src/raft"
 import Sites from "sites"
@@ -276,5 +277,41 @@ def test_a_writer_that_goes_idle_ends_and_the_messages_that_come_around_its_end_
   Net.stop(net)
   try Cluster.stop(a, 5_000)
   try Cluster.stop(c.node, 5_000)
+  Sites.quiet(before)
+end
+
+# A keeper that only waits for the stop, as one that is busy does: it leaves its loop when the flag is set.
+def wait_for_the_flag(counts: ATS[String, Int]) -> Result[Void]
+  while not counts.has_key?(Keeper.STOPPING)
+    Task.sleep(5)
+  end
+
+  ok()
+end
+
+# The channel to the keeper is full and nobody reads it: the sends over its bound are dropped and counted, each one ok,
+# and `stop` does not wait for room to tell the keeper (the flag ends it), then counts the ones that were in
+# the channel.
+def test_the_sends_over_the_bound_are_dropped_and_stop_does_not_wait_for_room_in_a_full_channel() -> Result[Void]
+  before = Task.pending_count()
+  a = try Sites.node("a")
+  real = try Net.start(a, [])
+  ops: Channel[Keeper.Op] = Channel.new(Keeper.WAITING)
+  keeper = Task.spawn(&wait_for_the_flag, real.counts)
+  net = real.with(ops: ops, keeper: keeper)
+  transport = Net.transport(net, "raft")
+  for _ in 1..(Keeper.WAITING + 6)
+    try transport.send.call("c", "x".bytes)
+  end
+
+  try Test.eq(Net.stats(net).dropped, 6)
+  started = Time.monotonic_ms()
+  Net.stop(net)
+  try Test.assert(Time.monotonic_ms() - started < 1_000, "stop waited for room in a full channel")
+  try Test.eq(Net.stats(net).dropped, Keeper.WAITING + 6)
+  try Test.eq(Sites.kind_of(transport.send.call("c", "x".bytes)), Raft.CLOSED)
+  # The keeper and the writers of the real transport are still there: it is stopped too.
+  Net.stop(real)
+  try Cluster.stop(a, 5_000)
   Sites.quiet(before)
 end

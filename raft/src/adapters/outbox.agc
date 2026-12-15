@@ -21,9 +21,6 @@ def new(capacity: Int, counts: ATS[String, Int]) -> Outbox
   Outbox(queue: queue, counts: counts, lock: lock)
 end
 
-## Counts a message that was dropped for another reason than room, as one that the writer did not send.
-def count_dropped(outbox: Outbox) -> Int = outbox.counts.add(DROPPED, 1)
-
 ## Queues `bytes` after the ones that wait. A message that does not fit takes the place of the oldest, which is counted
 ## as dropped, so the newest message always stays in. Many tasks may push: one at a time makes room and fills it, and a
 ## task that is cancelled while it pushes leaves the outbox stuck (`raft.busy`), so a member never pushes: the transport

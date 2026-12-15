@@ -2,14 +2,14 @@
 ## writer at a time and a writer that is cancelled or crashes is seen by its monitor. The writers are its children, and
 ## a member's task that sent the first message of a name has nothing to do with them. A member tells it with one
 ## message on a channel of `WAITING` places, and never waits (see `Net.push`); the keeper itself never waits for
-## anything, which is why a writer and `Net.stop` may wait for room in that channel.
+## anything, which is why a writer may wait for room in that channel to tell it that it is idle.
 
 import Cluster from "pkg/cluster/cluster"
 import Logger from "std/logger"
 import Outbox from "outbox"
 
-## The messages that wait for the keeper, from the members and the writers. What a member sends over it is dropped and
-## counted; the notice of the monitor of a writer goes in past it (the VM never drops one).
+## The messages that wait for the keeper, from the members and the writers of the whole node. What a member sends over
+## it when it is full is dropped and counted; the notice of the monitor of a writer goes in past it (the VM never drops one).
 WAITING = 1_024
 ## The counters of a `Net`, in one table shared by all its tasks.
 DROPPED = Outbox.DROPPED
