@@ -9,11 +9,22 @@ import Sites from "sites"
 private
 
 SENDS = 120
+RACE_SENDS = 1_500
 
 struct Job
   net: Net.Net
   to: String
   bytes: Bytes
+end
+
+struct Count
+  net: Net.Net
+  sent: ATS[String, Int]
+end
+
+struct Drain
+  inbox: Channel[Cluster.Delivery]
+  heard: ATS[String, Int]
 end
 
 # A peer node that takes the messages of the mailbox `raft` into a channel.
@@ -117,6 +128,82 @@ def test_senders_that_are_cancelled_in_the_middle_of_a_send_leave_the_others_wor
 
   try Test.eq(Net.alive?(net), true)
   Net.stop(net)
+  try Cluster.stop(a, 5_000)
+  try Cluster.stop(c.node, 5_000)
+  Sites.quiet(before)
+end
+
+# Sends until the transport is closed to it, and counts the sends that were taken.
+def send_until_closed(job: Count) -> Result[Void]
+  transport = Net.transport(job.net, "raft")
+  for n in 1..RACE_SENDS
+    if transport.send.call("c", "x".bytes).ok?
+      _ = job.sent.add("taken", 1)
+    else
+      _ = job.sent.add("refused", 1)
+      break
+    end
+
+    if n % 20 == 0
+      Task.sleep(1)
+    end
+  end
+
+  ok()
+end
+
+def drain(job: Drain) -> Result[Void]
+  while job.heard.get("done").unwrap_or(0) == 0
+    if job.inbox.recv(20).ok?
+      _ = job.heard.add("heard", 1)
+    end
+  end
+
+  ok()
+end
+
+# Stop while four tasks are sending: every message that a send took is written (the peer has it), refused by `cluster`,
+# or dropped and counted, and a send after the stop is refused. At most one more is counted than was taken: the
+# one that
+# the writer was writing when it was cancelled. The race is tried a few times, on the same node and peer.
+def race_the_stop(a: Cluster.Node, c: Peer) -> Result[Void]
+  net = try Net.start(a, [])
+  counts: ATS[String, Int] = ATS.new()
+  heard: ATS[String, Int] = ATS.new()
+  drainer = Task.spawn(&drain, Drain(inbox: c.inbox, heard: heard))
+  senders = (0...4).map(->(_k: Int) { Task.spawn(&send_until_closed, Count(net: net, sent: counts)) })
+  Task.sleep(20)
+  dropped_before = Cluster.dropped(c.node)
+  Net.stop(net)
+  for sender in senders
+    _ = Task.await(sender)
+  end
+
+  taken = counts.get("taken").unwrap_or(0)
+  try Test.assert(counts.get("refused").unwrap_or(0) > 0, "no send raced the stop")
+  try Test.eq(Net.writers(net), [])
+  accounted = -> {
+    stats = Net.stats(net)
+    heard.get("heard").unwrap_or(0) + Cluster.dropped(c.node) - dropped_before + stats.failed + stats.dropped
+  }
+
+  try Sites.eventually("every message to be accounted for", -> { ok(accounted.call() >= taken) })
+  Task.sleep(100)
+  try Test.assert(accounted.call() <= taken + 1, "#{taken} taken, #{accounted.call()} accounted for")
+  heard.put("done", 1)
+  _ = Task.await(drainer)
+  ok()
+end
+
+def test_sends_that_race_the_stop_are_all_accounted_for() -> Result[Void]
+  before = Task.pending_count()
+  a = try Sites.node("a")
+  c = try peer("c")
+  try Sites.link(a, c.node)
+  for _ in 1..4
+    try race_the_stop(a, c)
+  end
+
   try Cluster.stop(a, 5_000)
   try Cluster.stop(c.node, 5_000)
   Sites.quiet(before)

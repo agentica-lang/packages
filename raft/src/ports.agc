@@ -59,8 +59,9 @@ struct Machine[S]
 end
 
 ## The way to the other members, as the address `me` of this one. `send` gives one message to a member, at most
-## once: an error is a message that did not go, which Raft repeats by itself. An address that nobody listens at (not a
-## peer, or not running) is `raft.closed` on every transport, and a frame over `max_bytes` is `raft.too_large`.
+## once: an error is a message that did not go, which Raft repeats by itself. An address that nobody listens at is
+## `raft.closed` on `Memnet`; on `Net` a name that is not a peer gets a writer, and the message is lost and counted if
+## nobody is there, so only a transport that is stopped is `raft.closed`. A frame over `max_bytes` is `raft.too_large`.
 ## `listen` registers the function that gets the messages that come to `me`, and errors when the address is taken; the
 ## function gives an error for a message that it dropped. `watch` gives the function that the
 ## transport calls with the name of a member each time the way to it comes up (a new link, on a network), so that a

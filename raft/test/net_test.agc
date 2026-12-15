@@ -251,8 +251,8 @@ end
 
 # The ways in and out of a group that changes: a name that no group listed gets a writer with its first message, a
 # joiner that lists nobody answers the member that sent to it, and the writers end with the transport. Real sockets;
-# nothing waits for a time but a deadline. The idle time is long, so what is listed depends on what was sent and not on
-# the load; the end of an idle writer is in net_idle_test.agc.
+# nothing waits for a time but a deadline. The idle time is long, so what is listed depends on what was sent and not
+# on the load; the end of an idle writer is in net_writers_test.agc and keeper_test.agc.
 def listening(net: Net.Net, heard: Channel[Bytes]) -> Result[Void]
   Net.transport(net, "raft").listen.call(->(bytes: Bytes) { heard.send(bytes, 0) })
 end

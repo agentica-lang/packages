@@ -20,6 +20,7 @@ ADAPTER_FILES = [
   "commit",
   "disk",
   "framed",
+  "keeper",
   "memnet",
   "memstore",
   "net",
