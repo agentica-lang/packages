@@ -10,15 +10,17 @@ import Model from "model"
 # #521, #522 and #523; this finds them by listing, and a line of its output that `RAFT_MODEL_REPLAY` takes shows one.
 #
 # The judge is `Model.judge`, written from the rules of Raft. A state in which some node could win must get a leader.
-# One in which none can must be blocked: the live voters of the longest log's latest list are not a majority of it (an
-# uncommitted change raised the majority that the longest log needs: the limit of single-server changes), and any
-# other is a failure too.
+# One in which none can must be explained by a change that the longest live log holds and no commit of the state
+# covers, which raised the majority that the log needs (the limit of single-server changes); any other fails too.
 #
 # The gate runs a part: two shapes of the issues, a sample of their states, and the states that the first versions of
 # the fix of #523 left without a leader. A test file has a step budget, and a run of a state costs about 0.15 million
-# of it.
-# RAFT_MODEL=full is the whole model, for the nightly workflow with no step limit: 4 nodes with two changes in A and
-# one in B, and 5 nodes sampled.
+# of it. RAFT_MODEL=full is the whole model, for the nightly workflow with no step limit: 4 nodes with two changes in A
+# and one in B, and 5 nodes sampled.
+#
+# The counts of states, of states with a winner, blocked and elected late are asserted: a rule of the model or a change
+# of the core that moves them (a pre-vote, for one, moves the late ones and the steps of the gate) is seen. To update
+# them run with RAFT_MODEL_COUNTS=1, which fails on purpose and prints the counts, check what moved, and copy them.
 private
 
 # The shapes of #523 and of the first version of its fix: a leader adds the node that is not in the group and then
@@ -34,6 +36,10 @@ PINNED = [
 # with a seed of its own: a member that a change took out and that campaigns while the change is not committed makes
 # the others slow (each of its terms is one that they must pass, as there is no pre-vote yet), so a state in which no
 # attempt of any seed gets a leader is the one that is stuck.
+# The counts that a run must have: states, with a winner, blocked and elected late.
+GATE_COUNTS = [160, 142, 18, 0]
+FULL_COUNTS = [46732, 36928, 9804, 54]
+SAMPLED_COUNTS = [104736, 87482, 17254, 72]
 ROUNDS = 100
 LATE_ROUNDS = 300
 ATTEMPTS = 8
@@ -49,6 +55,7 @@ struct Params
   sample: Int
   seed: Int
   stride: Int
+  counts: List[Int]
 end
 
 struct Tally
@@ -62,7 +69,7 @@ end
 
 def full?() -> Bool = System.env("RAFT_MODEL").unwrap_or("") == "full"
 
-def cluster_of(s: Model.Shape, holds: List[Model.Hold], seed: Int) -> Cluster.Cluster
+def cluster_of(s: Model.Shape, holds: List[Model.Hold], seed: Int) -> Result[Cluster.Cluster]
   top = 1
   if s.b.some?
     top = 2
@@ -75,27 +82,14 @@ def cluster_of(s: Model.Shape, holds: List[Model.Hold], seed: Int) -> Cluster.Cl
   )
 
   base = Cluster.shaped(seed, 64, disks, 1_000_000, 262_144, spare: holds.size - Model.INITIAL)
-  nodes = base.nodes
-  wipes = base.history.wipes
-  for k in 0...holds.size
-    if holds[k].wipes > 0
-      config = Cluster.config(
-        Model.NAMES.take(Model.INITIAL),
-        Model.NAMES[k],
-        seed,
-        joining: k >= Model.INITIAL,
-        uid: Invariants.uid_of(k, holds[k].wipes),
-      )
-
-      nodes = nodes.set(k, Core.recover(config, 0, disks[k]).unwrap!)
-      wipes = wipes.set(k, holds[k].wipes)
-    end
+  wiped = (0...holds.size).select(->(k) { holds[k].wipes > 0 })
+  lost = wiped.reduce(base.history, ->(h, k) { Invariants.wiped(h, k, Cluster.fresh()) })
+  current = base.with(history: lost.with(committed: Model.committed(s), quorums: Model.quorums(s)))
+  for k in wiped
+    current = try Cluster.restart(current, k)
   end
 
-  base.with(
-    nodes: nodes,
-    history: base.history.with(committed: Model.committed(s), quorums: Model.quorums(s), wipes: wipes),
-  )
+  ok(current)
 end
 
 # A disk that was wiped has voted in no term.
@@ -123,13 +117,8 @@ end
 
 # Whether the live nodes have a leader within `rounds`, or the rule that a step broke.
 def elected(c: Cluster.Cluster, live: List[Int], rounds: Int) -> Result[Bool]
-  current = c
-  for _ in 0...rounds
-    current = try Cluster.fair(current, 1, live)
-    return ok(true) if led?(current)
-  end
-
-  ok(false)
+  current = try Cluster.fair_until(c, rounds, &led?, some(live))
+  ok(led?(current))
 end
 
 # The attempt that has a leader, or ATTEMPTS when none does.
@@ -140,7 +129,7 @@ def attempted(s: Model.Shape, holds: List[Model.Hold], live: List[Int]) -> Resul
       rounds = ROUNDS
     end
 
-    return ok(attempt) if try elected(cluster_of(s, holds, SEED + attempt), live, rounds)
+    return ok(attempt) if try elected(try cluster_of(s, holds, SEED + attempt), live, rounds)
   end
 
   ok(ATTEMPTS)
@@ -162,11 +151,14 @@ end
 
 def visit(p: Params, tally: Tally, s: Model.Shape, holds: List[Model.Hold], live: List[Int]) -> Tally
   seen = tally.with(states: tally.states + 1)
-  case Model.judge(holds, live)
+  case Model.judge(s, holds, live)
     Model.Verdict.Winners(_) -> raced(p, seen.with(winners: seen.winners + 1), s, holds, live)
     Model.Verdict.Blocked -> seen.with(blocked: seen.blocked + 1)
     Model.Verdict.Unexplained ->
-      stuck(seen, "#{Model.describe(s, holds, live)}: no node can win, and the longest log's list has a live majority")
+      stuck(
+        seen,
+        "#{Model.describe(s, holds, live)}: no node can win, and no change that is not committed explains it",
+      )
   end
 end
 
@@ -225,13 +217,25 @@ def clean(p: Params) -> Result[Tally]
 
   try Test.assert(System.env("RAFT_MODEL_COUNTS").unwrap_or("").empty?, counts)
   try Test.assert(tally.failed.empty?, "#{counts}; RAFT_MODEL_REPLAY takes a STUCK line")
+  try Test.assert(
+    [tally.states, tally.winners, tally.blocked, tally.late] == p.counts,
+    "#{counts}, and the counts of the test are #{p.counts}",
+  )
+
   ok(tally)
+end
+
+def winners?(verdict: Model.Verdict) -> Bool
+  case verdict
+    Model.Verdict.Winners(_) -> true
+    _ -> false
+  end
 end
 
 def test_a_leader_comes_in_the_states_that_523_and_the_first_version_of_its_fix_left_without_one() -> Result[Void]
   for line in PINNED
     state = Model.parsed(line, 2, 0).unwrap!
-    try Test.eq(Model.judge(state.holds, state.live) == Model.Verdict.Blocked, false)
+    try Test.assert(winners?(Model.judge(state.shape, state.holds, state.live)), "a node could win: #{line}")
     try Test.assert(try attempted(state.shape, state.holds, state.live) < ATTEMPTS, "no leader: #{line}")
   end
 
@@ -244,9 +248,15 @@ end
 # can win.
 def test_an_uncommitted_change_can_leave_no_node_able_to_win_though_the_committed_voters_live() -> Result[Void]
   state = Model.parsed("A[Kind.Add:3,Kind.Promote:3] fork=0 B[-] holds=a3,a3,a2,a2 live=1,2", 2, 0).unwrap!
-  try Test.eq(Model.judge(state.holds, state.live), Model.Verdict.Blocked)
+  try Test.eq(Model.judge(state.shape, state.holds, state.live), Model.Verdict.Blocked)
   try Test.assert(Model.lives(state.shape, state.holds, 4).include?(state.live), "the committed voters do not live")
-  Test.eq(try elected(cluster_of(state.shape, state.holds, SEED), state.live, LATE_ROUNDS), false)
+  Test.eq(try elected(try cluster_of(state.shape, state.holds, SEED), state.live, LATE_ROUNDS), false)
+end
+
+# Nobody can win here either, but no change explains it: a group with no change and one live node of three.
+def test_a_state_with_no_node_able_to_win_and_no_change_to_explain_it_is_refused() -> Result[Void]
+  state = Model.parsed("A[] fork=0 B[-] holds=a1,a1,a1,a0 live=0", 0, 0).unwrap!
+  Test.eq(Model.judge(state.shape, state.holds, state.live), Model.Verdict.Unexplained)
 end
 
 def test_the_line_that_describes_a_state_is_parsed_back_into_it() -> Result[Void]
@@ -262,7 +272,10 @@ def test_the_line_that_describes_a_state_is_parsed_back_into_it() -> Result[Void
 end
 
 def test_a_part_of_the_model_has_a_leader_wherever_a_node_could_win_and_the_rest_are_blocked() -> Result[Void]
-  tally = try clean(Params(only: NAMED, size: 4, depth_a: 2, depth_b: 0, sample: 40, seed: 1, stride: 8))
+  tally = try clean(
+    Params(only: NAMED, size: 4, depth_a: 2, depth_b: 0, sample: 40, seed: 1, stride: 8, counts: GATE_COUNTS),
+  )
+
   try Test.assert(tally.elected > 0 and tally.blocked > 0, "the part has no state of one of the two kinds")
   ok()
 end
@@ -270,14 +283,17 @@ end
 def test_the_whole_model_with_4_nodes() -> Result[Void]
   return Test.skip("RAFT_MODEL=full runs the whole model") if not full?()
 
-  _ = try clean(Params(only: [], size: 4, depth_a: 2, depth_b: 1, sample: 0, seed: 1, stride: 1))
+  _ = try clean(Params(only: [], size: 4, depth_a: 2, depth_b: 1, sample: 0, seed: 1, stride: 1, counts: FULL_COUNTS))
   ok()
 end
 
 def test_the_model_with_5_nodes_sampled() -> Result[Void]
   return Test.skip("RAFT_MODEL=full runs the whole model") if not full?()
 
-  _ = try clean(Params(only: [], size: 5, depth_a: 2, depth_b: 1, sample: 150, seed: 7, stride: 1))
+  _ = try clean(
+    Params(only: [], size: 5, depth_a: 2, depth_b: 1, sample: 150, seed: 7, stride: 1, counts: SAMPLED_COUNTS),
+  )
+
   ok()
 end
 
@@ -286,14 +302,14 @@ def test_a_state_of_a_stuck_line_replays_with_its_nodes_traced() -> Result[Void]
   text = System.env("RAFT_MODEL_REPLAY").unwrap_or("")
   return Test.skip("RAFT_MODEL_REPLAY takes a STUCK line of the model") if text.empty?
 
-  state = Model.parsed(text.split(": ")[0], 2, 1)
+  state = Model.parsed(text.replace("STUCK ", "").split(": ")[0], 2, 1)
   return Test.assert(false, "no state like #{text}") if state.none?
 
   live = state.unwrap!.live
-  current = cluster_of(state.unwrap!.shape, state.unwrap!.holds, SEED)
+  current = try cluster_of(state.unwrap!.shape, state.unwrap!.holds, SEED)
   lines: List[String] = []
   for round in 0...ROUNDS
-    current = try Cluster.fair(current, 1, live)
+    current = try Cluster.fair(current, 1, some(live))
     lines = lines.push("round #{round + 1}: #{show(current)}")
   end
 

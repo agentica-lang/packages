@@ -334,7 +334,7 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      that the longest log needs: n0, n1, n2 commit the addition of n3, n0 appends its promotion (4
                      voters, 3 are a majority) and sends it to n1 alone, and goes down; n1 has the longest log and
                      needs 3 votes of the 4, of which 2 live, and n2 needs n1's, whose log is ahead of its own; the model
-                     finds every such state, and test/model_test.agc runs this one; no public API makes changes yet, so the
+                     lists such states within its bounds (below), and test/model_test.agc runs this one; no public API makes changes yet, so the
                      user docs say nothing of it), every member gets the log and holds the version back; a node that
                      is `joining` (`Config.joining`) starts with no members and never elects itself from its options; the
                      uid: `Config.uid` is the data of the node, and RequestVote, VoteReply, AppendReply and SnapshotReply
@@ -451,23 +451,28 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      `--max-steps 2000000` runs one test alone with `--only`). The model of the elections after
                      membership changes (packages#525): test/model.agc lists the logs that single-server changes can
                      leave on 4 nodes (a branch A of term 1 with up to two changes, a branch B of term 2 that leaves it
-                     at a fork with up to one, each prefix that a node may hold, a member added again with a new uid and
-                     a wiped disk) and each set of live nodes in which a majority of the committed voters lives and
-                     holds what it committed, and `judge`, the rules of Raft written apart from the core (a node wins
-                     with a majority of the live voters of its own latest list whose logs are not ahead of its own, a
-                     record of other data counting for nothing); test/model_test.agc runs the real `Core.step` on each
-                     state in which a node could win, in a fair network among the live nodes (`Cluster.drain` and
-                     `fair` take them) and with the rules of invariants.agc after every step, and fails on any with no leader in 8 attempts (a seed each: a
+                     at a fork with up to one, each prefix that a node may hold, a member added again once with a new
+                     uid and a wiped disk) and each set of live nodes in which a majority of the committed voters lives
+                     and holds what it committed, and `judge`, the rules of Raft written apart from the core (a node
+                     wins with a majority of the live voters of its own latest list whose logs are not ahead of its own,
+                     a record of other data counting for nothing). Its bounds: two terms and one fork, every node at the
+                     term of its last entry with no vote, no snapshots, members added as `Promotable` only (no direct
+                     voter, no demotion, no re-add with the same uid), so what it finds holds within them.
+                     test/model_test.agc runs the real `Core.step` on each state in which a node could win, in a fair
+                     network among the live nodes (`Cluster.drain` and `fair` take them) and with the rules of
+                     invariants.agc after every step, and fails on any with no leader in 8 attempts (a seed each: a
                      member that a change took out and campaigns slows the others, as there is no pre-vote yet, and 54
-                     of 37 thousand states need over 100 rounds), and on any in which no node can win and the longest
-                     log's list has a live majority (the rest are the limit above, and are counted); RAFT_MODEL_REPLAY
-                     takes a line that it printed and traces that state. The gate runs a sample of two shapes of #523,
-                     the states that the first versions of its fix left without a leader and the example of the limit,
-                     in 0.6 of the default budget; RAFT_MODEL=full, set by the job `model` of raft-sim.yml every night
-                     with no step limit, runs the whole model (47 thousand states, 95 seconds) and 5 nodes sampled
-                     (105 thousand, 3 minutes).
-                     Without the fix of #523 the whole model has 144 states with no leader, and with candidates that ask
-                     the voters only, 96.
+                     of 37 thousand states need over 100 rounds). A state in which no node can win is counted, and
+                     must hold, in the longest live log, a change that no commit of the state covers, with a majority
+                     of live voters in the list before it (the limit above); any other fails. The counts of states,
+                     winners, blocked and late are asserted, so a rule or a change of the core that moves them is
+                     seen (RAFT_MODEL_COUNTS=1 prints them by failing). RAFT_MODEL_REPLAY takes a line that it printed
+                     and traces that state. The gate runs a sample of two shapes of #523, the states that the first
+                     versions of its fix left without a leader and the example of the limit, in 0.6 of the default
+                     budget; RAFT_MODEL=full, set by the job `model` of raft-sim.yml every night with no step limit
+                     (the job fails if the full tests do not run), runs the whole model (47 thousand states, about a
+                     minute) and 5 nodes sampled (105 thousand, 3 minutes). Without the fix of #523 the whole model
+                     has 144 states with no leader, and with candidates that ask the voters only, 96.
                      `prop` cannot be imported by a module
                      that is not a `*_test.agc`, so the generators of plans are in sim_test.agc; the member is tested
                      on real actors with no sleep: test/group.agc a group on memnet and a manual clock (it checks every

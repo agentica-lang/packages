@@ -3,6 +3,11 @@
 ## committed); a branch B of term 2 leaves it at `fork`, as a leader that the old one never reached would write it. A
 ## node holds a prefix of A, or a prefix of B past the fork. `judge` says from the rules of Raft, with no function of
 ## the core, whether a live node could win.
+##
+## The bounds of the model: two terms and one fork, two changes in A and one in B, every node at the term of its last
+## entry and with no vote, no snapshots, members added as `Promotable` and made voters by a second change (no direct
+## `Voter`, no demotion), and a member added again once, with a new uid: a node of new data is always one that was
+## added again, with a disk that holds a prefix of the log or none. What it finds holds within these bounds.
 
 import Invariants from "invariants"
 import Members from "../src/core/members"
@@ -55,8 +60,9 @@ struct State
   live: List[Int]
 end
 
-## `Winners` are the live nodes that could win; `Blocked` says that no node can, as the live voters of the longest
-## log's latest list are not a majority of it, and `Unexplained` that no node can although they are.
+## `Winners` are the live nodes that could win. `Blocked` says that none can, and that the longest live log holds a change
+## that no commit of the state covers, with a majority of live voters in the list before it: the change raised the
+## majority that the log needs. `Unexplained` is none can for any other reason.
 enum Verdict
   Winners(List[Int])
   Blocked
@@ -99,11 +105,10 @@ end
 
 ## The sets of live nodes in which a majority of the voters of some committed list lives and holds what it committed.
 def lives(s: Shape, holds: List[Hold], size: Int) -> List[List[Int]]
-  commits = commit_range(s).select(->(c) { held_through?(s, holds, c) })
   out: List[List[Int]] = []
   for mask in 1...1.shift_left(size)
     live = (0...size).select(->(k) { mask.shift_right(k).bit_and(1) == 1 })
-    if commits.any?(->(c) { majority_of(voters_of(branch_at(s, c).lists[c]), holds, live) })
+    if commit_range(s).any?(->(c) { rests?(s, holds, live, c) })
       out = out.push(live)
     end
   end
@@ -112,17 +117,17 @@ def lives(s: Shape, holds: List[Hold], size: Int) -> List[List[Int]]
 end
 
 ## A node wins if the live voters of its own latest list, itself included whether or not it is one, that are not ahead
-## of its log are a majority of that list (Figure 2 and thesis 4.2.2). When none does, the longest live log is the
-## strongest candidate: every live node would vote for it, so its list lacks a live majority.
-def judge(holds: List[Hold], live: List[Int]) -> Verdict
+## of its log are a majority of that list (Figure 2 and thesis 4.2.2). When none does, the longest log is the strongest
+## candidate, and the state must be of the limit: a change that its log holds and that no commit covers took the live
+## majority away.
+def judge(s: Shape, holds: List[Hold], live: List[Int]) -> Verdict
   winners = live.select(->(x) { wins?(holds, live, x) })
   return Verdict.Winners(winners) if not winners.empty?
 
-  longest = live.max_by(->(x) { holds[x].term * 100 + holds[x].len }).unwrap!
-  if majority_of(voters_of(listed(holds, longest)), holds, live)
-    Verdict.Unexplained
-  else
+  if raised?(s, holds, live)
     Verdict.Blocked
+  else
+    Verdict.Unexplained
   end
 end
 
@@ -246,16 +251,47 @@ def listed(holds: List[Hold], k: Int) -> List[Types.Member]
   end
 end
 
-def voters_of(members: List[Types.Member]) -> List[Types.Member] = members.select(&Types.voter?)
+# Read from the record, as `Invariants.voter_named?` does, and not with the helper of the types.
+def voters_of(members: List[Types.Member]) -> List[Types.Member]
+  members.select(->(m) { m.membership == Types.Membership.Voter })
+end
 
-# The members after one change, or none when it is not one that a leader takes: a removal never takes the last voter.
-def changed(members: List[Types.Member], op: Op, index: Int, removed: List[Int]) -> Optional[List[Types.Member]]
+# Whether the longest live log holds a change above every commit index that the state rests on (held by the voters of
+# its list, a majority of whom live: `lives`), so it is not committed as far as the state says, and the live voters of
+# the list before it are a majority.
+def raised?(s: Shape, holds: List[Hold], live: List[Int]) -> Bool
+  longest = holds[live.max_by(->(x) { holds[x].term * 100 + holds[x].len }).unwrap!]
+  branch = s.a
+  if longest.on_b
+    branch = s.b.unwrap!
+  end
+
+  top = commit_range(s).select(->(c) { rests?(s, holds, live, c) }).max.unwrap_or(0)
+  (
+    branch.entries
+      .take(longest.len)
+      .any?(
+        ->(e) {
+          (
+            e.kind == Types.EntryKind.Config and
+            e.index > top and
+            majority_of(voters_of(branch.lists[e.index - 1]), holds, live)
+          )
+        },
+      )
+  )
+end
+
+# The members after one change, or none when it is not one that a leader takes: a removal never takes the last voter,
+# and a name is added again once, as the uid of the new data is the same for every time.
+def changed(members: List[Types.Member], op: Op, index: Int, ops: List[Op]) -> Optional[List[Types.Member]]
   current = members.select(->(m) { m.name == NAMES[op.node] })
-  gone = removed.include?(op.node)
+  gone = ops.any?(->(o) { o.kind == Kind.Remove and o.node == op.node })
+  again = ops.any?(->(o) { o.kind == Kind.Readd and o.node == op.node })
   rest = members.select(->(m) { m.name != NAMES[op.node] })
   case op.kind
     Kind.Add if current.empty? and not gone -> some(members + [promotable(op.node, index, 0)])
-    Kind.Readd if current.empty? and gone -> some(members + [promotable(op.node, index, 1)])
+    Kind.Readd if current.empty? and gone and not again -> some(members + [promotable(op.node, index, 1)])
     Kind.Remove if not current.empty? and not voters_of(rest).empty? -> some(rest)
     Kind.Promote if not current.empty? and current[0].membership == Types.Membership.Promotable ->
       some(members.map(->(m) { promoted_if(m, op.node) }))
@@ -269,12 +305,11 @@ def grown(base: Branch, term: Int, depth: Int, size: Int) -> List[Branch]
   out = [base]
   return out if depth == 0
 
-  removed = base.ops.select(->(op) { op.kind == Kind.Remove }).map(->(op) { op.node })
   index = base.entries.size + 1
   for node in 0...size
     for kind in Kind.values
       op = Op(kind: kind, node: node)
-      members = changed(base.lists.last, op, index, removed)
+      members = changed(base.lists.last, op, index, base.ops)
       if members.some?
         entry = Types.Entry(
           index: index,
@@ -333,15 +368,20 @@ end
 
 def prefixes(branch: Branch, on_b: Bool, first: Int, k: Int) -> List[Hold]
   lengths = (first...(branch.entries.size + 1)).select(->(len) { len == 0 or sent?(branch, len, k) })
-  lengths.map(->(len) { hold_of(branch, on_b, len, readded?(branch.lists[len], k)) })
+  lengths.map(->(len) { hold_of(branch, on_b, len, readded?(branch, len, k)) })
 end
 
 def sent?(branch: Branch, len: Int, k: Int) -> Bool
   branch.lists[len].any?(->(m) { m.name == NAMES[k] }) or branch.lists[len - 1].any?(->(m) { m.name == NAMES[k] })
 end
 
-def readded?(members: List[Types.Member], k: Int) -> Bool
-  members.any?(->(m) { m.name == NAMES[k] and m.uid == Invariants.uid_of(k, 1) })
+# Whether the prefix holds the change that adds `k` again, whatever came after it.
+def readded?(branch: Branch, len: Int, k: Int) -> Bool
+  (
+    branch.lists
+      .take(len + 1)
+      .any?(->(members) { members.any?(->(m) { m.name == NAMES[k] and m.uid == Invariants.uid_of(k, 1) }) })
+  )
 end
 
 def products(options: List[List[Hold]]) -> List[List[Hold]]
@@ -444,6 +484,12 @@ def commit_range(s: Shape) -> List[Int]
 end
 
 def span(low: Int, high: Int) -> List[Int] = (low...(high + 1)).map(->(x) { x })
+
+# Whether the state can have `c` as its commit: every entry up to it is held by a majority of its list, and a
+# majority of the voters of the list at `c` live.
+def rests?(s: Shape, holds: List[Hold], live: List[Int], c: Int) -> Bool
+  held_through?(s, holds, c) and majority_of(voters_of(branch_at(s, c).lists[c]), holds, live)
+end
 
 # Whether every entry up to `c` is held by a majority of the voters of the list at its own index: it was committed.
 def held_through?(s: Shape, holds: List[Hold], c: Int) -> Bool = (1...(c + 1)).all?(->(k) { survives?(s, holds, k) })

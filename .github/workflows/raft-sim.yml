@@ -66,8 +66,13 @@ jobs:
         working-directory: raft
         run: agentica install
 
+      # A test that is skipped is not a failure of `agentica test`, so the job checks that the two full ones ran.
       - name: Model of the elections
         working-directory: raft
+        shell: bash
         env:
           RAFT_MODEL: full
-        run: agentica test --max-steps unlimited --test-timeout-ms 2400000 test/model_test.agc
+        run: |
+          agentica test --max-steps unlimited --test-timeout-ms 2400000 test/model_test.agc | tee model.log
+          grep -q "^PASS .*the whole model with 4 nodes" model.log
+          grep -q "^PASS .*the model with 5 nodes sampled" model.log
