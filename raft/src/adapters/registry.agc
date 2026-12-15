@@ -1,5 +1,7 @@
 ## A table of names that tasks share, for values that an `ATS` cannot hold (functions): a channel of one item is the
-## lock, and a task that wants the table takes it and puts it back.
+## lock, and a task that wants the table takes it and puts it back. A task that is cancelled while it holds the table
+## leaves it taken, so only the adapters of tests use it, from tasks that nobody cancels in the middle: the transport on
+## `cluster` keeps its tables in tasks of its own.
 
 struct Registry[V]
   cell: Channel[Map[String, V]]
@@ -47,6 +49,7 @@ def get[V](registry: Registry[V], name: String) -> Optional[V]
   table.get(name)
 end
 
+## The values that the table holds now, in the order they were put.
 def values[V](registry: Registry[V]) -> List[V]
   table = take(registry)
   give(registry, table)

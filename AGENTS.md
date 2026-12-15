@@ -296,11 +296,15 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      src/adapters/ticks.agc the ticks (a timer, or a manual source whose `advance` returns when no
                      message is left on its way; `Mailbox.counted?` says which `Msg` it counts),
                      src/adapters/memnet.agc the network of members in one program, src/adapters/net.agc the transport
-                     on `cluster` (one mailbox for all the groups of a node, a task that routes a delivery to the
-                     member of its group, a writer task for each peer on src/adapters/outbox.agc, a bounded queue that
-                     drops its oldest message and counts it; the first message to a name opens its task, which closes its outbox and
-                     ends when the name had nothing for `idle_ms` and the queue is empty (so a farewell goes out, and a joiner can answer a
-                     name that its configuration lacks); a `NodeUp` makes a leader send that peer its heartbeat at once),
+                     on `cluster` (one mailbox for all the groups of a node; two tasks that the `Net` owns and that
+                     the members only tell: the pump, which routes a delivery to the member of its group and holds the
+                     members that listen, the watchers and the links that are up, and the keeper, the only one that makes
+                     the writer tasks and holds their queues; a `send` is one message to the keeper, which never waits;
+                     a writer task for each peer on src/adapters/outbox.agc, a bounded queue that
+                     drops its oldest message and counts it; the first message to a name makes its writer, which asks the
+                     keeper to close its outbox when the name had nothing for `idle_ms`, and ends when the queue is empty
+                     (so a farewell goes out, a joiner can answer a name that its configuration lacks, and a message for
+                     a name whose writer is ending waits for the next one); a `NodeUp` makes a leader send that peer its heartbeat at once),
                      src/adapters/memstore.agc the disk in memory, src/adapters/registry.agc a table of functions that
                      tasks share. The core, all pure: src/types.agc the entries and the error kinds, src/core/log.agc
                      the log of a member (indexes from 1; `entries` is private: the only writers are `append` and
@@ -517,7 +521,8 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      fsync_test.agc the order of the fsyncs (the snapshot before the deletes of the segments too) (fsync_driver.agc, a program that runs one scenario of the disk store, with the LD_PRELOAD shim fixtures/fsync_shim.c compiled by `cc`, which logs every fsync of a file or a directory next to the marks of what the storage claims, and with FSYNC_SHIM_CRASH kills the process at the Nth of them, before or after it: the crash tests then reopen the directory and check that every claim of the dead process holds, at a write, in a snapshot that keeps the tail and in one that replaces the log (a process crash, not a power loss: SIGKILL keeps the page cache); Linux only), places.agc the fresh directories under /tmp that those tests remove; record_test.agc the record format (byte
                      vectors written by hand and properties of round trip, truncation and flipped bytes); the transport
                      on `cluster` is tested on real sockets on 127.0.0.1 (port 0): outbox_test.agc a property of the
-                     outbox against a list,
+                     outbox against a list, net_writers_test.agc who owns the writers (a sender that is cancelled, in the middle of a
+                     send or after the first message) and how they end,
                      net_test.agc the routing, the frame limit, `close`, the count of what is lost, the announce of a
                      link, and net_cluster_test.agc three nodes of `cluster` in one program (elect, write, forward,
                      read, stop the leader and its node, bring it back, a node that missed a compacted log catches up by the chunks of a snapshot, no task left), with test/sites.agc the nodes
