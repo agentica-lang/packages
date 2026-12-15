@@ -456,15 +456,16 @@ raft/                replicated state machines on Raft (packages#362), built in 
                      holds what it committed, and `judge`, the rules of Raft written apart from the core (a node wins
                      with a majority of the live voters of its own latest list whose logs are not ahead of its own, a
                      record of other data counting for nothing); test/model_test.agc runs the real `Core.step` on each
-                     state in which a node could win, in a fair network among the live nodes and with the rules of
-                     invariants.agc after every step, and fails on any with no leader in 8 attempts (a seed each: a
+                     state in which a node could win, in a fair network among the live nodes (`Cluster.drain` and
+                     `fair` take them) and with the rules of invariants.agc after every step, and fails on any with no leader in 8 attempts (a seed each: a
                      member that a change took out and campaigns slows the others, as there is no pre-vote yet, and 54
                      of 37 thousand states need over 100 rounds), and on any in which no node can win and the longest
                      log's list has a live majority (the rest are the limit above, and are counted); RAFT_MODEL_REPLAY
                      takes a line that it printed and traces that state. The gate runs a sample of two shapes of #523,
                      the states that the first versions of its fix left without a leader and the example of the limit,
                      in 0.6 of the default budget; RAFT_MODEL=full, set by the job `model` of raft-sim.yml every night
-                     with no step limit, runs the whole model (47 thousand states, 2 minutes) and 5 nodes sampled.
+                     with no step limit, runs the whole model (47 thousand states, 95 seconds) and 5 nodes sampled
+                     (105 thousand, 3 minutes).
                      Without the fix of #523 the whole model has 144 states with no leader, and with candidates that ask
                      the voters only, 96.
                      `prop` cannot be imported by a module

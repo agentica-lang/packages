@@ -107,24 +107,6 @@ def term_of(hold: Model.Hold, top: Int) -> Int
   end
 end
 
-# The messages of the live nodes among themselves, and the disks, until nothing is left on its way.
-def settled(c: Cluster.Cluster, live: List[Int]) -> Result[Cluster.Cluster]
-  current = c
-  for _ in 0...2000
-    current = current.with(wire: current.wire.select(->(f) { live.include?(f.to) and live.include?(f.from) }))
-    if current.wire.empty?
-      waiting = current.writes.find_index(->(w) { not w.empty? })
-      return ok(current) if waiting.none?
-
-      current = try Cluster.flush(current, waiting.unwrap!)
-    else
-      current = try Cluster.deliver(current, 0)
-    end
-  end
-
-  error("the network never went quiet")
-end
-
 # A leader that is a voter of its own list and has committed an entry of its term: a non-voter that was elected steps
 # down when it has, and a voter then leads.
 def led?(c: Cluster.Cluster) -> Bool
@@ -143,10 +125,7 @@ end
 def elected(c: Cluster.Cluster, live: List[Int], rounds: Int) -> Result[Bool]
   current = c
   for _ in 0...rounds
-    for i in live
-      current = try settled(try Cluster.apply(current, Cluster.Op.Tick(i, 1)), live)
-    end
-
+    current = try Cluster.fair(current, 1, live)
     return ok(true) if led?(current)
   end
 
@@ -314,10 +293,7 @@ def test_a_state_of_a_stuck_line_replays_with_its_nodes_traced() -> Result[Void]
   current = cluster_of(state.unwrap!.shape, state.unwrap!.holds, SEED)
   lines: List[String] = []
   for round in 0...ROUNDS
-    for i in live
-      current = try settled(try Cluster.apply(current, Cluster.Op.Tick(i, 1)), live)
-    end
-
+    current = try Cluster.fair(current, 1, live)
     lines = lines.push("round #{round + 1}: #{show(current)}")
   end
 

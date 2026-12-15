@@ -216,10 +216,15 @@ def apply(c: Cluster, op: Op) -> Result[Cluster]
 end
 
 ## A fair network and fair disks: every message that is in flight is delivered, in order, with those that it causes,
-## and when none is left, the disk of a node does its first write, and so on until nothing is left.
-def drain(start: Cluster) -> Result[Cluster]
+## and when none is left, the disk of a node does its first write, and so on until nothing is left. When `live` has
+## nodes, only those run: a message to or from another is lost.
+def drain(start: Cluster, live: List[Int] = []) -> Result[Cluster]
   current = start
   for _ in 0...2000
+    if not live.empty?
+      current = current.with(wire: current.wire.select(->(f) { live.include?(f.to) and live.include?(f.from) }))
+    end
+
     return ok(current) if current.wire.empty? and current.writes.all?(->(waiting) { waiting.empty? })
 
     if current.wire.empty?
@@ -294,12 +299,17 @@ def deliver(c: Cluster, k: Int) -> Result[Cluster]
   end
 end
 
-## `rounds` ticks of every node, each followed by the delivery of what it sent.
-def fair(start: Cluster, rounds: Int) -> Result[Cluster]
+## `rounds` ticks of every node (of the nodes in `live`, when it has some), each followed by the delivery of what it sent.
+def fair(start: Cluster, rounds: Int, live: List[Int] = []) -> Result[Cluster]
+  running = live
+  if live.empty?
+    running = (0...start.nodes.size).map(->(i) { i })
+  end
+
   current = start
   for _ in 0...rounds
-    for i in 0...current.nodes.size
-      current = try drain(try apply(current, Op.Tick(i, 1)))
+    for i in running
+      current = try drain(try apply(current, Op.Tick(i, 1)), live)
     end
   end
 
