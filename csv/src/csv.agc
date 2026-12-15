@@ -12,6 +12,7 @@ import Writer from "writer"
 
 export Rows.Reader
 export Rows.Feed
+export Rows.Located
 
 ## The rows of `text`, each a list of fields. Rows may have different widths, and a blank line is a row of one empty field.
 def parse(text: String, separator: String = ",") -> Result[List[List[String]]] = Rows.parse(text, separator)
@@ -48,16 +49,17 @@ end
 ## empty cell of an `Optional[Int]` is an error, not `none`.
 def parse_as[T](text: String, separator: String = ",") -> Result[List[T]]
   read = try read_maps(text, separator)
-  out: List[T] = []
-  for index in 0...read.maps.size
-    found: Result[T] = Derive.from_map(read.maps[index])
-    case found
-      ok(value) -> out = out.push(value)
-      error(e) -> return Errors.malformed("row #{read.numbers[index]}: #{e.message}")
-    end
-  end
+  typed(read)
+end
 
-  ok(out)
+## The rows after a header as a list of `T`, as `parse_as` reads them: `header` names the columns, and `rows` are the rows
+## that follow it, such as those that a reader gave. The width, blank line and field rules are those of `parse_maps` and
+## `parse_as`. The first of `rows` is row `first` in the messages, 2 when it follows the header; give the number of the
+## row where a read resumed; a `first` below 1 or above 2^53 is `csv.invalid`.
+def rows_as[T](header: List[String], rows: List[List[String]], first: Int = 2) -> Result[List[T]]
+  try Rows.number("the number of the first row", first, 1)
+  read = try mapped(header, rows, 0, first)
+  typed(read)
 end
 
 ## The header of the fields of `T`, then each row of `rows` through `Derive.to_map`, as `encode_maps` writes them. The
@@ -72,11 +74,40 @@ def encode_as[T](rows: List[T], separator: String = ",") -> Result[String]
   encode_maps(header, rows.map { |row| Derive.to_map(row) }, separator)
 end
 
+## The rows of `text` as `parse` gives them, each with the offset in bytes where it starts. The offsets count from the
+## start of the input, so a byte order mark makes the first one 3, and a row that holds a quoted line break starts at the
+## first byte of the row, not of a line. A text with no rows gives an empty list.
+def parse_offsets(text: String, separator: String = ",") -> Result[List[Rows.Located]]
+  Rows.parse_offsets(text, separator)
+end
+
 ## A reader for text that comes in pieces, such as the chunks of a large file. Build it with `reader`, give each piece to
 ## `feed`, which returns the rows it finished and the reader for the next piece, and call `finish` after the last one.
-def reader(separator: String = ",") -> Result[Rows.Reader] = Rows.new(separator)
+##
+## To resume after a failure, make the reader with `offsets: true`: `feed` then also gives the offset in bytes, from the
+## start of the input, where each row it finished starts, and `resume_offset`, which returns a `Result`, says where the
+## first unfinished row starts. Without `offsets: true` nothing is counted, `Feed.offsets` is empty and `resume_offset`
+## is `csv.invalid`; counting costs the size of each plain line.
+##
+## To resume, make a new reader with the `offset` and the `line` of a row start that `feed`, `parse_offsets` or
+## `resume_offset` gave (the line is 1 when it is not known). A reader with an `offset` above 0 counts offsets, gives
+## offsets and lines that count from the start of the input, and reads a byte order mark as data. An offset that is not
+## at the start of a row reads the rest as if it were, so a row may come out wrong or be refused as malformed. An
+## `offset` or a `line` above 2^53, a negative `offset` and a `line` below 1 are `csv.invalid`.
+def reader(separator: String = ",", offset: Int = 0, line: Int = 1, offsets: Bool = false) -> Result[Rows.Reader]
+  Rows.new(separator, offset, line, offsets)
+end
 
 def feed(state: Rows.Reader, chunk: String) -> Result[Rows.Feed] = Rows.feed(state, chunk)
+
+## Where the first row that `feed` has not finished starts: the offset to read from again to get that row. After the last
+## `feed` it is also where the row that `finish` gives starts. A reader made with `offsets: false` and no `offset` does
+## not count them, and that is `csv.invalid`.
+def resume_offset(state: Rows.Reader) -> Result[Int]
+  return Errors.invalid("the reader does not count offsets; make it with offsets: true") if !state.tracked
+
+  ok(state.row_start)
+end
 
 def finish(state: Rows.Reader) -> Result[List[List[String]]] = Rows.finish(state)
 
@@ -92,15 +123,20 @@ def read_maps(text: String, separator: String) -> Result[Mapped]
   rows = try Rows.parse(text, separator)
   return ok(Mapped(maps: [], numbers: [])) if rows.empty?
 
-  header = rows[0]
+  mapped(rows[0], rows, 1, 2)
+end
+
+## The maps of the rows from index `from` on, by the names of `header`. The row at `from` is row `first`.
+def mapped(header: List[String], rows: List[List[String]], from: Int, first: Int) -> Result[Mapped]
   try distinct(header)
   maps: List[Map[String, String]] = []
   numbers: List[Int] = []
-  for index in 1...rows.size
+  for index in from...rows.size
     row = rows[index]
+    number = first + index - from
     blank = row.size == 1 and row[0] == "" and header.size > 1
     if !blank and row.size != header.size
-      return Errors.malformed("row #{index + 1} has #{row.size} fields, the header #{header.size}")
+      return Errors.malformed("row #{number} has #{row.size} fields, the header #{header.size}")
     end
 
     if !blank
@@ -110,11 +146,24 @@ def read_maps(text: String, separator: String) -> Result[Mapped]
       end
 
       maps = maps.push(entry)
-      numbers = numbers.push(index + 1)
+      numbers = numbers.push(number)
     end
   end
 
   ok(Mapped(maps: maps, numbers: numbers))
+end
+
+def typed[T](read: Mapped) -> Result[List[T]]
+  out: List[T] = []
+  for index in 0...read.maps.size
+    found: Result[T] = Derive.from_map(read.maps[index])
+    case found
+      ok(value) -> out = out.push(value)
+      error(e) -> return Errors.malformed("row #{read.numbers[index]}: #{e.message}")
+    end
+  end
+
+  ok(out)
 end
 
 def distinct(header: List[String]) -> Result[Void]

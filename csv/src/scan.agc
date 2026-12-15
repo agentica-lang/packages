@@ -16,12 +16,26 @@ struct Reader
   line: Int
   breaks: Int
   started: Bool
+  # The offset in the whole input of the end of what the reader has been given, and of the start of its first row not
+  # yet finished.
+  consumed: Int
+  row_start: Int
+  # Whether the offsets are counted: if not, `consumed` and `row_start` stay as they were given.
+  tracked: Bool
 end
 
-## What a chunk gave: the reader to use for the next chunk and the rows the chunk finished.
+## What a chunk gave: the reader to use for the next chunk, the rows the chunk finished, and the offset in the whole input
+## where each of them starts (empty when the call did not ask for them).
 struct Feed
   reader: Reader
   rows: List[List[String]]
+  offsets: List[Int]
+end
+
+## A row and the offset in the input where it starts.
+struct Located
+  offset: Int
+  fields: List[String]
 end
 
 ## The separator as its byte: one printable ASCII character that is not a quote.
@@ -38,12 +52,46 @@ def separator_byte(separator: String) -> Result[Int]
 end
 
 ## A reader at the start of a text.
-def start(separator: Int) -> Reader
-  Reader(separator: separator, fields: [], mode: START, pieces: [], edge: "".bytes, line: 1, breaks: 0, started: false)
+def start(separator: Int) -> Reader = start_at(separator, 0, 1, false)
+
+## A reader at a row start `offset` bytes into the input, at line `line`. Past the start of the input there is no byte
+## order mark to drop, and the offsets are counted, as a resumed read needs them.
+def start_at(separator: Int, offset: Int, line: Int, tracked: Bool) -> Reader
+  Reader(
+    separator: separator,
+    fields: [],
+    mode: START,
+    pieces: [],
+    edge: "".bytes,
+    line: line,
+    breaks: 0,
+    started: offset > 0,
+    consumed: offset,
+    row_start: offset,
+    tracked: tracked or offset > 0,
+  )
+end
+
+## The reader after `size` bytes of the input that it does not read, the byte order mark.
+def skip(reader: Reader, size: Int) -> Reader
+  Reader(
+    separator: reader.separator,
+    fields: reader.fields,
+    mode: reader.mode,
+    pieces: reader.pieces,
+    edge: reader.edge,
+    line: reader.line,
+    breaks: reader.breaks,
+    started: reader.started,
+    consumed: reader.consumed + size,
+    row_start: reader.row_start + size,
+    tracked: reader.tracked,
+  )
 end
 
 ## Reads the chunk after what the reader holds. `eof` says the chunk is the end of the text, so the last row may have no
-## line break and an open quote is an error.
+## line break and an open quote is an error. A reader that is `tracked` also gives the offsets of the rows, which costs
+## the size of each plain line.
 def feed(reader: Reader, chunk: String, eof: Bool) -> Result[Feed]
   separator = String.from_code(reader.separator)
   lines = chunk.split("\n")
@@ -52,13 +100,21 @@ def feed(reader: Reader, chunk: String, eof: Bool) -> Result[Feed]
   returns = chunk.include?("\r")
   state = reader
   line = reader.line
+  track = reader.tracked
   rows: List[List[String]] = []
+  offsets: List[Int] = []
+  pos = reader.consumed
   index = 0
   while index < last
     if clean?(state)
       while index < last
         plain = lines[index]
         break if marks and plain.include?(QUOTE_TEXT)
+
+        if track
+          offsets = offsets.push(pos)
+          pos = pos + plain.bytesize + 1
+        end
 
         if returns and plain.end_with?("\r")
           plain = plain.slice(0, plain.length - 1)
@@ -97,19 +153,28 @@ def feed(reader: Reader, chunk: String, eof: Bool) -> Result[Feed]
         text = text + "\n"
       end
 
-      done = try run(at_line(state, line), text.bytes, reaches_end and eof)
+      done = try run(at(state, line, pos), text.bytes, reaches_end and eof)
       rows = appended(rows, done.rows)
+      if track
+        offsets = appended(offsets, done.offsets)
+        pos = done.reader.consumed
+      end
+
       state = done.reader
       line = state.line
     end
   end
 
   if index == last
-    done = try run(at_line(state, line), lines[last].bytes, eof)
-    return ok(Feed(reader: done.reader, rows: appended(rows, done.rows)))
+    done = try run(at(state, line, pos), lines[last].bytes, eof)
+    if track
+      offsets = appended(offsets, done.offsets)
+    end
+
+    return ok(Feed(reader: done.reader, rows: appended(rows, done.rows), offsets: offsets))
   end
 
-  ok(Feed(reader: state, rows: rows))
+  ok(Feed(reader: state, rows: rows, offsets: offsets))
 end
 
 ## One pass of the state machine over the chunk, whatever its lines.
@@ -122,6 +187,10 @@ def run(reader: Reader, chunk: Bytes, eof: Bool) -> Result[Feed]
   line = reader.line
   breaks = reader.breaks
   rows: List[List[String]] = []
+  offsets: List[Int] = []
+  track = reader.tracked
+  origin = reader.consumed - reader.edge.size
+  start = reader.row_start
   edge = "".bytes
   i = 0
   seg = 0
@@ -145,6 +214,11 @@ def run(reader: Reader, chunk: Bytes, eof: Bool) -> Result[Feed]
         mode = START
         if byte == LF
           rows = rows.push(fields)
+          if track
+            offsets = offsets.push(start)
+            start = origin + i + 1
+          end
+
           fields = []
           line = line + 1
         end
@@ -185,6 +259,11 @@ def run(reader: Reader, chunk: Bytes, eof: Bool) -> Result[Feed]
         breaks = 0
         if byte == LF
           rows = rows.push(fields)
+          if track
+            offsets = offsets.push(start)
+            start = origin + i + 1
+          end
+
           fields = []
           line = line + 1
         end
@@ -197,6 +276,11 @@ def run(reader: Reader, chunk: Bytes, eof: Bool) -> Result[Feed]
       elsif byte == CR and i + 1 < data.size and data[i + 1] == LF
         fields = fields.push(joined(pieces, false))
         rows = rows.push(fields)
+        if track
+          offsets = offsets.push(start)
+          start = origin + i + 2
+        end
+
         fields = []
         pieces = []
         mode = START
@@ -215,20 +299,41 @@ def run(reader: Reader, chunk: Bytes, eof: Bool) -> Result[Feed]
       return Errors.malformed("the quote opened at line #{line} is never closed")
     elsif mode == BARE
       rows = rows.push(fields.push(joined(pieces.push(data.slice(seg, data.size - seg)), false)))
+      if track
+        offsets = offsets.push(start)
+      end
+
       fields = []
       pieces = []
       mode = START
     elsif mode == AFTER
       rows = rows.push(fields.push(joined(pieces, false)))
+      if track
+        offsets = offsets.push(start)
+      end
+
       fields = []
       pieces = []
       mode = START
     elsif !fields.empty?
       rows = rows.push(fields.push(""))
+      if track
+        offsets = offsets.push(start)
+      end
+
       fields = []
+    end
+
+    if track
+      start = origin + data.size
     end
   elsif (mode == BARE or (mode == QUOTED and edge.size == 0)) and seg < data.size
     pieces = pieces.push(data.slice(seg, data.size - seg))
+  end
+
+  consumed = reader.consumed
+  if track
+    consumed = origin + data.size
   end
 
   ok(
@@ -242,8 +347,12 @@ def run(reader: Reader, chunk: Bytes, eof: Bool) -> Result[Feed]
         line: line,
         breaks: breaks,
         started: true,
+        consumed: consumed,
+        row_start: start,
+        tracked: track,
       ),
       rows: rows,
+      offsets: offsets,
     ),
   )
 end
@@ -262,12 +371,12 @@ QUOTED = 2
 # A closing quote has been read: a separator, a line break or the end of the text must follow.
 AFTER = 3
 
-def appended(rows: List[List[String]], more: List[List[String]]) -> List[List[String]]
-  return more if rows.empty?
+def appended[T](items: List[T], more: List[T]) -> List[T]
+  return more if items.empty?
 
-  out = rows
-  for row in more
-    out = out.push(row)
+  out = items
+  for item in more
+    out = out.push(item)
   end
 
   out
@@ -290,7 +399,14 @@ def open_count(reader: Reader) -> Int
   count
 end
 
-def at_line(reader: Reader, line: Int) -> Reader
+# The reader at the line and the offset where the text it will read starts; between two rows that is where the next row
+# starts.
+def at(reader: Reader, line: Int, offset: Int) -> Reader
+  start = reader.row_start
+  if clean?(reader)
+    start = offset
+  end
+
   Reader(
     separator: reader.separator,
     fields: reader.fields,
@@ -300,6 +416,9 @@ def at_line(reader: Reader, line: Int) -> Reader
     line: line,
     breaks: reader.breaks,
     started: reader.started,
+    consumed: offset,
+    row_start: start,
+    tracked: reader.tracked,
   )
 end
 
