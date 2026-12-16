@@ -63,6 +63,6 @@ The docs are at <https://www.agentica-lang.com/packages/>. Each package keeps it
 
 ## Prebuilt native modules
 
-`.github/workflows/native-prebuilt.yml` is a reusable workflow that builds the native module of a package on the five targets and uploads the files of its `prebuilt` table to a release of that package: [docs](https://www.agentica-lang.com/packages/native-prebuilt/).
+`.github/workflows/native-prebuilt.yml` is a reusable workflow that builds the native module of a package on the five targets (or those of `targets`) and uploads the files of its `prebuilt` table to a release of that package: [docs](https://www.agentica-lang.com/packages/native-prebuilt/).
 
 Rules for contributors and agents: `AGENTS.md`.
