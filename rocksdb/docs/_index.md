@@ -9,7 +9,7 @@ keywords: [rocksdb, key-value, database, embedded, lsm]
 
 ## Install
 
-It needs Agentica 0.45.2, and runs on `linux-x86_64` only (glibc 2.28 or later). It has no release yet; the first one is added in a project with an `agentica.toml` by:
+It needs Agentica 0.45.2, and runs on `linux-x86_64` only (glibc 2.28 or later). Add it in a project with an `agentica.toml`:
 
 ```sh
 agentica add rocksdb agentica-lang/packages --tag rocksdb-0.1.0 --subdir rocksdb
