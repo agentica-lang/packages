@@ -85,7 +85,7 @@ ok(2)
 - **The power goes:** the writes since the last one with `sync: true` can be missing, the newest first. `close` does not sync.
 - **The disk refuses a write** (it is full, or no file descriptor is free): the writes after it fail too, until you close the database and open it again. The gets go on.
 - **The log is damaged:** `open` succeeds **with no error**, and the writes from the first damaged record on are missing. They are never wrong. RocksDB cannot tell such damage from a log that a power cut left half written, and refusing to open then would be worse.
-- **A table or the list of files is damaged, or the file `CURRENT` is lost:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part.
+- **A table or the list of files is damaged, or the file `CURRENT` is lost:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part. When the list of files (the `MANIFEST-*` that `CURRENT` names) is missing, it is `rocksdb.io`.
 
 ## API
 
@@ -168,7 +168,7 @@ end
 
 ### `Rocksdb.checkpoint(db, path) -> Result[Void]`
 
-Copies the database, as it is at that moment, to the folder `path`, which must not exist nor be inside the database, and opens as a database of its own. On the same disk the large files are links, so a copy is quick and takes little space.
+Copies the database, as it is at that moment, to the folder `path`, which must not exist nor be inside the database, and opens as a database of its own. The parent folder of `path` must exist (`rocksdb.io`). On the same disk the large files are links, so a copy is quick and takes little space.
 
 The copy is built in the folder `path` + `.tmp` and then renamed. When that folder exists the call is a `rocksdb.invalid` error and nothing in it is touched: a checkpoint that was cut may have left it, and then you can remove it.
 
@@ -209,7 +209,7 @@ What a scan gives: `key` and `value`.
 | `rocksdb.locked` | the folder is open already, or it is on a network disk that has no file locks |
 | `rocksdb.corrupt` | a table or the list of files is damaged, or `CURRENT` is lost (a damaged log is [not an error](#crashes-and-damage)) |
 | `rocksdb.invalid` | an argument is wrong, such as a `limit` of 0, a checkpoint to a folder that exists, a path with a NUL or an entry of more than 1 GiB |
-| `rocksdb.io` | the system refused: no space, no permission, a path that cannot be a folder, too few file descriptors |
+| `rocksdb.io` | the system refused: no space, no permission, a path that cannot be a folder, a checkpoint whose parent folder does not exist, a missing list of files, too few file descriptors |
 | `rocksdb.failed` | any other failure of RocksDB; its message says which |
 
 ## With no prebuilt file

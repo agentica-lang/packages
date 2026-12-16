@@ -286,7 +286,7 @@ end
 
 def kill_writer(ctx: BDD.Context, args: List[String]) -> BDD.Context
   for _ in 1...args[0].to_i!
-    BDD.call(ctx, WRITER, JSON.from(false)).unwrap!
+    ctx = BDD.set(ctx, ACKNOWLEDGED, BDD.call(ctx, WRITER, JSON.from(false)).unwrap!)
   end
 
   last = BDD.call(ctx, WRITER, JSON.from(true))
