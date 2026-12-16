@@ -552,6 +552,9 @@ release/             builds an app into a folder that runs elsewhere (a tool pac
                      src/build.agc the build (in a `.partial` folder, renamed when whole), src/verify.agc inspect and
                      tar, src/files.agc and src/shell.agc the files and the programs it runs; specs/ builds
                      specs/fixtures/hello and runs it alone from another folder; cli.agc is run by one scenario
+rocksdb/             a key-value store over RocksDB, linux-x86_64 only: src/rocksdb.agc is the API, src/native.agc the block;
+                     native/rust/ implements it (a staticlib that rocksdb-prebuilt.yml builds; native/rocksdb.c only
+                     pulls it in); specs/ has the feature, with fixtures/writer.agc the process that is killed
 s3/                  an S3 client (AWS S3, MinIO, rustfs): src/s3.agc is the API (client, close, put, put_file, get, get_range,
                      get_file, open, head, delete, the presign_* functions, the multipart calls, upload_file); src/sigv4.agc
                      the signing (pure), src/encoding.agc the percent-encoding and dates (pure), src/address.agc the URL, host and

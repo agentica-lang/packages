@@ -1,0 +1,13 @@
+[package]
+name = "agentica-rocksdb"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+agentica-native = { git = "https://github.com/agentica-lang/packages", tag = "native-gen-0.6.0" }
+rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime", "lz4"] }

@@ -1,0 +1,10 @@
+name = "rocksdb"
+agentica = "0.45.2"
+
+[style]
+blank_line_after_end = true
+
+# The module is the Rust staticlib of native/rust, shipped as a prebuilt file. Generate its Rust side with:
+#   agentica ../native-gen/cli.agc src/native.agc --lang rust --output native/rust/src/rocksdb_native.rs
+[native.rocksdb]
+build = { sources = ["native/rocksdb.c"] }
