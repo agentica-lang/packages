@@ -8,3 +8,4 @@ blank_line_after_end = true
 #   agentica ../native-gen/cli.agc src/native.agc --lang rust --output native/rust/src/rocksdb_native.rs
 [native.rocksdb]
 build = { sources = ["native/rocksdb.c"] }
+prebuilt = { url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}", source = "fb520e54e4264a84", api = "1.6", sha256 = { linux-x86_64 = "22f70a5741b5d2bc3eb491a67b57db05ddc2b394dc3cec522d51720fc3c8df7a" } }
