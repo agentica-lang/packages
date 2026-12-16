@@ -17,8 +17,8 @@ tools/               doc_examples.agc: runs the `agentica` blocks of the docs (t
 .github/workflows/   ci.yml: the changed packages grouped by Agentica version, one job per version that installs that
                      release and runs the five targets; pages.yml: the site (pinned Hugo and Dart Sass);
                      native-prebuilt.yml: the reusable workflow that builds a package's native module on the five
-                     targets and uploads its prebuilt files (site/content/native-prebuilt.md), which
-                     native-prebuilt-test.yml runs with dry-run on .github/native-prebuilt-example;
+                     targets (or those of `targets`) and uploads its prebuilt files (site/content/native-prebuilt.md),
+                     which native-prebuilt-test.yml runs with dry-run on .github/native-prebuilt-example;
                      raft-sim.yml: the raft simulator with 2000 runs a property, and the whole model of its elections (a
                      job of its own), every night; raft-smoke.yml: the KV example
                      of raft on three containers (raft/examples/kv/smoke.sh), on ubuntu-latest, for a change of raft/

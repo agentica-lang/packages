@@ -1,5 +1,9 @@
 # The module that .github/workflows/native-prebuilt-test.yml builds with the reusable workflow native-prebuilt.yml.
 name = "native-prebuilt-example"
 
+# Built for two targets only. [native.twice] stays last: the test adds its `prebuilt` row at the end of the file.
+[native.twice_linux]
+build = { sources = ["native/twice.c"] }
+
 [native.twice]
 build = { sources = ["native/twice.c"] }

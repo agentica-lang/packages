@@ -5,13 +5,13 @@ description: A reusable GitHub workflow that builds a native module on the five 
 
 A package with a native module (`[native.NAME]` with a `build` table in `agentica.toml`) can ship one prebuilt library per target, so that its users need no C compiler. The reusable workflow [`native-prebuilt.yml`](https://github.com/agentica-lang/packages/blob/main/.github/workflows/native-prebuilt.yml) of this repository makes those files:
 
-- it builds the module on the five targets with the toolchains of Agentica's own releases: zig cc against glibc 2.28 on `linux-x86_64` and `linux-arm64`, Apple clang with `MACOSX_DEPLOYMENT_TARGET=12.0` on `macos-x86_64` and `macos-arm64`, and MSYS2 UCRT64 gcc on `windows-x86_64`;
+- it builds the module on the five targets (or those of the input `targets`) with the toolchains of Agentica's own releases: zig cc against glibc 2.28 on `linux-x86_64` and `linux-arm64`, Apple clang with `MACOSX_DEPLOYMENT_TARGET=12.0` on `macos-x86_64` and `macos-arm64`, and MSYS2 UCRT64 gcc on `windows-x86_64`;
 - the compiler gets the same arguments as Agentica's own build of the `build` table, then `extra-args`, and the library is stripped;
 - it checks each library: glibc 2.28 at most and only glibc's libraries with no RPATH on Linux, `minos` 12.0 and only system libraries on macOS, only Windows and UCRT DLLs on Windows, and one export, `agentica_native_init`; then it loads it in a plain process;
 - it runs `agentica native source NAME` and uploads `lib{name}-{api}-{target}{ext}` to the release `native-<source>` of your repository, which it creates when it is missing (on the tag `native-<source>` when that exists, else at the commit of the run);
 - it prints the `prebuilt` row with its `sha256` table, ready to paste under `[native.NAME]`, in the job summary.
 
-The files are named by the source key, which covers the `build` table and the files of `native/`. When the committed `agentica.toml` has a `prebuilt` row with this key and API, the row pins the release: each file it names must be there with its `sha256`, or the run fails, and the files are kept. A target the row leaves out, or every target when there is no row, gets the fresh build; it replaces a file of the same name only in a run on the default branch or on the tag `native-<source>`, and elsewhere the run fails. Every check comes before the first upload. The job summary always shows the row of the fresh build, and after an upload the row of the release. A run for a pull request never uploads, whatever the caller passes.
+The files are named by the source key, which covers the `build` table and the files of `native/`. When the committed `agentica.toml` has a `prebuilt` row with this key and API, the row pins the release: each file it names must be there with its `sha256` and be of a target of the run (`targets`), or the run fails, and the files are kept. A target the row leaves out, or every target when there is no row, gets the fresh build; it replaces a file of the same name only in a run on the default branch or on the tag `native-<source>`, and elsewhere the run fails. Every check comes before the first upload. The job summary always shows the row of the fresh build, and after an upload the row of the release. A dry run does not check the row. A run for a pull request never uploads, whatever the caller passes.
 
 ## Use
 
@@ -73,6 +73,7 @@ Adding the row does not change the source key, since the key covers only the `bu
 | `extra-args` | Compiler arguments after those of the `build` table, split at spaces with no quoting, such as `-DSTATIC third_party/lib.c`. |
 | `rust-crate` | A Cargo crate folder (relative to `directory`, typically under `native/`) with `crate-type = ["staticlib"]` and a committed `Cargo.lock` to build and link before `extra-args`. |
 | `rust-toolchain` | The pinned Rust toolchain (such as `1.85.0`) used when `rust-crate` is set. |
+| `targets` | The targets to build, split at spaces, such as `linux-x86_64 linux-arm64`; the five by default. The printed row has these only. |
 | `dry-run` | `true` builds and prints the row, but uploads nothing. |
 
 The outputs are `source`, `api` and `prebuilt` (the row).
