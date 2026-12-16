@@ -1,8 +1,8 @@
 name: Native prebuilt test
 
 # Runs native-prebuilt.yml on the module of .github/native-prebuilt-example with dry-run, so nothing is uploaded: the
-# five builds (with a prepare step and extra arguments, as a package that links a fetched source), the load of each
-# library, and the `prebuilt` row, which must read back as the table the manifest takes.
+# five builds (or those of `targets`), with a prepare step and extra arguments, as a package that links a fetched
+# source; the load of each library; and the `prebuilt` row, which must read back as the table the manifest takes.
 on:
   pull_request:
     paths:

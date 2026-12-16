@@ -32,7 +32,8 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def run(script, *, row_api=API, pins=None, on_release=None, may_replace="no", targets=tuple(TARGETS)):
+def run(script, *, row_source=SOURCE, row_api=API, pins=None, on_release=None, may_replace="no",
+        targets=tuple(TARGETS)):
     """pins: target -> bytes the row pins; on_release: target -> bytes the release holds."""
     pins, on_release = pins or {}, on_release or {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +51,7 @@ def run(script, *, row_api=API, pins=None, on_release=None, may_replace="no", ta
         manifest = '[native.m]\nbuild = { sources = ["native/m.c"] }\n'
         if pins:
             table = ", ".join(f'{t} = "{digest(data)}"' for t, data in pins.items())
-            manifest += f'prebuilt = {{ url = "{URL}", source = "{SOURCE}", api = "{row_api}", sha256 = {{ {table} }} }}\n'
+            manifest += f'prebuilt = {{ url = "{URL}", source = "{row_source}", api = "{row_api}", sha256 = {{ {table} }} }}\n'
         (tmp / "agentica.toml").write_text(manifest)
         args = [tmp / "agentica.toml", "m", SOURCE, API, may_replace, tmp / "assets", held, built, URL, tmp / "plan"]
         done = subprocess.run([sys.executable, "-I", "-", *map(str, args)], input=script, text=True,
@@ -138,7 +139,12 @@ def main() -> None:
     assert done.returncode == 1 and plan == [], (done.returncode, plan)
     assert f"pins {names['linux-arm64']}, which `targets` leaves out" in done.stderr, done.stderr
 
-    print("native-prebuilt plan: 11 cases passed")
+    # A row of older sources pins nothing here, so a run of one target uploads it.
+    done, plan, names = run(script, row_source="fedcba9876543210", pins=old, targets=["linux-x86_64"])
+    assert done.returncode == 0, done.stderr
+    assert plan == [f"upload {names['linux-x86_64']}"], plan
+
+    print("native-prebuilt plan: 12 cases passed")
 
 
 if __name__ == "__main__":
