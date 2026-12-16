@@ -1,6 +1,6 @@
 name: RocksDB prebuilt
 
-# The prebuilt library of rocksdb/ (linux-x86_64 only), about 20 minutes of C++: a dry run for a pull request that
+# The prebuilt library of rocksdb/ (linux-x86_64 only), about 10 minutes of C++: a dry run for a pull request that
 # changes the native side, and the upload for the tag native-<source> or by hand. Normal CI downloads the file.
 on:
   push:
