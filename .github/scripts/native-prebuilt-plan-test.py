@@ -1,10 +1,12 @@
 """Runs the upload plan of .github/workflows/native-prebuilt.yml (the Python between <<'PLAN' and PLAN in the publish
-job) on made-up releases: what it keeps, uploads, replaces and refuses.
+job) on made-up releases: what it keeps, uploads, replaces and refuses; and the choice of its
+targets (between <<'CHOOSE' and CHOOSE).
 
 Usage: python3 -I .github/scripts/native-prebuilt-plan-test.py
 """
 
 import hashlib
+import json
 import pathlib
 import subprocess
 import sys
@@ -18,10 +20,11 @@ SOURCE, API = "0123456789abcdef", "1.4"
 URL = "https://example.invalid/native-{source}/lib{name}-{api}-{target}{ext}"
 
 
-def plan_script() -> str:
+def script_of(word: str) -> str:
+    """The script of the workflow between <<'WORD' and WORD."""
     lines = WORKFLOW.read_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if line.endswith("<<'PLAN'"))
-    end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "PLAN")
+    start = next(i for i, line in enumerate(lines) if line.endswith(f"<<'{word}'"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == word)
     return textwrap.dedent("\n".join(lines[start + 1:end])) + "\n"
 
 
@@ -56,8 +59,29 @@ def run(script, *, row_api=API, pins=None, on_release=None, may_replace="no", ta
         return done, [line for line in plan or [] if line], names
 
 
+def check_targets() -> None:
+    """The choice of the targets: a subset in the order of the table, and refused when a name is wrong."""
+    script = script_of("CHOOSE")
+    matrix = json.dumps([{"target": target} for target in TARGETS])
+
+    def choose(targets):
+        return subprocess.run([sys.executable, "-I", "-"], input=script, text=True, capture_output=True,
+                              env={"TARGETS": targets, "MATRIX": matrix})
+
+    done = choose("linux-arm64 linux-x86_64")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        "targets=linux-x86_64 linux-arm64",
+        'matrix=[{"target": "linux-x86_64"}, {"target": "linux-arm64"}]',
+    ], done.stdout
+    for wrong in ["", "linux-arm64 linux-arm64", "linux-x86_64 linux-riscv64"]:
+        done = choose(wrong)
+        assert done.returncode == 1 and done.stdout == "" and "targets must name" in done.stderr, (wrong, done)
+
+
 def main() -> None:
-    script = plan_script()
+    check_targets()
+    script = script_of("PLAN")
     fresh = {t: f"fresh {t}".encode() for t in TARGETS}
     old = {t: f"old {t}".encode() for t in TARGETS}
 
@@ -109,7 +133,12 @@ def main() -> None:
     assert plan == [f"upload {names['linux-arm64']}"], plan
     assert "macos" not in done.stdout and digest(fresh["linux-arm64"]) in done.stdout, done.stdout
 
-    print("native-prebuilt plan: 10 cases passed")
+    # The row pins a target that the run leaves out: refused, as the printed row would drop it.
+    done, plan, names = run(script, pins=two, on_release=two, targets=["linux-x86_64"])
+    assert done.returncode == 1 and plan == [], (done.returncode, plan)
+    assert f"pins {names['linux-arm64']}, which `targets` leaves out" in done.stderr, done.stderr
+
+    print("native-prebuilt plan: 11 cases passed")
 
 
 if __name__ == "__main__":

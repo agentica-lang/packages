@@ -145,7 +145,7 @@ jobs:
                "ext": ".dll", "rust_target": "x86_64-pc-windows-gnu"}
             ]
         run: |
-          python3 -I - >> "$GITHUB_OUTPUT" <<'EOF'
+          python3 -I - >> "$GITHUB_OUTPUT" <<'CHOOSE'
           import json, os, sys
           matrix = json.loads(os.environ["MATRIX"])
           wanted = os.environ["TARGETS"].split()
@@ -155,7 +155,7 @@ jobs:
           chosen = [row for row in matrix if row["target"] in wanted]
           print("targets=" + " ".join(row["target"] for row in chosen))
           print("matrix=" + json.dumps(chosen))
-          EOF
+          CHOOSE
 
       - name: Install the Agentica release
         if: inputs.agentica-commit == ''
@@ -637,6 +637,7 @@ jobs:
       # and the script below decides from them, the fresh files and the committed row of this source key and API: a
       # file the row pins must be on the release with the row's sha256 (it is kept); a file the row does not pin is
       # uploaded, and replaces one of the same name only on the default branch or the tag native-<source>.
+      # A row that pins a target that `targets` leaves out is refused, as the printed row would drop it.
       # .github/scripts/native-prebuilt-plan-test.py runs the script on made-up inputs.
       - name: Upload to the release ${{ env.TAG }}
         id: upload
@@ -699,10 +700,12 @@ jobs:
           problems, actions, table = [], [], []
           for target, ext in extensions.items():
               name = f"lib{module}-{api}-{target}{ext}"
-              if not os.path.exists(os.path.join(built, name)):
-                  continue  # not one of `targets`
-              fresh = sha256(os.path.join(built, name))
               pinned = pins.get(target)
+              if not os.path.exists(os.path.join(built, name)):
+                  if pinned:
+                      problems.append(f"agentica.toml pins {name}, which `targets` leaves out")
+                  continue
+              fresh = sha256(os.path.join(built, name))
               if pinned:
                   if name not in on_release:
                       problems.append(f"agentica.toml pins {name}, which the release does not have")
