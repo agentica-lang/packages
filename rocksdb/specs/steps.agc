@@ -23,6 +23,11 @@ def main() -> Void
     BDD.step("while the database is open, an open of it as {string} fails as {string}", &second_open),
     BDD.step("the file {string} of the database is damaged", &damage),
     BDD.step("an open of {string} fails as {string}", &open_fails),
+    BDD.step("an open with a NUL in its path fails as {string}", &open_nul),
+    BDD.step("an open in a process with 20 free file descriptors fails as {string}", &open_few_descriptors),
+    BDD.step("the file {string} of the database is lost", &lose),
+    BDD.step("a folder {string} with the file {string}", &folder_with_file),
+    BDD.step("the folder {string} still has the file {string}", &has_file),
     BDD.step("an open of a path under a file fails as {string}", &open_under_file),
     BDD.step("after two closes a get and a scan fail as {string}", &closed_calls),
     BDD.step("{int} tasks write until the database is closed", &write_until_closed),
@@ -173,6 +178,32 @@ end
 def damage(ctx: BDD.Context, args: List[String]) -> BDD.Context
   File.write_text(path_of(ctx, "#{MAIN}/#{args[0]}"), "damaged").unwrap!
   ctx
+end
+
+def lose(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  Path.remove(path_of(ctx, "#{MAIN}/#{args[0]}")).unwrap!
+  ctx
+end
+
+def folder_with_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  Dir.mkdir(path_of(ctx, args[0])).unwrap!
+  File.write_text(path_of(ctx, "#{args[0]}/#{args[1]}"), "text").unwrap!
+  ctx
+end
+
+def has_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  BDD.assert(ctx, File.read_text(path_of(ctx, "#{args[0]}/#{args[1]}")) == ok("text"), "the file is gone")
+end
+
+def open_nul(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  open_fails(ctx, ["a#{String.from_bytes(hex("00")).unwrap!}b", args[0]])
+end
+
+def open_few_descriptors(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  script = "ulimit -n 256; exec agentica specs/fixtures/descriptors.agc \"$0\""
+  child = Process.spawn_captured("sh", ["-c", script, path_of(ctx, "few")]).unwrap!
+  printed = Process.output(child, 20_000).unwrap!.stdout.strip
+  BDD.assert(ctx, printed == args[0], "it printed #{printed}")
 end
 
 def open_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context

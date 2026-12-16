@@ -74,10 +74,10 @@ ok(2)
 
 ## What a database takes
 
-- **Memory:** about 130 MiB at most: a cache of 64 MiB for what it reads, and up to two buffers of 32 MiB for what it writes. The filters and indexes of the open files come on top, about 2 bytes for each key of 16 bytes with a value of 100. With 1,000,000 of those, a program grew by 100 to 140 MiB.
+- **Memory:** about 130 MiB at most: a cache of 64 MiB for what it reads, and up to two buffers of 32 MiB for what it writes. The filters and indexes of the open files come on top, about 2 bytes for each key of 16 bytes with a value of 100. With 1,000,000 of those, a program grew by 100 to 140 MiB. A batch larger than the buffers takes a few times its own size while it is written, so split a large load into batches of a few MiB.
 - **Disk:** values are compressed with LZ4. A value that was replaced or deleted goes away later, when RocksDB compacts its files in threads of its own. An open database that was written to also holds about 40 MB for its log, however small it is.
 - **Files and threads:** up to 512 open files. `open` needs 32 free file descriptors (it is a `rocksdb.io` error without them) and about 20 free threads: with no thread to be had, RocksDB can end the whole program.
-- **Tasks:** a call runs on the compute pool of the program, which has a thread for each scheduler. With `--schedulers 1`, a long call (a checkpoint of a large database) makes the other calls of the pool wait.
+- **Tasks:** a call runs on the compute pool of the program, which has a thread for each scheduler. With `--schedulers 1`, a long call (a checkpoint of a large database) makes the other calls of the pool wait. The checkpoints of one database run one at a time, and each that waits holds a thread of the pool.
 
 ## Crashes and damage
 
@@ -85,7 +85,7 @@ ok(2)
 - **The power goes:** the writes since the last one with `sync: true` can be missing, the newest first. `close` does not sync.
 - **The disk refuses a write** (it is full, or no file descriptor is free): the writes after it fail too, until you close the database and open it again. The gets go on.
 - **The log is damaged:** `open` succeeds **with no error**, and the writes from the first damaged record on are missing. They are never wrong. RocksDB cannot tell such damage from a log that a power cut left half written, and refusing to open then would be worse.
-- **A table or the list of files is damaged:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part.
+- **A table or the list of files is damaged, or the file `CURRENT` is lost:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part.
 
 ## API
 
@@ -96,7 +96,7 @@ Any task can use a `Db`, but it belongs to the task that opened it. Open it in a
 
 ### `Rocksdb.open(path) -> Result[Db]`
 
-Opens the database in the folder `path`, and makes the folder when it is missing. A folder that is open already, in this process or in another and under any name (a link, a relative path), is a `rocksdb.locked` error.
+Opens the database in the folder `path`, and makes the folder when it is missing. A folder that is open already, in this process or in another, is a `rocksdb.locked` error, also through a link or a relative path. A bind mount of the folder, or a folder that was renamed while it is open, is not recognised in the same process: do not open it a second time that way.
 
 ### `Rocksdb.close(db) -> Result[Void]`
 
@@ -136,7 +136,7 @@ Removes `key`. A key that is not there is no failure.
 
 ### `Rocksdb.write(db, writes, sync = false) -> Result[Void]`
 
-Does a list of `Rocksdb.Write`, in order: all of them or none. A key or a value of 4 GiB or more is a `rocksdb.invalid` error.
+Does a list of `Rocksdb.Write`, in order: all of them or none. A key and its value that have more than 1 GiB together are a `rocksdb.invalid` error, here and in `put`.
 
 ### `Rocksdb.scan(db, prefix, after = none, limit = 1000) -> Result[List[Entry]]`
 
@@ -169,6 +169,8 @@ end
 ### `Rocksdb.checkpoint(db, path) -> Result[Void]`
 
 Copies the database, as it is at that moment, to the folder `path`, which must not exist nor be inside the database, and opens as a database of its own. On the same disk the large files are links, so a copy is quick and takes little space.
+
+The copy is built in the folder `path` + `.tmp` and then renamed. When that folder exists the call is a `rocksdb.invalid` error and nothing in it is touched: a checkpoint that was cut may have left it, and then you can remove it.
 
 ```agentica
 import Rocksdb from "pkg/rocksdb/rocksdb"
@@ -204,9 +206,9 @@ What a scan gives: `key` and `value`.
 | Kind | When |
 |---|---|
 | `rocksdb.closed` | the database is closed |
-| `rocksdb.locked` | the folder is open already |
-| `rocksdb.corrupt` | a table or the list of files is damaged (a damaged log is [not an error](#crashes-and-damage)) |
-| `rocksdb.invalid` | an argument is wrong, such as a `limit` of 0, a checkpoint to a folder that exists or a path with a NUL |
+| `rocksdb.locked` | the folder is open already, or it is on a network disk that has no file locks |
+| `rocksdb.corrupt` | a table or the list of files is damaged, or `CURRENT` is lost (a damaged log is [not an error](#crashes-and-damage)) |
+| `rocksdb.invalid` | an argument is wrong, such as a `limit` of 0, a checkpoint to a folder that exists, a path with a NUL or an entry of more than 1 GiB |
 | `rocksdb.io` | the system refused: no space, no permission, a path that cannot be a folder, too few file descriptors |
 | `rocksdb.failed` | any other failure of RocksDB; its message says which |
 

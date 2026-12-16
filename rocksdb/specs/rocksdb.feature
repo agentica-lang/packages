@@ -55,6 +55,12 @@ Feature: A store of keys and values on disk
     And a checkpoint "copy" fails as "rocksdb.invalid"
     And a checkpoint "main/copy" fails as "rocksdb.invalid"
 
+  Scenario: A checkpoint never deletes the files that are where it is built
+    Given a folder "copy.tmp" with the file "notes"
+    Then a checkpoint "copy" fails as "rocksdb.invalid"
+    And a checkpoint "copy//" fails as "rocksdb.invalid"
+    And the folder "copy.tmp" still has the file "notes"
+
   Scenario Outline: A folder is open once at a time, whatever its name
     Then while the database is open, an open of it as "<name>" fails as "rocksdb.locked"
 
@@ -81,8 +87,15 @@ Feature: A store of keys and values on disk
     And the file "CURRENT" of the database is damaged
     Then an open of "main" fails as "rocksdb.corrupt"
 
-  Scenario: A folder that cannot be made fails
+  Scenario: A database that lost its CURRENT file is not replaced by an empty one
+    When I put "01" as "aa"
+    And the file "CURRENT" of the database is lost
+    Then an open of "main" fails as "rocksdb.corrupt"
+
+  Scenario: An open that cannot work fails
     Then an open of a path under a file fails as "rocksdb.io"
+    And an open with a NUL in its path fails as "rocksdb.invalid"
+    And an open in a process with 20 free file descriptors fails as "rocksdb.io"
 
   Scenario: A process that is killed loses no acknowledged batch, and leaves none half done
     Given a process that writes batches of two keys to the database "killed"
