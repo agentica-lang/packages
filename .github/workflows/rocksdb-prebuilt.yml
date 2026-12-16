@@ -4,10 +4,11 @@ name: RocksDB prebuilt
 # changes the native side, and the upload for the tag native-<source> or by hand. Normal CI downloads the file.
 on:
   push:
-    tags: ['native-*']
+    tags: ['native-*', '!native-gen-*']
   pull_request:
     paths:
       - 'rocksdb/native/**'
+      - 'rocksdb/agentica.toml'
       - '.github/workflows/rocksdb-prebuilt.yml'
   workflow_dispatch:
 
@@ -16,7 +17,7 @@ permissions:
 
 concurrency:
   group: rocksdb-prebuilt-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:

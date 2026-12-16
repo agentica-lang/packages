@@ -53,9 +53,17 @@ Feature: A store of keys and values on disk
     Then "01" holds "bb"
     And in the database "copy" "01" holds "aa"
     And a checkpoint "copy" fails as "rocksdb.invalid"
+    And a checkpoint "main/copy" fails as "rocksdb.invalid"
 
-  Scenario: A folder is open once at a time
-    Then while the database is open, another open of it fails as "rocksdb.locked"
+  Scenario Outline: A folder is open once at a time, whatever its name
+    Then while the database is open, an open of it as "<name>" fails as "rocksdb.locked"
+
+    Examples:
+      | name                |
+      | main                |
+      | main/               |
+      | other/../main       |
+      | a link to the first |
 
   Scenario: A closed database refuses calls, and closing it again does nothing
     Then after two closes a get and a scan fail as "rocksdb.closed"
@@ -67,6 +75,11 @@ Feature: A store of keys and values on disk
   Scenario: A database that its task does not close is closed when the task ends
     When a task opens the database "other", puts "01" as "aa" and ends
     Then in the database "other" "01" holds "aa"
+
+  Scenario: A damaged database does not open
+    When I put "01" as "aa"
+    And the file "CURRENT" of the database is damaged
+    Then an open of "main" fails as "rocksdb.corrupt"
 
   Scenario: A folder that cannot be made fails
     Then an open of a path under a file fails as "rocksdb.io"

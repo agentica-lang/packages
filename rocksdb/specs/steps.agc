@@ -20,7 +20,8 @@ def main() -> Void
     BDD.step("I make a checkpoint {string}", &make_checkpoint),
     BDD.step("a checkpoint {string} fails as {string}", &checkpoint_fails),
     BDD.step("in the database {string} {string} holds {string}", &other_holds),
-    BDD.step("while the database is open, another open of it fails as {string}", &second_open),
+    BDD.step("while the database is open, an open of it as {string} fails as {string}", &second_open),
+    BDD.step("the file {string} of the database is damaged", &damage),
     BDD.step("an open of {string} fails as {string}", &open_fails),
     BDD.step("an open of a path under a file fails as {string}", &open_under_file),
     BDD.step("after two closes a get and a scan fail as {string}", &closed_calls),
@@ -40,6 +41,7 @@ FOLDER = "folder"
 WRITER = "writer"
 ENDINGS = "endings"
 ACKNOWLEDGED = "acknowledged"
+LINK = "a link to the first"
 MIB = 1_048_576
 
 def make_folder(ctx: BDD.Context, _args: List[String]) -> BDD.Context
@@ -161,7 +163,16 @@ def checkpoint_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def second_open(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  using(ctx, MAIN) do |_db| ok(open_fails(ctx, [MAIN, args[0]])) end
+  Dir.mkdir(path_of(ctx, "other")).unwrap!
+  using(ctx, MAIN) do |_db|
+    try File.symlink(path_of(ctx, MAIN), path_of(ctx, LINK))
+    ok(open_fails(ctx, args))
+  end
+end
+
+def damage(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  File.write_text(path_of(ctx, "#{MAIN}/#{args[0]}"), "damaged").unwrap!
+  ctx
 end
 
 def open_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -213,7 +224,18 @@ def task_without_close(ctx: BDD.Context, args: List[String]) -> BDD.Context
   end
 
   Task.await(task)
-  ctx
+  wait_closed(ctx, path, Time.monotonic_ms() + 10_000)
+end
+
+# A thread closes the database after the end of its task.
+def wait_closed(ctx: BDD.Context, path: String, deadline: Int) -> BDD.Context
+  case Rocksdb.open(path)
+    ok(db) -> BDD.assert(ctx, Rocksdb.close(db).ok?, "cannot close it")
+    error(failure) if failure.kind == "rocksdb.locked" and Time.monotonic_ms() < deadline ->
+      Task.sleep(10)
+      wait_closed(ctx, path, deadline)
+    error(failure) -> BDD.assert(ctx, false, failure.message)
+  end
 end
 
 # The service gives the next number that the writer printed, and kills it when asked to.
