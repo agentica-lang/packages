@@ -165,3 +165,28 @@ jobs:
               with open(f"{built}/librust_twice-{row['api']}-{target}{ext[target]}", "rb") as f:
                   assert hashlib.sha256(f.read()).hexdigest() == digest, target
           EOF
+
+  # Two of the five targets, in another order than the workflow's.
+  prebuilt-linux:
+    uses: ./.github/workflows/native-prebuilt.yml
+    with:
+      module: twice_linux
+      directory: .github/native-prebuilt-example
+      agentica-version: '0.40.0'
+      agentica-sha256: e1a2cf86af96533bafa8825b353515a9e465c16b5769a5db7998be464fa1c281
+      targets: linux-arm64 linux-x86_64
+      dry-run: true
+
+  check-linux:
+    needs: prebuilt-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ROW: ${{ needs.prebuilt-linux.outputs.prebuilt }}
+    steps:
+      - run: |
+          python3 -I - <<'EOF'
+          import os, tomllib
+          digests = tomllib.loads(os.environ["ROW"])["prebuilt"]["sha256"]
+          assert list(digests) == ["linux-x86_64", "linux-arm64"], digests
+          EOF

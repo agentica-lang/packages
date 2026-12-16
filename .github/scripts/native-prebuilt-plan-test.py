@@ -29,7 +29,7 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def run(script, *, row_api=API, pins=None, on_release=None, may_replace="no"):
+def run(script, *, row_api=API, pins=None, on_release=None, may_replace="no", targets=tuple(TARGETS)):
     """pins: target -> bytes the row pins; on_release: target -> bytes the release holds."""
     pins, on_release = pins or {}, on_release or {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -38,7 +38,8 @@ def run(script, *, row_api=API, pins=None, on_release=None, may_replace="no"):
         built.mkdir()
         held.mkdir()
         names = {t: f"libm-{API}-{t}{ext}" for t, ext in TARGETS.items()}
-        for target, name in names.items():
+        for target in targets:
+            name = names[target]
             (built / name).write_bytes(f"fresh {target}".encode())
         for target, data in on_release.items():
             (held / names[target]).write_bytes(data)
@@ -102,7 +103,13 @@ def main() -> None:
     done, plan, names = run(script, row_api="1.3", pins=old, on_release=old, may_replace="yes")
     assert done.returncode == 0 and plan == [f"replace {names[t]}" for t in TARGETS], (done.stderr, plan)
 
-    print("native-prebuilt plan: 9 cases passed")
+    # A run of one target: the plan and the row have that one only.
+    done, plan, names = run(script, targets=["linux-arm64"])
+    assert done.returncode == 0, done.stderr
+    assert plan == [f"upload {names['linux-arm64']}"], plan
+    assert "macos" not in done.stdout and digest(fresh["linux-arm64"]) in done.stdout, done.stdout
+
+    print("native-prebuilt plan: 10 cases passed")
 
 
 if __name__ == "__main__":
