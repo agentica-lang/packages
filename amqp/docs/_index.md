@@ -278,9 +278,9 @@ def handle(chan: Amqp.Chan, consumer: Amqp.Consumer) -> Result[Void]
 end
 ```
 
-### `consume(chan, queue, tag = "", exclusive = false, no_ack = false, on_end = OnEnd.Close) -> Result[Consumer]`
+### `consume(chan, queue, tag = "", exclusive = false, no_ack = false, on_end = OnEnd.Close, arguments = {}) -> Result[Consumer]`
 
-Starts a consumer (`basic.consume`). `tag` names it (empty: the package makes `agentica.N`, which no other consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`, `nack` or `reject`. The call is a call of the channel and has the `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers.
+Starts a consumer (`basic.consume`). `tag` names it (empty: the package makes `agentica.N`, which no other consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`, `nack` or `reject`. The call is a call of the channel and has the `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers. `arguments` holds the `x-` arguments of RabbitMQ, a [field table](#field-tables): `x-priority`, or the `x-stream-offset` of a [stream](#streams). Arguments that cannot be written are `amqp.argument`, or `amqp.too_large` over the `frame_max`, and nothing is sent.
 
 ### `OnEnd`
 
@@ -309,6 +309,54 @@ Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the brok
 ### `get(chan, queue, no_ack = false) -> Result[Optional[Delivery]]`
 
 One message of a queue (`basic.get`) as a `Delivery` with an empty consumer tag, or none when the queue is empty. Without `no_ack` (the default) it waits for `ack`, `nack` or `reject` on this channel, and the broker puts it back when the channel closes; with `no_ack` the broker takes it as delivered. The count of messages left that the `get-ok` carries is not returned. For a stream of messages, use `consume`. A `get` whose caller gave up (`amqp.timeout`) stays in flight, and the message that comes after is put back in its queue (`basic.reject` with `requeue`), or lost with `no_ack`, since the broker took it as delivered.
+
+## Streams
+
+A [stream](https://www.rabbitmq.com/docs/streams) is a durable queue declared with `x-queue-type: stream`. It keeps its messages after they are read, until its retention drops them, so a program can read it again. The argument `x-stream-offset` of `consume` says where to start: `Int64(n)` for the message with the offset `n`, `Text("first")`, `Text("last")` (the last chunk that the broker stored), `Text("next")`, or `Timestamp(seconds)`. Without it a consumer starts at `next`: it gets only the messages that come after it. Each delivery has its offset in the header `x-stream-offset`, as `Int64`.
+
+This reads a stream from an offset:
+
+```agentica {mode="check"}
+import Amqp from "pkg/amqp/amqp"
+
+def offset_of(delivery: Amqp.Delivery) -> Result[Int]
+  case delivery.message.headers.get("x-stream-offset")
+    some(Amqp.Value.Int64(offset)) -> ok(offset)
+    _ -> error("the message has no offset")
+  end
+end
+
+def read(chan: Amqp.Chan, from: Int) -> Result[Void]
+  stream = {"x-queue-type": Amqp.Value.Text("stream")}
+  _ = try Amqp.declare_queue(chan, "orders", durable: true, arguments: stream)
+  try Amqp.qos(chan, 200)
+  consumer = try Amqp.consume(chan, "orders", arguments: {"x-stream-offset": Amqp.Value.Int64(from)})
+  while true
+    case try consumer.events.recv(30_000)
+      Amqp.Event.Delivered(delivery) ->
+        puts("#{try offset_of(delivery)}: #{delivery.message.body.size} bytes")
+        try Amqp.ack(chan, delivery)
+      Amqp.Event.Cancelled(_) -> return ok()
+      Amqp.Event.Ended(e) -> return error(e.message)
+    end
+  end
+
+  ok()
+end
+
+def main() -> Void
+  connection = Amqp.connect("amqp://app:secret@localhost/").unwrap!
+  chan = Amqp.open(connection).unwrap!
+  read(chan, 0).unwrap!
+end
+```
+
+What RabbitMQ 4.2.9 does with a stream:
+
+- An `ack` removes nothing: it only lets the broker send more, up to the prefetch. The broker keeps no place for the consumer, so keep the offset yourself: the one of the last message that you handled, plus 1.
+- A stream needs a prefetch and acks by hand. The default prefetch of 100 is enough; a `qos` of 0 makes `consume` fail with `amqp.closed.precondition_failed` (406), which closes the channel. `no_ack`, and `get`, fail with the code 540 (`NOT_IMPLEMENTED`), which closes the **connection**: `amqp.closed.connection`.
+- An offset that the retention has dropped is no error: the consumer starts at the first message that is left. Compare the offset of the first delivery with the one that you asked for to see it.
+- An offset past the end is no error either: the consumer gets nothing until the stream reaches it.
 
 ## Field tables
 
