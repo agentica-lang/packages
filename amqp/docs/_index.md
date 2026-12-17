@@ -280,7 +280,7 @@ end
 
 ### `consume(chan, queue, tag = "", exclusive = false, no_ack = false, on_end = OnEnd.Close, arguments = {}) -> Result[Consumer]`
 
-Starts a consumer (`basic.consume`). `tag` names it (empty: the package makes `agentica.N`, which no other consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`, `nack` or `reject`. The call is a call of the channel and has the `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers. `arguments` holds the `x-` arguments of RabbitMQ, a [field table](#field-tables): `x-priority`, or the `x-stream-offset` of a [stream](#streams).
+Starts a consumer (`basic.consume`). `tag` names it (empty: the package makes `agentica.N`, which no other consumer of the channel has; a tag in use on the channel is `amqp.argument`). With `no_ack` the broker takes each message as delivered, and nothing can be acked or put back; without it (the default) each message waits for `ack`, `nack` or `reject`. The call is a call of the channel and has the `rpc_timeout_ms`: a consumer that starts after the caller left is cancelled and never delivers. `arguments` holds the `x-` arguments of RabbitMQ, a [field table](#field-tables): `x-priority`, or the `x-stream-offset` of a [stream](#streams). Arguments that cannot be written are `amqp.argument`, or `amqp.too_large` over the `frame_max`, and nothing is sent.
 
 ### `OnEnd`
 
@@ -312,9 +312,9 @@ One message of a queue (`basic.get`) as a `Delivery` with an empty consumer tag,
 
 ## Streams
 
-A [stream](https://www.rabbitmq.com/docs/streams) is a durable queue declared with `x-queue-type: stream`. It keeps its messages after they are read, until its retention drops them, so a program can read it again. The argument `x-stream-offset` of `consume` says where to start: `Int64(n)` for the message with the offset `n`, `Text("first")`, `Text("last")`, or `Timestamp(seconds)`. Without it a consumer gets only the messages that come after it. Each delivery has its offset in the header `x-stream-offset`, as `Int64`.
+A [stream](https://www.rabbitmq.com/docs/streams) is a durable queue declared with `x-queue-type: stream`. It keeps its messages after they are read, until its retention drops them, so a program can read it again. The argument `x-stream-offset` of `consume` says where to start: `Int64(n)` for the message with the offset `n`, `Text("first")`, `Text("last")` (the last chunk that the broker stored), `Text("next")`, or `Timestamp(seconds)`. Without it a consumer starts at `next`: it gets only the messages that come after it. Each delivery has its offset in the header `x-stream-offset`, as `Int64`.
 
-This reads a stream from the offset that a program kept, the one after the last message that it handled:
+This reads a stream from an offset:
 
 ```agentica {mode="check"}
 import Amqp from "pkg/amqp/amqp"
@@ -351,7 +351,12 @@ def main() -> Void
 end
 ```
 
-An `ack` removes nothing from a stream: it only lets the broker send more, up to the prefetch of `qos`. The broker keeps no place for the consumer, so keep the offset yourself. RabbitMQ does not take `no_ack` or `get` on a stream.
+What RabbitMQ 4.2.9 does with a stream:
+
+- An `ack` removes nothing: it only lets the broker send more, up to the prefetch. The broker keeps no place for the consumer, so keep the offset yourself: the one of the last message that you handled, plus 1.
+- A stream needs a prefetch and acks by hand. The default prefetch of 100 is enough; a `qos` of 0 makes `consume` fail with `amqp.closed.precondition_failed` (406), which closes the channel. `no_ack`, and `get`, fail with the code 540 (`NOT_IMPLEMENTED`), which closes the **connection**: `amqp.closed.connection`.
+- An offset that the retention has dropped is no error: the consumer starts at the first message that is left. Compare the offset of the first delivery with the one that you asked for to see it.
+- An offset past the end is no error either: the consumer gets nothing until the stream reaches it.
 
 ## Field tables
 
