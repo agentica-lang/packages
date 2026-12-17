@@ -101,7 +101,9 @@ Feature: A store of keys and values on disk
   Scenario: An open that cannot work fails
     Then an open of a path under a file fails as "rocksdb.io"
     And an open with a NUL in its path fails as "rocksdb.invalid"
-    And an open in a process with 20 free file descriptors fails as "rocksdb.io"
+
+  Scenario: An open with too few file descriptors fails
+    Then an open in a process with 20 free file descriptors fails as "rocksdb.io"
 
   Scenario: A process that is killed loses no acknowledged batch, and leaves none half done
     Given a process that writes batches of two keys to the database "killed"

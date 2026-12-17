@@ -109,9 +109,11 @@ void check(const rocksdb::Status &status) {
   const char *kind = "rocksdb.failed";
   if (status.IsCorruption()) kind = "rocksdb.corrupt";
   if (status.IsInvalidArgument()) kind = "rocksdb.invalid";
-  // RocksDB has no code of its own for a lock that is taken.
-  if (status.IsIOError())
-    kind = has("lock hold by current process") || has("While lock file") ? "rocksdb.locked" : "rocksdb.io";
+  // RocksDB has no code of its own for a lock that is taken. The last text is the one of Windows.
+  if (status.IsIOError()) {
+    bool locked = has("lock hold by current process") || has("While lock file") || has("Failed to create lock file");
+    kind = locked ? "rocksdb.locked" : "rocksdb.io";
+  }
   throw Failure{kind, std::move(text)};
 }
 

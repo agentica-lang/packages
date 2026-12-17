@@ -22,7 +22,7 @@ That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 rocksdb = { git = "https://github.com/agentica-lang/packages", tag = "rocksdb-0.1.0", subdir = "rocksdb" }
 ```
 
-`agentica install` downloads the library (about 8 MB), so there is nothing to compile.
+`agentica install` downloads the library (5 to 11 MB), so there is nothing to compile.
 
 ## When to take SQLite
 
@@ -76,7 +76,7 @@ ok(2)
 
 - **Memory:** about 130 MiB at most: a cache of 64 MiB for what it reads, and up to two buffers of 32 MiB for what it writes. The filters and indexes of the open files come on top, about 2 bytes for each key of 16 bytes with a value of 100. With 1,000,000 of those, a program grew by 100 to 140 MiB. A batch larger than the buffers takes a few times its own size while it is written, so split a large load into batches of a few MiB.
 - **Disk:** values are compressed with LZ4. A value that was replaced or deleted goes away later, when RocksDB compacts its files in threads of its own. An open database that was written to also holds about 40 MB for its log, however small it is.
-- **Files and threads:** up to 512 open files. `open` needs 32 free file descriptors (it is a `rocksdb.io` error without them) and about 20 free threads. With no thread or no memory left, an `open` can fail, hang, or end the whole program.
+- **Files and threads:** up to 512 open files. `open` needs 32 free file descriptors (it is a `rocksdb.io` error without them, and Windows has no such limit) and about 20 free threads. With no thread or no memory left, an `open` can fail, hang, or end the whole program.
 - **Tasks:** a call runs on the compute pool of the program, which has a thread for each scheduler. With `--schedulers 1`, a long call (a checkpoint of a large database) makes the other calls of the pool wait. The checkpoints of one database run one at a time, and each that waits holds a thread of the pool.
 
 ## Crashes and damage
@@ -206,7 +206,7 @@ What a scan gives: `key` and `value`.
 | Kind | When |
 |---|---|
 | `rocksdb.closed` | the database is closed |
-| `rocksdb.locked` | the folder is open already, or it is on a network disk that has no file locks |
+| `rocksdb.locked` | the folder is open already, or it is on a network disk that has no file locks; on Windows, also when its file `LOCK` cannot be made |
 | `rocksdb.corrupt` | a table or the list of files is damaged, or the folder has tables and no `CURRENT` (a damaged log is [not an error](#crashes-and-damage)) |
 | `rocksdb.invalid` | an argument is wrong, such as a `limit` of 0, a checkpoint to a folder that exists, a path with a NUL or an entry of more than 1 GiB |
 | `rocksdb.io` | the system refused: no space, no permission, a path that cannot be a folder, a checkpoint whose parent folder does not exist, a missing list of files, too few file descriptors |

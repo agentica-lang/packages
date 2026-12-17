@@ -211,6 +211,8 @@ def open_nul(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def open_few_descriptors(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return BDD.skip(ctx, "Windows has no limit of file descriptors") if System.os() == "windows"
+
   script = "ulimit -n 256; exec agentica specs/fixtures/descriptors.agc \"$0\""
   child = Process.spawn_captured("sh", ["-c", script, path_of(ctx, "few")]).unwrap!
   printed = Process.output(child, 20_000).unwrap!.stdout.strip
