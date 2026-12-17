@@ -320,6 +320,7 @@ def consume(
   exclusive: Bool = false,
   no_ack: Bool = false,
   on_end: Messages.OnEnd = Messages.OnEnd.Close,
+  arguments: Map[String, Frames.Value] = {},
 ) -> Result[Consumer]
   if on_end == Messages.OnEnd.Link and Task.current().id == MAIN_TASK_ID
     return Errors.argument("the task `main` cannot be cancelled, so on_end Link is for another task")
@@ -333,7 +334,7 @@ def consume(
     no_ack: no_ack,
     exclusive: exclusive,
     nowait: false,
-    arguments: {},
+    arguments: arguments,
   )
 
   handoff: Channel[Channel[Messages.Event]] = Channel.new(1)

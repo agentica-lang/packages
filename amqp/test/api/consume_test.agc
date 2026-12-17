@@ -64,7 +64,8 @@ def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefet
 
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
-  consumer = try Client.consume(chan, "q")
+  from = {"x-stream-offset": Frames.Value.Int64(7)}
+  consumer = try Amqp.consume(chan, "q", arguments: from)
   try Test.eq(consumer.tag, TAG)
   first = try delivery_of(consumer)
   second = try delivery_of(consumer)
@@ -90,7 +91,7 @@ def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefet
           no_ack: false,
           exclusive: false,
           nowait: false,
-          arguments: {},
+          arguments: from,
         ),
       ),
     ],
@@ -105,6 +106,20 @@ def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefet
   )
 
   Test.eq(methods.size, 3)
+end
+
+def test_arguments_that_cannot_be_written_send_nothing_and_take_no_tag() -> Result[Void]
+  setup = Broker.begin(Broker.opening() + [Broker.Step.Answer(3), Broker.Step.AnswerClose(CLOSE_ANSWER_MS)])
+  connection = try Amqp.connect(setup.url, Amqp.Options(frame_max: Frames.MIN_FRAME_MAX))
+  chan = try Amqp.open(connection)
+  big = {"x": Frames.Value.Text("y" * 5_000)}
+  try Test.eq(outcome(Amqp.consume(chan, "q", arguments: big)), "amqp.too_large none")
+  wrong = {"x": Frames.Value.Decimal(256, 1)}
+  try Test.eq(outcome(Amqp.consume(chan, "q", arguments: wrong)), "amqp.argument none")
+  try Test.eq((try Amqp.consume(chan, "q")).tag, TAG)
+  try Amqp.close(connection)
+  played = try Broker.finish(setup)
+  Test.eq(Broker.sent(played).drop(3), ["1 ChannelOpen", "1 BasicQos", "1 BasicConsume", "0 ConnectionClose"])
 end
 
 # A cancel of ours crosses a message that the broker had sent: the message is still read and can be acked, and the
