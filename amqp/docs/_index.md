@@ -5,21 +5,21 @@ category: Infrastructure
 keywords: [amqp, rabbitmq, queue]
 ---
 
-`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253); this is the first release, `amqp-0.1.0`, and the API may still change. **This release has no TLS**: an `amqps://` URL is refused by `connect` with `amqp.argument` before any socket is opened (the URL itself parses), so every connection is plain TCP; use it on a network you trust or behind a proxy that terminates TLS. TLS and client certificates are planned for a later release (packages#253). It connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); and takes messages: `consume` with the events of each consumer, `get`, `ack`, `nack`, `reject`, `cancel` and `qos`. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
+`amqp` is a client for [AMQP 0-9-1](https://www.rabbitmq.com/resources/specs/amqp0-9-1.xml), the protocol of RabbitMQ, written in Agentica. It is built in phases (packages#253); the last release is `amqp-0.2.0`, and the API may still change. **This release has no TLS**: an `amqps://` URL is refused by `connect` with `amqp.argument` before any socket is opened (the URL itself parses), so every connection is plain TCP; use it on a network you trust or behind a proxy that terminates TLS. TLS and client certificates are planned for a later release (packages#253). It connects to a broker, opens the connection (login, limits and heartbeat), tells the owner what the broker says about the connection, and closes it. It opens channels, declares, binds and deletes exchanges and queues on them, and publishes messages, with the confirms of the broker (`confirm_select`, `publish`, `await_confirm`, `await_confirms`); and takes messages: `consume` with the events of each consumer, `get`, `ack`, `nack`, `reject`, `cancel` and `qos`. It also has the parser of `amqp://` URLs. The codec of the wire (frames, field tables and the methods), the rules of the opening and of the heartbeat are internal: they are pure and return a `Result`, so bytes from the network that break the format give an error and never stop the program.
 
 ## Install
 
 This version needs Agentica 0.42.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add amqp https://github.com/agentica-lang/packages --tag amqp-0.1.0 --subdir amqp
+agentica add amqp https://github.com/agentica-lang/packages --tag amqp-0.2.0 --subdir amqp
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-amqp = { git = "https://github.com/agentica-lang/packages", tag = "amqp-0.1.0", subdir = "amqp" }
+amqp = { git = "https://github.com/agentica-lang/packages", tag = "amqp-0.2.0", subdir = "amqp" }
 ```
 
 ## Errors

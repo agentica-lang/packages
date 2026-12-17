@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
 
 - `consume` takes `arguments`, such as the `x-stream-offset` that says where a consumer of a RabbitMQ stream starts. [Streams](https://www.agentica-lang.com/packages/amqp/#streams) in the docs has an example.
 
