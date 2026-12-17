@@ -87,6 +87,12 @@ Feature: A store of keys and values on disk
     And the file "CURRENT" of the database is damaged
     Then an open of "main" fails as "rocksdb.corrupt"
 
+  Scenario: A damaged table is an error, not a wrong value
+    When I put "01" as "aa"
+    And I put "02" as "aa"
+    And the first bytes of each table are damaged
+    Then reading "01" fails as "rocksdb.corrupt"
+
   Scenario: A database that lost its CURRENT file is not replaced by an empty one
     When I put "01" as "aa"
     And the file "CURRENT" of the database is lost

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -53,29 +54,41 @@ constexpr size_t LOG_FILE_BYTES = 10 << 20;
 // RocksDB adds the lengths of a key and its value in 32 bits, and writes past its buffer when the sum does not fit.
 constexpr size_t ENTRY_BYTES = 1 << 30;
 
+constexpr bool too_large(size_t key, size_t value) { return key > ENTRY_BYTES || value > ENTRY_BYTES - key; }
+static_assert(!too_large(10, ENTRY_BYTES - 10));
+static_assert(too_large(11, ENTRY_BYTES - 10));
+static_assert(too_large(10, 4'294'967'280));
+static_assert(too_large(SIZE_MAX, SIZE_MAX));
+
 struct Failure {
   const char *kind;
   std::string text;
 };
 
-bool is_utf8(std::string_view text) {
-  for (size_t at = 0; at < text.size();) {
-    auto byte = [&](size_t k) { return at + k < text.size() ? static_cast<unsigned char>(text[at + k]) : 0u; };
-    size_t more = byte(0) < 0x80 ? 0 : byte(0) >= 0xC2 && byte(0) < 0xE0 ? 1 : (byte(0) & 0xF0) == 0xE0 ? 2 : 3;
-    if (byte(0) > 0xF4 || (byte(0) >= 0x80 && byte(0) < 0xC2)) return false;
-    for (size_t k = 1; k <= more; k++)
-      if ((byte(k) & 0xC0) != 0x80) return false;
-    if ((byte(0) == 0xE0 && byte(1) < 0xA0) || (byte(0) == 0xED && byte(1) > 0x9F)) return false;
-    if ((byte(0) == 0xF0 && byte(1) < 0x90) || (byte(0) == 0xF4 && byte(1) > 0x8F)) return false;
-    at += more + 1;
-  }
-  return true;
+// The length of the UTF-8 character that `text` starts with, or 0 when it starts with none.
+size_t character(std::string_view text) {
+  auto byte = [&](size_t at) { return at < text.size() ? static_cast<unsigned char>(text[at]) : 0; };
+  int first = byte(0), second = byte(1);
+  if (first < 0x80) return 1;
+  size_t length = first < 0xC2 || first > 0xF4 ? 0 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
+  // The long forms of shorter characters, the surrogates, and what is above U+10FFFF.
+  if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second > 0x9F)) return 0;
+  if ((first == 0xF0 && second < 0x90) || (first == 0xF4 && second > 0x8F)) return 0;
+  for (size_t at = 1; at < length; at++)
+    if ((byte(at) & 0xC0) != 0x80) return 0;
+  return length;
 }
 
-// The name of a file can have any bytes, and the VM ends the program for an error that is not UTF-8.
+// The name of a file and an error of Windows can have any bytes, and the VM ends the program for an error that is not
+// UTF-8.
 an_term failed(an_env *env, const char *kind, std::string_view text) {
-  if (!is_utf8(text)) text = "a failure whose message is not UTF-8";
-  return an_error_kind(env, kind, text.data(), text.size(), nullptr, nullptr, 0);
+  std::string clean;
+  while (!text.empty()) {
+    size_t length = character(text);
+    clean += length ? text.substr(0, length) : "?";
+    text.remove_prefix(std::max<size_t>(length, 1));
+  }
+  return an_error_kind(env, kind, clean.data(), clean.size(), nullptr, nullptr, 0);
 }
 
 // Every call runs in here, since an exception must not reach the C frames of the VM. One in a thread of RocksDB still
@@ -179,10 +192,13 @@ rocksdb::Options options() {
   return options;
 }
 
-// The program did not close it. The VM frees it on a thread that runs tasks, and closing can flush for seconds.
+// The VM frees it on a thread that runs tasks, and closing one that the program left open can flush for seconds.
 void free_db(void *state) noexcept {
   Database *database = static_cast<rocksdb_Db_state *>(state)->database;
-  if (!database) return;
+  if (!database || !database->db) {
+    delete database;
+    return;
+  }
   try {
     std::thread([database] { delete database; }).detach();
   } catch (...) {
@@ -197,7 +213,7 @@ rocksdb::Slice slice(ng_buf buf) {
 ng_buf bytes(const rocksdb::Slice &slice) { return {reinterpret_cast<const uint8_t *>(slice.data()), slice.size()}; }
 
 void check_size(ng_buf key, size_t value) {
-  if (key.len > ENTRY_BYTES || value > ENTRY_BYTES - key.len)
+  if (too_large(key.len, value))
     throw Failure{"rocksdb.invalid", "a key and its value have more than 1 GiB together"};
 }
 
@@ -212,7 +228,12 @@ bool inside(const fs::path &folder, const fs::path &path) {
   fs::path parent = path.has_parent_path() ? path.parent_path() : fs::path(".");
   std::error_code error;
   parent = fs::canonical(parent, error);
-  return !error && std::mismatch(folder.begin(), folder.end(), parent.begin(), parent.end()).first == folder.end();
+  // Not by name: some systems have two names for a folder that differ in case.
+  while (!error && !fs::equivalent(folder, parent, error)) {
+    if (parent == parent.parent_path()) return false;
+    parent = parent.parent_path();
+  }
+  return !error;
 }
 
 }  // namespace

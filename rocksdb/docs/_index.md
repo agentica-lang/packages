@@ -9,7 +9,7 @@ keywords: [rocksdb, key-value, database, embedded, lsm]
 
 ## Install
 
-It needs Agentica 0.45.2, and runs on `linux-x86_64` and `linux-arm64` (glibc 2.28 or later), `macos-x86_64` and `macos-arm64` (macOS 12 or later) and `windows-x86_64`. Add it in a project with an `agentica.toml`:
+It needs Agentica 0.45.2, and runs on `linux-x86_64` and `linux-arm64` (glibc 2.28 or later), `macos-x86_64` and `macos-arm64` (macOS 12 or later) and `windows-x86_64`. Version 0.1.0 runs on `linux-x86_64` only; the others come with 0.2.0. Add it in a project with an `agentica.toml`:
 
 ```sh
 agentica add rocksdb agentica-lang/packages --tag rocksdb-0.1.0 --subdir rocksdb
@@ -86,6 +86,7 @@ ok(2)
 - **The disk refuses a write** (it is full, or no file descriptor is free): the writes after it fail too, until you close the database and open it again. The gets go on.
 - **The log is damaged:** `open` succeeds **with no error**, and the writes from the first damaged record on are missing. They are never wrong. RocksDB cannot tell such damage from a log that a power cut left half written, and refusing to open then would be worse.
 - **A table or the list of files is damaged, or the file `CURRENT` is lost, alone or with all but the tables:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part. When the list of files (the `MANIFEST-*` that `CURRENT` names) is missing, it is `rocksdb.io`.
+- **The end of the list of files is cut off:** `open` succeeds **with no error**, as RocksDB takes it for a write that a crash left half done. A table that only the lost part named is deleted, with its writes, the synced ones too. Keep a checkpoint on another disk if you cannot lose them.
 
 ## API
 
@@ -223,7 +224,7 @@ CC=cc native/prepare.sh
 cc -shared -fPIC -I.native-prebuilt/plan -DROCKSDB_LINKED native/rocksdb.c @.native-prebuilt/link -o native/librocksdb.so
 ```
 
-Then put `linux = { file = "native/librocksdb.so" }` in place of the `build` and `prebuilt` lines under `[native.rocksdb]`, and depend on that folder by its path. RocksDB and LZ4 are git submodules in `third_party/`, pinned by `native/third_party.txt` too; the script fetches them.
+Then put `linux = { file = "native/librocksdb.so" }` in place of the `build` and `prebuilt` lines under `[native.rocksdb]`, and depend on that folder by its path. RocksDB and LZ4 are git submodules in `third_party/`, pinned by `native/third_party.txt` too; the script fetches them. With the C++ library of GCC on Linux, `close` can wait long behind tasks that read without a pause.
 
 ## Licences
 

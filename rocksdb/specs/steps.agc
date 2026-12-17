@@ -26,6 +26,8 @@ def main() -> Void
     BDD.step("an open with a NUL in its path fails as {string}", &open_nul),
     BDD.step("an open in a process with 20 free file descriptors fails as {string}", &open_few_descriptors),
     BDD.step("the file {string} of the database is lost", &lose),
+    BDD.step("the first bytes of each table are damaged", &damage_tables),
+    BDD.step("reading {string} fails as {string}", &read_fails),
     BDD.step("only the tables of the database are left", &keep_tables),
     BDD.step("a folder {string} with the file {string}", &folder_with_file),
     BDD.step("the folder {string} still has the file {string}", &has_file),
@@ -186,14 +188,38 @@ def lose(ctx: BDD.Context, args: List[String]) -> BDD.Context
   ctx
 end
 
+def table?(file: String) -> Bool = file.end_with?(".sst")
+
 def keep_tables(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   files = Dir.list(path_of(ctx, MAIN)).unwrap!
-  tables = files.filter(->(file) { file.end_with?(".sst") })
-  for file in files.filter(->(name) { !name.end_with?(".sst") })
+  for file in files.filter(->(name) { !table?(name) })
     Path.remove(path_of(ctx, "#{MAIN}/#{file}")).unwrap!
   end
 
+  BDD.assert(ctx, files.any?(&table?), "the database has no table")
+end
+
+def damage_tables(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  tables = Dir.list(path_of(ctx, MAIN)).unwrap!.filter(&table?)
+  for table in tables
+    path = path_of(ctx, "#{MAIN}/#{table}")
+    bytes = File.binread(path).unwrap!
+    File.replace(path, Bytes.concat([hex("ffffffffffffffff"), bytes.slice(8, bytes.size - 8)])).unwrap!
+  end
+
   BDD.assert(ctx, !tables.empty?, "the database has no table")
+end
+
+def read_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  fails_as(ctx, read(path_of(ctx, MAIN), hex(args[0])), args[1])
+end
+
+# RocksDB finds a damaged part in the open or in the get.
+def read(path: String, key: Bytes) -> Result[Optional[Bytes]]
+  db = try Rocksdb.open(path)
+  value = Rocksdb.get(db, key)
+  try Rocksdb.close(db)
+  value
 end
 
 def folder_with_file(ctx: BDD.Context, args: List[String]) -> BDD.Context

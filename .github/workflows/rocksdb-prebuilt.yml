@@ -1,8 +1,9 @@
 name: RocksDB prebuilt
 
-# The prebuilt libraries of rocksdb/, which compile RocksDB and lz4 from their submodules: a dry run and the specs on
-# each library for a pull request that changes the native side, and the upload for the tag native-<source> or by hand.
-# Normal CI downloads the file.
+# The prebuilt libraries of rocksdb/, which compile RocksDB and lz4 from their submodules: a dry run for a pull request
+# that changes the native side, the upload for the tag native-<source> or by hand, and then the specs on each library.
+# Every push to such a pull request builds all of them again. A change of only src/, specs/ or native-prebuilt.yml does
+# not start it: normal CI runs the specs on the file that agentica.toml pins.
 on:
   push:
     tags: ['native-*', '!native-gen-*']
@@ -35,8 +36,8 @@ jobs:
       dry-run: true
 
   specs:
-    needs: check
-    if: github.event_name == 'pull_request' && !cancelled()
+    needs: [check, upload]
+    if: ${{ !cancelled() }}
     name: specs (${{ matrix.target }})
     strategy:
       fail-fast: false
