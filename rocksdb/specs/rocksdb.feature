@@ -87,15 +87,29 @@ Feature: A store of keys and values on disk
     And the file "CURRENT" of the database is damaged
     Then an open of "main" fails as "rocksdb.corrupt"
 
+  Scenario: A damaged table is an error, not a wrong value
+    When I put "01" as "aa"
+    And I put "02" as "aa"
+    And the first bytes of each table are damaged
+    Then reading "01" fails as "rocksdb.corrupt"
+
   Scenario: A database that lost its CURRENT file is not replaced by an empty one
     When I put "01" as "aa"
     And the file "CURRENT" of the database is lost
     Then an open of "main" fails as "rocksdb.corrupt"
 
+  Scenario: A database that has only its tables is not replaced by an empty one
+    When I put "01" as "aa"
+    And I put "02" as "aa"
+    And only the tables of the database are left
+    Then an open of "main" fails as "rocksdb.corrupt"
+
   Scenario: An open that cannot work fails
     Then an open of a path under a file fails as "rocksdb.io"
     And an open with a NUL in its path fails as "rocksdb.invalid"
-    And an open in a process with 20 free file descriptors fails as "rocksdb.io"
+
+  Scenario: An open with too few file descriptors fails
+    Then an open in a process with 20 free file descriptors fails as "rocksdb.io"
 
   Scenario: A process that is killed loses no acknowledged batch, and leaves none half done
     Given a process that writes batches of two keys to the database "killed"

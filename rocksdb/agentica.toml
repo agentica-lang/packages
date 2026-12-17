@@ -4,8 +4,9 @@ agentica = "0.45.2"
 [style]
 blank_line_after_end = true
 
-# The module is the Rust staticlib of native/rust, shipped as a prebuilt file. Generate its Rust side with:
-#   agentica ../native-gen/cli.agc src/native.agc --lang rust --output native/rust/src/rocksdb_native.rs
+# The module is native/rocksdb.cc, RocksDB and lz4, shipped as prebuilt files: a build table takes C sources only, so
+# native/prepare.sh compiles them for the prebuilt workflow. Make its header again with:
+#   agentica ../native-gen/cli.agc src/native.agc --output native/rocksdb_native.h
 [native.rocksdb]
 build = { sources = ["native/rocksdb.c"] }
-prebuilt = { url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}", source = "fb520e54e4264a84", api = "1.6", sha256 = { linux-x86_64 = "22f70a5741b5d2bc3eb491a67b57db05ddc2b394dc3cec522d51720fc3c8df7a" } }
+prebuilt = { url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}", source = "7afc10d76eb2a34b", api = "1.6", sha256 = { linux-x86_64 = "465257e491aac6c25a565b7b954f31b10919f6a741e01e6940af11b7b3cd91b2", linux-arm64 = "b3290a8e9fec867cdc8459dbc4448d040481e2a0f99873b5bde2d6f8965888f7", macos-x86_64 = "3281ac2c6b2cfee30c73867db204212d6684e968fcea5fe5e71d72d71ef332f1", macos-arm64 = "ad35702facc1a29864f1abfdc41d4457418c743a332f631859259fca4bdd13c5", windows-x86_64 = "797b7c55cecd0255b122f8d0898b03cfc86fdcb885c61973f85f26b659622fa7" } }

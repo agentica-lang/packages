@@ -1,13 +1,16 @@
 name: RocksDB prebuilt
 
-# The prebuilt library of rocksdb/ (linux-x86_64 only), about 10 minutes of C++: a dry run for a pull request that
-# changes the native side, and the upload for the tag native-<source> or by hand. Normal CI downloads the file.
+# The prebuilt libraries of rocksdb/, which compile RocksDB and lz4 from their submodules: a dry run for a pull request
+# that changes the native side, the upload for the tag native-<source> or by hand, and then the specs on each library.
+# Every push to such a pull request builds all of them again. A change of only src/, specs/ or native-prebuilt.yml does
+# not start it: normal CI runs the specs on the file that agentica.toml pins.
 on:
   push:
     tags: ['native-*', '!native-gen-*']
   pull_request:
     paths:
       - 'rocksdb/native/**'
+      - 'rocksdb/third_party/**'
       - 'rocksdb/agentica.toml'
       - '.github/workflows/rocksdb-prebuilt.yml'
   workflow_dispatch:
@@ -28,11 +31,65 @@ jobs:
       directory: rocksdb
       agentica-version: '0.45.2'
       agentica-sha256: 555c458f50780e3edbec2b52cd1f12d37e143191dbca2e8f145d75db4d0b322a
-      rust-crate: native/rust
-      rust-toolchain: '1.90.0'
-      extra-args: -DROCKSDB_RUST -lc++
-      targets: linux-x86_64
+      prepare: bash native/prepare.sh
+      extra-args: -DROCKSDB_LINKED @.native-prebuilt/link
       dry-run: true
+
+  specs:
+    needs: [check, upload]
+    if: ${{ !cancelled() }}
+    name: specs (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+            system: linux
+            sha256: 555c458f50780e3edbec2b52cd1f12d37e143191dbca2e8f145d75db4d0b322a
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            system: linux
+            sha256: 27971c89867f2f96aaffee082aa99a27ac944dcf61eaa93e8134d3901de7ecf5
+          - target: macos-x86_64
+            runner: macos-15-intel
+            system: macos
+            sha256: 0fb1ae7ac26fe1dcdaca34b624e1831380e41eafd7c2531fbe50d68e7fa8c53b
+          - target: macos-arm64
+            runner: macos-latest
+            system: macos
+            sha256: 9c7a655784225b01c567887c3793e9a9ca8914502e443c5e952a8cfcae33ecfb
+          - target: windows-x86_64
+            runner: windows-2025
+            system: windows
+            sha256: 6ebd59c0dd462a83446f2603aea1588496027f17ca2ccea1048ceb29fd980784
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: rocksdb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: agentica-lang/setup-agentica@2d68f4c3d20ca2c6567bf9dc2378543132f872a8 # v1.0.0
+        with:
+          version: '0.45.2'
+          sha256: ${{ matrix.sha256 }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-prebuilt-rocksdb-${{ matrix.target }}
+          path: rocksdb/built
+      - name: Run the specs on the built library
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          file=$(cd built && ls)
+          mv "built/$file" native/
+          sed -i.bak -e '/^build = /d' -e '/^prebuilt = /d' agentica.toml
+          echo "$SYSTEM = { file = \"native/$file\" }" >> agentica.toml
+          agentica test
 
   upload:
     if: github.event_name != 'pull_request'
@@ -44,7 +101,5 @@ jobs:
       directory: rocksdb
       agentica-version: '0.45.2'
       agentica-sha256: 555c458f50780e3edbec2b52cd1f12d37e143191dbca2e8f145d75db4d0b322a
-      rust-crate: native/rust
-      rust-toolchain: '1.90.0'
-      extra-args: -DROCKSDB_RUST -lc++
-      targets: linux-x86_64
+      prepare: bash native/prepare.sh
+      extra-args: -DROCKSDB_LINKED @.native-prebuilt/link

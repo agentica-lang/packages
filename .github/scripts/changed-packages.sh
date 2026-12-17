@@ -7,7 +7,7 @@
 # - A file under PKG/ marks PKG, except PKG/README.md and PKG/CHANGELOG.md: they hold no code. A file of PKG/docs/
 #   marks PKG for `--docs` alone, since `make doc-examples` runs its examples (pages.yml builds the pages); any other
 #   file of PKG marks it for everything.
-# - README.md, AGENTS.md, LICENSE, site/, .gitmodules (the docs theme of site/), pages.yml, s3-rustfs.yml and
+# - README.md, AGENTS.md, LICENSE, site/, .gitmodules (the names of the submodules), pages.yml, s3-rustfs.yml and
 #   amqp-rabbitmq.yml and raft-smoke.yml (which run on their own) at the root mark none, and so do tools/catalog.py and its test (the plan
 #   job of ci.yml runs them), native-prebuilt*.yml, .github/scripts/native-prebuilt* and
 #   .github/native-prebuilt-example/ (native-prebuilt-test.yml runs them).

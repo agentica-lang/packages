@@ -1,5 +1,5 @@
-## The native side, which native/rust/src/lib.rs implements. Every call can reach the disk or wait for the database, so
-## each one is a `compute def`. The text of an error is `kind|message`.
+## The native side, which native/rocksdb.cc implements. Every call can reach the disk or wait for the database, so each
+## one is a `compute def`.
 
 ## A key and its value.
 struct Entry

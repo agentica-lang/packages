@@ -45,8 +45,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          submodules: true
           fetch-depth: 0
+      # The theme alone: the other submodules are the sources of RocksDB.
+      - run: git submodule update --init --depth 1 site/themes/docs-theme
       - uses: actions/setup-node@v7
         with:
           node-version: '24'

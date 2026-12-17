@@ -26,6 +26,9 @@ def main() -> Void
     BDD.step("an open with a NUL in its path fails as {string}", &open_nul),
     BDD.step("an open in a process with 20 free file descriptors fails as {string}", &open_few_descriptors),
     BDD.step("the file {string} of the database is lost", &lose),
+    BDD.step("the first bytes of each table are damaged", &damage_tables),
+    BDD.step("reading {string} fails as {string}", &read_fails),
+    BDD.step("only the tables of the database are left", &keep_tables),
     BDD.step("a folder {string} with the file {string}", &folder_with_file),
     BDD.step("the folder {string} still has the file {string}", &has_file),
     BDD.step("an open of a path under a file fails as {string}", &open_under_file),
@@ -185,6 +188,40 @@ def lose(ctx: BDD.Context, args: List[String]) -> BDD.Context
   ctx
 end
 
+def table?(file: String) -> Bool = file.end_with?(".sst")
+
+def keep_tables(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  files = Dir.list(path_of(ctx, MAIN)).unwrap!
+  for file in files.filter(->(name) { !table?(name) })
+    Path.remove(path_of(ctx, "#{MAIN}/#{file}")).unwrap!
+  end
+
+  BDD.assert(ctx, files.any?(&table?), "the database has no table")
+end
+
+def damage_tables(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  tables = Dir.list(path_of(ctx, MAIN)).unwrap!.filter(&table?)
+  for table in tables
+    path = path_of(ctx, "#{MAIN}/#{table}")
+    bytes = File.binread(path).unwrap!
+    File.replace(path, Bytes.concat([hex("ffffffffffffffff"), bytes.slice(8, bytes.size - 8)])).unwrap!
+  end
+
+  BDD.assert(ctx, !tables.empty?, "the database has no table")
+end
+
+def read_fails(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  fails_as(ctx, read(path_of(ctx, MAIN), hex(args[0])), args[1])
+end
+
+# RocksDB finds a damaged part in the open or in the get.
+def read(path: String, key: Bytes) -> Result[Optional[Bytes]]
+  db = try Rocksdb.open(path)
+  value = Rocksdb.get(db, key)
+  try Rocksdb.close(db)
+  value
+end
+
 def folder_with_file(ctx: BDD.Context, args: List[String]) -> BDD.Context
   Dir.mkdir(path_of(ctx, args[0])).unwrap!
   File.write_text(path_of(ctx, "#{args[0]}/#{args[1]}"), "text").unwrap!
@@ -200,6 +237,8 @@ def open_nul(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def open_few_descriptors(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  return BDD.skip(ctx, "Windows has no limit of file descriptors") if System.os() == "windows"
+
   script = "ulimit -n 256; exec agentica specs/fixtures/descriptors.agc \"$0\""
   child = Process.spawn_captured("sh", ["-c", script, path_of(ctx, "few")]).unwrap!
   printed = Process.output(child, 20_000).unwrap!.stdout.strip
