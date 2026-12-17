@@ -1,10 +1,5 @@
-/* The module is the Rust staticlib of native/rust; the prebuilt workflow links it with -DROCKSDB_RUST. A build table
-   takes C sources only, so this reference pulls the entry point out of the archive. */
-#ifndef ROCKSDB_RUST
-#error "rocksdb has a prebuilt library for linux-x86_64 only: run `agentica install` there, or see its docs to build one"
+/* The module is native/rocksdb.cc, which the prebuilt workflow compiles and links with -DROCKSDB_LINKED: a build table
+   takes C sources only. */
+#ifndef ROCKSDB_LINKED
+#error "rocksdb has no prebuilt library for this system: run `agentica install` on one that has, or see its docs"
 #endif
-
-#include "agentica_native.h"
-
-extern const an_module *agentica_native_init(const an_api *api);
-const an_module *(*const rocksdb_entry)(const an_api *) = agentica_native_init;

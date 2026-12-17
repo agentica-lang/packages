@@ -1,3 +1,11 @@
 [submodule "site/themes/docs-theme"]
 	path = site/themes/docs-theme
 	url = https://github.com/agentica-lang/docs-theme.git
+[submodule "rocksdb/third_party/lz4"]
+	path = rocksdb/third_party/lz4
+	url = https://github.com/lz4/lz4.git
+	shallow = true
+[submodule "rocksdb/third_party/rocksdb"]
+	path = rocksdb/third_party/rocksdb
+	url = https://github.com/facebook/rocksdb.git
+	shallow = true
