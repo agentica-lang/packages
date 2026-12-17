@@ -92,6 +92,12 @@ Feature: A store of keys and values on disk
     And the file "CURRENT" of the database is lost
     Then an open of "main" fails as "rocksdb.corrupt"
 
+  Scenario: A database that has only its tables is not replaced by an empty one
+    When I put "01" as "aa"
+    And I put "02" as "aa"
+    And only the tables of the database are left
+    Then an open of "main" fails as "rocksdb.corrupt"
+
   Scenario: An open that cannot work fails
     Then an open of a path under a file fails as "rocksdb.io"
     And an open with a NUL in its path fails as "rocksdb.invalid"

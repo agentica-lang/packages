@@ -552,9 +552,13 @@ release/             builds an app into a folder that runs elsewhere (a tool pac
                      src/build.agc the build (in a `.partial` folder, renamed when whole), src/verify.agc inspect and
                      tar, src/files.agc and src/shell.agc the files and the programs it runs; specs/ builds
                      specs/fixtures/hello and runs it alone from another folder; cli.agc is run by one scenario
-rocksdb/             a key-value store over RocksDB, linux-x86_64 only: src/rocksdb.agc is the API, src/native.agc the block;
-                     native/rust/ implements it (a staticlib that rocksdb-prebuilt.yml builds; native/rocksdb.c only
-                     pulls it in); specs/ has the feature, with fixtures/writer.agc the process that is killed
+rocksdb/             a key-value store over RocksDB: src/rocksdb.agc is the API, src/native.agc the block; native/rocksdb.cc
+                     implements it on native/rocksdb_native.h (from native-gen), and native/rocksdb.c is only the C file
+                     that a build table needs. RocksDB and lz4 are the submodules third_party/ (no package file: an
+                     install ignores them), pinned again in native/third_party.txt, which the source key covers;
+                     native/prepare.sh checks the pins and compiles all of it for rocksdb-prebuilt.yml, which also
+                     runs the specs on each target; specs/ has the feature, with fixtures/writer.agc the process
+                     that is killed
 s3/                  an S3 client (AWS S3, MinIO, rustfs): src/s3.agc is the API (client, close, put, put_file, get, get_range,
                      get_file, open, head, delete, the presign_* functions, the multipart calls, upload_file); src/sigv4.agc
                      the signing (pure), src/encoding.agc the percent-encoding and dates (pure), src/address.agc the URL, host and
@@ -629,7 +633,7 @@ yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_al
   file (Makefile, `ci.yml`, a script) marks all. A package whose only change is in its `docs/` runs only its doc
   examples, and a pull request that changes only the site or top-level docs starts no CI (Pages builds the site). A
   new push to a pull request cancels its older run.
-- `make site` builds the docs into `site/public` (needs the theme, `git submodule update --init`, Hugo, Dart Sass and
+- `make site` builds the docs into `site/public` (needs the theme, `git submodule update --init site/themes/docs-theme`, Hugo, Dart Sass and
   Node; CI pins Hugo 0.167.0 and Dart Sass 1.105.1 in `pages.yml`);
   `make site-serve` previews them. A pull request builds the site, and a push to main deploys it to GitHub Pages.
 - To move a dependency: `agentica add NAME URL --tag TAG` in the package folder, and commit the lock.

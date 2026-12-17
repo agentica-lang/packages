@@ -5,3 +5,6 @@
 *_native.h text eol=lf
 # Open PRs all add lines under [Unreleased] of a CHANGELOG.md: keep both sides when merging.
 CHANGELOG.md merge=union
+# A shell script with CRLF does not run, and prepare.sh reads third_party.txt.
+*.sh text eol=lf
+rocksdb/native/third_party.txt text eol=lf

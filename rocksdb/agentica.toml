@@ -4,8 +4,8 @@ agentica = "0.45.2"
 [style]
 blank_line_after_end = true
 
-# The module is the Rust staticlib of native/rust, shipped as a prebuilt file. Generate its Rust side with:
-#   agentica ../native-gen/cli.agc src/native.agc --lang rust --output native/rust/src/rocksdb_native.rs
+# The module is native/rocksdb.cc, RocksDB and lz4, shipped as prebuilt files: a build table takes C sources only, so
+# native/prepare.sh compiles them for the prebuilt workflow. Make its header again with:
+#   agentica ../native-gen/cli.agc src/native.agc --output native/rocksdb_native.h
 [native.rocksdb]
 build = { sources = ["native/rocksdb.c"] }
-prebuilt = { url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}", source = "fb520e54e4264a84", api = "1.6", sha256 = { linux-x86_64 = "22f70a5741b5d2bc3eb491a67b57db05ddc2b394dc3cec522d51720fc3c8df7a" } }

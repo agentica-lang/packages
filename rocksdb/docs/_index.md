@@ -9,7 +9,7 @@ keywords: [rocksdb, key-value, database, embedded, lsm]
 
 ## Install
 
-It needs Agentica 0.45.2, and runs on `linux-x86_64` only (glibc 2.28 or later). Add it in a project with an `agentica.toml`:
+It needs Agentica 0.45.2, and runs on `linux-x86_64` and `linux-arm64` (glibc 2.28 or later), `macos-x86_64` and `macos-arm64` (macOS 12 or later) and `windows-x86_64`. Add it in a project with an `agentica.toml`:
 
 ```sh
 agentica add rocksdb agentica-lang/packages --tag rocksdb-0.1.0 --subdir rocksdb
@@ -22,7 +22,7 @@ That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 rocksdb = { git = "https://github.com/agentica-lang/packages", tag = "rocksdb-0.1.0", subdir = "rocksdb" }
 ```
 
-`agentica install` downloads the library (8 MB), so there is nothing to compile.
+`agentica install` downloads the library (about 8 MB), so there is nothing to compile.
 
 ## When to take SQLite
 
@@ -30,7 +30,7 @@ SQLite, through [agentica-db](https://www.agentica-lang.com/agentica-db/), is th
 
 - the state is small, or you want queries, indexes or transactions that read;
 - each write is synced on its own: SQLite did about 1,600 a second and RocksDB 200 in the table below;
-- the program must run on more than `linux-x86_64`, or with no C++ library in it.
+- the program must run on another system than those above, or with no C++ library in it.
 
 Take `rocksdb` for many writes in batches and for state larger than memory. One run of both with 100,000 keys of 16 bytes in random order and values of 100, on a laptop busy with other work (compare the columns, not the machine), SQLite through `agentica-db` 0.11.0 in WAL mode:
 
@@ -76,7 +76,7 @@ ok(2)
 
 - **Memory:** about 130 MiB at most: a cache of 64 MiB for what it reads, and up to two buffers of 32 MiB for what it writes. The filters and indexes of the open files come on top, about 2 bytes for each key of 16 bytes with a value of 100. With 1,000,000 of those, a program grew by 100 to 140 MiB. A batch larger than the buffers takes a few times its own size while it is written, so split a large load into batches of a few MiB.
 - **Disk:** values are compressed with LZ4. A value that was replaced or deleted goes away later, when RocksDB compacts its files in threads of its own. An open database that was written to also holds about 40 MB for its log, however small it is.
-- **Files and threads:** up to 512 open files. `open` needs 32 free file descriptors (it is a `rocksdb.io` error without them) and about 20 free threads: with no thread to be had, RocksDB can end the whole program.
+- **Files and threads:** up to 512 open files. `open` needs 32 free file descriptors (it is a `rocksdb.io` error without them) and about 20 free threads. With no thread or no memory left, an `open` can fail, hang, or end the whole program.
 - **Tasks:** a call runs on the compute pool of the program, which has a thread for each scheduler. With `--schedulers 1`, a long call (a checkpoint of a large database) makes the other calls of the pool wait. The checkpoints of one database run one at a time, and each that waits holds a thread of the pool.
 
 ## Crashes and damage
@@ -85,7 +85,7 @@ ok(2)
 - **The power goes:** the writes since the last one with `sync: true` can be missing, the newest first. `close` does not sync.
 - **The disk refuses a write** (it is full, or no file descriptor is free): the writes after it fail too, until you close the database and open it again. The gets go on.
 - **The log is damaged:** `open` succeeds **with no error**, and the writes from the first damaged record on are missing. They are never wrong. RocksDB cannot tell such damage from a log that a power cut left half written, and refusing to open then would be worse.
-- **A table or the list of files is damaged, or the file `CURRENT` is lost:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part. When the list of files (the `MANIFEST-*` that `CURRENT` names) is missing, it is `rocksdb.io`.
+- **A table or the list of files is damaged, or the file `CURRENT` is lost, alone or with all but the tables:** that is the `rocksdb.corrupt` error, of `open` or of the call that reads the damaged part. When the list of files (the `MANIFEST-*` that `CURRENT` names) is missing, it is `rocksdb.io`.
 
 ## API
 
@@ -207,22 +207,24 @@ What a scan gives: `key` and `value`.
 |---|---|
 | `rocksdb.closed` | the database is closed |
 | `rocksdb.locked` | the folder is open already, or it is on a network disk that has no file locks |
-| `rocksdb.corrupt` | a table or the list of files is damaged, or `CURRENT` is lost (a damaged log is [not an error](#crashes-and-damage)) |
+| `rocksdb.corrupt` | a table or the list of files is damaged, or the folder has tables and no `CURRENT` (a damaged log is [not an error](#crashes-and-damage)) |
 | `rocksdb.invalid` | an argument is wrong, such as a `limit` of 0, a checkpoint to a folder that exists, a path with a NUL or an entry of more than 1 GiB |
 | `rocksdb.io` | the system refused: no space, no permission, a path that cannot be a folder, a checkpoint whose parent folder does not exist, a missing list of files, too few file descriptors |
 | `rocksdb.failed` | any other failure of RocksDB; its message says which |
 
 ## With no prebuilt file
 
-On another system the package does not run: the first call fails to build the module. These steps build it on another Linux, such as `linux-arm64`, where they are not tested; work on a clone of this repository with Rust 1.90, a C++20 compiler and `libclang`; it takes about an hour of CPU and 3 GB of memory. In the folder `rocksdb/`:
+On another system the package does not run: the first call fails to build the module. The script that makes the prebuilt files may build it there, which is not tested. It needs bash, git, cmake and a C++20 compiler, and takes about an hour of CPU. In the folder `rocksdb/` of a clone of this repository, with the header that the Agentica release has in `include/`:
 
 ```sh
-cargo rustc --release --locked --manifest-path native/rust/Cargo.toml --crate-type cdylib
-cp native/rust/target/release/libagentica_rocksdb.so native/librocksdb.so
+mkdir -p .native-prebuilt/plan
+cp "$(dirname "$(command -v agentica)")/../include/agentica_native.h" .native-prebuilt/plan/
+CC=cc native/prepare.sh
+cc -shared -fPIC -I.native-prebuilt/plan -DROCKSDB_LINKED native/rocksdb.c @.native-prebuilt/link -o native/librocksdb.so
 ```
 
-Then put `linux = { file = "native/librocksdb.so" }` in place of the `build` and `prebuilt` lines under `[native.rocksdb]`, and depend on that folder by its path. RocksDB is pinned by `native/rust/Cargo.lock`.
+Then put `linux = { file = "native/librocksdb.so" }` in place of the `build` and `prebuilt` lines under `[native.rocksdb]`, and depend on that folder by its path. RocksDB and LZ4 are git submodules in `third_party/`, pinned by `native/third_party.txt` too; the script fetches them.
 
 ## Licences
 
-The library holds RocksDB (Apache-2.0 or GPL-2.0), LZ4 and xxHash (BSD-2-Clause), the Rust crate `rocksdb` (Apache-2.0) and the runtimes of Rust and C++. The list and the texts are in the folder [`licenses/`](https://github.com/agentica-lang/packages/tree/main/rocksdb/licenses) of the package.
+The library holds RocksDB (Apache-2.0 or GPL-2.0), LZ4 and xxHash (BSD-2-Clause), and the runtime of C++. The list and the texts are in the folder [`licenses/`](https://github.com/agentica-lang/packages/tree/main/rocksdb/licenses) of the package.

@@ -26,6 +26,7 @@ def main() -> Void
     BDD.step("an open with a NUL in its path fails as {string}", &open_nul),
     BDD.step("an open in a process with 20 free file descriptors fails as {string}", &open_few_descriptors),
     BDD.step("the file {string} of the database is lost", &lose),
+    BDD.step("only the tables of the database are left", &keep_tables),
     BDD.step("a folder {string} with the file {string}", &folder_with_file),
     BDD.step("the folder {string} still has the file {string}", &has_file),
     BDD.step("an open of a path under a file fails as {string}", &open_under_file),
@@ -183,6 +184,16 @@ end
 def lose(ctx: BDD.Context, args: List[String]) -> BDD.Context
   Path.remove(path_of(ctx, "#{MAIN}/#{args[0]}")).unwrap!
   ctx
+end
+
+def keep_tables(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  files = Dir.list(path_of(ctx, MAIN)).unwrap!
+  tables = files.filter(->(file) { file.end_with?(".sst") })
+  for file in files.filter(->(name) { !name.end_with?(".sst") })
+    Path.remove(path_of(ctx, "#{MAIN}/#{file}")).unwrap!
+  end
+
+  BDD.assert(ctx, !tables.empty?, "the database has no table")
 end
 
 def folder_with_file(ctx: BDD.Context, args: List[String]) -> BDD.Context

@@ -1,4 +1,3 @@
 deps/
-native/rust/target/
 native/*.so
 .native-prebuilt/
