@@ -9,17 +9,17 @@ keywords: [rocksdb, key-value, database, embedded, lsm]
 
 ## Install
 
-It needs Agentica 0.45.2, and runs on `linux-x86_64` and `linux-arm64` (glibc 2.28 or later), `macos-x86_64` and `macos-arm64` (macOS 12 or later) and `windows-x86_64`. Version 0.1.0 runs on `linux-x86_64` only; the others come with 0.2.0. Add it in a project with an `agentica.toml`:
+It needs Agentica 0.45.2, and runs on `linux-x86_64` and `linux-arm64` (glibc 2.28 or later), `macos-x86_64` and `macos-arm64` (macOS 12 or later) and `windows-x86_64`. Version 0.1.0 runs on `linux-x86_64` only. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add rocksdb agentica-lang/packages --tag rocksdb-0.1.0 --subdir rocksdb
+agentica add rocksdb agentica-lang/packages --tag rocksdb-0.2.0 --subdir rocksdb
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-rocksdb = { git = "https://github.com/agentica-lang/packages", tag = "rocksdb-0.1.0", subdir = "rocksdb" }
+rocksdb = { git = "https://github.com/agentica-lang/packages", tag = "rocksdb-0.2.0", subdir = "rocksdb" }
 ```
 
 `agentica install` downloads the library (5 to 11 MB), so there is nothing to compile.

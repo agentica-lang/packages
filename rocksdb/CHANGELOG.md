@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
 
 - Add prebuilt libraries for `linux-arm64`, `macos-x86_64`, `macos-arm64` and `windows-x86_64`.
 - `open` fails with `rocksdb.corrupt` for a folder that has tables but no `CURRENT` nor list of files; it made an empty database there.
