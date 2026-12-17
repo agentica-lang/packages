@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- `consume` takes `arguments`, such as the `x-stream-offset` that says where a consumer of a RabbitMQ stream starts. [Streams](https://www.agentica-lang.com/packages/amqp/#streams) in the docs has an example.
+
 ## [0.1.0] - 2026-12-09
 
 - First release of `amqp` (packages#253), an AMQP 0-9-1 client for RabbitMQ: `connect` and `close` with the heartbeat, channels, exchanges, queues and bindings, publishing with confirms, consuming (`consume`, `get`, `ack`, `nack`, `reject`, `cancel`, `qos`), and `parse_url`. **No TLS in this release**: an `amqps://` URL parses but `connect` refuses it with `amqp.argument` before it opens a socket; TLS and client certificates are planned for a later release. The API may still change before 1.0. The lines below record the work in phases.

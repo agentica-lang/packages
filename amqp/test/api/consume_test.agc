@@ -64,7 +64,8 @@ def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefet
 
   connection = try Amqp.connect(setup.url)
   chan = try Amqp.open(connection)
-  consumer = try Client.consume(chan, "q")
+  from = {"x-stream-offset": Frames.Value.Int64(7)}
+  consumer = try Amqp.consume(chan, "q", arguments: from)
   try Test.eq(consumer.tag, TAG)
   first = try delivery_of(consumer)
   second = try delivery_of(consumer)
@@ -90,7 +91,7 @@ def test_a_consumer_gets_its_messages_and_acks_them_once_with_the_default_prefet
           no_ack: false,
           exclusive: false,
           nowait: false,
-          arguments: {},
+          arguments: from,
         ),
       ),
     ],

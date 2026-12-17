@@ -397,3 +397,37 @@ def test_a_message_of_get_is_acked_by_hand_and_comes_back_when_the_channel_close
   try Queues.finish(on)
   ok()
 end
+
+# A stream keeps what was read and acked, so a later consumer starts at any offset, and each delivery says its own. The
+# prefetch is the credit: 2 messages, and the next ones come after an ack.
+def test_a_consumer_reads_a_stream_from_an_offset_and_again_after_its_acks() -> Result[Void]
+  on = try Queues.setup()
+  try Amqp.qos(on.chan, 2)
+  stream = on.with(queue: Env.unique("amqp-stream"))
+  kind = {"x-queue-type": Amqp.Value.Text("stream")}
+  _ = try Amqp.declare_queue(on.chan, stream.queue, durable: true, arguments: kind)
+  try Queues.publish(stream, 6)
+  for _ in 1..2
+    consumer = try Amqp.consume(on.chan, stream.queue, arguments: {"x-stream-offset": Amqp.Value.Int64(3)})
+    fourth = try Queues.next(consumer)
+    fifth = try Queues.next(consumer)
+    try Test.eq([place(fourth), place(fifth)], ["m4 at 3", "m5 at 4"])
+    try Test.eq(consumer.events.recv(QUIET_MS).ok?, false)
+    try Amqp.ack(on.chan, fifth, multiple: true)
+    sixth = try Queues.next(consumer)
+    try Test.eq(place(sixth), "m6 at 5")
+    try Amqp.ack(on.chan, sixth)
+    try Amqp.cancel(on.chan, consumer)
+  end
+
+  _ = try Amqp.delete_queue(on.chan, stream.queue)
+  try Queues.finish(on)
+  ok()
+end
+
+def place(delivery: Amqp.Delivery) -> String
+  case delivery.message.headers.get("x-stream-offset")
+    some(Amqp.Value.Int64(offset)) -> "#{Queues.body(delivery)} at #{offset}"
+    _ -> "#{Queues.body(delivery)} with no offset"
+  end
+end

@@ -304,7 +304,7 @@ end
 ## `Close` (the default) puts `Ended` in the events after the messages that were in; `OnEnd.Link` also cancels the task
 ## (an await or a monitor of it sees a cancel, not a crash), and what was buffered is not delivered to it. A close of the
 ## connection and a lost socket cancel nothing: the events get their error. `Link` is `amqp.argument` in `main`, which
-## cannot be cancelled.
+## cannot be cancelled. `arguments` holds the `x-` arguments of RabbitMQ, such as the `x-stream-offset` of a stream.
 def consume(
   chan: Client.Chan,
   queue: String,
@@ -312,8 +312,9 @@ def consume(
   exclusive: Bool = false,
   no_ack: Bool = false,
   on_end: Messages.OnEnd = Messages.OnEnd.Close,
+  arguments: Map[String, Frames.Value] = {},
 ) -> Result[Client.Consumer]
-  Client.consume(chan, queue, tag, exclusive, no_ack, on_end)
+  Client.consume(chan, queue, tag, exclusive, no_ack, on_end, arguments)
 end
 
 ## Cancels a consumer (`basic.cancel`): the call ends at `cancel-ok`. What the broker had sent before it is in the
