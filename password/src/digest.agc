@@ -36,6 +36,24 @@ def parse(text: String) -> Result[Parts]
   ok(Parts(cost: cost, block_size: block_size, parallelism: parallelism, salt: salt, key: key))
 end
 
+## The work limits shared by hashing and digest parsing.
+def check_cost(cost: Int, block_size: Int, parallelism: Int) -> Result[Void]
+  return error("password: the cost of the digest is not a power of 2 from #{MIN_COST}") if not power_of_two?(cost)
+
+  return error("password: block size and parallelism must be positive") if block_size < 1 or parallelism < 1
+
+  return error("password: the block size of the digest is over #{MAX_BLOCK_SIZE}") if block_size > MAX_BLOCK_SIZE
+
+  return error("password: the parallelism of the digest is over #{MAX_PARALLELISM}") if parallelism > MAX_PARALLELISM
+
+  # Divides instead of multiplying, so that a huge cost cannot overflow the check.
+  if cost + parallelism + 2 > MAX_WORK_BYTES / (128 * block_size)
+    return error("password: the digest asks for more than #{MAX_WORK_BYTES / 1_048_576} MiB of memory")
+  end
+
+  ok()
+end
+
 private
 
 SCHEME = "scrypt"
@@ -57,21 +75,6 @@ def number(text: String, name: String) -> Result[Int]
   end
 
   value
-end
-
-def check_cost(cost: Int, block_size: Int, parallelism: Int) -> Result[Void]
-  return error("password: the cost of the digest is not a power of 2 from #{MIN_COST}") if not power_of_two?(cost)
-
-  return error("password: the block size of the digest is over #{MAX_BLOCK_SIZE}") if block_size > MAX_BLOCK_SIZE
-
-  return error("password: the parallelism of the digest is over #{MAX_PARALLELISM}") if parallelism > MAX_PARALLELISM
-
-  # Divides instead of multiplying, so that a huge cost cannot overflow the check.
-  if cost + parallelism + 2 > MAX_WORK_BYTES / (128 * block_size)
-    return error("password: the digest asks for more than #{MAX_WORK_BYTES / 1_048_576} MiB of memory")
-  end
-
-  ok()
 end
 
 def power_of_two?(value: Int) -> Bool

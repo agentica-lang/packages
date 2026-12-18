@@ -5,7 +5,7 @@ Password hashing with scrypt for Agentica: a digest `scrypt$N$r$p$salt$key` that
 Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add password https://github.com/agentica-lang/packages --tag password-0.2.0 --subdir password
+agentica add password https://github.com/agentica-lang/packages --tag password-0.3.0 --subdir password
 ```
 
 The docs, with examples and the API: <https://www.agentica-lang.com/packages/password/>.

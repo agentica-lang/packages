@@ -8,6 +8,8 @@ import Password from "../src/password"
 def main() -> Void
   BDD.run([
     BDD.step("I hash {string} twice", &hash_twice),
+    BDD.step("I hash {string} with cost {int}, block size {int} and parallelism {int}", &hash_with),
+    BDD.step("hashing with cost {int}, block size {int} and parallelism {int} is an argument error", &invalid_cost),
     BDD.step("the golden digest {string}", &golden),
     BDD.step("a digest with cost {int} and parallelism {int}", &digest_with_cost),
     BDD.step("I ask what is wrong with {int} copies of {string}", &ask_problem),
@@ -53,6 +55,19 @@ end
 def hash_twice(ctx: BDD.Context, args: List[String]) -> BDD.Context
   first = BDD.set(ctx, DIGEST, JSON.from(Password.hash(args[0]).unwrap!))
   BDD.set(first, DIGEST_TWO, JSON.from(Password.hash(args[0]).unwrap!))
+end
+
+def hash_with(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  digest = Password.hash_with(args[0], args[1].to_i!, args[2].to_i!, args[3].to_i!).unwrap!
+  BDD.set(BDD.set(ctx, DIGEST, JSON.from(digest)), GOLDEN_PASSWORD, JSON.from(args[0]))
+end
+
+def invalid_cost(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  result = Password.hash_with("test password", args[0].to_i!, args[1].to_i!, args[2].to_i!)
+  case result
+    ok(_) -> BDD.assert(ctx, false, "accepted invalid parameters")
+    error(e) -> BDD.assert(ctx, e.kind == "argument", "expected an argument error")
+  end
 end
 
 def golden(ctx: BDD.Context, args: List[String]) -> BDD.Context

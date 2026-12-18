@@ -14,14 +14,14 @@ It only hashes and checks. It stores nothing, and it does not read the bcrypt di
 Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add password agentica-lang/packages --tag password-0.2.0 --subdir password
+agentica add password agentica-lang/packages --tag password-0.3.0 --subdir password
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-password = { git = "https://github.com/agentica-lang/packages", tag = "password-0.2.0", subdir = "password" }
+password = { git = "https://github.com/agentica-lang/packages", tag = "password-0.3.0", subdir = "password" }
 ```
 
 ## Example
@@ -47,11 +47,11 @@ false
 
 ## The digest
 
-A digest is one text, `scrypt$N$r$p$salt$key`, with the salt and the key in base64. The key derivation is standard scrypt (RFC 7914); the text format is this package's own. `N`, `r` and `p` are the cost that made it, so `verify` reads the cost from the digest: the cost of new passwords can be raised later and the old digests still verify. New digests use N of 65536, r of 8 and p of 2 (OWASP's setting, 64 MiB of memory for each hash), a 16 byte salt and a 32 byte key.
+A digest is one text, `scrypt$N$r$p$salt$key`, with the salt and the key in base64. The key derivation is standard scrypt (RFC 7914); the text format is this package's own. `N`, `r` and `p` are the cost that made it, so `verify` reads the cost from the digest: the cost of new passwords can be raised later and the old digests still verify. By default, new digests use N of 65536, r of 8 and p of 2 (OWASP's setting, 64 MiB of memory for each hash), a 16 byte salt and a 32 byte key.
 
 `verify` bounds the digest it reads, since a digest comes from a store that may be damaged or written by someone else: the memory of the work (`128 * r * (N + p + 2)` bytes) is at most 256 MiB, `r` is at most 32 and `p` at most 16, `N` is a power of 2 from 1024, the salt has 8 to 64 bytes and the key 16 to 64, and the numbers are written in plain decimal (`8`, not `08` or `+8`). A digest outside that is an `error` that names the field. This is also the limit of raising the cost: a cost whose memory is over 256 MiB, such as `N` of 1048576 with `r` of 8, makes digests that `verify` refuses.
 
-A hash takes 64 MiB while it runs. An app that signs many people in at once should bound how many hashes run together.
+A default hash takes 64 MiB while it runs. An app that signs many people in at once should bound how many hashes run together.
 
 A password is hashed as it is given, as UTF-8 bytes: there is no Unicode normalization, so the same text written with composed and with decomposed characters is two passwords.
 
@@ -60,6 +60,25 @@ A password is hashed as it is given, as UTF-8 bytes: there is no Unicode normali
 ### `Password.hash(password) -> Result[String]`
 
 The digest of `password` with a new random salt. It never holds the password. A password of more than `Password.MAX_BYTES` bytes is an `error`. It does not call `problem`: an app that takes a new password checks it first.
+
+### `Password.hash_with(password, cost, block_size, parallelism) -> Result[String]`
+
+Like `hash`, but you can set `N`, `r` and `p`. They default to `Password.COST` (65536), `Password.BLOCK_SIZE` (8) and `Password.PARALLELISM` (2). All three must be positive and within the digest limits above. With a block size of 1, the cost must be below 65536. Invalid settings return an error of kind `argument`.
+
+Use low costs only in tests. `verify_nobody` still runs at the default cost, so a custom profile can make missing users distinguishable by timing.
+
+```agentica
+import Password from "pkg/password/password"
+
+def main() -> Void
+  digest = Password.hash_with("test password", cost: 1024, block_size: 4, parallelism: 1).unwrap!
+  puts(Password.verify("test password", digest).unwrap!)
+end
+```
+
+```output
+true
+```
 
 ### `Password.verify(password, digest) -> Result[Bool]`
 

@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-18
+
+- Add `Password.hash_with` for custom scrypt parameters and expose `Password.COST`, `Password.BLOCK_SIZE` and `Password.PARALLELISM`. `Password.hash` keeps the standard profile and `Password.verify` reads either profile without a change of format.
+
 ## [0.2.0] - 2026-11-30
 
 - **Breaking:** needs Agentica 0.40.0. `password.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/password/password` only inside `src/` of a package that has one; the import does not change.
