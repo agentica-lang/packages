@@ -11,6 +11,26 @@ Feature: Hashing and checking passwords
     And both verify "correct horse battery"
     And the password "correct horse batterz" does not verify against the digest
 
+  Scenario: A test profile makes a digest that the usual verifier reads
+    When I hash "test password" with cost 1024, block size 4 and parallelism 1
+    Then the digest starts with "scrypt$1024$4$1$"
+    And its password verifies against it
+    And "wrong password" does not verify against it
+
+  Scenario Outline: Invalid scrypt parameters are argument errors
+    Then hashing with cost <N>, block size <r> and parallelism <p> is an argument error
+
+    Examples:
+      | N       | r  | p  |
+      | 512     | 8  | 2  |
+      | 1025    | 8  | 2  |
+      | 1024    | 0  | 2  |
+      | 1024    | 8  | 0  |
+      | 1024    | 33 | 2  |
+      | 1024    | 8  | 17 |
+      | 1048576 | 8  | 2  |
+      | 65536   | 1  | 1  |
+
   Scenario Outline: A fixed golden digest verifies, whatever its cost, and a wrong password does not
     Given the golden digest "<vector>"
     Then its password verifies against it

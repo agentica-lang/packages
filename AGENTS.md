@@ -211,7 +211,7 @@ mcp/                 the Model Context Protocol (packages#333): src/mcp.agc is t
                      under fixtures/stdio_client.agc and under the client of the package, and http_server.feature
                      and modern.feature run it on HTTP under fixtures/http_client.agc (legacy, 2026-07-28 and
                      dual-era requests written by hand) and the client of the package
-password/            password hashing: src/password.agc is the API (hash, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
+password/            password hashing: src/password.agc is the API (hash, hash_with, verify, problem, verify_nobody, MIN_LENGTH, MAX_BYTES; scrypt
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip, canonical field parsing, and bounds of the digest; specs/ has password.feature
                      with fixed known-answer digests in fixtures/golden.json

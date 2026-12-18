@@ -8,6 +8,11 @@ MIN_LENGTH = 8
 ## The most bytes of a password. `hash` and `verify` refuse a longer one without hashing it.
 MAX_BYTES = 256
 
+## Standard scrypt cost (N), block size (r) and parallelism (p): OWASP's 64 MiB profile.
+COST = 65_536
+BLOCK_SIZE = 8
+PARALLELISM = 2
+
 ## What is wrong with `password` as a new password, or "" when it is fine.
 def problem(password: String) -> String
   return "The password needs at least #{MIN_LENGTH} characters" if password.length < MIN_LENGTH
@@ -20,12 +25,29 @@ end
 ## The digest of `password` with a new random salt. It never holds the password. It does not call `problem` (a caller
 ## that takes a new password checks it first), and it hashes the password as it is given. A password of more than
 ## `MAX_BYTES` bytes is an `error`.
-def hash(password: String) -> Result[String]
+def hash(password: String) -> Result[String] = hash_with(password)
+
+## As `hash`, with explicit scrypt settings. Invalid settings are an `argument` error.
+## Use low costs only in tests. `verify_nobody` always uses the standard settings.
+def hash_with(
+  password: String,
+  cost: Int = COST,
+  block_size: Int = BLOCK_SIZE,
+  parallelism: Int = PARALLELISM,
+) -> Result[String]
   return error("password: more than #{MAX_BYTES} bytes") if password.bytes.size > MAX_BYTES
 
+  checked = Digest.check_cost(cost, block_size, parallelism)
+  return error(checked.message, kind: "argument") if not checked.ok?
+
+  # RFC 7914 requires N < 2^(16*r). Only r = 1 can reach this bound within the memory limit.
+  if block_size == 1 and cost >= 65_536
+    return error("password: cost must be below 65536 for block size 1", kind: "argument")
+  end
+
   salt = OpenSSL.Random.random_bytes(SALT_BYTES)
-  key = try OpenSSL.KDF.scrypt(password.bytes, salt, COST, BLOCK_SIZE, PARALLELISM, KEY_BYTES)
-  ok(Digest.write(Digest.Parts(cost: COST, block_size: BLOCK_SIZE, parallelism: PARALLELISM, salt: salt, key: key)))
+  key = try OpenSSL.KDF.scrypt(password.bytes, salt, cost, block_size, parallelism, KEY_BYTES)
+  ok(Digest.write(Digest.Parts(cost: cost, block_size: block_size, parallelism: parallelism, salt: salt, key: key)))
 end
 
 ## Whether `password` is the one that made `digest`. The keys are compared in constant time, and the digest names the
@@ -55,12 +77,6 @@ end
 
 private
 
-# OWASP's scrypt setting for a cost of 2^16 (64 MiB of memory) with two lanes. The call runs to its end on the compute
-# pool, so this is the time one sign-in takes of it; an app that signs many people in at once bounds how many run, for
-# their memory.
-COST = 65_536
-BLOCK_SIZE = 8
-PARALLELISM = 2
 KEY_BYTES = 32
 SALT_BYTES = 16
 NOBODY_SALT = "nobody has this password"
