@@ -1,0 +1,10 @@
+name = "websocket-client-micro"
+agentica = "0.46.0"
+
+# Every bare `end` is followed by an empty line (AGENTS.md).
+[style]
+blank_line_after_end = true
+
+[dependencies]
+base64 = { git = "https://github.com/agentica-lang/packages", tag = "base64-0.1.0", subdir = "base64" }
+sha1 = { git = "https://github.com/agentica-lang/packages", tag = "sha1-0.1.0", subdir = "sha1" }

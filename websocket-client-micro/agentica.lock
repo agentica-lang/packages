@@ -1,0 +1,17 @@
+version = 1
+
+[[package]]
+name = "base64"
+git = "https://github.com/agentica-lang/packages"
+subdir = "base64"
+tag = "base64-0.1.0"
+commit = "c09571bddc03b8fbe14f3cb9337f7584373c7cdc"
+hash = "sha256:676ae4e3f5e64249061ad68773c52b6a403dbfbe4f48f8494c9b7d927e3f886f"
+
+[[package]]
+name = "sha1"
+git = "https://github.com/agentica-lang/packages"
+subdir = "sha1"
+tag = "sha1-0.1.0"
+commit = "c09571bddc03b8fbe14f3cb9337f7584373c7cdc"
+hash = "sha256:df4ab6eba17e83fc393e01030f4fbb8cc2e4c0cfd954cb1d7882cfabbcf901d2"
