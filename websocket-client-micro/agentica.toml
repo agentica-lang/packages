@@ -1,0 +1,13 @@
+name = "websocket-client-micro"
+agentica = "0.46.0"
+
+# Every bare `end` is followed by an empty line (AGENTS.md).
+[style]
+blank_line_after_end = true
+
+# Path dependencies on the sibling folders of this repository: `sha1-0.1.0` and `base64-0.1.0` are not tagged yet,
+# so a git dependency on those tags cannot be fetched. Tag them first, then switch these lines to the git form
+# (git, tag, subdir) that the other packages use, and regenerate agentica.lock.
+[dependencies]
+sha1 = { path = "../sha1" }
+base64 = { path = "../base64" }

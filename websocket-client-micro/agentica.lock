@@ -1,0 +1,9 @@
+version = 1
+
+[[package]]
+name = "base64"
+path = "../base64"
+
+[[package]]
+name = "sha1"
+path = "../sha1"
