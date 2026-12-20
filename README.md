@@ -53,6 +53,7 @@ prop = { git = "https://github.com/agentica-lang/packages", tag = "prop-0.5.0", 
 | `animation` (`animation-0.1.0`) | Sprite animation in pure Agentica: clips in loop, once and ping-pong modes, tweens between two values with easing, and atlas slicing as arithmetic (`animation/animation`). [Docs](https://www.agentica-lang.com/packages/animation/) |
 | `particles-2d` (`particles-2d-0.1.0`) | A particle pool and emitters in pure Agentica over plain data: born, rise or burst, fade and are reused, with drag, gravity and a caller-given reproducible seed (`particles-2d/particles`). [Docs](https://www.agentica-lang.com/packages/particles-2d/) |
 | `tilemap` (`tilemap-0.1.0`) | A tilemap in pure Agentica: a grid of tiles over an atlas, which tile sits in each cell and where each cell draws, painted by the glue through `each` (`tilemap/tilemap`). [Docs](https://www.agentica-lang.com/packages/tilemap/) |
+| `pathfinding-2d` (`pathfinding-2d-0.1.0`) | A* pathfinding over a grid in pure Agentica: 8-directional movement with costs 10 and 14, an octile heuristic, a per-call node budget and deterministic tie-breaking; the caller gives the grid size and a `walkable(x, y)` callback (`pathfinding-2d/pathfinding`). [Docs](https://www.agentica-lang.com/packages/pathfinding-2d/) |
 | `cache` (planned) | Cache strategies (CLOCK, sampled LRU, TinyLFU) behind the `Cache` facade of `std/cache` |
 
 ## Tags
