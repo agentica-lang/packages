@@ -26,7 +26,7 @@ The releases and their notes are in the [changelog](https://github.com/agentica-
 
 ## Commands
 
-Run `cli.agc` from the project folder or any subfolder inside it:
+Run `cli.agc` from the project folder (from a subfolder, adjust the path to `cli.agc`, such as `agentica ../deps/skills/cli.agc`; the nearest `agentica.toml` upward is used):
 
 ```sh
 agentica deps/skills/cli.agc                        # list direct dependencies, versions and skills
@@ -52,7 +52,7 @@ description: Query and migrate databases safely with this package.
 ...
 ```
 
-Nothing needs to be added to `agentica.toml`. Only regular `.md` files under lower-case `skills/` are read (at most 1 MiB per file and 16 MiB total); symbolic links and submodules under `skills/` are refused.
+Nothing needs to be added to `agentica.toml`. Only regular `.md` files under lower-case `skills/` are read (at most 1 MiB per file, and at most 16 MiB total for what is fetched); symbolic links and submodules under `skills/` are refused.
 
 ## Cache
 

@@ -134,12 +134,12 @@ Feature: Reading dependency skills
 
   Scenario: A lock with a hostile url, tag or commit is refused
     Given a fresh workspace
-    Then each hostile lock entry for "bad" fails with exit 1:
-      | url                                  | tag   | commit                                   |
-      | --upload-pack=sh                     | v1    | 0123456789abcdef0123456789abcdef01234567 |
-      | ext::sh -c true                      | v1    | 0123456789abcdef0123456789abcdef01234567 |
-      | https://example.invalid/owner/repo   | -bad  | 0123456789abcdef0123456789abcdef01234567 |
-      | https://example.invalid/owner/repo   | v1    | not-a-hex-commit                         |
+    Then each hostile lock entry for "bad" fails with exit 1 and its validation error:
+      | url                                  | tag   | commit                                   | message                |
+      | --upload-pack=sh                     | v1    | 0123456789abcdef0123456789abcdef01234567 | must not start with    |
+      | ext::sh -c true                      | v1    | 0123456789abcdef0123456789abcdef01234567 | https:// or file://    |
+      | https://example.invalid/owner/repo   | -bad  | 0123456789abcdef0123456789abcdef01234567 | safe git tag           |
+      | https://example.invalid/owner/repo   | v1    | not-a-hex-commit                         | lowercase hex digits   |
 
   Scenario: One failing dependency does not hide another and transitive deps are omitted
     Given a fresh workspace
@@ -155,6 +155,17 @@ Feature: Reading dependency skills
     And stdout does not include "trans"
     When I run skills with "--json"
     Then it exits with 1 and json lists 2 packages with error on "broken" and skill on "good"
+
+  Scenario: An unreadable SKILL.md reports its dependency error without hiding others
+    Given a fresh workspace
+    And a local path dependency "badutf" with invalid UTF-8 in SKILL.md
+    And a local path dependency "okdep" with skills:
+      | path                    | content                                 |
+      | skills/ok/SKILL.md      | ---\ndescription: Works\n---\n# Ok\n    |
+    When I run skills with ""
+    Then it exits with 1 and stdout includes "badutf@path  (error:"
+    And stdout includes "UTF-8"
+    And stdout includes "okdep@path  okdep  Works"
 
   Scenario: Path dependency, local workspace member, workspace dependency, test group and subfolder discovery
     Given a fresh workspace

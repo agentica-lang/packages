@@ -4,13 +4,12 @@
 import Fetch from "fetch"
 import Project from "project"
 
-## One discovered skill summary.
 struct Skill
   selector: String
   description: String
 end
 
-## The query result for one dependency. `problem` is empty on success and serialized as `"error"` in JSON.
+## `problem` is empty on success and serialized as `"error"` in JSON.
 struct Package
   name: String
   version: String
@@ -22,7 +21,7 @@ struct Package
   problem: String
 end
 
-## Runs a skills query from working folder `dir` with 0..2 positional `words`.
+## Runs a skills query from `dir` with 0..2 positional `words`.
 ## Returns errors with kind `"skills.usage"` (exit 2) or `"skills.failed"` (exit 1).
 def query(dir: String, words: List[String]) -> Result[List[Package]]
   project = Project.load(dir)
@@ -45,10 +44,9 @@ def query(dir: String, words: List[String]) -> Result[List[Package]]
 
   packages: List[Package] = []
   for entry in selected
-    version = Project.version_label(entry)
     blank = Package(
       name: entry.name,
-      version: version,
+      version: Project.version_label(entry),
       skills: [],
       modules: [],
       selector: "",
@@ -72,7 +70,6 @@ def query(dir: String, words: List[String]) -> Result[List[Package]]
   ok(packages)
 end
 
-## Whether any package in the result recorded a per-dependency error.
 def has_errors?(packages: List[Package]) -> Bool = packages.any? { |pkg| !pkg.problem.empty? }
 
 ## Formats the query result as plain text, with CRLF normalized and control characters escaped.
@@ -92,8 +89,7 @@ def format_text(packages: List[Package]) -> String
       end
     else
       for skill in pkg.skills
-        line = "#{label}  #{skill.selector}  #{skill.description}".strip
-        lines = lines.push(line)
+        lines = lines.push("#{label}  #{skill.selector}  #{skill.description}".strip)
       end
     end
   end
@@ -123,7 +119,7 @@ def format_json(packages: List[Package]) -> String
   "#{printable(JSON.encode(envelope))}\n"
 end
 
-## Extracts the `description:` field from YAML front matter (plain, multiline, folded, literal, or quoted).
+## Extracts `description:` from YAML front matter (plain, multiline, folded, literal, or quoted).
 def description(text: String) -> String
   lines = text.replace("\r\n", "\n").split("\n")
   return "" if lines[0].strip != "---"
@@ -159,14 +155,9 @@ def description(text: String) -> String
   ""
 end
 
-## Whether `file` is a safe relative path inside a skill folder (no empty/hidden/`..` parts, `\`, `:`, or controls).
+## Whether `file` is a safe relative path inside a skill folder.
 def safe_file?(file: String) -> Bool
-  return false if file.empty?
-
-  for ch in file.split("")
-    code = ch.code
-    return false if code < 32 or (code >= 127 and code <= 159)
-  end
+  return false if file.empty? or Project.has_control_char?(file)
 
   for part in file.split("/")
     return false if part.empty? or part.start_with?(".") or part.include?("\\") or part.include?(":")
@@ -180,7 +171,7 @@ def printable(text: String) -> String
   parts: List[String] = []
   for ch in text.split("")
     code = ch.code
-    if (code < 32 and code != 10 and code != 9) or (code >= 127 and code <= 159)
+    if Project.control_char?(code) and code != 10 and code != 9
       parts = parts.push("\\u#{hex4(code)}")
     else
       parts = parts.push(ch)
@@ -221,7 +212,7 @@ def inspect_entry(
         selector = "#{entry.name}/#{dir}"
       end
 
-      text = read_skill_file(folder, dir, "SKILL.md").unwrap_or("")
+      text = try read_skill_file(folder, dir, "SKILL.md")
       summaries = summaries.push(Skill(selector: selector, description: description(text)))
     end
 
@@ -243,11 +234,9 @@ def inspect_entry(
     chosen = dirs[0]
   elsif words[0].start_with?("#{entry.name}/")
     candidate = words[0].slice(entry.name.length + 1, words[0].length - entry.name.length - 1)
-    if dirs.include?(candidate)
-      chosen = candidate
-    else
-      return error("unknown skill: #{words[0]}", kind: "skills.usage")
-    end
+    return error("unknown skill: #{words[0]}", kind: "skills.usage") if !dirs.include?(candidate)
+
+    chosen = candidate
   else
     return error("unknown skill: #{words[0]}", kind: "skills.usage")
   end
@@ -257,7 +246,7 @@ def inspect_entry(
     file = words[1]
   end
 
-  if !safe_file?(file) or !markdown?(file) or !files.include?("skills/#{chosen}/#{file}")
+  if !safe_file?(file) or !Project.markdown?(file) or !files.include?("skills/#{chosen}/#{file}")
     return error("expected a Markdown file inside the skill folder", kind: "skills.usage")
   end
 
@@ -295,7 +284,7 @@ def list_skill_files(root: String) -> Result[List[String]]
   # Exact case match prevents `SKILLS/` from matching `skills/` on case-insensitive file systems.
   return ok([]) if !top.unwrap!.include?("skills")
 
-  skills_dir = Project.join_path(root, "skills")
+  skills_dir = try fail_io(Path.join([root, "skills"]))
   info = File.lstat(skills_dir)
   return error("cannot stat #{skills_dir}: #{info.message}", kind: "skills.failed") if !info.ok?
 
@@ -308,13 +297,13 @@ def list_skill_files(root: String) -> Result[List[String]]
   while !pending.empty?
     rel = pending[pending.size - 1]
     pending = pending.take(pending.size - 1)
-    dir_path = Project.join_path(root, rel)
+    dir_path = try fail_io(Path.join([root].concat(rel.split("/"))))
     entries = Dir.list(dir_path)
     return error("cannot list #{dir_path}: #{entries.message}", kind: "skills.failed") if !entries.ok?
 
     for name in entries.unwrap!
       child_rel = "#{rel}/#{name}"
-      child_path = Project.join_path(root, child_rel)
+      child_path = try fail_io(Path.join([dir_path, name]))
       stat = File.lstat(child_path)
       return error("cannot stat #{child_path}: #{stat.message}", kind: "skills.failed") if !stat.ok?
 
@@ -326,10 +315,10 @@ def list_skill_files(root: String) -> Result[List[String]]
           pending = pending.push(child_rel)
         end
       elsif entry_kind == "file"
-        if !name.start_with?(".") and markdown?(name)
+        if !name.start_with?(".") and Project.markdown?(name)
           found = found.push(child_rel)
         end
-      elsif markdown?(name)
+      elsif Project.markdown?(name)
         return error("#{child_rel} is not a regular file", kind: "skills.failed")
       end
     end
@@ -341,14 +330,14 @@ end
 def read_skill_file(folder: String, dir: String, file: String) -> Result[String]
   return error("unsafe skill path", kind: "skills.usage") if !safe_file?(dir) or !safe_file?(file)
 
-  win = System.os() == "windows"
-  skill_root = Path.real(Project.join_path(folder, "skills/#{dir}"))
-  source = Project.join_path(folder, "skills/#{dir}/#{file}")
+  skill_dir = try fail_io(Path.join([folder, "skills", dir]))
+  source = try fail_io(Path.join([skill_dir].concat(file.split("/"))))
   linfo = File.lstat(source)
   return error("cannot read skill file: #{file}", kind: "skills.failed") if !linfo.ok? or linfo.unwrap!.kind != "file"
 
+  skill_root = Path.real(skill_dir)
   real = Path.real(source)
-  if !skill_root.ok? or !real.ok? or !Project.inside_dir?(skill_root.unwrap!, real.unwrap!, win)
+  if !skill_root.ok? or !real.ok? or !Project.inside_dir?(skill_root.unwrap!, real.unwrap!)
     return error("skill file resolves outside the skill folder: #{file}", kind: "skills.failed")
   end
 
@@ -380,21 +369,25 @@ def read_bounded(path: String, max_bytes: Int) -> Result[Bytes]
 end
 
 def list_fallback_modules(project: Project.Project, cwd: String, entry: Project.Entry) -> Result[List[String]]
-  scan_dir = Project.deps_folder(project, entry)
+  scan_dir = try fail_io(Project.deps_folder(project, entry))
   if Project.in_place?(entry)
-    scan_dir = try Project.in_place_folder(project, entry)
+    scan_dir = try fail_io(Project.in_place_folder(project, entry))
   end
 
   info = File.stat(scan_dir)
   return ok([]) if !info.ok? or info.unwrap!.kind != "directory"
 
-  display = try Project.display_folder(project, cwd, entry)
+  display = try fail_io(Project.display_folder(project, cwd, entry))
   found: List[String] = []
   pending = [""]
   while !pending.empty?
     rel = pending[pending.size - 1]
     pending = pending.take(pending.size - 1)
-    here = Project.join_path(scan_dir, rel)
+    here = scan_dir
+    if !rel.empty?
+      here = try fail_io(Path.join([scan_dir].concat(rel.split("/"))))
+    end
+
     entries = Dir.list(here)
     return error("cannot list #{here}: #{entries.message}", kind: "skills.failed") if !entries.ok?
 
@@ -404,7 +397,7 @@ def list_fallback_modules(project: Project.Project, cwd: String, entry: Project.
         child_rel = "#{rel}/#{name}"
       end
 
-      stat = File.lstat(Project.join_path(scan_dir, child_rel))
+      stat = File.lstat(try fail_io(Path.join([here, name])))
       next if !stat.ok?
 
       kind = stat.unwrap!.kind
@@ -415,7 +408,7 @@ def list_fallback_modules(project: Project.Project, cwd: String, entry: Project.
           pending = pending.push(child_rel)
         end
       elsif kind == "file" and name.upcase.downcase.end_with?(".agc")
-        found = found.push(Project.join_path(display, child_rel))
+        found = found.push("#{display}/#{child_rel}")
       end
     end
   end
@@ -423,7 +416,12 @@ def list_fallback_modules(project: Project.Project, cwd: String, entry: Project.
   ok(found.sort)
 end
 
-def markdown?(name: String) -> Bool = name.upcase.downcase.end_with?(".md")
+def fail_io[T](result: Result[T]) -> Result[T]
+  case result
+    ok(v) -> ok(v)
+    error(e) -> error(e.message, kind: "skills.failed")
+  end
+end
 
 def one_line(text: String) -> String = text.replace("\r\n", " ").replace("\n", " ").strip
 

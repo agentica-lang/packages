@@ -1,17 +1,12 @@
 ## Fetches skill Markdown of a git dependency at its locked commit (depth 1, bare temporary repository, `ls-tree` and
 ## `cat-file`, never a checkout) and caches one folder per commit and subdir under the user's cache directory (in
-## `agentica-skills`, never inside `agentica`). A commit with no skills is cached as an empty folder so it is not
-## fetched again.
+## `agentica-skills`, never inside `agentica`). A commit with no skills is cached as an empty folder.
 
 import Project from "project"
 
-## Maximum bytes per skill Markdown file (1 MiB).
 MAX_FILE_BYTES = 1_048_576
-
-## Maximum total bytes of skill Markdown per dependency (16 MiB).
 MAX_TOTAL_BYTES = 16_777_216
 
-## One skill Markdown blob to extract from a git commit tree.
 struct Blob
   path: String
   oid: String
@@ -21,7 +16,7 @@ end
 def ensure(entry: Project.Entry) -> Result[String]
   try validate_entry(entry)
   root = try cache_root()
-  target = cache_folder(root, entry)
+  target = try cache_folder(root, entry)
   existing = File.lstat(target)
   if existing.ok?
     return ok(target) if existing.unwrap!.kind == "directory"
@@ -35,7 +30,7 @@ def ensure(entry: Project.Entry) -> Result[String]
   done
 end
 
-## Validates the git URL, commit, tag and subdir from `agentica.lock` so nothing can become a git option or unsafe path.
+## Validates lock fields so nothing from `agentica.lock` can become a git option or unsafe path.
 def validate_entry(entry: Project.Entry) -> Result[Void]
   try validate_url(entry.git)
   try validate_commit(entry.commit)
@@ -50,8 +45,8 @@ def validate_entry(entry: Project.Entry) -> Result[Void]
   ok()
 end
 
-## Parses `git ls-tree -r -z -l <tree> -- skills` output and chooses regular `.md` files under lowercase `skills/`.
-## Refuses symbolic links and submodules, unsafe paths, files over 1 MiB, totals over 16 MiB, and case collisions.
+## Parses `git ls-tree -r -z -l <tree> -- skills` output and selects regular `.md` files under lowercase `skills/`.
+## Refuses links/submodules, unsafe paths, files over 1 MiB, totals over 16 MiB, and case collisions.
 def plan_tree(listing: String) -> Result[List[Blob]]
   chosen: List[Blob] = []
   total = 0
@@ -65,14 +60,9 @@ def plan_tree(listing: String) -> Result[List[Blob]]
 
     return error("#{line.path} is a symbolic link or submodule in skills/") if LINK_MODES.include?(line.mode)
 
-    next if parts.size < 2
-    next if !FILE_MODES.include?(line.mode)
-    next if hidden_part?(parts)
-
-    name = parts[parts.size - 1]
-    next if !markdown?(name)
+    next if parts.size < 2 or !FILE_MODES.include?(line.mode) or hidden_part?(parts)
+    next if !Project.markdown?(parts[parts.size - 1])
     return error("#{line.path} is not a safe path") if !safe_tree_parts?(parts)
-
     return error("#{line.path} exceeds the #{MAX_FILE_BYTES}-byte limit") if line.size > MAX_FILE_BYTES
 
     total += line.size
@@ -90,20 +80,20 @@ def plan_tree(listing: String) -> Result[List[Blob]]
   ok(chosen)
 end
 
-## The cache root folder for this package (`<cache_base>/agentica-skills`, never inside `agentica`).
+## Cache root for this package (`<cache_base>/agentica-skills`, never inside `agentica`).
 def cache_root() -> Result[String]
   if System.os() == "windows"
     base = System.env("LOCALAPPDATA").unwrap_or("")
-    return ok(Project.join_path(base, CACHE_DIR)) if Project.absolute_path?(base, true)
+    return Path.join([base, CACHE_DIR]) if Project.absolute_path?(base)
 
     return error("cannot determine cache folder: LOCALAPPDATA is not set")
   end
 
   xdg = System.env("XDG_CACHE_HOME").unwrap_or("")
-  return ok(Project.join_path(xdg, CACHE_DIR)) if xdg.start_with?("/")
+  return Path.join([xdg, CACHE_DIR]) if xdg.start_with?("/")
 
   home = System.env("HOME").unwrap_or("")
-  return ok(Project.join_path(home, ".cache/#{CACHE_DIR}")) if !home.empty?
+  return Path.join([home, ".cache", CACHE_DIR]) if !home.empty?
 
   error("cannot determine cache folder: set XDG_CACHE_HOME or HOME")
 end
@@ -145,19 +135,19 @@ struct GitOut
   stderr: String
 end
 
-def cache_folder(root: String, entry: Project.Entry) -> String
+def cache_folder(root: String, entry: Project.Entry) -> Result[String]
   key = entry.commit
   if !entry.subdir.empty?
     key = "#{entry.commit}@#{entry.subdir.replace("/", "@")}"
   end
 
-  Project.join_path(root, key)
+  Path.join([root, key])
 end
 
 def validate_url(url: String) -> Result[Void]
   return error("git url is empty") if url.empty?
   return error("git url must not start with '-': #{url}") if url.start_with?("-")
-  return error("git url contains a control character") if has_control_char?(url)
+  return error("git url contains a control character") if Project.has_control_char?(url)
 
   if !url.start_with?("https://") and !url.start_with?("file://")
     return error("git url must start with https:// or file://: #{url}")
@@ -206,23 +196,12 @@ def validate_subdir(subdir: String) -> Result[Void]
   ok()
 end
 
-def has_control_char?(text: String) -> Bool
-  for ch in text.split("")
-    code = ch.code
-    return true if code < 32 or (code >= 127 and code <= 159)
-  end
-
-  false
-end
-
-def markdown?(name: String) -> Bool = name.upcase.downcase.end_with?(".md")
-
 def hidden_part?(parts: List[String]) -> Bool = parts.any? { |part| part.start_with?(".") }
 
 def safe_tree_parts?(parts: List[String]) -> Bool
   for part in parts
     return false if part.empty? or part == "." or part == ".." or part.include?("\\") or part.include?(":")
-    return false if has_control_char?(part)
+    return false if Project.has_control_char?(part)
   end
 
   true
@@ -232,20 +211,18 @@ def parse_tree_line(record: String) -> Result[TreeLine]
   tab = record.index_of("\t")
   return error("git ls-tree produced a line without a tab") if tab.none?
 
-  head = record.slice(0, tab.unwrap!)
-  fields = head.split(" ").filter { |field| !field.empty? }
+  fields = record.slice(0, tab.unwrap!).split(" ").filter { |field| !field.empty? }
   return error("git ls-tree produced #{fields.size} fields") if fields.size != 4
 
   path = record.slice(tab.unwrap! + 1, record.length - tab.unwrap! - 1)
-  size = fields[3].to_i.unwrap_or(0)
-  ok(TreeLine(mode: fields[0], oid: fields[2], size: size, path: path))
+  ok(TreeLine(mode: fields[0], oid: fields[2], size: fields[3].to_i.unwrap_or(0), path: path))
 end
 
 def make_temp(root: String) -> Result[String]
   try Dir.mkdir(root, FS_TIMEOUT_MS)
   failure = "no free temporary name"
   for _ in 0...TEMP_TRIES
-    name = Project.join_path(root, ".tmp-#{System.pid()}-#{Random.int(0, 999_999_999)}")
+    name = try Path.join([root, ".tmp-#{System.pid()}-#{Random.int(0, 999_999_999)}"])
     made = Dir.mkdir_private(name, FS_TIMEOUT_MS)
     return ok(name) if made.ok?
 
@@ -258,7 +235,7 @@ end
 def remove_temp(temp: String) -> Void
   # git writes read-only pack/object files, which Path.remove cannot delete on Windows without clearing +R first.
   if System.os() == "windows"
-    pattern = Project.join_path(temp, "*").replace("/", "\\")
+    pattern = Path.join([temp, "*"]).unwrap_or("#{temp}\\*").replace("/", "\\")
     spawned = Process.spawn_captured("attrib", ["-R", "/S", "/D", pattern], Process.Options(timeout_ms: FS_TIMEOUT_MS))
     if spawned.ok?
       child = spawned.unwrap!
@@ -271,8 +248,8 @@ def remove_temp(temp: String) -> Void
 end
 
 def fetch_into(temp: String, target: String, entry: Project.Entry) -> Result[String]
-  repo = Project.join_path(temp, "repo.git")
-  files = Project.join_path(temp, "files")
+  repo = try Path.join([temp, "repo.git"])
+  files = try Path.join([temp, "files"])
   try init_repo(temp, repo, entry.commit)
   try fetch_commit_or_tag(temp, repo, entry)
   try verify_commit(temp, repo, entry)
@@ -290,7 +267,7 @@ def fetch_into(temp: String, target: String, entry: Project.Entry) -> Result[Str
     data = try git_ok(temp, ["--git-dir=#{repo}", "cat-file", "blob", blob.oid])
     return error("#{blob.path} exceeds the #{MAX_FILE_BYTES}-byte limit") if data.size > MAX_FILE_BYTES
 
-    try write_blob(Project.join_path(files, blob.path), data)
+    try write_blob(files, blob.path, data)
   end
 
   move_into_place(files, target)
@@ -366,13 +343,14 @@ def check_subdir_tree(temp: String, repo: String, tree: String) -> Result[Void]
   error("#{tree} is not a folder")
 end
 
-def write_blob(path: String, data: Bytes) -> Result[Void]
-  parts = path.split("/")
+def write_blob(files_root: String, rel_path: String, data: Bytes) -> Result[Void]
+  parts = rel_path.split("/")
   if parts.size > 1
-    try Dir.mkdir(parts.take(parts.size - 1).join("/"), FS_TIMEOUT_MS)
+    try Dir.mkdir(try Path.join([files_root].concat(parts.take(parts.size - 1))), FS_TIMEOUT_MS)
   end
 
-  File.open(path, "write", FS_TIMEOUT_MS) do |handle| File.write_bytes(handle, data, FS_TIMEOUT_MS) end
+  dest = try Path.join([files_root].concat(parts))
+  File.open(dest, "write", FS_TIMEOUT_MS) do |handle| File.write_bytes(handle, data, FS_TIMEOUT_MS) end
 end
 
 def move_into_place(files: String, target: String) -> Result[String]
@@ -393,32 +371,34 @@ def git_ok(temp: String, args: List[String]) -> Result[Bytes]
   ok(ran.stdout)
 end
 
-def git_text(temp: String, args: List[String]) -> Result[String]
-  data = try git_ok(temp, args)
-  String.from_bytes(data)
-end
+def git_text(temp: String, args: List[String]) -> Result[String] = String.from_bytes(try git_ok(temp, args))
 
 def run_git(temp: String, args: List[String]) -> Result[GitOut]
-  # `pgroup: true` detaches from any controlling terminal on POSIX; `GIT_TERMINAL_PROMPT=0` disables prompts on
-  # all OSes.
+  # `pgroup: true` detaches from any controlling terminal on POSIX and lets Process.close stop the whole group.
   options = Process.Options(chdir: temp, env: {"GIT_TERMINAL_PROMPT": "0"}, timeout_ms: START_TIMEOUT_MS, pgroup: true)
-
   spawned = Process.spawn_captured("git", args, options)
   return error("cannot run git: #{spawned.message}") if !spawned.ok?
 
   child = spawned.unwrap!
   _ = Process.close_stdin(child, CLOSE_TIMEOUT_MS)
-  done = finish_git(child)
+  done = finish_git(child, Time.monotonic_ms() + GIT_TIMEOUT_MS)
   Process.close(child)
   done
 end
 
-def finish_git(child: Process) -> Result[GitOut]
+def remaining_ms(deadline: Int) -> Result[Int]
+  left = deadline - Time.monotonic_ms()
+  return error("git timed out") if left <= 0
+
+  ok(left)
+end
+
+def finish_git(child: Process, deadline: Int) -> Result[GitOut]
   pieces: List[Bytes] = []
   total = 0
   finished = false
   while !finished
-    chunk = Process.read_bytes(child, CHUNK_BYTES, GIT_TIMEOUT_MS)
+    chunk = Process.read_bytes(child, CHUNK_BYTES, try remaining_ms(deadline))
     return error("cannot read git output: #{chunk.message}") if !chunk.ok?
 
     data = chunk.unwrap!
@@ -431,10 +411,10 @@ def finish_git(child: Process) -> Result[GitOut]
     end
   end
 
-  out = Process.output(child, GIT_TIMEOUT_MS)
+  out = Process.output(child, try remaining_ms(deadline))
   return error("cannot finish reading git output: #{out.message}") if !out.ok?
 
-  code = Process.wait(child, GIT_TIMEOUT_MS)
+  code = Process.wait(child, try remaining_ms(deadline))
   return error("git timed out: #{code.message}") if !code.ok?
 
   ok(GitOut(status: code.unwrap!, stdout: Bytes.concat(pieces), stderr: out.unwrap!.stderr))

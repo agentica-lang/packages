@@ -14,7 +14,8 @@ def main() -> Void
     BDD.step("a local path dependency {string} with a symlink in skills", &local_symlink_dep),
     BDD.step("a local path dependency {string} with skills:", &local_skills_dep),
     BDD.step("requesting each unsafe file from {string} exits with {int}:", &unsafe_files),
-    BDD.step("each hostile lock entry for {string} fails with exit {int}:", &hostile_lock),
+    BDD.step("each hostile lock entry for {string} fails with exit {int} and its validation error:", &hostile_lock),
+    BDD.step("a local path dependency {string} with invalid UTF-8 in SKILL.md", &invalid_utf8_dep),
     BDD.step("the project has a broken git dependency {string}", &broken_git_dep),
     BDD.step("the lock also has a transitive dependency {string}", &transitive_dep),
     BDD.step("a workspace with member {string} and app {string}", &make_workspace),
@@ -245,7 +246,10 @@ def add_git_dep(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 def broken_git_dep(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  root = root_of(ctx)
   dep_name = args[0]
+  # Map to a nonexistent local path so git fails locally and never touches DNS or the network.
+  _ = add_instead_of(root, "missing-repo", "#{root}/repos/missing-repo.git")
   url = "https://example.invalid/owner/missing-repo"
   commit = "1111111111111111111111111111111111111111"
   deps = "#{JSON.string(BDD.get(ctx, DEPS_TOML).unwrap!).unwrap!}#{dep_name} = { git = \"#{url}\", tag = \"v1\" }\n"
@@ -254,6 +258,14 @@ def broken_git_dep(ctx: BDD.Context, args: List[String]) -> BDD.Context
   )
 
   flush_project(ctx, deps, lock)
+end
+
+def invalid_utf8_dep(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  root = root_of(ctx)
+  folder = "#{root}/project/local-#{args[0]}"
+  _ = write_at("#{folder}/agentica.toml", "name = \"#{args[0]}\"\n")
+  _ = write_bytes_at("#{folder}/skills/bad/SKILL.md", Bytes.from_list([0xFF, 0xFE, 0x0A]).unwrap!)
+  add_path_dep(ctx, args[0], "local-#{args[0]}")
 end
 
 def transitive_dep(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -390,16 +402,28 @@ def tag_only_repo(ctx: BDD.Context, args: List[String]) -> BDD.Context
   root = root_of(ctx)
   name = args[0]
   tag = args[1]
-  case publish_repo(root, name, tag, [["skills/t/SKILL.md", "---\ndescription: TagOnly\n---\n# TagOnly\n"]], none)
-    ok(commit) ->
-      bare = "#{root}/repos/#{name}.git"
-      _ = run_git(root, bare, ["config", "uploadpack.allowAnySHA1InWant", "false"])
-      _ = run_git(root, bare, ["config", "uploadpack.allowReachableSHA1InWant", "false"])
-      _ = run_git(root, bare, ["config", "uploadpack.allowTipSHA1InWant", "false"])
-      disable_protocol_v2(root)
-      record_repo(ctx, name, commit)
-    error(e) -> BDD.assert(ctx, false, e.message)
-  end
+  work = "#{root}/work-#{name}"
+  bare = "#{root}/repos/#{name}.git"
+  _ = Dir.mkdir(work)
+  _ = run_git(root, work, ["init", "--quiet"])
+  _ = write_at("#{work}/skills/t/SKILL.md", "---\ndescription: TagOnly\n---\n# TagOnly\n")
+  _ = run_git(root, work, ["add", "-A"])
+  _ = run_git(root, work, ["commit", "--quiet", "-m", "tagged"])
+  tagged_commit = run_git(root, work, ["rev-parse", "HEAD"]).unwrap!.strip
+  # Annotated tag on a non-tip commit with protocol v0 and allow*SHA1InWant=false makes git refuse the commit fetch
+  # so only the tag fallback succeeds.
+  _ = run_git(root, work, ["tag", "-a", tag, "-m", "release"])
+  _ = write_at("#{work}/skills/t/SKILL.md", "# Later\n")
+  _ = run_git(root, work, ["add", "-A"])
+  _ = run_git(root, work, ["commit", "--quiet", "-m", "later"])
+  _ = run_git(root, root, ["clone", "--bare", "--quiet", work, bare])
+  _ = run_git(root, bare, ["config", "uploadpack.allowAnySHA1InWant", "false"])
+  _ = run_git(root, bare, ["config", "uploadpack.allowReachableSHA1InWant", "false"])
+  _ = run_git(root, bare, ["config", "uploadpack.allowTipSHA1InWant", "false"])
+  disable_protocol_v2(root)
+  _ = Path.remove(work)
+  _ = add_instead_of(root, name, bare)
+  record_repo(ctx, name, tagged_commit)
 end
 
 def moved_tag_repo(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -431,7 +455,12 @@ end
 
 def invoke_cli(root: String, chdir: String, arg_words: List[String]) -> Result[RunResult]
   cli = try Path.resolve("cli.agc")
-  env = {"XDG_CACHE_HOME": "#{root}/cache", "GIT_CONFIG_GLOBAL": "#{root}/gitconfig", "GIT_CONFIG_NOSYSTEM": "1"}
+  env = {
+    "XDG_CACHE_HOME": "#{root}/cache",
+    "LOCALAPPDATA": "#{root}/cache",
+    "GIT_CONFIG_GLOBAL": "#{root}/gitconfig",
+    "GIT_CONFIG_NOSYSTEM": "1",
+  }
 
   child = try Process.spawn_captured(
     "agentica",
@@ -621,7 +650,7 @@ def hostile_lock(ctx: BDD.Context, args: List[String]) -> BDD.Context
     res = invoke_cli(root, "#{root}/project", [args[0]]).unwrap!
     checked = BDD.assert(
       checked,
-      res.code == args[1].to_i!,
+      res.code == args[1].to_i! and res.stderr.include?(row[3]),
       "hostile (#{url}, #{tag}, #{commit}) gave exit #{res.code} (err: #{res.stderr})",
     )
   end

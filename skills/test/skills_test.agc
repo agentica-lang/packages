@@ -50,8 +50,6 @@ def test_validate_git_entry() -> Result[Void]
     git: "https://example.invalid/owner/repo",
     subdir: "sub/pkg",
     tag: "db-1.0.0",
-    ref: "",
-    version: "",
     commit: valid_commit,
     path: "",
     workspace: false,
@@ -121,5 +119,9 @@ def test_parse_manifest_and_lock() -> Result[Void]
   entries = try Project.parse_lock(lock, direct)
   names = entries.map do |entry| entry.name end
   try Test.eq(names, ["db", "t", "ws/core"])
-  Test.error?(Project.parse_lock("version = 2\n", direct))
+  try Test.error?(Project.parse_lock("version = 2\n", direct))
+
+  missing = Project.parse_lock("version = 1\n", direct)
+  try Test.error?(missing)
+  Test.assert(missing.message.include?("agentica update"), "got #{missing.message}")
 end
