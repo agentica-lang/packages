@@ -13,6 +13,8 @@ keywords: [websocket, rfc6455, client, micro]
 
 It does the HTTP/1.1 upgrade, masks every frame it sends, checks the answer of the server, joins fragments, answers pings, and runs the close handshake, as `websocket-client` does.
 
+Its `0.1.0` tag follows the micro socket proof (phase B: this client against the raw scripted peer, run on micro); until that passes, the tag is not cut.
+
 ## Install
 
 Needs Agentica 0.46.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
@@ -32,7 +34,7 @@ The releases and their notes are in the [changelog](https://github.com/agentica-
 
 ## The host module it needs
 
-Connecting asks the host for entropy, through the declaration below, shipped by the target as `boards/net/random.agc` and carried by this package at `src/boards/net/random.agc` so that the import resolves the same way in both trees. The target registers an implementation under the name `NetRandom`:
+Connecting asks the host for entropy, through the declaration below: the target ships the identical declaration as `boards/net/random.agc`, and this package carries the same file at `src/boards/net/random.agc` so that the import resolves the same way in both trees (that the package's copy and the target's coexist in a micro program is proved in phase B, with the socket test against the raw peer). The target registers an implementation under the name `NetRandom`:
 
 ```agentica
 host module NetRandom
@@ -40,7 +42,7 @@ host module NetRandom
 end
 ```
 
-The contract of `bytes(count)`: `count` unpredictable bytes from the target's entropy source (the hosted `/dev/urandom`, Android `SecureRandom` or its `/dev/urandom`), and a refusal (`RUNTIME-HOST`) past 64 bytes; this client asks for 16 and for 4. Where no such source exists the host refuses the call rather than seeding from a clock. On a hosted VM with no `NetRandom` registered, calling `connect` fails with `unknown builtin: NetRandom.bytes/1`: a hosted program uses `websocket-client` instead.
+The contract of `bytes(count)`: `count` unpredictable bytes from the target's entropy source (the hosted `/dev/urandom`, Android `SecureRandom` or its `/dev/urandom`), and a refusal (`RUNTIME-HOST`) past 64 bytes; this client asks for 16 and for 4. A host returns exactly `count` bytes or refuses the call, and the client checks anyway: a wrong size at either call site (the `Sec-WebSocket-Key` in `connect`, each frame mask in a send) is an `error` — "the entropy host gave N bytes for M asked" — and nothing is dialled or written. Where no such source exists the host refuses the call rather than seeding from a clock. On a hosted VM with no `NetRandom` registered, a program that imports this package does not run at all: the VM refuses the bytecode at load (`unknown builtin: NetRandom.bytes/1`), before any statement, so no `Result` can carry that failure. A hosted program uses `websocket-client` instead.
 
 ## Example
 

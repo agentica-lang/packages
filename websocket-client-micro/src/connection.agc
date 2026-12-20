@@ -8,6 +8,7 @@
 import HTTP from "std/http"
 import {NetRandom} from "boards/net/random"
 import Base64Pure from "pkg/base64/base64"
+import Entropy from "entropy"
 import Frame from "frame"
 import Handshake from "handshake"
 import Types from "types"
@@ -83,10 +84,14 @@ def check_options(options: Types.Options) -> Result[Void]
   ok()
 end
 
+# The entropy of `count` bytes from the host module, its size checked: the only way the host is asked, so a
+# wrong size is an `error` at both call sites and nothing has been written yet.
+def entropy(count: Int) -> Result[Bytes] = Entropy.of(NetRandom.bytes(count), count)
+
 def open(url: String, options: Types.Options, read_body: Bool) -> Result[Types.Handshake]
   try check_options(options)
   target = try Handshake.parse_url(url)
-  key = Base64Pure.encode(NetRandom.bytes(KEY_BYTES))
+  key = Base64Pure.encode(try entropy(KEY_BYTES))
   request = try Handshake.request(target, key, options.protocols, options.headers)
   socket = try dial(target, options)
   case upgrade(socket, request, key, options, read_body)
@@ -228,7 +233,7 @@ end
 def send_frame(client: Types.Client, opcode: Int, payload: Bytes, limit: Int) -> Result[Void]
   return error("a payload of #{payload.size} bytes is too big, at most #{limit}") if payload.size > limit
 
-  key = NetRandom.bytes(MASK_BYTES)
+  key = try entropy(MASK_BYTES)
   TCP.send_bytes(client.socket, Frame.encode(opcode, payload, key), client.options.timeout_ms)
 end
 

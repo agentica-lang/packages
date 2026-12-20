@@ -50,3 +50,5 @@ The functions are in `pkg/sha1/sha1`.
 ### `Sha1.digest(data: Bytes) -> Bytes`
 
 The SHA-1 digest of `data` (RFC 3174): 20 bytes. Of `"abc"` it is `a9993e364706816aba3e25717850c26c9cd0d89d` in hex.
+
+The padding works on a list of the input bytes, so the cost is linear in the size with a plain constant, and the tests keep to inputs a step budget holds: the million-`a` vector of RFC 3174 (test 3) takes over 80 million steps — about two seconds as a hosted program — so no step-budgeted test carries it. The protocol inputs this package serves are short (the 60 bytes of a `Sec-WebSocket-Accept`).
