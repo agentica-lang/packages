@@ -1,33 +1,21 @@
 ---
 title: collision-2d
-description: 2D collision tests in pure Agentica, for boxes and circles, with
-closest points, segments, ray casting and a plain grid filter for pairs.
+description: 2D collision tests in pure Agentica, for boxes and circles, with closest points, segments, ray casting and a plain grid filter for pairs.
 category: Games
 keywords: [games, collision]
 ---
 
-`collision-2d` holds overlap tests for boxes and circles
-in pure Agentica.
+`collision-2d` holds overlap tests for boxes and circles in pure Agentica.
 
-It also holds closest-point and segment helpers, a ray
-cast against a box, and a plain linear grid filter. The
-filter finds the pairs worth testing. It is fine for
-small scenes.
+It also holds closest-point and segment helpers, a ray cast against a box, and a plain linear grid filter. The filter finds the pairs worth testing. It is fine for small scenes.
 
-Use the tests per frame: does the player box touch the
-enemy circle? Does the shot segment reach it? File the
-moving shapes in the grid, ask for the neighbours, then
-confirm each candidate with the exact tests.
+Use the tests per frame: does the player box touch the enemy circle? Does the shot segment reach it? File the moving shapes in the grid, ask for the neighbours, then confirm each candidate with the exact tests.
 
-Touching counts as overlap everywhere. Coordinates are
-whatever space the game keeps: boxes by their top left
-corner, circles by their center. Pure `Float` data in,
-`Bool` out.
+Touching counts as overlap everywhere. Coordinates are whatever space the game keeps: boxes by their top left corner, circles by their center. Pure `Float` data in, `Bool` out.
 
 ## Install
 
-Add it in a project with an `agentica.toml`, with its prefixed tag and its
-folder as `--subdir`:
+Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
 agentica add collision-2d https://github.com/agentica-lang/packages --tag collision-2d-0.1.0 --subdir collision-2d
@@ -42,9 +30,7 @@ collision-2d = { git = "https://github.com/agentica-lang/packages", tag = "colli
 
 ## An example
 
-The player is a box, the enemy a circle. Test the touch,
-file both in a grid, ask for the neighbours of a query
-box, and cast a shot ray at a wall:
+The player is a box, the enemy a circle. Test the touch, file both in a grid, ask for the neighbours of a query box, and cast a shot ray at a wall:
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -73,36 +59,27 @@ false
 
 ## API
 
-Touching counts as overlap everywhere below, and a negative box side or circle
-radius reads as 0 (the `width`/`height`/`radius` clamps), so no helper inverts
-its edges. Boxes are by their top left corner, circles by their center.
+Touching counts as overlap everywhere below, and a negative box side or circle radius reads as 0 (the `width`/`height`/`radius` clamps), so no helper inverts its edges. Boxes are by their top left corner, circles by their center.
 
 ### `Box`
 
-A box by its top left corner `x`, `y` and its size `w` by `h`. Build one with
-`box_at` to center it on a point. A negative side reads as 0 in every helper.
+A box by its top left corner `x`, `y` and its size `w` by `h`. Build one with `box_at` to center it on a point. A negative side reads as 0 in every helper.
 
 ### `Circle`
 
-A circle by its center `x`, `y` and radius `r`. Build one with `circle_at`. A
-negative radius reads as 0 in every helper.
+A circle by its center `x`, `y` and radius `r`. Build one with `circle_at`. A negative radius reads as 0 in every helper.
 
 ### `Entry`
 
-One id filed under one cell of a `Grid`: the `id`, and its cell coordinates
-`cx`, `cy`. An id may appear in several entries.
+One id filed under one cell of a `Grid`: the `id`, and its cell coordinates `cx`, `cy`. An id may appear in several entries.
 
 ### `Grid`
 
-A grid of `cell` world units (`cell` must be above 0; `new_grid` enforces it).
-Entries are filed by the cells a shape covers; a query is one linear scan over
-the entries, and dedup scans the ids found so far for each match (entries × ids
-in the worst case): an honest candidate filter for small scenes, not an index.
+A grid of `cell` world units (`cell` must be above 0; `new_grid` enforces it). Entries are filed by the cells a shape covers; a query is one linear scan over the entries, and dedup scans the ids found so far for each match (entries × ids in the worst case): an honest candidate filter for small scenes, not an index.
 
 ### `Collision.box_at(x: Float, y: Float, w: Float, h: Float) -> Box`
 
-The box of this size centered on `x`, `y`. A negative side counts as 0, as in
-every helper in this package.
+The box of this size centered on `x`, `y`. A negative side counts as 0, as in every helper in this package.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -118,8 +95,7 @@ end
 
 ### `Collision.circle_at(x: Float, y: Float, r: Float) -> Circle`
 
-The circle of radius `r` centered on `x`, `y`, built as it stands; a negative
-radius reads as 0 in the helpers.
+The circle of radius `r` centered on `x`, `y`, built as it stands; a negative radius reads as 0 in the helpers.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -191,8 +167,7 @@ false
 
 ### `Collision.point_in_circle?(x: Float, y: Float, circle: Circle) -> Bool`
 
-Whether the point is in the circle, the rim included, by squared distance so no
-root is taken.
+Whether the point is in the circle, the rim included, by squared distance so no root is taken.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -208,8 +183,7 @@ true
 
 ### `Collision.boxes?(a: Box, b: Box) -> Bool`
 
-Whether the boxes overlap or touch: the ranges overlap on both axes. A box of
-negative size reads as a point at its corner.
+Whether the boxes overlap or touch: the ranges overlap on both axes. A box of negative size reads as a point at its corner.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -226,8 +200,7 @@ true
 
 ### `Collision.circles?(a: Circle, b: Circle) -> Bool`
 
-Whether the circles overlap or touch: the centers are no farther than the sum of
-the (clamped) radii.
+Whether the circles overlap or touch: the centers are no farther than the sum of the (clamped) radii.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -243,8 +216,7 @@ true
 
 ### `Collision.closest_in_box(x: Float, y: Float, box: Box) -> List[Float]`
 
-The nearest point of `box` to `x`, `y`, as `[x, y]` (the point itself when
-inside, by clamping each side).
+The nearest point of `box` to `x`, `y`, as `[x, y]` (the point itself when inside, by clamping each side).
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -261,8 +233,7 @@ end
 
 ### `Collision.circle_box?(circle: Circle, box: Box) -> Bool`
 
-Whether the circle touches the box: the nearest point of the box to the center
-is within the (clamped) radius.
+Whether the circle touches the box: the nearest point of the box to the center is within the (clamped) radius.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -326,8 +297,7 @@ end
 
 ### `Collision.closest_on_segment(x1: Float, y1: Float, x2: Float, y2: Float, x: Float, y: Float) -> List[Float]`
 
-The nearest point on the segment to `x`, `y`, as `[x, y]`: the projection
-clamped to the ends, and the first end when the segment has no length.
+The nearest point on the segment to `x`, `y`, as `[x, y]`: the projection clamped to the ends, and the first end when the segment has no length.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -349,8 +319,7 @@ end
 
 ### `Collision.segment_circle?(x1: Float, y1: Float, x2: Float, y2: Float, circle: Circle) -> Bool`
 
-Does the segment touch the circle? The small raycast: a shot, a swipe. The
-nearest point of the segment to the center decides.
+Does the segment touch the circle? The small raycast: a shot, a swipe. The nearest point of the segment to the center decides.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -366,10 +335,7 @@ true
 
 ### `Collision.ray_box(x: Float, y: Float, dx: Float, dy: Float, box: Box) -> Optional[Float]`
 
-Where a ray from `x`, `y` along the direction `dx`, `dy` first enters the box,
-as the parameter along that direction (with a unit direction, the Euclidean
-distance); `none` when it misses or starts inside (on the border counts as
-inside). A zero direction never hits on its axis.
+Where a ray from `x`, `y` along the direction `dx`, `dy` first enters the box, as the parameter along that direction (with a unit direction, the Euclidean distance); `none` when it misses or starts inside (on the border counts as inside). A zero direction never hits on its axis.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -404,8 +370,7 @@ end
 
 ### `Collision.cell_of(grid: Grid, value: Float) -> Int`
 
-The cell index of one coordinate: floored, so negative values file in the cell
-below (a value exactly on a boundary files in that boundary's cell).
+The cell index of one coordinate: floored, so negative values file in the cell below (a value exactly on a boundary files in that boundary's cell).
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -424,8 +389,7 @@ end
 
 ### `Collision.insert_box(grid: Grid, id: Int, box: Box) -> Grid`
 
-File `id` under every cell the box covers, so a query over any of those cells
-finds it.
+File `id` under every cell the box covers, so a query over any of those cells finds it.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -458,9 +422,7 @@ end
 
 ### `Collision.insert_circle(grid: Grid, id: Int, circle: Circle) -> Grid`
 
-File `id` under every cell the circle covers, as `insert_box` does for its box.
-A circle filed only by its center (with `insert`) is missed by a query whose
-cells do not include that center cell.
+File `id` under every cell the circle covers, as `insert_box` does for its box. A circle filed only by its center (with `insert`) is missed by a query whose cells do not include that center cell.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -478,8 +440,7 @@ end
 
 ### `Collision.insert(grid: Grid, id: Int, x: Float, y: Float) -> Grid`
 
-File `id` under the one cell of a point. Points only: a shape with extent files
-through `insert_box` or `insert_circle`.
+File `id` under the one cell of a point. Points only: a shape with extent files through `insert_box` or `insert_circle`.
 
 ### `Collision.clear_grid(grid: Grid) -> Grid`
 
@@ -504,8 +465,7 @@ end
 
 ### `Collision.near_circle(grid: Grid, circle: Circle) -> List[Int]`
 
-Ids filed in the cells the circle covers, each once, in file order. A candidate
-is not a hit: confirm with the overlap tests above.
+Ids filed in the cells the circle covers, each once, in file order. A candidate is not a hit: confirm with the overlap tests above.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"
@@ -522,8 +482,7 @@ end
 
 ### `Collision.near_box(grid: Grid, box: Box) -> List[Int]`
 
-Ids filed in the cells the box covers, each once, in file order. A candidate is
-not a hit: confirm with the overlap tests above.
+Ids filed in the cells the box covers, each once, in file order. A candidate is not a hit: confirm with the overlap tests above.
 
 ```agentica
 import Collision from "pkg/collision-2d/collision"

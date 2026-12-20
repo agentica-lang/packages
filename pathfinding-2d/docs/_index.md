@@ -5,50 +5,29 @@ category: Games
 keywords: [games, pathfinding, a-star]
 ---
 
-`pathfinding-2d` is A* pathfinding over a grid, in pure
-Agentica, pure and bounded.
+`pathfinding-2d` is A* pathfinding over a grid, in pure Agentica, pure and bounded.
 
-Movement is 8-directional. A straight step costs 10 and a
-diagonal step costs 14, with an octile heuristic to match.
+Movement is 8-directional. A straight step costs 10 and a diagonal step costs 14, with an octile heuristic to match.
 
-You give the grid size and a `walkable(x, y)` callback. A
-safe zone, a monster grid, or any other rule is yours to
-say in that callback. A tile is entered only when it is
-inside the grid and the callback accepts it. Endpoints
-included.
+You give the grid size and a `walkable(x, y)` callback. A safe zone, a monster grid, or any other rule is yours to say in that callback. A tile is entered only when it is inside the grid and the callback accepts it. Endpoints included.
 
-The search is deterministic. The open list always takes the
-node with the smallest `(f, h, insertion sequence)`.
-Neighbours come in direction order 0 to 7. An equal-cost
-relaxation never replaces an existing parent. So the same
-inputs always give the same path.
+The search is deterministic. The open list always takes the node with the smallest `(f, h, insertion sequence)`. Neighbours come in direction order 0 to 7. An equal-cost relaxation never replaces an existing parent. So the same inputs always give the same path.
 
-Each call expands at most `max_nodes` nodes. A budget that
-runs out before the goal fails as `none`, instead of
-scanning the whole grid.
+Each call expands at most `max_nodes` nodes. A budget that runs out before the goal fails as `none`, instead of scanning the whole grid.
 
-That budget bounds expansions, not all the work. The open
-list is a plain list, scanned on extraction and copied on
-removal, so the worst work per call is O(budget × open
-size).
+That budget bounds expansions, not all the work. The open list is a plain list, scanned on extraction and copied on removal, so the worst work per call is O(budget × open size).
 
-A diagonal step is allowed whenever its target tile is
-walkable, even if a straight neighbour is blocked. That is
-corner cutting, the OpenMU reference's semantics. This
-package is a port of OpenMU's `PathFinder`
-(`MUnique.OpenMU.Pathfinding`), by way of openmu-server.
+A diagonal step is allowed whenever its target tile is walkable, even if a straight neighbour is blocked. That is corner cutting, the OpenMU reference's semantics. This package is a port of OpenMU's `PathFinder` (`MUnique.OpenMU.Pathfinding`), by way of openmu-server.
 
 ## Install
 
-Add it in a project with an `agentica.toml`, with its
-prefixed tag and its folder as `--subdir`:
+Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
 agentica add pathfinding-2d https://github.com/agentica-lang/packages --tag pathfinding-2d-0.1.0 --subdir pathfinding-2d
 ```
 
-That writes this line of `agentica.toml`, and the entry of
-`agentica.lock`:
+That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
@@ -57,8 +36,7 @@ pathfinding-2d = { git = "https://github.com/agentica-lang/packages", tag = "pat
 
 ## An example
 
-A wall stands at column 2, rows 0 to 3. The gap is at row
-4. Find the way through it, and print each step:
+A wall stands at column 2, rows 0 to 3. The gap is at row 4. Find the way through it, and print each step:
 
 ```agentica
 import Pathfinding from "pkg/pathfinding-2d/pathfinding"
@@ -83,15 +61,13 @@ end
 4
 ```
 
-The path excludes the start and includes the goal.
-Walk the points in order, and your mover follows them.
+The path excludes the start and includes the goal. Walk the points in order, and your mover follows them.
 
 ## API
 
 ### `Point`
 
-One grid coordinate: column `x`, row `y`. Points are the
-start, the goal and every step of a returned path.
+One grid coordinate: column `x`, row `y`. Points are the start, the goal and every step of a returned path.
 
 ```agentica
 import Pathfinding from "pkg/pathfinding-2d/pathfinding"
@@ -110,12 +86,7 @@ end
 
 ### `DEFAULT_MAX_NODES`, `STRAIGHT_COST`, `DIAGONAL_COST`
 
-The constants of the search. `DEFAULT_MAX_NODES` (4096) is
-the default expansion budget a caller passes as
-`max_nodes`, so an unreachable goal on a full-size map
-fails fast instead of scanning every tile.
-`STRAIGHT_COST` (10) and `DIAGONAL_COST` (14) are the step
-costs the heuristic is measured in.
+The constants of the search. `DEFAULT_MAX_NODES` (4096) is the default expansion budget a caller passes as `max_nodes`, so an unreachable goal on a full-size map fails fast instead of scanning every tile. `STRAIGHT_COST` (10) and `DIAGONAL_COST` (14) are the step costs the heuristic is measured in.
 
 ```agentica
 import Pathfinding from "pkg/pathfinding-2d/pathfinding"
@@ -135,22 +106,11 @@ end
 
 ### `Pathfinding.find_path(width: Int, height: Int, walkable: Fn[Int, Int, Bool], start: Point, goal: Point, max_nodes: Int) -> Optional[List[Point]]`
 
-Finds a path from `start` to `goal` over a grid of `width`
-by `height` tiles, entering only tiles `walkable(x, y)`
-accepts, expanding at most `max_nodes` nodes. The result
-is the list of points to walk through, excluding the start
-and including the goal.
+Finds a path from `start` to `goal` over a grid of `width` by `height` tiles, entering only tiles `walkable(x, y)` accepts, expanding at most `max_nodes` nodes. The result is the list of points to walk through, excluding the start and including the goal.
 
-It is `none` when the start or the goal is outside the
-grid or not walkable, when no path exists, or when the
-budget runs out first. The endpoint checks come before the
-shortcut, so a blocked start equal to the goal is `none`,
-not `some([])`.
+It is `none` when the start or the goal is outside the grid or not walkable, when no path exists, or when the budget runs out first. The endpoint checks come before the shortcut, so a blocked start equal to the goal is `none`, not `some([])`.
 
-It is `some([])` when start == goal (walkable, in range).
-Every extraction counts against the budget, stale
-duplicates included, so a budget of 0 or less fails any
-search that is not already at the goal.
+It is `some([])` when start == goal (walkable, in range). Every extraction counts against the budget, stale duplicates included, so a budget of 0 or less fails any search that is not already at the goal.
 
 ```agentica
 import Pathfinding from "pkg/pathfinding-2d/pathfinding"
@@ -170,8 +130,7 @@ end
 0
 ```
 
-A blocked goal, a sealed-off goal, and a spent budget all
-read as `none`:
+A blocked goal, a sealed-off goal, and a spent budget all read as `none`:
 
 ```agentica
 import Pathfinding from "pkg/pathfinding-2d/pathfinding"
@@ -196,9 +155,7 @@ true
 true
 ```
 
-The budget is a count of expansions, not of tiles visited.
-A goal a few steps away still needs a budget that reaches
-it:
+The budget is a count of expansions, not of tiles visited. A goal a few steps away still needs a budget that reaches it:
 
 ```agentica
 import Pathfinding from "pkg/pathfinding-2d/pathfinding"
