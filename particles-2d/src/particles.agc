@@ -92,7 +92,7 @@ def update(pool: Pool, dt: Float, gravity_y: Float = 0.0, drag: Float = 1.0) -> 
   decay = 1.0
   if keep <= 0.0 and dt > 0.0
     decay = 0.0
-  elsif keep < 1.0
+  elsif keep < 1.0 and dt > 0.0
     decay = Math.exp(dt * Math.log(keep))
   end
 

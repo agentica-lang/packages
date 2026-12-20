@@ -112,6 +112,23 @@ def test_particles() -> Result[Void]
   burst_one = Particles.burst(Particles.new_pool(5), 0.0, 0.0, 1, straight, 11)
   dragged = Particles.update(burst_one, 1.0, 0.0, 0.25)
   try must("drag keeps a quarter per second", approx(Particles.alive(dragged)[0].vx, 25.0))
+  zero_step = Particles.update(burst_one, 0.0, 0.0, 0.0)
+  try must(
+    "zero step with no drag keeps velocity",
+    approx(Particles.alive(zero_step)[0].vx, 100.0) and approx(Particles.alive(zero_step)[0].vy, 0.0),
+  )
+
+  try must(
+    "zero step leaves position",
+    approx(Particles.alive(zero_step)[0].x, 0.0) and approx(Particles.alive(zero_step)[0].y, 0.0),
+  )
+
+  neg_step = Particles.update(burst_one, -1.0, 0.0, 0.0)
+  try must(
+    "negative step with no drag is a no-op",
+    approx(Particles.alive(neg_step)[0].vx, 100.0) and approx(Particles.alive(neg_step)[0].x, 0.0),
+  )
+
   burst_pull = Particles.burst(Particles.new_pool(5), 0.0, 0.0, 1, straight, 14)
   pulled = Particles.update(burst_pull, 1.0, 30.0, 1.0)
   try must("gravity grows vy", approx(Particles.alive(pulled)[0].vy, 30.0))

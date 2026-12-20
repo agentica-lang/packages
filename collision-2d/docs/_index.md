@@ -50,7 +50,7 @@ One id filed under one cell of a `Grid`: the `id`, and its cell coordinates `cx`
 
 ### `Grid`
 
-A grid of `cell` world units (`cell` must be above 0; `new_grid` enforces it). Entries are filed by the cells a shape covers; a query is a linear scan over the entries (dedup makes it cost O(n·k) for n entries over k cells), fine for small scenes.
+A grid of `cell` world units (`cell` must be above 0; `new_grid` enforces it). Entries are filed by the cells a shape covers; a query is one linear scan over the entries, and dedup scans the ids found so far for each match (entries × ids in the worst case): an honest candidate filter for small scenes, not an index.
 
 ### `Collision.box_at(x: Float, y: Float, w: Float, h: Float) -> Box`
 

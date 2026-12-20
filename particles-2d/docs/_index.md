@@ -101,7 +101,7 @@ end
 
 ### `Particles.update(pool: Pool, dt: Float, gravity_y: Float = 0.0, drag: Float = 1.0) -> Pool`
 
-Advance every spark: age, move, and slow or pull it by `gravity`. `drag` is the share of speed kept per second (1.0 keeps all of it), clamped to 0.0 to 1.0, so a drag of 0 stops every spark dead and a drag past 1 keeps all of it. A negative `dt` counts as 0. Dead sparks do not move.
+Advance every spark: age, move, and slow or pull it by `gravity`. `drag` is the share of speed kept per second (1.0 keeps all of it), clamped to 0.0 to 1.0, so a drag of 0 stops every spark dead and a drag past 1 keeps all of it. A negative `dt` counts as 0, and a zero step stands still whatever the drag, velocities included. Dead sparks do not move.
 
 ```agentica
 import Particles from "pkg/particles-2d/particles"

@@ -102,7 +102,10 @@ def advance_now(loop: Loop) -> Loop = advance(loop, Time.monotonic_ns())
 ## Fixed steps the accumulator holds now. Take them with `stepped`.
 def steps_ready(loop: Loop) -> Int
   return 0 if loop.paused or loop.fixed <= 0.0
-  (loop.acc / loop.fixed).to_i!()
+  steps = (loop.acc / loop.fixed).to_i!()
+  return 0 if steps < 0
+
+  steps
 end
 
 ## One fixed step spent: the accumulator drops by `fixed` and `alpha`
@@ -138,9 +141,12 @@ end
 
 private
 
-# The part of a whole step in `acc`, 0.0 to 1.0.
+# The part of a whole step in `acc`, 0.0 to 1.0. A negative `acc`
+# (a hand-built Loop) reads as 0.0, never a negative alpha.
 def fraction(acc: Float, fixed: Float) -> Float
   return 0.0 if fixed <= 0.0
   steps = acc / fixed
-  steps - steps.to_i!().to_f
+  return 0.0 if steps <= 0.0
+
+  (steps - steps.to_i!().to_f).clamp(0.0, 1.0)
 end

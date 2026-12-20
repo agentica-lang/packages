@@ -50,5 +50,15 @@ def test_game_loop() -> Result[Void]
     GameLoop.steps_ready(clamped_loop) >= 0,
   )
 
+  neg_half = GameLoop.Loop(acc: -0.008, last_ns: 0, since_ns: 0)
+  try must("loop negative acc grants no steps", GameLoop.steps_ready(neg_half) == 0)
+  try must("loop negative acc alpha clamps", approx(GameLoop.advance(neg_half, 0).alpha, 0.0))
+
+  neg_more = GameLoop.Loop(acc: -0.05, last_ns: 0, since_ns: 0)
+  try must(
+    "loop deeper negative acc grants no steps and clamps alpha",
+    GameLoop.steps_ready(neg_more) == 0 and approx(GameLoop.advance(neg_more, 0).alpha, 0.0),
+  )
+
   ok()
 end

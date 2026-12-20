@@ -26,8 +26,9 @@ end
 
 ## A grid of `cell` world units (`cell` must be above 0; `new_grid`
 ## enforces it). Entries are filed by the cells a shape covers; a
-## query is a linear scan over the entries (dedup makes it cost
-## O(n·k) for n entries over k cells), fine for small scenes.
+## query is one linear scan over the entries, and dedup scans the
+## ids found so far for each match (entries × ids in the worst
+## case): an honest candidate filter for small scenes, not an index.
 struct Grid
   cell: Float = 64.0
   entries: List[Entry] = []

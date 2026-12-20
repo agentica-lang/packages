@@ -81,7 +81,7 @@ end
 
 ### `GameLoop.steps_ready(loop: Loop) -> Int`
 
-Fixed steps the accumulator holds now. A paused loop, or one whose `fixed` is not positive, holds none. Take them with `stepped` until this reads 0.
+Fixed steps the accumulator holds now. A paused loop, or one whose `fixed` is not positive, holds none. A hand-built negative accumulator holds none either (never a negative count), and `advance` clamps its `alpha` to 0.0. Take them with `stepped` until this reads 0.
 
 ```agentica
 import GameLoop from "pkg/game-loop/game_loop"
