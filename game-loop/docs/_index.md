@@ -5,7 +5,15 @@ category: Games
 keywords: [games, fixed-timestep]
 ---
 
-`game-loop` is a fixed-timestep game loop in pure Agentica. The simulation advances in steps of `fixed` seconds however irregular the frames are, rendering interpolates between the last two simulation states with `alpha` (`between`), and a frame grants at most `max_steps` steps, so time past the cap is dropped and a stall never spirals. The type is `Loop`; `advance(loop, now_ns)` is the pure core with the clock injected and `advance_now(loop)` reads `Time.monotonic_ns()`. The loop never waits and never draws, so the same module runs over any screen and the host glue owns both.
+`game-loop` is a fixed-timestep game loop in pure Agentica.
+
+The simulation advances in steps of `fixed` seconds, however irregular the frames are. Rendering then interpolates between the last two simulation states with `alpha` (see `between`).
+
+One frame grants at most `max_steps` steps, so time past the cap is dropped and a stall never spirals into catch-up work.
+
+The loop never waits and never draws. The host glue owns both, so the same module runs over any screen.
+
+## Install
 
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
@@ -20,24 +28,38 @@ That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 game-loop = { git = "https://github.com/agentica-lang/packages", tag = "game-loop-0.1.0", subdir = "game-loop" }
 ```
 
+## An example
+
+A clock reads 50 ms. Three fixed steps are owed. The player moves in each step, and the drawn position interpolates with the leftover `alpha`:
+
 ```agentica
 import GameLoop from "pkg/game-loop/game_loop"
 
 def main() -> Void
   loop = GameLoop.advance(GameLoop.Loop(last_ns: 0, since_ns: 0), 50000000)
-  puts(GameLoop.steps_ready(loop))
+  x = 0.0
+  while GameLoop.steps_ready(loop) > 0
+    x = x + 10.0 * loop.fixed
+    loop = GameLoop.stepped(loop)
+  end
+
+  puts(x)
+  puts(GameLoop.between(x, x + 10.0 * loop.fixed, loop.alpha))
 end
 ```
 
 ```output
-3
+0.48
+0.5
 ```
+
+The type is `Loop`. `advance(loop, now_ns)` is the pure core, with the clock injected. `advance_now(loop)` reads `Time.monotonic_ns()` instead, for the host glue.
 
 ## API
 
 ### `Loop`
 
-The pace of a program: the fixed step (`fixed`), what is owed of it (`acc`, `alpha`), the cap on steps a frame grants (`max_steps`, `max_frame`), the pause flag, and the frame rate measured over half-second windows (`frames`, `since_ns`, `fps`). Build one with `new_loop`, or by hand with named fields as the examples do; `alpha` reads between the last two simulation states once the owed steps are drained.
+The pace of a program: the fixed step (`fixed`), what is owed of it (`acc`, `alpha`), the cap on steps a frame grants (`max_steps`, `max_frame`), the pause flag, and the frame rate measured over half-second windows (`frames`, `since_ns`, `fps`). Build one with `new_loop`, or by hand with named fields as the examples do. `alpha` reads between the last two simulation states once the owed steps are drained.
 
 ### `GameLoop.new_loop(fixed: Float = 0.016, max_steps: Int = 5, max_frame: Float = 0.25) -> Loop`
 
@@ -78,6 +100,19 @@ end
 ### `GameLoop.advance_now(loop: Loop) -> Loop`
 
 `advance` with the monotonic clock read here. This one reads the clock, so a test that needs the same run twice uses `advance` with `now_ns` given.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.advance_now(GameLoop.new_loop())
+  puts(GameLoop.steps_ready(loop) >= 0)
+end
+```
+
+```output
+true
+```
 
 ### `GameLoop.steps_ready(loop: Loop) -> Int`
 
@@ -154,9 +189,22 @@ end
 
 Resuming re-reads the clock on the next `advance`, so the paused time is never simulated. This one reads the clock; `resume_at` is its pure mirror.
 
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.Loop(last_ns: 0, since_ns: 0, paused: true)
+  puts(GameLoop.resume(loop).paused)
+end
+```
+
+```output
+false
+```
+
 ### `GameLoop.between(prev: Float, now: Float, alpha: Float) -> Float`
 
-Between two states of a value: `alpha` 0.0 is `prev`, 1.0 is `now`, and anything outside clamps to the ends. Read `alpha` after draining the owed steps (`steps_ready` is 0), as the fixture does: then it sits between the last two states.
+Between two states of a value: `alpha` 0.0 is `prev`, 1.0 is `now`, and anything outside clamps to the ends. Read `alpha` after draining the owed steps (`steps_ready` is 0), as the example above does: then it sits between the last two states.
 
 ```agentica
 import GameLoop from "pkg/game-loop/game_loop"

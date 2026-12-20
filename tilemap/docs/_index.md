@@ -5,7 +5,15 @@ category: Games
 keywords: [games, tiles, atlas]
 ---
 
-`tilemap` is a grid of tiles over an atlas in pure Agentica: which tile sits in each cell, and where each cell draws. Pure data in and out; the glue owns the atlas image and paints through `each`, with the rect `atlas_rect` cuts for the tile. A cell with tile -1 is empty and draws nothing, and reading outside the grid is empty too.
+`tilemap` is a grid of tiles over an atlas, in pure Agentica.
+
+It holds which tile sits in each cell, and where each cell draws. The glue owns the atlas image and paints through `each`, with the rect `atlas_rect` cuts for the tile.
+
+A cell with tile -1 is empty and draws nothing. Reading outside the grid is empty too.
+
+Use it per level: fill or load the grid, set cells with `with_tile`, then walk the filled cells with `each` and draw each atlas slice in place.
+
+## Install
 
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
@@ -20,17 +28,38 @@ That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 tilemap = { git = "https://github.com/agentica-lang/packages", tag = "tilemap-0.1.0", subdir = "tilemap" }
 ```
 
+## An example
+
+A small map has holes at two cells. Fill one hole with a new tile, cut that tile's rect from a four-column atlas, and add up the tiles `each` visits:
+
 ```agentica
 import TileMap from "pkg/tilemap/tilemap"
 
 def main() -> Void
-  map = TileMap.new_map(3, 2, 16.0, 8.0, 5)
-  puts(TileMap.tile_at(map, 2, 1))
+  map = TileMap.from_tiles(3, 2, 16.0, 8.0, [1, -1, 3, 4, 5, -1])
+  puts(TileMap.tile_at(map, 2, 0))
+  map = TileMap.with_tile(map, 1, 0, 7)
+  puts(TileMap.tile_at(map, 1, 0))
+  rect = TileMap.atlas_rect(7, 4, 16, 16)
+  puts(rect.x)
+  puts(rect.y)
+  seen: Channel[Int] = Channel.new(16)
+  TileMap.each(map, 0.0, 0.0, ->(placed) { _ = seen.send(placed.tile, 0) })
+  total = 0
+  for _ in 0...5
+    total = total + seen.recv(0).unwrap_or(0)
+  end
+
+  puts(total)
 end
 ```
 
 ```output
-5
+3
+7
+48
+16
+20
 ```
 
 ## API
@@ -85,6 +114,21 @@ end
 
 The tile in the cell at column `x`, row `y`; -1 outside the grid, so reading outside is empty too.
 
+```agentica
+import TileMap from "pkg/tilemap/tilemap"
+
+def main() -> Void
+  map = TileMap.from_tiles(3, 2, 16.0, 8.0, [1, 2, 3, 4, 5, 6])
+  puts(TileMap.tile_at(map, 2, 1))
+  puts(TileMap.tile_at(map, 9, 9))
+end
+```
+
+```output
+6
+-1
+```
+
 ### `TileMap.with_tile(map: TileMap, x: Int, y: Int, tile: Int) -> TileMap`
 
 The map with the cell at column `x`, row `y` set to `tile`; the map it was called on keeps its tile. A cell outside the grid leaves the map unchanged.
@@ -118,6 +162,21 @@ end
 16
 ```
 
+```agentica
+import TileMap from "pkg/tilemap/tilemap"
+
+def main() -> Void
+  empty = TileMap.atlas_rect(-1, 4, 16, 16)
+  puts(empty.x)
+  puts(empty.w)
+end
+```
+
+```output
+0
+0
+```
+
 ### `TileMap.each(map: TileMap, origin_x: Float, origin_y: Float, draw: Fn[Placed, Void]) -> Void`
 
 Call `draw` on every filled cell in row order, at the origin plus the cell's offset by `cell_w` and `cell_h`. The glue draws the atlas slice of `placed.tile` there; this module paints nothing.
@@ -135,4 +194,21 @@ end
 
 ```output
 1
+```
+
+```agentica
+import TileMap from "pkg/tilemap/tilemap"
+
+def main() -> Void
+  map = TileMap.from_tiles(3, 2, 16.0, 8.0, [1, -1, 3, 4, 5, -1])
+  seen: Channel[Float] = Channel.new(16)
+  TileMap.each(map, 10.0, 20.0, ->(placed) { _ = seen.send(placed.x, 0) })
+  puts(seen.recv(0).unwrap_or(-1.0))
+  puts(seen.recv(0).unwrap_or(-1.0))
+end
+```
+
+```output
+10.0
+42.0
 ```

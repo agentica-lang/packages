@@ -5,7 +5,13 @@ category: Games
 keywords: [games, animation, tweens]
 ---
 
-`animation` is sprite animation over plain frame data, and small tweens between two values, in pure Agentica. A `Clip` is a count of frames at a rate; `advance` moves a `Player` through it in one of the `Play` modes (`Loop`, `Once` or `PingPong`) and the glue picks `player.frame` each draw. `source` slices an atlas by arithmetic, so pixels live in the glue. `Ease` gives the easing of a `Tween` between two values (`Linear`, `Smooth`, `OutCubic`, `InOut`), read with `value`.
+`animation` is sprite animation over plain frame data, and small tweens between two values, in pure Agentica.
+
+A `Clip` is a count of frames at a rate. `advance` moves a `Player` through it in one of the `Play` modes: `Loop`, `Once`, or `PingPong`. The glue picks `player.frame` at each draw.
+
+`source` slices an atlas by arithmetic, so the pixels live in the glue. `Ease` gives the easing of a `Tween` between two values, read with `value`.
+
+## Install
 
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
@@ -20,17 +26,36 @@ That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 animation = { git = "https://github.com/agentica-lang/packages", tag = "animation-0.1.0", subdir = "animation" }
 ```
 
+## An example
+
+A four-frame clip plays there and back. Each step of a tenth of a second lands on the next frame. Then a frame is cut from an atlas, and a tween runs half-way:
+
 ```agentica
 import Animation from "pkg/animation/animation"
 
 def main() -> Void
-  player = Animation.new_player(Animation.Clip(frames: 4, fps: 8.0))
-  puts(Animation.advance(player, 0.125).frame)
+  clip = Animation.Clip(frames: 4, fps: 10.0, play: Animation.Play.PingPong)
+  player = Animation.new_player(clip)
+  for _ in 0...6
+    player = Animation.advance(player, 0.1)
+    puts(player.frame)
+  end
+
+  puts(Animation.source(5, 2, 10.0, 20.0).x)
+  tween = Animation.new_tween(0.0, 100.0, 1.0, Animation.Ease.Smooth)
+  puts(Animation.value(Animation.advance_tween(tween, 0.5)))
 end
 ```
 
 ```output
 1
+2
+3
+2
+1
+0
+10.0
+50.0
 ```
 
 ## API
@@ -62,6 +87,23 @@ A value travelling from `from` to `to` over `duration` seconds, eased by `kind`,
 ### `Animation.new_player(clip: Clip) -> Player`
 
 A player of `clip`, at the first frame, not entered and not done.
+
+```agentica
+import Animation from "pkg/animation/animation"
+
+def main() -> Void
+  player = Animation.new_player(Animation.Clip(frames: 4, fps: 8.0))
+  puts(player.frame)
+  puts(player.entered)
+  puts(player.done)
+end
+```
+
+```output
+0
+false
+false
+```
 
 ### `Animation.advance(player: Player, dt: Float) -> Player`
 
@@ -133,13 +175,58 @@ end
 
 A tween from `from` to `to` over `duration` seconds, not yet advanced. A duration of 0 or less is already at its end (see `value`).
 
+```agentica
+import Animation from "pkg/animation/animation"
+
+def main() -> Void
+  tween = Animation.new_tween(2.0, 10.0, 2.0)
+  puts(Animation.value(tween))
+  puts(Animation.done?(tween))
+end
+```
+
+```output
+2.0
+false
+```
+
 ### `Animation.advance_tween(tween: Tween, dt: Float) -> Tween`
 
 Advance and keep the new tween; read it with `value` and `done?`. A negative step stands still: a finished tween never unfinishes.
 
+```agentica
+import Animation from "pkg/animation/animation"
+
+def main() -> Void
+  tween = Animation.new_tween(2.0, 10.0, 2.0)
+  puts(Animation.value(Animation.advance_tween(tween, -5.0)))
+  puts(Animation.value(Animation.advance_tween(tween, 99.0)))
+end
+```
+
+```output
+2.0
+10.0
+```
+
 ### `Animation.done?(tween: Tween) -> Bool`
 
 Whether the tween has arrived: its duration is 0 or less, or `elapsed` has reached it.
+
+```agentica
+import Animation from "pkg/animation/animation"
+
+def main() -> Void
+  puts(Animation.done?(Animation.new_tween(2.0, 10.0, 0.0)))
+  tween = Animation.advance_tween(Animation.new_tween(2.0, 10.0, 2.0), 2.0)
+  puts(Animation.done?(tween))
+end
+```
+
+```output
+true
+true
+```
 
 ### `Animation.value(tween: Tween) -> Float`
 

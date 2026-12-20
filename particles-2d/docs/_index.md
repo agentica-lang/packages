@@ -5,7 +5,15 @@ category: Games
 keywords: [games, particles]
 ---
 
-`particles-2d` is a particle pool and emitters over plain data in pure Agentica: position, velocity, age, size, color, and a `kind` the glue reads as it likes (a shape, a sprite, a frame). Sparks are born, rise or burst, fade, and are reused, never allocated again. Randomness is a caller-given `seed` advanced per spawn (`noise`), so a run is reproducible and the module needs no clock or entropy of its own. Drawing stays in the glue through `each`.
+`particles-2d` is a particle pool and emitters over plain data, in pure Agentica.
+
+Each spark holds a position, a velocity, an age, a size and a color. It also holds a `kind` the glue reads as it likes: a shape, a sprite, or a frame.
+
+Sparks are born, rise or burst, fade, and are reused. They are never allocated again. The pool stays the size it was made with.
+
+Randomness is a caller-given `seed`, advanced per spawn (`noise`), so a run is reproducible. The module needs no clock or entropy of its own. Drawing stays in the glue, through `each`.
+
+## Install
 
 Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
@@ -20,17 +28,35 @@ That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 particles-2d = { git = "https://github.com/agentica-lang/packages", tag = "particles-2d-0.1.0", subdir = "particles-2d" }
 ```
 
+## An example
+
+Embers rise from a point for half a second. The pool updates, the sparks have moved up, and the glue counts what `each` calls on it:
+
 ```agentica
 import Particles from "pkg/particles-2d/particles"
 
 def main() -> Void
-  pool = Particles.burst(Particles.new_pool(10), 0.0, 0.0, 4, Particles.embers(0.0, 0.0), 15)
+  pool = Particles.new_pool(50)
+  made = Particles.emit(pool, Particles.embers(0.0, 0.0), 0.5, 7)
+  pool = Particles.update(made.pool, 0.1, 0.0, 1.0)
   puts(Particles.alive_count(pool))
+  live = Particles.alive(pool)
+  puts(live[0].y < 0.0)
+  seen: Channel[Int] = Channel.new(16)
+  Particles.each(pool, ->(_) { _ = seen.send(1, 0) })
+  total = 0
+  for _ in 0...13
+    total = total + seen.recv(0).unwrap_or(0)
+  end
+
+  puts(total)
 end
 ```
 
 ```output
-4
+13
+true
+13
 ```
 
 ## API
@@ -71,9 +97,39 @@ end
 
 The sparks up now, in pool order: what the glue draws.
 
+```agentica
+import Particles from "pkg/particles-2d/particles"
+
+def main() -> Void
+  pool = Particles.burst(Particles.new_pool(10), 0.0, 0.0, 4, Particles.embers(0.0, 0.0), 15)
+  puts(Particles.alive(pool).size)
+  puts(Particles.alive(pool)[0].age < Particles.alive(pool)[0].life)
+end
+```
+
+```output
+4
+true
+```
+
 ### `Particles.alive_count(pool: Pool) -> Int`
 
 How many sparks are up now: the size of `alive`.
+
+```agentica
+import Particles from "pkg/particles-2d/particles"
+
+def main() -> Void
+  puts(Particles.alive_count(Particles.new_pool(3)))
+  pool = Particles.burst(Particles.new_pool(10), 0.0, 0.0, 4, Particles.embers(0.0, 0.0), 15)
+  puts(Particles.alive_count(pool))
+end
+```
+
+```output
+0
+4
+```
 
 ### `Particles.each(pool: Pool, draw: Fn[Particle, Void]) -> Void`
 
@@ -138,6 +194,21 @@ end
 ### `Particles.burst(pool: Pool, x: Float, y: Float, count: Int, emitter: Emitter, seed: Int) -> Pool`
 
 Born at once: `count` sparks from `x`, `y` at `emitter`'s spreads, aimed from `emitter`'s direction. A hit burst is this with count > 0 and a wide spread; ambient embers are a rate through `emit`. The caller sizes `count` (0 or more, around the pool's capacity): past a full pool the later sparks replace earlier ones in rotation. Speeds are never negative, a life under 0.05 seconds counts as 0.05, and a size under 0.5 counts as 0.5.
+
+```agentica
+import Particles from "pkg/particles-2d/particles"
+
+def main() -> Void
+  pool = Particles.burst(Particles.new_pool(10), 5.0, 5.0, 3, Particles.sparks(5.0, 5.0), 15)
+  puts(Particles.alive_count(pool))
+  puts(Particles.alive(pool)[0].x)
+end
+```
+
+```output
+3
+5.0
+```
 
 ### `Particles.embers(x: Float, y: Float, color: Int = 0xFFFDD34D) -> Emitter`
 
