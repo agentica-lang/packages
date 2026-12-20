@@ -93,6 +93,18 @@ def two_bytes_be(value: Int) -> Bytes
   Bytes.from_list([value.shift_right(8).bit_and(255), value.bit_and(255)]).unwrap!
 end
 
+# The extended length of a frame, big-endian in 2 or 8 bytes, read by hand: `Binary.read_u16_be` wraps through
+# `Int.wrap_uint16`, which is outside the micro profile. Eight 0xFF bytes give -1, as the signed reader did, and
+# `check_head` refuses the length either way.
+def be_length(bytes: Bytes) -> Int
+  value = 0
+  for byte in bytes
+    value = value.shift_left(8).bit_or(byte)
+  end
+
+  value
+end
+
 ## The data with the mask taken on or off: each byte is xor-ed with the byte of the key at its place mod 4.
 def mask(data: Bytes, key: Bytes) -> Bytes
   return data if key.empty? or data.empty?
@@ -142,10 +154,10 @@ def complete(head: Head, tail: Bytes) -> Head
   length = head.length
   used = 0
   if head.length == 126
-    length = Binary.read_u16_be(tail, 0).unwrap!.to_i
+    length = be_length(tail.slice(0, 2))
     used = 2
   elsif head.length == 127
-    length = Binary.read_i64_be(tail, 0).unwrap_or(-1)
+    length = be_length(tail.slice(0, 8))
     used = 8
   end
 
