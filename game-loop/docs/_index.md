@@ -35,15 +35,137 @@ end
 
 ## API
 
-Types: Loop.
+### `Loop`
 
-- `def new_loop(fixed: Float = 0.016, max_steps: Int = 5, max_frame: Float = 0.25) -> Loop`
-- `def advance(loop: Loop, now_ns: Int) -> Loop`
-- `def advance_now(loop: Loop) -> Loop = advance(loop, Time.monotonic_ns())`
-- `def steps_ready(loop: Loop) -> Int`
-- `def stepped(loop: Loop) -> Loop`
-- `def pause(loop: Loop) -> Loop = loop.with(paused: true, acc: 0.0, alpha: 0.0)`
-- `def resume_at(loop: Loop, now_ns: Int) -> Loop = loop.with(paused: false, last_ns: now_ns)`
-- `def resume(loop: Loop) -> Loop = resume_at(loop, Time.monotonic_ns())`
-- `def between(prev: Float, now: Float, alpha: Float) -> Float`
-- `def fraction(acc: Float, fixed: Float) -> Float`
+The pace of a program: the fixed step (`fixed`), what is owed of it (`acc`, `alpha`), the cap on steps a frame grants (`max_steps`, `max_frame`), the pause flag, and the frame rate measured over half-second windows (`frames`, `since_ns`, `fps`). Build one with `new_loop`, or by hand with named fields as the examples do; `alpha` reads between the last two simulation states once the owed steps are drained.
+
+### `GameLoop.new_loop(fixed: Float = 0.016, max_steps: Int = 5, max_frame: Float = 0.25) -> Loop`
+
+A loop at 60 steps a second, started now. Out-of-range settings are clamped here instead of failing later: a non-positive `fixed` takes the default step, `max_steps` under 1 takes 1, and a negative `max_frame` takes 0.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.new_loop(fixed: 0.0, max_steps: 0, max_frame: -1.0)
+  puts(loop.fixed)
+  puts(loop.max_steps)
+end
+```
+
+```output
+0.016
+1
+```
+
+### `GameLoop.advance(loop: Loop, now_ns: Int) -> Loop`
+
+The loop for a clock that reads `now_ns`: the elapsed time, clamped to `max_frame` and capped at `max_steps` steps, joins what is owed. While paused the clock still moves, so resuming grants no catch-up burst. A backwards clock counts as no time passing.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.advance(GameLoop.Loop(last_ns: 0, since_ns: 0), 10000000000)
+  puts(GameLoop.steps_ready(loop))
+end
+```
+
+```output
+5
+```
+
+### `GameLoop.advance_now(loop: Loop) -> Loop`
+
+`advance` with the monotonic clock read here. This one reads the clock, so a test that needs the same run twice uses `advance` with `now_ns` given.
+
+### `GameLoop.steps_ready(loop: Loop) -> Int`
+
+Fixed steps the accumulator holds now. A paused loop, or one whose `fixed` is not positive, holds none. Take them with `stepped` until this reads 0.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.advance(GameLoop.Loop(last_ns: 0, since_ns: 0), 50000000)
+  puts(GameLoop.steps_ready(loop))
+end
+```
+
+```output
+3
+```
+
+### `GameLoop.stepped(loop: Loop) -> Loop`
+
+One fixed step spent: the accumulator drops by `fixed` and `alpha` follows what is left. Spending with none owed changes nothing.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.advance(GameLoop.Loop(last_ns: 0, since_ns: 0), 50000000)
+  loop = GameLoop.stepped(GameLoop.stepped(GameLoop.stepped(loop)))
+  puts(GameLoop.steps_ready(loop))
+end
+```
+
+```output
+0
+```
+
+### `GameLoop.pause(loop: Loop) -> Loop`
+
+Pause the loop and drop what is owed, so a paused loop holds no steps and `advance` keeps only the clock moving.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.advance(GameLoop.Loop(last_ns: 0, since_ns: 0), 50000000)
+  paused = GameLoop.pause(loop)
+  puts(GameLoop.steps_ready(GameLoop.advance(paused, 900000000)))
+end
+```
+
+```output
+0
+```
+
+### `GameLoop.resume_at(loop: Loop, now_ns: Int) -> Loop`
+
+Resuming at `now_ns`: the paused time stands still for the loop, so the next `advance` grants no catch-up burst. The pure mirror of `resume`, with the clock injected.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  loop = GameLoop.advance(GameLoop.Loop(last_ns: 0, since_ns: 0), 50000000)
+  resumed = GameLoop.resume_at(GameLoop.pause(loop), 1000000000)
+  puts(GameLoop.steps_ready(GameLoop.advance(resumed, 1016000000)))
+end
+```
+
+```output
+1
+```
+
+### `GameLoop.resume(loop: Loop) -> Loop`
+
+Resuming re-reads the clock on the next `advance`, so the paused time is never simulated. This one reads the clock; `resume_at` is its pure mirror.
+
+### `GameLoop.between(prev: Float, now: Float, alpha: Float) -> Float`
+
+Between two states of a value: `alpha` 0.0 is `prev`, 1.0 is `now`, and anything outside clamps to the ends. Read `alpha` after draining the owed steps (`steps_ready` is 0), as the fixture does: then it sits between the last two states.
+
+```agentica
+import GameLoop from "pkg/game-loop/game_loop"
+
+def main() -> Void
+  puts(GameLoop.between(0.0, 10.0, 0.125))
+end
+```
+
+```output
+1.25
+```

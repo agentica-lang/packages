@@ -66,6 +66,23 @@ def test_camera2d() -> Result[Void]
     approx(Camera2D.zoomed(dead_range, 3.0).zoom, 3.0) and approx(Camera2D.zoomed(dead_range, 100.0).zoom, 8.0),
   )
 
+  low_range = Camera2D.Camera2D(min_zoom: 0.0, max_zoom: 2.0, view_w: 100.0, view_h: 100.0)
+  try must(
+    "camera zoomed reads a range starting at 0 from its top",
+    approx(Camera2D.zoomed(low_range, 0.5).zoom, 2.0) and approx(Camera2D.zoomed(low_range, 5.0).zoom, 2.0),
+  )
+
+  negative_low = Camera2D.Camera2D(min_zoom: -1.0, max_zoom: 3.0, view_w: 100.0, view_h: 100.0)
+  try must("camera zoomed reads a negative low from its top", approx(Camera2D.zoomed(negative_low, 1.0).zoom, 3.0))
+
+  small_view = Camera2D.new_camera(100.0, 100.0)
+  try must("camera box reaching the corner is visible", Camera2D.visible_box?(small_view, 40.0, 40.0, 10.0, 10.0))
+  try must(
+    "camera box past the corner is not visible",
+    not Camera2D.visible_box?(small_view, 60.0, 60.0, 10.0, 10.0) and
+    not Camera2D.visible_box?(small_view, 0.0, 60.0, 10.0, 10.0),
+  )
+
   panned = Camera2D.pan_by(Camera2D.new_camera(400.0, 800.0), 5.0, -3.0)
   try must("camera pan_by moves the center", approx(panned.x, 5.0) and approx(panned.y, -3.0))
   zoom_factor = Camera2D.zoom_by(cam, 2.0)
