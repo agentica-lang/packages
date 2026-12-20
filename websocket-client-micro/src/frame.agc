@@ -239,7 +239,7 @@ def parse_close(payload: Bytes) -> Closing
 
   return Closing.Invalid(Problem(code: CLOSE_PROTOCOL, reason: "a close frame of one byte")) if payload.size == 1
 
-  code = Binary.read_u16_be(payload, 0).unwrap!.to_i
+  code = be_length(payload.slice(0, 2))
   return Closing.Invalid(Problem(code: CLOSE_PROTOCOL, reason: "invalid close code #{code}")) if not valid_code?(code)
 
   case String.from_bytes(payload.drop(2))
