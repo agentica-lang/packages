@@ -79,12 +79,18 @@ def encode(opcode: Int, payload: Bytes, key: Bytes) -> Bytes
   if size >= 65536
     length = Bytes.concat([Bytes.from_list([128 + 127]).unwrap!, Binary.write_i64_be(size)])
   elsif size >= 126
-    length = Bytes.concat([Bytes.from_list([128 + 126]).unwrap!, Binary.write_u16_be(size.to_uint16.unwrap!)])
+    length = Bytes.concat([Bytes.from_list([128 + 126]).unwrap!, two_bytes_be(size)])
   else
     length = Bytes.from_list([128 + size]).unwrap!
   end
 
   Bytes.concat([first, length, key, mask(payload, key)])
+end
+
+# A number from 0 to 65535 as its two big-endian bytes. Written by hand because `Int.to_uint16` is outside the
+# micro profile: the frame lengths and the close codes are the only sixteen-bit values this package writes.
+def two_bytes_be(value: Int) -> Bytes
+  Bytes.from_list([value.shift_right(8).bit_and(255), value.bit_and(255)]).unwrap!
 end
 
 ## The data with the mask taken on or off: each byte is xor-ed with the byte of the key at its place mod 4.
@@ -237,7 +243,7 @@ def close_payload(code: Int, reason: String) -> Result[Bytes]
 
   return error("the close reason is at most #{REASON_BYTES} bytes") if reason.bytes.size > REASON_BYTES
 
-  ok(Bytes.concat([Binary.write_u16_be(code.to_uint16.unwrap!), reason.bytes]))
+  ok(Bytes.concat([two_bytes_be(code), reason.bytes]))
 end
 
 ## True for a close code that a peer may send: 1000 to 1014 except 1004 to 1006, and 3000 to 4999.
