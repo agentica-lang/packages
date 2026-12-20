@@ -567,6 +567,14 @@ s3/                  an S3 client (AWS S3, MinIO, rustfs): src/s3.agc is the API
                      src/service.agc the calls; test/ has the unit tests (test/sigv4_test.agc has the AWS vectors); specs/ has
                      the features, which use fixtures/s3_stub.py (a loopback S3 server on Python's standard library
                      with scripted errors; with S3_TEST_ENDPOINT the specs run on a real server instead)
+skills/              lists and reads Agent Skills (`skills/<name>/SKILL.md` and Markdown references) of a project's direct
+                     dependencies and workspace dependency members from `agentica.lock` (a tool package:
+                     `agentica deps/skills/cli.agc`): cli.agc is the command, src/project.agc finds `agentica.toml`,
+                     reads the lock and resolves local paths and workspace members, src/fetch.agc fetches git commits
+                     (depth 1, bare temp repo, `ls-tree` and `cat-file`, no checkout) into `<cache>/agentica-skills/`,
+                     src/skills.agc scans `skills/`, extracts front-matter descriptions, escapes control characters and
+                     lists `agentica doc` fallbacks; specs/skills.feature has the hermetic end-to-end specs with local
+                     git repos and test/skills_test.agc has the pure unit tests
 smtp/                an SMTP client: src/smtp.agc is the API (send, connect, send_message, quit, close, error_code,
                      error_summary, loopback?; it exports the Message, Field and Envelope of the message module), src/message.agc the message (headers, addresses, encoded words, bodies, all pure); test/ has
                      the unit test of the message; specs/ has the features, whose peer is fixtures/smtp_peer.agc (an SMTP
