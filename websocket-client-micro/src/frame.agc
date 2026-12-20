@@ -79,12 +79,30 @@ def encode(opcode: Int, payload: Bytes, key: Bytes) -> Bytes
   if size >= 65536
     length = Bytes.concat([Bytes.from_list([128 + 127]).unwrap!, Binary.write_i64_be(size)])
   elsif size >= 126
-    length = Bytes.concat([Bytes.from_list([128 + 126]).unwrap!, Binary.write_u16_be(size.to_uint16.unwrap!)])
+    length = Bytes.concat([Bytes.from_list([128 + 126]).unwrap!, two_bytes_be(size)])
   else
     length = Bytes.from_list([128 + size]).unwrap!
   end
 
   Bytes.concat([first, length, key, mask(payload, key)])
+end
+
+# A number from 0 to 65535 as its two big-endian bytes. Written by hand because `Int.to_uint16` is outside the
+# micro profile: the frame lengths and the close codes are the only sixteen-bit values this package writes.
+def two_bytes_be(value: Int) -> Bytes
+  Bytes.from_list([value.shift_right(8).bit_and(255), value.bit_and(255)]).unwrap!
+end
+
+# The extended length of a frame, big-endian in 2 or 8 bytes, read by hand: `Binary.read_u16_be` wraps through
+# `Int.wrap_uint16`, which is outside the micro profile. Eight 0xFF bytes give -1, as the signed reader did, and
+# `check_head` refuses the length either way.
+def be_length(bytes: Bytes) -> Int
+  value = 0
+  for byte in bytes
+    value = value.shift_left(8).bit_or(byte)
+  end
+
+  value
 end
 
 ## The data with the mask taken on or off: each byte is xor-ed with the byte of the key at its place mod 4.
@@ -136,10 +154,10 @@ def complete(head: Head, tail: Bytes) -> Head
   length = head.length
   used = 0
   if head.length == 126
-    length = Binary.read_u16_be(tail, 0).unwrap!.to_i
+    length = be_length(tail.slice(0, 2))
     used = 2
   elsif head.length == 127
-    length = Binary.read_i64_be(tail, 0).unwrap_or(-1)
+    length = be_length(tail.slice(0, 8))
     used = 8
   end
 
@@ -221,7 +239,7 @@ def parse_close(payload: Bytes) -> Closing
 
   return Closing.Invalid(Problem(code: CLOSE_PROTOCOL, reason: "a close frame of one byte")) if payload.size == 1
 
-  code = Binary.read_u16_be(payload, 0).unwrap!.to_i
+  code = be_length(payload.slice(0, 2))
   return Closing.Invalid(Problem(code: CLOSE_PROTOCOL, reason: "invalid close code #{code}")) if not valid_code?(code)
 
   case String.from_bytes(payload.drop(2))
@@ -237,7 +255,7 @@ def close_payload(code: Int, reason: String) -> Result[Bytes]
 
   return error("the close reason is at most #{REASON_BYTES} bytes") if reason.bytes.size > REASON_BYTES
 
-  ok(Bytes.concat([Binary.write_u16_be(code.to_uint16.unwrap!), reason.bytes]))
+  ok(Bytes.concat([two_bytes_be(code), reason.bytes]))
 end
 
 ## True for a close code that a peer may send: 1000 to 1014 except 1004 to 1006, and 3000 to 4999.
