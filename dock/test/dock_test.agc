@@ -367,6 +367,33 @@ def test_a_stop_does_not_wait_for_the_accept_timeout() -> Result[Void]
   Test.assert(spent < 250, "five stops of an idle server took #{spent} ms")
 end
 
+# A cancel does not wait, so a stop that did not either would leave handlers that still count.
+def test_no_handler_runs_after_a_stop() -> Result[Void]
+  turns: ATS[Int, Int] = ATS.new()
+  server = try Dock.start(Dock.Config(port: 0)) do |conn| count_for_ever(conn, turns) end
+  clients: List[TCP.Socket] = []
+  for _ in 0...8
+    clients = clients.push(try TCP.connect("127.0.0.1", server.port, 5000))
+  end
+
+  try await_stats(server) do |s| s.open == 8 end
+  try Dock.stop(server)
+  counted = turns.add(0, 0)
+  Task.sleep(50)
+  try Test.eq(turns.add(0, 0), counted)
+  for client in clients
+    TCP.close(client)
+  end
+
+  ok()
+end
+
+def count_for_ever(_conn: Dock.Conn, turns: ATS[Int, Int]) -> Void
+  while true
+    _ = turns.add(0, 1)
+  end
+end
+
 # The loop of the supervisor on a listener that the test closes under it.
 def test_a_closed_listener_ends_the_loop_with_an_error() -> Result[Void]
   listener = try TCP.listen("127.0.0.1", 0)
@@ -544,7 +571,7 @@ def test_stop_with_a_grace_lets_a_slow_client_get_what_was_queued() -> Result[Vo
   try Test.eq(TCP.recv_bytes(client, 1, 5000), ok("x".bytes))
   started = Time.now_ms
   stopper = Task.spawn do Dock.stop(server) end
-  # The client reads only after the stop began (it takes up to 100 ms to see it): the queue is what survives it.
+  # The client reads only after the stop began: the queue is what survives it.
   Task.sleep(300)
   got = try read_all(client)
   TCP.close(client)
