@@ -7,7 +7,7 @@ server wait.
 Needs Agentica 0.40.0 or later. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add dock https://github.com/agentica-lang/packages --tag dock-0.5.0 --subdir dock
+agentica add dock https://github.com/agentica-lang/packages --tag dock-0.5.1 --subdir dock
 ```
 
 The docs, with examples and the design: <https://www.agentica-lang.com/packages/dock/>.

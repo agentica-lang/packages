@@ -8,7 +8,7 @@ import {ClientParts, Config, Conn, Server, ServerParts} from "types"
 struct Boot
   config: Config
   handler: Fn[Conn, Void]
-  ready: Channel[Result[Int]]
+  ready: Channel[Result[TCP.Listener]]
   stop_signal: Channel[Bool]
   stats: ATS[Int, Int]
   watched: Channel[String]
@@ -32,7 +32,7 @@ def start(config: Config, handler: Fn[Conn, Void]) -> Result[Server]
     return error("dock: grace_ms must be 0 to #{MAX_GRACE_MS}, got #{config.grace_ms}")
   end
 
-  ready: Channel[Result[Int]] = Channel.new(1)
+  ready: Channel[Result[TCP.Listener]] = Channel.new(1)
   stop_signal: Channel[Bool] = Channel.new(1)
   stats: ATS[Int, Int] = ATS.new()
   watched: Channel[String] = Channel.new(WATCH_SLOTS)
@@ -48,8 +48,9 @@ def start(config: Config, handler: Fn[Conn, Void]) -> Result[Server]
 
   task = Task.spawn(&supervise, boot)
   answer = try ready.recv(START_WAIT_MS)
-  port = try answer
-  ok(Server(port: port, inside: ServerParts.Parts(stop_signal, task, stats, watched, config.grace_ms)))
+  listener = try answer
+  inside = ServerParts.Parts(stop_signal, listener, task, stats, watched, config.grace_ms)
+  ok(Server(port: TCP.local_port(listener), inside: inside))
 end
 
 ## `config` with `on_close` set. It takes a block, which captures what it needs (a struct field cannot hold a block
@@ -60,8 +61,10 @@ def on_close(config: Config, hook: Fn[Conn, Void]) -> Config = config.with(on_cl
 ## their queued bytes written. It can be called again: it gives the same result.
 def stop(server: Server) -> Result[Void]
   case server.inside
-    ServerParts.Parts(stop_signal, task, _, _, grace_ms) ->
+    ServerParts.Parts(stop_signal, listener, task, _, _, grace_ms) ->
+      # The signal goes first: it tells the loop that this close of the listener, which ends its accept, is a stop.
       stop_signal.close
+      TCP.close_listener(listener)
       wait_ms = STOP_WAIT_MS + grace_ms + CALLBACKS_MS
       case Task.await(task, wait_ms)
         Await.Done(result) -> result
@@ -75,14 +78,14 @@ end
 ## Waits until the server ends, with the error that ended it, if any.
 def wait(server: Server) -> Result[Void]
   case server.inside
-    ServerParts.Parts(_, task, _, _, _) -> Task.await(task)
+    ServerParts.Parts(_, _, task, _, _, _) -> Task.await(task)
   end
 end
 
 ## The counters now: open connections, accepted, refused, dropped and crashed. Safe from any task.
 def stats(server: Server) -> Counters.Stats
   case server.inside
-    ServerParts.Parts(_, _, table, _, _) -> Counters.snapshot(table)
+    ServerParts.Parts(_, _, _, table, _, _) -> Counters.snapshot(table)
   end
 end
 
@@ -91,7 +94,7 @@ end
 ## it can be called for more than one.
 def watch[R](server: Server, task: Task[R]) -> Void
   case server.inside
-    ServerParts.Parts(_, _, _, watched, _) -> Task.monitor(task, watched) do |down| describe(down) end
+    ServerParts.Parts(_, _, _, _, watched, _) -> Task.monitor(task, watched) do |down| describe(down) end
   end
 end
 
@@ -130,7 +133,9 @@ def accept_loop(listener: TCP.Listener, boot: Boot) -> Result[Void]
         end
 
       error(e) ->
-        if e.message.include?(LISTENER_CLOSED)
+        if boot.stop_signal.closed?
+          running = false
+        elsif e.message.include?(LISTENER_CLOSED)
           outcome = error("dock: the listener closed: #{e.message}")
           running = false
         else
@@ -162,6 +167,8 @@ def accept_loop(listener: TCP.Listener, boot: Boot) -> Result[Void]
     close_entry(entry, boot)
   end
 
+  await_ends(live, downs)
+
   # The callbacks get a moment, so a stop does not cut one that was just started; one that is still running after it is
   # left as it is, and the count is what tells (a callback that crashed has ended too).
   deadline = Time.now_ms + CALLBACKS_MS
@@ -174,8 +181,8 @@ end
 
 private
 
-# How long one accept waits. It is also the longest a stop, or the close of the socket of a crashed handler, can
-# take, and the pause after an accept that fails at once (EMFILE), so that error cannot spin.
+# How long one accept waits. It is also the longest the close of the socket of a crashed handler can take, and the
+# pause after an accept that fails at once (EMFILE), so that error cannot spin.
 ACCEPT_MS = 100
 # How long `start` waits for the supervisor to listen, and `stop` for it to finish.
 START_WAIT_MS = 5000
@@ -186,6 +193,8 @@ DRAIN_POLL_MS = 50
 # After a wait that found nothing the loop does not wait again for ACCEPT_MS, so a flood of refused connections is not
 # slowed down: the accept loop spends at most a third of its time waiting.
 SLOT_WAIT_MS = 50
+# How long a stop waits for the tasks it cancelled: each ends at its next turn, so this only bounds a busy machine.
+CANCELS_MS = 1000
 # How long a stop waits, at the end, for the `on_close` callbacks that are still running; it never cancels them.
 CALLBACKS_MS = 1000
 CALLBACKS_POLL_MS = 20
@@ -228,7 +237,7 @@ def supervise(boot: Boot) -> Result[Void]
       _ = boot.ready.send(error(e), 0)
       error(e)
     ok(listener) ->
-      _ = boot.ready.send(ok(TCP.local_port(listener)), 0)
+      _ = boot.ready.send(ok(listener), 0)
       accept_loop(listener, boot)
   end
 end
@@ -313,6 +322,18 @@ def close_entry(entry: Live, boot: Boot) -> Void
       _ = boot.stats.add(Counters.HOOKS, 1)
       task = Task.spawn(&run_hook, Callback(conn: entry.conn, run: hook))
       Task.monitor(task, boot.hook_ends) do |_down| boot.stats.add(Counters.HOOKS, -1) end
+  end
+end
+
+# A cancel does not wait, so without this `stop` could return while the tasks of the clients still run.
+def await_ends(cancelled: Map[Int, Live], downs: Channel[Ended]) -> Void
+  left = cancelled
+  deadline = Time.now_ms + CANCELS_MS
+  while not left.empty? and Time.now_ms < deadline
+    case downs.recv(at_least_1(deadline - Time.now_ms))
+      ok(ended) -> left = left.delete(ended.id)
+      error(_) -> return
+    end
   end
 end
 
