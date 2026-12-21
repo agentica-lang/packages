@@ -38,9 +38,9 @@ enum ClientParts
 end
 
 enum ServerParts
-  # The channel that is closed to stop the server, the supervisor task, the counters, the channel where `watch` sends
-  # the end of a task, and `grace_ms`.
-  Parts(Channel[Bool], Task[Result[Void]], ATS[Int, Int], Channel[String], Int)
+  # The channel that is closed to stop the server, the listener, the supervisor task, the counters, the channel where
+  # `watch` sends the end of a task, and `grace_ms`.
+  Parts(Channel[Bool], TCP.Listener, Task[Result[Void]], ATS[Int, Int], Channel[String], Int)
 end
 
 ## One client, given to the handler; do not build one. Talk to it with `Dock.send`, `Dock.recv` and `Dock.close`;

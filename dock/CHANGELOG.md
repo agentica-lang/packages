@@ -2,6 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1] - 2026-12-21
+
+### Fixed
+
+- `Dock.stop` ends the accept in progress, so stopping an idle server takes a few milliseconds instead of up to 100 ([#562](https://github.com/agentica-lang/packages/issues/562)).
+- `Dock.stop` returns after the tasks of the clients it cancelled have ended (it waits 1 second at most). Before, they could still run for a moment.
+
 ## [0.5.0] - 2026-11-30
 
 - **Breaking:** needs Agentica 0.40.0. `dock.agc` moved to `src/`, because Agentica 0.40 resolves `pkg/dock/dock` only inside `src/` of a package that has one; the import does not change.

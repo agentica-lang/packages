@@ -353,6 +353,20 @@ def test_the_cap_and_the_config_are_checked() -> Result[Void]
   Dock.stop(server)
 end
 
+# Each stop used to wait for the rest of an accept of 100 ms, so these took about 500 ms.
+def test_a_stop_does_not_wait_for_the_accept_timeout() -> Result[Void]
+  spent = 0
+  for _ in 0...5
+    server = try serve(&echo)
+    Task.sleep(5)
+    started = Time.monotonic_ms()
+    try Dock.stop(server)
+    spent += Time.monotonic_ms() - started
+  end
+
+  Test.assert(spent < 250, "five stops of an idle server took #{spent} ms")
+end
+
 # The loop of the supervisor on a listener that the test closes under it.
 def test_a_closed_listener_ends_the_loop_with_an_error() -> Result[Void]
   listener = try TCP.listen("127.0.0.1", 0)
@@ -556,7 +570,7 @@ end
 
 def running_callbacks(server: Dock.Server) -> Int
   case server.inside
-    Types.ServerParts.Parts(_, _, table, _, _) -> table.add(Counters.HOOKS, 0)
+    Types.ServerParts.Parts(_, _, _, table, _, _) -> table.add(Counters.HOOKS, 0)
   end
 end
 
