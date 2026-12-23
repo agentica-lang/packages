@@ -1,7 +1,7 @@
 ## Counters, gauges and histograms that the tasks of a program keep in memory, and their text for Prometheus.
 ##
-## A metric is made once, and gives a handle; a write with a handle is one step in a shared table (two for a histogram, a few for `count_to`)
-## and never fails, waits for a reader or stops the program. What cannot be written is counted in
+## A metric is made once, and gives a handle; a write with a handle is one step in a shared table (two for a histogram, a
+## few for `count_to`) and never fails, waits for a reader or stops the program. What cannot be written is counted in
 ## `metrics_problems_total`.
 ##
 ## Every number is kept as an integer, so the sums of many tasks are exact. `per_unit` says how many of what is written
@@ -256,10 +256,9 @@ end
 def only[M](family: Family[M]) -> M = family.handle.call(core(family, Store.only(family.store, family.definition)))
 
 # False for a write that would pass the most: the total then stays at the most, so a counter that is full never goes
-# back. The end of Int, where `ATS.add` halts, is far: 512 tasks would have to be between the two steps with
-# the largest
-# value. A `set` between them is lost, and a task cancelled there leaves the total to the next write: a page shows the
-# most until then (`Text`).
+# back. The end of Int, where `ATS.add` halts, is far: 512 tasks would have to be between the two steps with the largest
+# value. A `set`, or an `add` the other way, between them is lost, and a task cancelled there leaves the total to the
+# next write: a page shows the most until then (`Text`).
 def add_within(core: Core, slot: Int, by: Int) -> Bool
   total = core.table.add(slot, by)
   return true if total <= Store.MAX_TOTAL and total >= -Store.MAX_TOTAL

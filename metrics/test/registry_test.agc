@@ -36,6 +36,12 @@ def main() -> Void
       try has(registry, "hits_total 9")
       Test.eq(registry.totals.to_map.values.map { |total| total.value }, [9])
     end,
+    Test.test("a total past the most, whose task did not put it back, is the most on the page") do
+      registry = Registry.create(10)
+      slots = Registry.only(registry, try counter(registry, []))
+      slots.table.put(slots.first, Registry.MAX_TOTAL + 5)
+      has(registry, "hits_total #{Registry.MAX_TOTAL}")
+    end,
     Test.test("raising a counter leaves one total, with or without a page") do
       registry = Registry.create(10)
       slots = Registry.only(registry, try counter(registry, []))
