@@ -15,6 +15,7 @@ def main() -> Void
     "limit" -> limit(registry)
     "refused" -> refused(registry)
     "writes" -> writes(registry)
+    "full" -> full(registry)
     _ -> error("no such page")
   end
 
@@ -33,7 +34,7 @@ def kinds(registry: Metrics.Registry) -> Result[Void]
   Metrics.count(walk)
   Metrics.count(walk, 2)
   Metrics.count(Metrics.series(packets, ["chat", "in"]))
-  for _ in 1..1_024
+  for _ in 1..4
     Metrics.count(bytes, 9_007_199_254_740_991)
   end
 
@@ -81,6 +82,24 @@ def writes(registry: Metrics.Registry) -> Result[Void]
   Metrics.set_float(load, Float.from_bits(NAN_BITS.to_uint64!))
   Metrics.set_float(load, Float.from_bits(INFINITY_BITS.to_uint64!))
   Metrics.add(load, 9_223_372_036_854_775_807)
+  print(Metrics.text(registry))
+  ok()
+end
+
+# 512 of these are 2^62, the most a total may be.
+def full(registry: Metrics.Registry) -> Result[Void]
+  most = 9_007_199_254_740_992
+  hits = try Metrics.counter(registry, "hits_total", "Hits.")
+  level = try Metrics.gauge(registry, "level", "Level.")
+  depth = try Metrics.gauge(registry, "depth", "Depth.")
+  times = try Metrics.histogram(registry, "time_seconds", "Times.", [1])
+  for _ in 1..1_100
+    Metrics.count(hits, most)
+    Metrics.add(level, most)
+    Metrics.add(depth, -most)
+    Metrics.observe(times, most)
+  end
+
   print(Metrics.text(registry))
   ok()
 end

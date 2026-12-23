@@ -13,7 +13,7 @@ Feature: The page for Prometheus
       packets_total{kind="walk",way="in"} 3
       # HELP bytes_total Bytes read.
       # TYPE bytes_total counter
-      bytes_total 9223372036854774784
+      bytes_total 36028797018963964
       # HELP players Players online.
       # TYPE players gauge
       players 38
@@ -77,6 +77,36 @@ Feature: The page for Prometheus
       # TYPE metrics_problems_total counter
       metrics_problems_total{metric="hits_total",problem="value"} 1
       metrics_problems_total{metric="load_ratio",problem="value"} 3
+
+      """
+
+  Scenario: A total that is full refuses the next write, and does not stop the program
+    Given the program argument "full"
+    And the Agentica program "page.agc"
+    When the program exits with code 0 within 5000 milliseconds
+    Then stdout is:
+      """
+      # HELP hits_total Hits.
+      # TYPE hits_total counter
+      hits_total 4611686018427387904
+      # HELP level Level.
+      # TYPE level gauge
+      level 4611686018427387904
+      # HELP depth Depth.
+      # TYPE depth gauge
+      depth -4611686018427387904
+      # HELP time_seconds Times.
+      # TYPE time_seconds histogram
+      time_seconds_bucket{le="1"} 0
+      time_seconds_bucket{le="+Inf"} 512
+      time_seconds_sum 4611686018427387904
+      time_seconds_count 512
+      # HELP metrics_problems_total Series and writes that a metric refused.
+      # TYPE metrics_problems_total counter
+      metrics_problems_total{metric="depth",problem="value"} 588
+      metrics_problems_total{metric="hits_total",problem="value"} 588
+      metrics_problems_total{metric="level",problem="value"} 588
+      metrics_problems_total{metric="time_seconds",problem="value"} 588
 
       """
 

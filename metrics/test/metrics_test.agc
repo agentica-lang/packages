@@ -5,8 +5,8 @@ import Metrics from "../src/metrics"
 
 private
 
-COUNT_STEPS = 45
-OBSERVE_STEPS = 125
+COUNT_STEPS = 50
+OBSERVE_STEPS = 140
 
 def steps(body: Fn[Void]) -> Int
   before = System.Profile.steps()
@@ -31,13 +31,18 @@ def main() -> Void
       used = steps(-> { Metrics.observe(times, 15) })
       Test.assert(used <= OBSERVE_STEPS, "an observation took #{used} steps")
     end,
-    Test.test("the numbers of the process are read when the page is") do
+    Test.test("the numbers of the process are there from the start, and are read again for a page") do
       registry = Metrics.registry()
       read = try Metrics.process(registry)
-      try Test.assert(Metrics.text(registry).include?("agentica_heap_bytes 0\n"), "the heap was read too early")
-      page = Metrics.text(registry, [read])
-      try Test.assert(not page.include?("agentica_heap_bytes 0\n"), page)
-      Test.assert(page.include?("\nprocess_start_time_seconds "), page)
+      page = Metrics.text(registry)
+      try Test.assert(page.include?("\nprocess_start_time_seconds 1"), page)
+      try Test.assert(not page.include?("agentica_heap_bytes 0\n"), "the heap was not read when it was made")
+      waiting = Task.spawn(-> { Task.sleep(10_000) })
+      now = Task.pending_count
+      after = Metrics.text(registry, [read])
+      Task.cancel(waiting)
+      try Test.assert(not page.include?("agentica_tasks #{now}\n"), page)
+      Test.assert(after.include?("agentica_tasks #{now}\n"), after)
     end,
   ])
 end

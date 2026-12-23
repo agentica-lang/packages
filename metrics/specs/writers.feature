@@ -27,13 +27,36 @@ Feature: Many writers
 
       """
 
-  Scenario: Tasks that race for the last series never make more than the limit
+  Scenario: Tasks that race for the last series make exactly the limit and the shared one
     Given the program argument "limit"
     And the Agentica program "writers.agc"
     When the program exits with code 0 within 20000 milliseconds
     Then stdout is:
       """
-      no more than the limit and the shared one: true
+      series: 51
       hits: 800
+
+      """
+
+  Scenario: Tasks that race to make the same series take one place, so none is sent to the shared one
+    Given the program argument "same"
+    And the Agentica program "writers.agc"
+    When the program exits with code 0 within 20000 milliseconds
+    Then stdout is:
+      """
+      rounds with a wrong series: 0
+
+      """
+
+  Scenario: A counter that pages read at once raise to a total never goes back
+    Given the program argument "raise"
+    And the Agentica program "writers.agc"
+    When the program exits with code 0 within 20000 milliseconds
+    Then stdout is:
+      """
+      pages that went back: 0
+      # HELP seen_total Seen.
+      # TYPE seen_total counter
+      seen_total 24000
 
       """

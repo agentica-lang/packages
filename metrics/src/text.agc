@@ -6,6 +6,7 @@ import Registry from "registry"
 ## The metrics in the order they were made, the series of each by their labels.
 def page(registry: Registry.Registry) -> String
   series = registry.series.to_map.values.group_by(->(one) { one.definition })
+  raised = Registry.raised(registry)
   lines: List[String] = []
   for definition in Registry.definitions(registry)
     found = series.get(definition.id, [])
@@ -19,7 +20,8 @@ def page(registry: Registry.Registry) -> String
       if definition.kind == Registry.Kind.Histogram
         lines = histogram(lines, definition, bounds, one.labels, slots)
       else
-        lines = lines.push("#{definition.name}#{braces(one.labels)} #{number(read(slots, 0), definition.per_unit)}")
+        value = [read(slots, 0), raised.get(slots.first, MIN)].max.unwrap!
+        lines = lines.push("#{definition.name}#{braces(one.labels)} #{number(value, definition.per_unit)}")
       end
     end
   end
@@ -31,7 +33,12 @@ end
 
 private
 
-def read(slots: Registry.Slots, index: Int) -> Int = slots.table.get(slots.first + index).unwrap_or(0)
+MIN = -Registry.MAX_TOTAL
+
+# A total past the most is about to be taken back, so it is not shown: the counter would go back with it.
+def read(slots: Registry.Slots, index: Int) -> Int
+  slots.table.get(slots.first + index).unwrap_or(0).clamp(MIN, Registry.MAX_TOTAL)
+end
 
 def braces(labels: String) -> String
   return "" if labels == ""

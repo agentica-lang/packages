@@ -126,18 +126,16 @@ def count(counter: Counter, by: Int = 1) -> Void
   core = counter.core
   return refuse(core) if by < 0 or by > MAX_VALUE
 
-  _ = core.table.add(core.first, by)
+  add_within(core, by)
 end
 
 ## Raises a counter to a total that something else keeps, for a write just before the page is read. A `total` below the
-## counter changes nothing. For one task at a time, and not beside `count`.
+## counter changes nothing. Not for a counter that `count` writes to.
 def count_to(counter: Counter, total: Int) -> Void
   core = counter.core
   return refuse(core) if not fits?(total)
 
-  if total > core.table.get(core.first).unwrap_or(0)
-    core.table.put(core.first, total)
-  end
+  Store.raise_to(core.store, Store.Slots(table: core.table, first: core.first), total)
 end
 
 ## Sets a gauge.
@@ -153,7 +151,7 @@ def add(gauge: Gauge, by: Int) -> Void
   core = gauge.core
   return refuse(core) if not fits?(by)
 
-  _ = core.table.add(core.first, by)
+  add_within(core, by)
 end
 
 ## Puts one value in a histogram.
@@ -168,8 +166,14 @@ def observe(histogram: Histogram, value: Int) -> Void
     bucket += 1
   end
 
-  # The sum first: `Text` reads it last.
-  _ = core.table.add(core.first + size + 1, value)
+  # The sum first: `Text` reads it last. `add_within`, written out for the bucket that depends on it.
+  sum = core.first + size + 1
+  total = core.table.add(sum, value)
+  if total > Store.MAX_TOTAL or total < -Store.MAX_TOTAL
+    _ = core.table.add(sum, -value)
+    return refuse(core)
+  end
+
   _ = core.table.add(core.first + bucket, 1)
 end
 
@@ -207,22 +211,28 @@ def text(registry: Registry, before: List[Fn[Void]] = []) -> String
   Text.page(registry.store)
 end
 
-## Makes the metrics of the process (its start, its heap, its collections and its tasks), and gives the function that
-## reads them, for `before` of `text`.
+## Makes the metrics of the process (its heap, its collections, its tasks, and the time of this call as its start), and
+## gives the function that reads them again, for `before` of `text`.
 def process(registry: Registry) -> Result[Fn[Void]]
-  started = try gauge(registry, "process_start_time_seconds", "When the process started, in Unix time.", 1_000)
+  started = try gauge(
+    registry,
+    "process_start_time_seconds",
+    "When the program made its metrics, in Unix time.",
+    1_000,
+  )
+
   heap = try gauge(registry, "agentica_heap_bytes", "Memory that the heap has from the system.")
   collections = try counter(registry, "agentica_gc_collections_total", "Collections of the heap.")
   tasks = try gauge(registry, "agentica_tasks", "Tasks that have not ended, without main.")
   set(started, Time.now_ms)
+  read_process(heap, collections, tasks)
   read: Fn[Void] = -> { read_process(heap, collections, tasks) }
   ok(read)
 end
 
 private
 
-# 2^53: past it Prometheus, which reads every number as a Float, does not keep the last digits. It also keeps one bad
-# value from bringing a sum near the end of Int, where `ATS.add` halts.
+# 2^53: past it Prometheus, which reads every number as a Float, does not keep the last digits.
 MAX_VALUE = 9_007_199_254_740_992
 
 struct Core
@@ -252,6 +262,16 @@ def core[M](family: Family[M], slots: Store.Slots) -> Core
 end
 
 def only[M](family: Family[M]) -> M = family.handle.call(core(family, Store.only(family.store, family.definition)))
+
+# A total past the most is taken back, long before the end of Int, where `ATS.add` halts: 512 tasks would have to be
+# between the two steps with the largest value. A page does not show what is past the most (`Text`).
+def add_within(core: Core, by: Int) -> Void
+  total = core.table.add(core.first, by)
+  if total > Store.MAX_TOTAL or total < -Store.MAX_TOTAL
+    _ = core.table.add(core.first, -by)
+    refuse(core)
+  end
+end
 
 def fits?(value: Int) -> Bool = value >= -MAX_VALUE and value <= MAX_VALUE
 

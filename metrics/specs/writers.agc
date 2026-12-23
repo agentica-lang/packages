@@ -8,6 +8,8 @@ WRITERS = 8
 WRITES = 5_000
 KINDS = ["a", "b", "c"]
 MAX_SERIES = 50
+ROUNDS = 500
+PAGES = 3_000
 
 struct Shared
   registry: Metrics.Registry
@@ -20,6 +22,8 @@ def main() -> Void
   done = case System.args()[0]
     "totals" -> totals()
     "limit" -> limit()
+    "same" -> same()
+    "raise" -> raise_total()
     _ -> error("no such run")
   end
 
@@ -115,7 +119,7 @@ def limit() -> Result[Void]
     total += try line.split(" ").last.to_i
   end
 
-  puts("no more than the limit and the shared one: #{lines.size <= MAX_SERIES + 1}")
+  puts("series: #{lines.size}")
   puts("hits: #{total}")
   ok()
 end
@@ -126,4 +130,63 @@ def hit_many(hits: Metrics.Family[Metrics.Counter], task: Int) -> Result[Void]
   end
 
   ok()
+end
+
+# In every round each task asks for the same new values, and they are as many as the limit.
+def same() -> Result[Void]
+  shared = 0
+  for _ in 1..ROUNDS
+    registry = Metrics.registry(max_series: 4)
+    hits = try Metrics.counters(registry, "hits_total", "Hits.", ["kind"])
+    for done in Task.map((1..WRITERS).to_a, WRITERS, 20_000, ->(_) { hit_four(hits) })
+      try done
+    end
+
+    page = Metrics.text(registry)
+    if page.include?("other") or try value(page, "hits_total{kind=\"4\"}") != WRITERS.to_f
+      shared += 1
+    end
+  end
+
+  puts("rounds with a wrong series: #{shared}")
+  ok()
+end
+
+def hit_four(hits: Metrics.Family[Metrics.Counter]) -> Result[Void]
+  for i in 1..4
+    Metrics.count(Metrics.series(hits, ["#{i}"]))
+  end
+
+  ok()
+end
+
+# Every task is a page that reads the same total first, as pages asked for at the same time do.
+def raise_total() -> Result[Void]
+  registry = Metrics.registry()
+  seen = try Metrics.counter(registry, "seen_total", "Seen.")
+  source: ATS[String, Int] = ATS.new()
+  back = 0
+  for done in Task.map((1..WRITERS).to_a, WRITERS, 20_000, ->(_) { read_pages(registry, seen, source) })
+    back += try done
+  end
+
+  puts("pages that went back: #{back}")
+  print(Metrics.text(registry))
+  ok()
+end
+
+def read_pages(registry: Metrics.Registry, seen: Metrics.Counter, source: ATS[String, Int]) -> Result[Int]
+  back = 0
+  last = 0.0
+  for _ in 1..PAGES
+    total = source.add("total", 1)
+    now = try value(Metrics.text(registry, [-> { Metrics.count_to(seen, total) }]), "seen_total")
+    if now < last or now < total.to_f
+      back += 1
+    end
+
+    last = now
+  end
+
+  ok(back)
 end

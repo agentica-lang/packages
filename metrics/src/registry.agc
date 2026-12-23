@@ -9,6 +9,9 @@ import Names from "names"
 ## The most limits of a histogram.
 MAX_LIMITS = 100
 
+## The most that a total may be, 2^62, and the least with a minus.
+MAX_TOTAL = 4_611_686_018_427_387_904
+
 enum Kind
   Counter
   Gauge
@@ -36,9 +39,20 @@ struct Registry
   definitions: ATS[String, Definition]
   # By the id of the definition and the text of the labels.
   series: ATS[String, Series]
-  # How many series each definition has, by its id, and the ids given so far.
-  counts: ATS[Int, Int]
+  # The labels that were asked for, by the id of the definition, in the order they came: see `room?`.
+  asked: ATS[Int, List[String]]
+  # The ids of the definitions with `max_series` series.
+  full: ATS[Int, Bool]
+  # The ids given so far.
+  ids: ATS[Int, Int]
+  # What `raise_to` was given.
+  totals: ATS[String, Total]
   shards: List[ATS[Int, Int]]
+end
+
+struct Total
+  first: Int
+  value: Int
 end
 
 ## What a handle writes to: the slots from `first` on in `table`.
@@ -63,7 +77,10 @@ def create(max_series: Int) -> Registry
     max_series: max_series,
     definitions: ATS.new(),
     series: ATS.new(),
-    counts: ATS.new(),
+    asked: ATS.new(),
+    full: ATS.new(),
+    ids: ATS.new(),
+    totals: ATS.new(),
     shards: shards,
   )
 
@@ -75,7 +92,7 @@ end
 def define(registry: Registry, definition: Definition) -> Result[Definition]
   try check(definition)
   try check_free(registry, definition)
-  made = definition.with(id: registry.counts.add(LAST_ID, 1))
+  made = definition.with(id: registry.ids.add(LAST_ID, 1))
   return duplicate(made.name) if not registry.definitions.put_new(made.name, made)
 
   ok(made)
@@ -99,7 +116,7 @@ def slots(registry: Registry, definition: Definition, values: List[String]) -> S
   case registry.series.get(key(definition, labels))
     ok(series) -> slots_of(registry, series)
     error(_) ->
-      if not room?(registry, definition)
+      if not room?(registry, definition, labels)
         note(registry, definition, Problem.SeriesLimit)
         return other(registry, definition)
       end
@@ -119,6 +136,39 @@ end
 def note(registry: Registry, definition: Definition, problem: Problem) -> Void
   slots = add_series(registry, PROBLEMS, Names.pairs(PROBLEMS.labels, [definition.name, label_of(problem)]))
   _ = slots.table.add(slots.first, 1)
+end
+
+## Raises the number in the first slot to `total`, or leaves it when it is there already.
+##
+## The number is the largest of the slot and of `totals` (`raised`), so a task that comes late with a lower total, or
+## ends half way, takes nothing back. A total is only deleted when a larger one is in the table.
+def raise_to(registry: Registry, slots: Slots, total: Int) -> Void
+  before = slots.table.get(slots.first).unwrap_or(0)
+  return if total <= before
+
+  registry.totals.put(total_key(slots.first, total), Total(first: slots.first, value: total))
+  slots.table.put(slots.first, total)
+  registry.totals.delete(total_key(slots.first, before))
+end
+
+## The largest total of each first slot that `raise_to` was given. Deletes the others, which tasks that raised at the
+## same time left.
+def raised(registry: Registry) -> Map[Int, Int]
+  largest: Map[Int, Int] = {}
+  all = registry.totals.to_map.values
+  for total in all
+    if total.value > largest.get(total.first, 0)
+      largest = largest.put(total.first, total.value)
+    end
+  end
+
+  for total in all
+    if total.value < largest.get(total.first, 0)
+      registry.totals.delete(total_key(total.first, total.value))
+    end
+  end
+
+  largest
 end
 
 ## The definitions in the order they were made, those of the program first.
@@ -155,29 +205,43 @@ def label_of(problem: Problem) -> String
   end
 end
 
+def total_key(first: Int, value: Int) -> String = "#{first}:#{value}"
+
 def key(definition: Definition, labels: String) -> String = "#{definition.id}:#{labels}"
 
 def other(registry: Registry, definition: Definition) -> Slots
   add_series(registry, definition, Names.pairs(definition.labels, definition.labels.map { |_| OTHER }))
 end
 
-# Takes the place of one series. Tasks that ask for the last places at once may all be refused, never too many let in.
-def room?(registry: Registry, definition: Definition) -> Bool
-  return false if registry.counts.get(definition.id).unwrap_or(0) >= registry.max_series
-  return true if registry.counts.add(definition.id, 1) <= registry.max_series
+# The first `max_series` different labels in `asked` have a place. That list only grows, at its end, so every task that
+# asks for the same labels gets the same answer, and one that ends half way holds up nobody. It stops growing when the
+# metric is full: all with a place then have a series, and are found without coming here.
+def room?(registry: Registry, definition: Definition, labels: String) -> Bool
+  id = definition.id
+  return registry.series.has_key?(key(definition, labels)) if registry.full.has_key?(id)
+  return true if registry.asked.push(id, labels) < registry.max_series
 
-  _ = registry.counts.add(definition.id, -1)
-  false
+  asked: List[String] = registry.asked.get(id).unwrap_or([])
+  placed = asked.uniq.take(registry.max_series)
+  if placed.size == registry.max_series
+    for each in placed
+      _ = add_series(registry, definition, each)
+    end
+
+    registry.full.put(id, true)
+  end
+
+  placed.include?(labels)
 end
 
-# `put_new` is the one step that makes a series: a task that ends before it leaves nothing, and after it nothing is
-# missing. Of two tasks that make the same one, the second takes that of the first.
+# `put_new` is the one step that makes a series. Of two tasks that make the same one, the second takes that of
+# the first.
 def add_series(registry: Registry, definition: Definition, labels: String) -> Slots
   name = key(definition, labels)
   case registry.series.get(name)
     ok(series) -> slots_of(registry, series)
     error(_) ->
-      made = Series(definition: definition.id, labels: labels, number: registry.counts.add(LAST_SERIES, 1))
+      made = Series(definition: definition.id, labels: labels, number: registry.ids.add(LAST_SERIES, 1))
       _ = registry.series.put_new(name, made)
       slots_of(registry, registry.series.get(name).unwrap_or(made))
   end
