@@ -25,7 +25,7 @@ import sys
 
 # One category per package, by what the package is for and not by how it is built (a native module is in the category
 # of what it does). Add a category here and nothing else: the site reads the list from the data file.
-CATEGORIES = ["Web and HTTP", "Networking", "Data formats", "Storage", "Infrastructure", "Tooling", "Games"]
+CATEGORIES = ["Web and HTTP", "Networking", "Data formats", "Storage", "Infrastructure", "Tooling"]
 
 MAX_DESCRIPTION = 160
 

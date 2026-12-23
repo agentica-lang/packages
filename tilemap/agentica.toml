@@ -1,6 +1,0 @@
-name = "tilemap"
-agentica = "0.46.0"
-
-# Every bare `end` is followed by an empty line (AGENTS.md).
-[style]
-blank_line_after_end = true
