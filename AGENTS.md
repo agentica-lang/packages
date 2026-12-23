@@ -690,7 +690,7 @@ yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_al
   `tools/doc_examples.agc`, and `make doc-examples-test` checks the tool on its fixture. Site prose: one line per
   paragraph or list item, simple words.
 - A package has one `category` in the front matter of its `docs/_index.md`, from the list in `tools/catalog.py` (Web
-  and HTTP, Networking, Data formats, Storage, Infrastructure, Tooling, Games), and a one-line `description` of at most 160 characters: the sidebar groups
+  and HTTP, Networking, Data formats, Storage, Infrastructure, Tooling), and a one-line `description` of at most 160 characters: the sidebar groups
   the packages by category and the home has a table of them (the latest tag comes from the git tags, the Agentica
   version from `AGENTICA_VERSION`). The category is by what the package is for, not how it is built. The front matter
   holds it because `agentica.toml` rejects an unknown key on every Agentica release the packages use. `make catalog`
