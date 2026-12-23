@@ -98,7 +98,9 @@ A wrong name, label or limit is an error when the metric is made, before the pro
 |---|---|
 | `series_limit` | `series` was asked for a new set of values past `max_series`, and gave the shared one |
 | `labels` | `series` got a value that is too long, or a wrong number of values, and gave the shared one |
-| `value` | a write was left out: a counter with a number below 0, `NaN`, an infinity, more than 2^53 at once, or a total past 2^62 (all in parts of `per_unit`) |
+| `value` | a write was left out: a counter with a number below 0, `NaN`, an infinity, or a number that is too large |
+
+Too large, in parts of `per_unit`, is more than 2^53 for `count`, `add` and `observe`, and more than 2^62 for `count_to` and `set`. A total that would pass 2^62 stays there; for a histogram that is the sum, and the value is not counted.
 
 ## What a page shows
 
@@ -203,7 +205,7 @@ A `registry` below is a `Metrics.Registry`. A function that makes a metric fails
 - `metrics.name`: the name is not letters, digits and `_` with no digit first, a counter does not end in `_total`, or another metric does;
 - `metrics.label`: a label is not such a name, starts with `__`, is `le` or is there twice;
 - `metrics.duplicate`: the name is taken, also by the `_bucket`, `_sum` and `_count` of a histogram;
-- `argument`: `per_unit` is below 1, or the limits are not 1 to 100 numbers that rise.
+- `argument`: `per_unit` is below 1, or the limits are not 1 to 100 numbers that rise, up to 2^53.
 
 The functions that write never fail and never wait for a page. What they leave out is in [the table above](#what-is-refused-while-the-program-runs).
 
@@ -283,7 +285,7 @@ queue_size 0
 
 ### `Metrics.histogram(registry, name: String, help: String, limits: List[Int], per_unit: Int = 1) -> Result[Metrics.Histogram]`
 
-Makes a histogram without labels. The `limits` rise, and are in what is written, not in the unit of the name; `+Inf` is added.
+Makes a histogram without labels. The `limits` rise, and are in what is written, not in the unit of the name; none is past 2^53; `+Inf` is added.
 
 ```agentica
 import Metrics from "pkg/metrics/metrics"
@@ -423,7 +425,7 @@ sent_bytes_total 600
 
 ### `Metrics.count_to(counter: Metrics.Counter, total: Int) -> Void`
 
-Raises a counter to a total that something else keeps since the start, such as the connections that a server refused. A `total` below the counter changes nothing, so pages that are asked for at the same time do not take it back. Call it in a function of `before`, and do not `count` on the same counter.
+Raises a counter to a total that something else keeps since the start, such as the connections that a server refused. A `total` below the counter changes nothing, so pages that are asked for at the same time do not take it back. Call it in a function of `before`, and do not `count` on the same counter. It takes totals up to 2^62.
 
 ```agentica
 import Metrics from "pkg/metrics/metrics"
@@ -445,7 +447,7 @@ refused_total 7
 
 ### `Metrics.set(gauge: Metrics.Gauge, value: Int) -> Void`
 
-Puts a value in a gauge.
+Puts a value in a gauge. It takes values up to 2^62, above and below 0.
 
 ```agentica
 import Metrics from "pkg/metrics/metrics"

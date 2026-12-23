@@ -1,7 +1,7 @@
 # metrics
 
 Counters, gauges and histograms that a program keeps in memory, and their text for Prometheus. A write with a handle
-is one step in a shared table (two for a histogram), so many tasks can write thousands of times a second; a page is
+is one step in a shared table (two for a histogram, a few for `count_to`), so many tasks can write thousands of times a second; a page is
 read without stopping them. Label values from outside cannot fill the memory. There is no HTTP server inside: serve
 the text with `std/http` or your own server.
 

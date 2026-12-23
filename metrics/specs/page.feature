@@ -110,6 +110,54 @@ Feature: The page for Prometheus
 
       """
 
+  Scenario: A total that would pass the most stays at the most, on every page
+    Given the program argument "largest"
+    And the Agentica program "page.agc"
+    When the program exits with code 0 within 5000 milliseconds
+    Then stdout is:
+      """
+      # HELP hits_total Hits.
+      # TYPE hits_total counter
+      hits_total 4611686018427387904
+      # HELP level Level.
+      # TYPE level gauge
+      level -4611686018427387904
+      # HELP busy_seconds_total Busy.
+      # TYPE busy_seconds_total counter
+      busy_seconds_total 9007199.254740993
+      # HELP metrics_problems_total Series and writes that a metric refused.
+      # TYPE metrics_problems_total counter
+      metrics_problems_total{metric="hits_total",problem="value"} 1
+      metrics_problems_total{metric="level",problem="value"} 1
+      # HELP hits_total Hits.
+      # TYPE hits_total counter
+      hits_total 4611686018427387904
+      # HELP level Level.
+      # TYPE level gauge
+      level -4611686018427387904
+      # HELP busy_seconds_total Busy.
+      # TYPE busy_seconds_total counter
+      busy_seconds_total 9007199.254740993
+      # HELP metrics_problems_total Series and writes that a metric refused.
+      # TYPE metrics_problems_total counter
+      metrics_problems_total{metric="hits_total",problem="value"} 2
+      metrics_problems_total{metric="level",problem="value"} 2
+      # HELP hits_total Hits.
+      # TYPE hits_total counter
+      hits_total 4611686018427387904
+      # HELP level Level.
+      # TYPE level gauge
+      level -4611686018427387904
+      # HELP busy_seconds_total Busy.
+      # TYPE busy_seconds_total counter
+      busy_seconds_total 9007199.254740993
+      # HELP metrics_problems_total Series and writes that a metric refused.
+      # TYPE metrics_problems_total counter
+      metrics_problems_total{metric="hits_total",problem="value"} 3
+      metrics_problems_total{metric="level",problem="value"} 3
+
+      """
+
   Scenario: A name that Prometheus would not read, or that is taken, is refused
     Given the program argument "refused"
     And the Agentica program "page.agc"
@@ -126,6 +174,7 @@ Feature: The page for Prometheus
       metrics.label
       metrics.label
       metrics.label
+      argument
       argument
       argument
       argument

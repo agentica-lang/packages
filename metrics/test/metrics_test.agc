@@ -14,6 +14,11 @@ def steps(body: Fn[Void]) -> Int
   System.Profile.steps() - before
 end
 
+def wait() -> Result[Void]
+  Task.sleep(10_000)
+  ok()
+end
+
 def main() -> Void
   Test.run([
     Test.test("a write is a few steps, however many series there are") do
@@ -37,10 +42,11 @@ def main() -> Void
       page = Metrics.text(registry)
       try Test.assert(page.include?("\nprocess_start_time_seconds 1"), page)
       try Test.assert(not page.include?("agentica_heap_bytes 0\n"), "the heap was not read when it was made")
-      waiting = Task.spawn(-> { Task.sleep(10_000) })
+      waiting = Task.spawn(&wait)
       now = Task.pending_count
       after = Metrics.text(registry, [read])
       Task.cancel(waiting)
+      _ = Task.await(waiting)
       try Test.assert(not page.include?("agentica_tasks #{now}\n"), page)
       Test.assert(after.include?("agentica_tasks #{now}\n"), after)
     end,

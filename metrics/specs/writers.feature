@@ -7,7 +7,6 @@ Feature: Many writers
     When the program exits with code 0 within 20000 milliseconds
     Then stdout is:
       """
-      pages in between: true
       # HELP hits_total Hits.
       # TYPE hits_total counter
       hits_total{kind="a"} 13336

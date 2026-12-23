@@ -597,7 +597,8 @@ metrics/             counters, gauges and histograms and their text for Promethe
                      the _float writes, text, process); src/registry.agc the definitions, the series and their limit, and
                      the slots of the numbers in sharded ATS tables; src/text.agc the page, src/names.agc the names and
                      the labels (pure); specs/ has the features (page, writers), whose programs under test are
-                     specs/page.agc and specs/writers.agc; test/metrics_test.agc holds the steps of a write to a bound;
+                     specs/page.agc and specs/writers.agc; test/metrics_test.agc holds the steps of a write to a bound,
+                     test/registry_test.agc has what a task that ended half way leaves;
                      bench/cost.agc the time of a write and of a page
 websocket-client/    a WebSocket client (RFC 6455): src/websocket.agc is the API (connect, handshake, send_text,
                      send_binary, send_ping, send_pong, receive, close); src/frame.agc the frames (pure), src/handshake.agc the URL, the request

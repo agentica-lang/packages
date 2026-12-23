@@ -1,6 +1,6 @@
 ## Counters, gauges and histograms that the tasks of a program keep in memory, and their text for Prometheus.
 ##
-## A metric is made once, and gives a handle; a write with a handle is one step in a shared table (two for a histogram)
+## A metric is made once, and gives a handle; a write with a handle is one step in a shared table (two for a histogram, a few for `count_to`)
 ## and never fails, waits for a reader or stops the program. What cannot be written is counted in
 ## `metrics_problems_total`.
 ##
@@ -124,16 +124,16 @@ end
 ## Adds to a counter. A `by` below 0 is refused.
 def count(counter: Counter, by: Int = 1) -> Void
   core = counter.core
-  return refuse(core) if by < 0 or by > MAX_VALUE
+  return refuse(core) if by < 0 or by > Store.MAX_WRITE
 
-  add_within(core, by)
+  _ = add_within(core, core.first, by)
 end
 
 ## Raises a counter to a total that something else keeps, for a write just before the page is read. A `total` below the
 ## counter changes nothing. Not for a counter that `count` writes to.
 def count_to(counter: Counter, total: Int) -> Void
   core = counter.core
-  return refuse(core) if not fits?(total)
+  return refuse(core) if not holds?(total)
 
   Store.raise_to(core.store, Store.Slots(table: core.table, first: core.first), total)
 end
@@ -141,7 +141,7 @@ end
 ## Sets a gauge.
 def set(gauge: Gauge, value: Int) -> Void
   core = gauge.core
-  return refuse(core) if not fits?(value)
+  return refuse(core) if not holds?(value)
 
   core.table.put(core.first, value)
 end
@@ -149,15 +149,15 @@ end
 ## Adds to a gauge; a `by` below 0 takes away.
 def add(gauge: Gauge, by: Int) -> Void
   core = gauge.core
-  return refuse(core) if not fits?(by)
+  return refuse(core) if by < -Store.MAX_WRITE or by > Store.MAX_WRITE
 
-  add_within(core, by)
+  _ = add_within(core, core.first, by)
 end
 
 ## Puts one value in a histogram.
 def observe(histogram: Histogram, value: Int) -> Void
   core = histogram.core
-  return refuse(core) if value < -MAX_VALUE or value > MAX_VALUE
+  return refuse(core) if value < -Store.MAX_WRITE or value > Store.MAX_WRITE
 
   limits = core.definition.limits
   size = limits.size
@@ -166,15 +166,10 @@ def observe(histogram: Histogram, value: Int) -> Void
     bucket += 1
   end
 
-  # The sum first: `Text` reads it last. `add_within`, written out for the bucket that depends on it.
-  sum = core.first + size + 1
-  total = core.table.add(sum, value)
-  if total > Store.MAX_TOTAL or total < -Store.MAX_TOTAL
-    _ = core.table.add(sum, -value)
-    return refuse(core)
+  # The sum first: `Text` reads it last.
+  if add_within(core, core.first + size + 1, value)
+    _ = core.table.add(core.first + bucket, 1)
   end
-
-  _ = core.table.add(core.first + bucket, 1)
 end
 
 ## `count` of a Float in the unit of the name, rounded to a part of `per_unit`.
@@ -232,9 +227,6 @@ end
 
 private
 
-# 2^53: past it Prometheus, which reads every number as a Float, does not keep the last digits.
-MAX_VALUE = 9_007_199_254_740_992
-
 struct Core
   table: ATS[Int, Int]
   first: Int
@@ -263,17 +255,21 @@ end
 
 def only[M](family: Family[M]) -> M = family.handle.call(core(family, Store.only(family.store, family.definition)))
 
-# A total past the most is taken back, long before the end of Int, where `ATS.add` halts: 512 tasks would have to be
-# between the two steps with the largest value. A page does not show what is past the most (`Text`).
-def add_within(core: Core, by: Int) -> Void
-  total = core.table.add(core.first, by)
-  if total > Store.MAX_TOTAL or total < -Store.MAX_TOTAL
-    _ = core.table.add(core.first, -by)
-    refuse(core)
-  end
+# False for a write that would pass the most: the total then stays at the most, so a counter that is full never goes
+# back. The end of Int, where `ATS.add` halts, is far: 512 tasks would have to be between the two steps with
+# the largest
+# value. A `set` between them is lost, and a task cancelled there leaves the total to the next write: a page shows the
+# most until then (`Text`).
+def add_within(core: Core, slot: Int, by: Int) -> Bool
+  total = core.table.add(slot, by)
+  return true if total <= Store.MAX_TOTAL and total >= -Store.MAX_TOTAL
+
+  core.table.put(slot, total.clamp(-Store.MAX_TOTAL, Store.MAX_TOTAL))
+  refuse(core)
+  false
 end
 
-def fits?(value: Int) -> Bool = value >= -MAX_VALUE and value <= MAX_VALUE
+def holds?(value: Int) -> Bool = value >= -Store.MAX_TOTAL and value <= Store.MAX_TOTAL
 
 def refuse(core: Core) -> Void
   Store.note(core.store, core.definition, Store.Problem.Value)
@@ -282,7 +278,7 @@ end
 # None for a value that no Int holds: `NaN` compares false.
 def parts(core: Core, value: Float) -> Optional[Int]
   scaled = value * core.definition.per_unit.to_f
-  return none if not (scaled.abs <= MAX_VALUE.to_f)
+  return none if not (scaled.abs <= Store.MAX_TOTAL.to_f)
 
   some(scaled.round)
 end

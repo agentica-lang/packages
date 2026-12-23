@@ -12,6 +12,10 @@ MAX_LIMITS = 100
 ## The most that a total may be, 2^62, and the least with a minus.
 MAX_TOTAL = 4_611_686_018_427_387_904
 
+## The most that one write may add or observe, 2^53: past it Prometheus, which reads every number as a Float, does not
+## keep the last digits.
+MAX_WRITE = 9_007_199_254_740_992
+
 enum Kind
   Counter
   Gauge
@@ -274,6 +278,10 @@ def check_limits(definition: Definition) -> Result[Void]
     if limits[i] <= limits[i - 1]
       return error("metrics: #{definition.name}: the limits #{limits} do not rise", kind: "argument")
     end
+  end
+
+  if limits[0] < -MAX_WRITE or limits[limits.size - 1] > MAX_WRITE
+    return error("metrics: #{definition.name}: a limit of #{limits} is past 2^53", kind: "argument")
   end
 
   ok()

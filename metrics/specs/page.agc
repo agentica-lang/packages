@@ -16,6 +16,7 @@ def main() -> Void
     "refused" -> refused(registry)
     "writes" -> writes(registry)
     "full" -> full(registry)
+    "largest" -> largest(registry)
     _ -> error("no such page")
   end
 
@@ -104,6 +105,28 @@ def full(registry: Metrics.Registry) -> Result[Void]
   ok()
 end
 
+# The totals that are only just past 2^62 stay there, and `count_to` and `set` take all up to it.
+def largest(registry: Metrics.Registry) -> Result[Void]
+  near = 4_611_686_018_427_387_900
+  hits = try Metrics.counter(registry, "hits_total", "Hits.")
+  level = try Metrics.gauge(registry, "level", "Level.")
+  busy = try Metrics.counter(registry, "busy_seconds_total", "Busy.", per_unit: 1_000_000_000)
+  Metrics.count_to(busy, 9_007_199_254_740_993)
+  Metrics.count_to(hits, near)
+  Metrics.set(level, -near)
+  Metrics.add(level, 1)
+  for _ in 1..2
+    Metrics.count(hits, 9)
+    Metrics.add(level, -9)
+    print(Metrics.text(registry))
+  end
+
+  Metrics.set(level, near + 5)
+  Metrics.count_to(hits, near + 5)
+  print(Metrics.text(registry))
+  ok()
+end
+
 def refused(registry: Metrics.Registry) -> Result[Void]
   _ = try Metrics.histogram(registry, "tick_seconds", "Ticks.", [1])
   tell(Metrics.gauge(registry, "", ""))
@@ -119,6 +142,7 @@ def refused(registry: Metrics.Registry) -> Result[Void]
   tell(Metrics.histogram(registry, "waits", "", []))
   tell(Metrics.histogram(registry, "waits", "", [5, 5]))
   tell(Metrics.histogram(registry, "waits", "", [5], per_unit: 0))
+  tell(Metrics.histogram(registry, "waits", "", [5, 9_007_199_254_740_993]))
   tell(Metrics.histogram(registry, "waits", "", [5]))
   ok()
 end

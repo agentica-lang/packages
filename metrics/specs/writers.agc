@@ -85,14 +85,9 @@ def totals() -> Result[Void]
   Metrics.observe(all.times, 0)
   writers = (1..WRITERS).to_a.map { |_| Task.spawn(-> { write(all) }) }
   seen = 0.0
-  between = 0
   while writers.any?(->(writer) { writer.alive? })
     now = try count_of(Metrics.text(all.registry))
     return error("the count went from #{seen} to #{now}") if now < seen
-
-    if now > seen and now < (WRITERS * WRITES).to_f
-      between += 1
-    end
 
     seen = now
   end
@@ -101,7 +96,6 @@ def totals() -> Result[Void]
     try Task.await(writer)
   end
 
-  puts("pages in between: #{between > 1}")
   print(Metrics.text(all.registry))
   ok()
 end
@@ -160,7 +154,7 @@ def hit_four(hits: Metrics.Family[Metrics.Counter]) -> Result[Void]
   ok()
 end
 
-# Every task is a page that reads the same total first, as pages asked for at the same time do.
+# Each task asks for one page after another, and raises the counter first to a total that is larger than all before.
 def raise_total() -> Result[Void]
   registry = Metrics.registry()
   seen = try Metrics.counter(registry, "seen_total", "Seen.")

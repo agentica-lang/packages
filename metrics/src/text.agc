@@ -35,7 +35,7 @@ private
 
 MIN = -Registry.MAX_TOTAL
 
-# A total past the most is about to be taken back, so it is not shown: the counter would go back with it.
+# A total past the most is about to be put back to the most (`Metrics.add_within`), so that is what is shown.
 def read(slots: Registry.Slots, index: Int) -> Int
   slots.table.get(slots.first + index).unwrap_or(0).clamp(MIN, Registry.MAX_TOTAL)
 end
