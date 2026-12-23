@@ -592,6 +592,13 @@ telemetry/           events for numbers: src/telemetry.agc is the API (start, st
                      specs/stress.agc and specs/starts.agc the tasks that attach, detach, emit and start together;
                      test/cost_test.agc holds the steps of `execute` and of a span to a bound (System.Profile.steps,
                      no clock), test/names_test.agc the pure names and test/testing_test.agc a session in a unit test
+metrics/             counters, gauges and histograms and their text for Prometheus: src/metrics.agc is the API (registry,
+                     counter, gauge, histogram and their plurals with labels, series, count, count_to, set, add, observe,
+                     the _float writes, text, process); src/registry.agc the definitions, the series and their limit, and
+                     the slots of the numbers in sharded ATS tables; src/text.agc the page, src/names.agc the names and
+                     the labels (pure); specs/ has the features (page, writers), whose programs under test are
+                     specs/page.agc and specs/writers.agc; test/metrics_test.agc holds the steps of a write to a bound;
+                     bench/cost.agc the time of a write and of a page
 websocket-client/    a WebSocket client (RFC 6455): src/websocket.agc is the API (connect, handshake, send_text,
                      send_binary, send_ping, send_pong, receive, close); src/frame.agc the frames (pure), src/handshake.agc the URL, the request
                      and the check of the answer (pure), src/connection.agc the socket, src/types.agc the records;
