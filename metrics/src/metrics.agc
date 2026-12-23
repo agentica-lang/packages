@@ -256,7 +256,8 @@ end
 def only[M](family: Family[M]) -> M = family.handle.call(core(family, Store.only(family.store, family.definition)))
 
 # False for a write that would pass the most: the total then stays at the most, so a counter that is full never goes
-# back. The end of Int, where `ATS.add` halts, is far: 512 tasks would have to be between the two steps with the largest
+# back. The end of Int, where `ATS.add` halts, is far: 512 tasks would have to be between the two steps with
+# the largest
 # value. A `set`, or an `add` the other way, between them is lost, and a task cancelled there leaves the total to the
 # next write: a page shows the most until then (`Text`).
 def add_within(core: Core, slot: Int, by: Int) -> Bool
