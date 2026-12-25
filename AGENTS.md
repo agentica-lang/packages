@@ -215,6 +215,9 @@ password/            password hashing: src/password.agc is the API (hash, hash_w
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip, canonical field parsing, and bounds of the digest; specs/ has password.feature
                      with fixed known-answer digests in fixtures/golden.json
+elm-loop/            the Elm loop for any UI, with no BDD (owner-approved exception to "BDD first": `agentica test` files only):
+                     src/loop.agc is the API (App, Step, Cmd, Sub, Backend, program), generic over the view and the event,
+                     with no import; test/ runs it on a UI made of channels
 stream/              a bounded concurrent map over a list: src/stream.agc is the API (async_map: a task per item,
                      `max_concurrency`, ordered or in completion order, a Lazy of Results); test/ has its tests
 pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
@@ -673,6 +676,7 @@ yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_al
   integration and smoke tests in `it/` against a RabbitMQ in Docker, which is a container on 127.0.0.1 with a random
   port that each run starts and removes (the `s3-rustfs.yml` workflow is the precedent). `ci.yml` and `make test`
   never need Docker.
+  Exception, approved by the owner: `elm-loop` has no BDD; its tests are `agentica test` files in `test/`.
 - Tests, models and peers are written in Agentica. No test compares a package with another implementation (a Python,
   Node or command-line peer, or a random reference model): a case is a known input with its expected output, written
   by hand, taken from a spec (RFC vectors, the CommonMark examples) or recorded once into a fixture file. A local
@@ -690,7 +694,7 @@ yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_al
   `tools/doc_examples.agc`, and `make doc-examples-test` checks the tool on its fixture. Site prose: one line per
   paragraph or list item, simple words.
 - A package has one `category` in the front matter of its `docs/_index.md`, from the list in `tools/catalog.py` (Web
-  and HTTP, Networking, Data formats, Storage, Infrastructure, Tooling), and a one-line `description` of at most 160 characters: the sidebar groups
+  and HTTP, Networking, Data formats, Storage, Infrastructure, Tooling, User interface), and a one-line `description` of at most 160 characters: the sidebar groups
   the packages by category and the home has a table of them (the latest tag comes from the git tags, the Agentica
   version from `AGENTICA_VERSION`). The category is by what the package is for, not how it is built. The front matter
   holds it because `agentica.toml` rejects an unknown key on every Agentica release the packages use. `make catalog`
