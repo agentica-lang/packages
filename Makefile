@@ -26,11 +26,12 @@ help:
 
 # A package with no dependencies has no lock and nothing to fetch. The peer of the specs of a package (a program that
 # uses another package) has a manifest of its own in specs/fixtures/ws_client, so that the package does not depend on
-# it. specs/fetch-suite.sh fetches the test data a package does not commit (yaml: the yaml-test-suite).
+# it. specs/fetch-suite.sh fetches what a package does not commit (yaml: the yaml-test-suite), before
+# the install builds its native module (audio: miniaudio.h).
 install:
 	@set -e; $(EACH_PACKAGE) \
-		if [ -f $$p/agentica.lock ] || grep -qE '^[[:space:]]*prebuilt[[:space:]]*=' $$p/agentica.toml; then (cd $$p && agentica install); fi; \
 		if [ -x $$p/specs/fetch-suite.sh ]; then $$p/specs/fetch-suite.sh; fi; \
+		if [ -f $$p/agentica.lock ] || grep -qE '^[[:space:]]*prebuilt[[:space:]]*=' $$p/agentica.toml; then (cd $$p && agentica install); fi; \
 		if [ -f $$p/specs/fixtures/ws_client/agentica.lock ]; then \
 			echo "== $$p peer"; (cd $$p/specs/fixtures/ws_client && agentica install); \
 		fi; \
