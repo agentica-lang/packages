@@ -13,3 +13,4 @@ native-gen = { git = "https://github.com/agentica-lang/packages", tag = "native-
 # NDEBUG takes out the asserts of miniaudio, which would end the program of a user.
 [native.audio]
 build = { sources = ["native/audio.c"], defines = ["NDEBUG"], libs = ["m"] }
+prebuilt = { url = "https://github.com/agentica-lang/packages/releases/download/native-{source}/lib{name}-{api}-{target}{ext}", source = "5c0fffe61e07dff6", api = "1.6", sha256 = { linux-x86_64 = "f620b9007f51bf00094300e1e58c6addd1581c24c816497180e14403521e1501", linux-arm64 = "3332aa184897de42c6e682f7295f97c096c0e033ff604e3e154cb610b3b70a49", macos-x86_64 = "5199f01c92718cfb5c7662ce8c8a9c439c427d255586fc9531d51a96ab2fd964", macos-arm64 = "e26d615c2f182060bf798570a72b9c783a4ef533b41f884ed0855ac62f1f4812", windows-x86_64 = "08eae4147acf62f343ac4eb76f5881343d10e5f5d8918ee3f7b97b9d2f443084" } }
