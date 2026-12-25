@@ -1,0 +1,5 @@
+[false, false, true]
+[ok("window 7"), error("no title")]
+7
+[1, 0]
+[1, 1]

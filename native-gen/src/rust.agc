@@ -38,11 +38,11 @@ def render(block: Analysis.NativeBlock, trait_name: String, source: String) -> R
 
   for function in block.functions
     params = function.parameters.map do |param: Analysis.NativeParameter| param.type end
-    try refuse_float32(function.name, params.push(function.result))
+    try refuse_unwritten(function.name, params.push(function.result))
   end
 
   for type in block.types
-    try refuse_float32(type.name, type.members.flat_map do |member: Analysis.NativeMember| member.types end)
+    try refuse_unwritten(type.name, type.members.flat_map do |member: Analysis.NativeMember| member.types end)
   end
 
   for type in block.types
@@ -86,6 +86,8 @@ private
 SCALARS = {"Int": "i64", "Float": "f64", "Bool": "bool", "String": "String", "Bytes": "Vec<u8>", "Void": "()"}
 # The variant of the crate's `Mode` for each mode of a function.
 MODES = {"short": "Short", "dirty": "Dirty", "main": "Main"}
+# The types that the crate has no wrapper for.
+UNWRITTEN = ["List[Float32]", "Native.Waker"]
 # The names the file takes from the crate and from the prelude, which a type of the block cannot be.
 IMPORTS = [
   "DecodeError", "Decoder", "Encoder", "Env", "Mode", "Module", "Raise", "ResourceArc", "Term", "sys", "types",
@@ -102,10 +104,12 @@ struct Plan
   borrowing: Set[String]
 end
 
-# An error when one of the canonical `types` of `name` is or holds a List[Float32], which the crate has no wrapper for.
-def refuse_float32(name: String, types: List[String]) -> Result[Void]
-  if types.any? do |type: String| type.include?("List[Float32]") end
-    return error("[NATIVE-GEN-UNKNOWN] #{name} has a List[Float32], which --lang rust does not write yet")
+# An error when one of the canonical `types` of `name` is or holds one that the crate has no wrapper for.
+def refuse_unwritten(name: String, types: List[String]) -> Result[Void]
+  for unwritten in UNWRITTEN
+    if types.any? do |type: String| type.include?(unwritten) end
+      return error("[NATIVE-GEN-UNKNOWN] #{name} has a #{unwritten}, which --lang rust does not write yet")
+    end
   end
 
   ok()

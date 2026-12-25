@@ -2,11 +2,18 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-25
+
+Needs Agentica 0.50.0-beta.2.
+
+### Changed
+
+- **Breaking:** needs Agentica 0.50.0-beta.2 (was 0.40.0), the first with `main def`. A module needs what it did before: only one with a `main def` or a `Native.Waker` needs Native API 1.7.
+- `--lang rust` answers `[NATIVE-GEN-UNKNOWN]` for a function with a `Native.Waker`, which the `agentica-native` crate does not have yet. The C header takes one, as an `an_term` that `an_get_waker` reads.
 
 ### Added
 
-- `main def`, a function that runs on the first thread of the process, as UI toolkits need: its row is `AN_MAIN` in the C header (`AN_MAIN | AN_FRESH` with `@fresh`) and `Mode::Main` in the Rust file and the `agentica-native` crate. It needs an Agentica newer than 0.50.0-beta.1 (Native API 1.7); a block without one needs what it did before.
+- `main def`, a function that runs on the first thread of the process, as UI toolkits need: its row is `AN_MAIN` in the C header (`AN_MAIN | AN_FRESH` with `@fresh`) and `Mode::Main` in the Rust file and the `agentica-native` crate. The free function (or the `Drop`) of a resource that a `main def` made runs on the first thread too.
 
 ## [0.6.0] - 2026-11-30
 

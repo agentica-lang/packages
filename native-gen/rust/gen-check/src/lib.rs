@@ -1,4 +1,4 @@
-//! The modules of the fixtures stats, shapes, kinds and shapes2, each on the Rust file that native-gen makes from
+//! The modules of the fixtures stats, shapes, kinds, shapes2 and threads, each on the Rust file that native-gen makes from
 //! its `.agc` (run.sh makes them, and builds one feature at a time).
 
 #[cfg(feature = "stats")]
@@ -285,4 +285,83 @@ mod shapes2 {
     }
 
     agentica_native::export!(module::<Shapes2>());
+}
+
+#[cfg(feature = "threads")]
+#[rustfmt::skip]
+mod threads_native;
+
+/// threads: which thread each mode runs on, and the `Drop` of what it made.
+#[cfg(feature = "threads")]
+mod threads {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use agentica_native::{Env, Raise, ResourceArc};
+
+    use crate::threads_native::{ThreadsNative, module};
+
+    static FIRST_DROPS: AtomicI64 = AtomicI64::new(0);
+    static OTHER_DROPS: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" {
+        safe fn gettid() -> i32;
+        safe fn getpid() -> i32;
+    }
+
+    /// Asks Linux, not the VM.
+    fn first_thread() -> bool {
+        gettid() == getpid()
+    }
+
+    struct Window(i64);
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let drops = if first_thread() { &FIRST_DROPS } else { &OTHER_DROPS };
+            drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    struct Threads;
+
+    impl ThreadsNative for Threads {
+        type Window = Window;
+
+        fn short_first_p(_env: Env<'_>) -> Result<bool, Raise> {
+            Ok(first_thread())
+        }
+
+        fn pool_first_p(_env: Env<'_>) -> Result<bool, Raise> {
+            Ok(first_thread())
+        }
+
+        fn pool_window(_env: Env<'_>, id: i64) -> Result<ResourceArc<Window>, Raise> {
+            Ok(ResourceArc::new(Window(id)))
+        }
+
+        fn ui_first_p(_env: Env<'_>) -> Result<bool, Raise> {
+            Ok(first_thread())
+        }
+
+        fn ui_title(_env: Env<'_>, id: i64) -> Result<Result<String, String>, Raise> {
+            Ok(if id < 0 { Err("no title".to_string()) } else { Ok(format!("window {id}")) })
+        }
+
+        fn ui_window(_env: Env<'_>, id: i64) -> Result<ResourceArc<Window>, Raise> {
+            if id < 0 {
+                return Err(Raise::new("no window"));
+            }
+            Ok(ResourceArc::new(Window(id)))
+        }
+
+        fn ui_window_id(_env: Env<'_>, window: ResourceArc<Window>) -> Result<i64, Raise> {
+            Ok(window.0)
+        }
+
+        fn ui_frees(_env: Env<'_>) -> Result<Vec<i64>, Raise> {
+            Ok(vec![FIRST_DROPS.load(Ordering::Relaxed), OTHER_DROPS.load(Ordering::Relaxed)])
+        }
+    }
+
+    agentica_native::export!(module::<Threads>());
 }
