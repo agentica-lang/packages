@@ -1,10 +1,11 @@
 import BDD from "std/bdd"
 import Binary from "std/binary"
-import Audio from "../audio"
+import Audio from "../src/audio"
 
 private
 
 FIXTURES = "specs/fixtures"
+PI = 3.141592653589793
 WAIT_MS = 15_000
 INFINITY = 1.0e308 * 10.0
 
@@ -23,6 +24,10 @@ def main() -> Void
     BDD.step("a track whose output is closed plays to its end", &closed_output),
     BDD.step("a track that two tasks play, pause and move still plays to its end", &two_tasks),
     BDD.step("a task that uses a track which another closes crashes, and nothing else does", &closed_in_use),
+    BDD.step("a tone of {int} Hz, on {int} channels at {int} Hz, is in band {int} of 24", &tone_band),
+    BDD.step("only the new place is in the bands after a seek", &bands_after_seek),
+    BDD.step("silence is in no band", &silent_bands),
+    BDD.step("the count of bands is from 1 to 64", &band_counts),
     BDD.step("the output of a system with no device is an {string} error", &no_device),
   ])
 end
@@ -238,6 +243,70 @@ def closed_in_use(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   end
 end
 
+# The volume is 0.0, which the bands do not follow. Three bands to each side of the tone are free to have some of it.
+def tone_band(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  numbers = args.map { |arg| arg.to_i! }
+  with_output(ctx) do |output, folder|
+    samples = tone(numbers[0], numbers[1], numbers[2])
+    track = try Audio.load(output, try pcm("#{folder}/tone.wav", numbers[2], numbers[1], samples))
+    try rests(track)
+    Audio.set_volume(track, 0.0)
+    try Audio.play(track)
+    try waited("the tone is in its band") do lit?(track, numbers[3]) end
+    Audio.pause(track)
+    try rests(track)
+    try Audio.play(track)
+    try waited("the tone is in its band again") do lit?(track, numbers[3]) end
+    try at_its_end(track)
+    rests(track)
+  end
+end
+
+def bands_after_seek(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    samples = Bytes.concat([tone(100, 1, 48_000), tone(8000, 1, 48_000)])
+    track = try Audio.load(output, try pcm("#{folder}/two.wav", 48_000, 1, samples))
+    try Audio.play(track)
+    try waited("it is low") do lit?(track, 3) end
+    try Audio.seek(track, 1.0)
+    waited("it is high") do lit?(track, 21) end
+  end
+end
+
+def silent_bands(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    track = try Audio.load(output, try silence(folder, 2.0))
+    try Audio.play(track)
+    try waited("it plays") do Audio.position(track) > 0.1 end
+    try Test.eq(Audio.playing?(track), true)
+    rests(track)
+  end
+end
+
+def band_counts(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    track = try Audio.load(output, try silence(folder, 2.0))
+    try Test.eq([Audio.bands(track, 1).size, Audio.bands(track, 64).size], [1, 64])
+    for count in [0, 65]
+      case Task.await(Task.spawn do ok(Audio.bands(track, count)) end)
+        ok(_) -> return error("it gave #{count} bands")
+        error(e) -> try Test.assert(e.message.include?("from 1 to 64"), e.message)
+      end
+    end
+
+    ok()
+  end
+end
+
+def rests(track: Audio.Track) -> Result[Void] = Test.eq(Audio.bands(track), List.repeat(0.0, 24))
+
+# The tone is at half of full scale, which is 0.9, and a band can miss some of it.
+def lit?(track: Audio.Track, band: Int) -> Bool
+  bands = Audio.bands(track)
+  far = (0...24).to_a.select { |i| (i - band).abs > 3 }
+  bands[band] > 0.8 and bands[band] < 0.95 and far.all? { |i| bands[i] < 0.05 }
+end
+
 def stir(track: Audio.Track, turns: Int) -> Result[Void]
   for turn in 0...turns
     try Audio.play(track)
@@ -248,6 +317,7 @@ def stir(track: Audio.Track, turns: Int) -> Result[Void]
 
     Audio.set_volume(track, Audio.position(track))
     _ = Audio.playing?(track)
+    _ = Audio.bands(track)
   end
 
   ok()
@@ -316,7 +386,22 @@ end
 
 # A WAV file of `frames` frames of 16 bits.
 def wav(path: String, rate: Int, channels: Int, frames: Int) -> Result[String]
-  size = frames * channels * 2
+  pcm(path, rate, channels, try Bytes.from_list(List.repeat(0, frames * channels * 2)))
+end
+
+# A second of a sine at half of full scale, with every other channel opposite to the one before. `hz` is a multiple of
+# 100.
+def tone(hz: Int, channels: Int, rate: Int) -> Bytes
+  frames = (0...(rate / 100)).to_a.map do |i|
+    sample = (Math.sin((2.0 * PI * (hz * i).to_f) / rate.to_f) * 16_384.0).round
+    Bytes.concat((0...channels).to_a.map { |c| Binary.write_i16_le((sample - sample * 2 * (c % 2)).to_int16!) })
+  end
+
+  Bytes.concat(List.repeat(Bytes.concat(frames), 100))
+end
+
+def pcm(path: String, rate: Int, channels: Int, samples: Bytes) -> Result[String]
+  size = samples.size
   file = Bytes.concat([
     "RIFF".bytes,
     u32(36 + size),
@@ -324,7 +409,7 @@ def wav(path: String, rate: Int, channels: Int, frames: Int) -> Result[String]
     fmt_chunk(rate, channels),
     "data".bytes,
     u32(size),
-    try Bytes.from_list(List.repeat(0, size)),
+    samples,
   ])
 
   try write(path, file)

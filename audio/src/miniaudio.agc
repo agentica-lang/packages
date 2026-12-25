@@ -1,5 +1,4 @@
-## Plays MP3, FLAC and WAV files. An error has one of the kinds `audio.no_device`, `audio.not_found`,
-## `audio.not_audio` and `audio.failed`. Seconds are of the file, and a volume goes from 0.0 to 1.0.
+## The native module on miniaudio.
 
 extern module "audio"
   resource Output
@@ -25,4 +24,6 @@ extern module "audio"
   def playing?(track: Track) -> Bool
   ## Whether it played to its end, until the next `play` or `seek`.
   def ended?(track: Track) -> Bool
+  ## How strong the sound of the track is now, in `count` bands from low to high.
+  compute def bands(track: Track, count: Int) -> List[Float]
 end

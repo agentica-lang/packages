@@ -1,4 +1,4 @@
-/* The C side of `extern module "audio"` in audio.agc, made by native-gen.
+/* The C side of `extern module "audio"` in miniaudio.agc, made by native-gen.
    Do not edit it: change the .agc and make it again. */
 #ifndef AUDIO_NATIVE_H
 #define AUDIO_NATIVE_H
@@ -75,6 +75,13 @@ an_term audio_result_Track_ok(an_env *env, an_term value);
 
 an_term audio_result_Void_ok(an_env *env, an_term value);
 
+typedef struct {
+  an_list_builder builder;
+} audio_list_Float_builder;
+void audio_list_Float_begin(an_env *env, audio_list_Float_builder *b, size_t hint);
+void audio_list_Float_push(an_env *env, audio_list_Float_builder *b, double value);
+an_term audio_list_Float_end(an_env *env, audio_list_Float_builder *b);
+
 /* Opens the sound output of the system. */
 an_term audio_open(an_env *env);
 
@@ -107,6 +114,9 @@ an_term audio_playing_p(an_env *env, struct audio_Track_state *track);
 /* Whether it played to its end, until the next `play` or `seek`. */
 an_term audio_ended_p(an_env *env, struct audio_Track_state *track);
 
+/* How strong the sound of the track is now, in `count` bands from low to high. */
+an_term audio_bands(an_env *env, struct audio_Track_state *track, int64_t count);
+
 #ifdef __cplusplus
 }
 #endif
@@ -137,6 +147,14 @@ an_term audio_result_Track_ok(an_env *env, an_term value) {
 an_term audio_result_Void_ok(an_env *env, an_term value) {
   return an_ok(env, value);
 }
+
+void audio_list_Float_begin(an_env *env, audio_list_Float_builder *b, size_t hint) { an_list_begin(env, &b->builder, hint); }
+
+void audio_list_Float_push(an_env *env, audio_list_Float_builder *b, double value) {
+  an_list_push(env, &b->builder, an_float(env, value));
+}
+
+an_term audio_list_Float_end(an_env *env, audio_list_Float_builder *b) { return an_list_end(env, &b->builder); }
 
 static an_term audio_native_open(an_env *env, int argc, const an_term *argv) {
   (void)argc;
@@ -219,6 +237,15 @@ static an_term audio_native_ended_p(an_env *env, int argc, const an_term *argv) 
   return audio_ended_p(env, a0);
 }
 
+static an_term audio_native_bands(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct audio_Track_state *a0 = audio_Track_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  return audio_bands(env, a0, a1);
+}
+
 static const an_function audio_native_functions[] = {
   {"open", "() -> Result[Output]", audio_native_open, AN_DIRTY},
   {"open_silent", "() -> Result[Output]", audio_native_open_silent, AN_DIRTY},
@@ -231,6 +258,7 @@ static const an_function audio_native_functions[] = {
   {"position", "(Track) -> Float", audio_native_position, AN_SHORT},
   {"playing?", "(Track) -> Bool", audio_native_playing_p, AN_SHORT},
   {"ended?", "(Track) -> Bool", audio_native_ended_p, AN_SHORT},
+  {"bands", "(Track, Int) -> List[Float]", audio_native_bands, AN_DIRTY},
 };
 
 /* Ends the module's one .c file: the tables and agentica_native_init. LOAD is NULL or a const char *(*)(void)
@@ -240,5 +268,5 @@ static const an_function audio_native_functions[] = {
     {"Output", sizeof(struct audio_Output_state), AUDIO_Output_FREE}, \
     {"Track", sizeof(struct audio_Track_state), AUDIO_Track_FREE}, \
   }; \
-  AN_MODULE_TABLES("audio", audio_native_functions, 11, NULL, 0, audio_native_resources, 2, LOAD)
+  AN_MODULE_TABLES("audio", audio_native_functions, 12, NULL, 0, audio_native_resources, 2, LOAD)
 #endif

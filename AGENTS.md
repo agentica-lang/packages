@@ -97,9 +97,10 @@ http-client/         an HTTP/1.1 client: src/http_client.agc is the API (new, re
                      HTTP/2 frames by hand; test/ the unit tests (URL, addresses, retry policy, redirects, link, a
                      client's checks, the pool manager, the HTTP/2 flow credit and scheduler) and a reuse test (many
                      requests on one connection, no task left after close)
-audio/               MP3, FLAC and WAV files played over miniaudio (a native module made with native-gen): audio.agc is the
-                     API and the whole `extern module` block (no src/); native/audio.c the C side on
-                     native/audio_native.h (from native-gen). miniaudio.h is over the size limit of a file in a fetched
+audio/               MP3, FLAC and WAV files played over miniaudio (a native module made with native-gen): src/audio.agc is
+                     the API (it re-exports src/miniaudio.agc, the whole `extern module` block, and gives `bands` its
+                     default); native/audio.c the C side on native/audio_native.h (from native-gen), native/bands.h the
+                     samples that the mix keeps for `bands` and their spectrum. miniaudio.h is over the size limit of a file in a fetched
                      package, so it is not committed: native/prepare.sh fetches the pinned file into third_party/, for
                      `make install` (specs/fetch-suite.sh) and for audio-prebuilt.yml, which also runs the specs on each
                      target; users get only the prebuilt files. specs/ has the feature, on the silent output: no test
