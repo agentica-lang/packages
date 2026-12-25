@@ -7,6 +7,8 @@ private
 FIXTURES = "specs/fixtures"
 PI = 3.141592653589793
 WAIT_MS = 15_000
+TONE_S = 5
+MAX_WRITE = 1_000_000
 INFINITY = 1.0e308 * 10.0
 
 def main() -> Void
@@ -255,8 +257,11 @@ def tone_band(ctx: BDD.Context, args: List[String]) -> BDD.Context
     try waited("the tone is in its band") do lit?(track, numbers[3]) end
     Audio.pause(track)
     try rests(track)
+    paused = Audio.position(track)
     try Audio.play(track)
+    try waited("it plays past the window from before the pause") do Audio.position(track) > paused + 0.1 end
     try waited("the tone is in its band again") do lit?(track, numbers[3]) end
+    try Audio.seek(track, Audio.length(track) - 0.2)
     try at_its_end(track)
     rests(track)
   end
@@ -267,9 +272,10 @@ def bands_after_seek(ctx: BDD.Context, _args: List[String]) -> BDD.Context
     samples = Bytes.concat([tone(100, 1, 48_000), tone(8000, 1, 48_000)])
     track = try Audio.load(output, try pcm("#{folder}/two.wav", 48_000, 1, samples))
     try Audio.play(track)
-    try waited("it is low") do lit?(track, 3) end
-    try Audio.seek(track, 1.0)
-    waited("it is high") do lit?(track, 21) end
+    try Audio.seek(track, TONE_S.to_f)
+    try waited("it is high") do lit?(track, 21) end
+    try Audio.seek(track, 0.0)
+    waited("it is low") do lit?(track, 3) end
   end
 end
 
@@ -389,7 +395,8 @@ def wav(path: String, rate: Int, channels: Int, frames: Int) -> Result[String]
   pcm(path, rate, channels, try Bytes.from_list(List.repeat(0, frames * channels * 2)))
 end
 
-# A second of a sine at half of full scale, with every other channel opposite to the one before. `hz` is a multiple of
+# TONE_S seconds of a sine at half of full scale, with every other channel opposite to the one before. `hz` is a
+# multiple of
 # 100.
 def tone(hz: Int, channels: Int, rate: Int) -> Bytes
   frames = (0...(rate / 100)).to_a.map do |i|
@@ -397,7 +404,7 @@ def tone(hz: Int, channels: Int, rate: Int) -> Bytes
     Bytes.concat((0...channels).to_a.map { |c| Binary.write_i16_le((sample - sample * 2 * (c % 2)).to_int16!) })
   end
 
-  Bytes.concat(List.repeat(Bytes.concat(frames), 100))
+  Bytes.concat(List.repeat(Bytes.concat(frames), TONE_S * 100))
 end
 
 def pcm(path: String, rate: Int, channels: Int, samples: Bytes) -> Result[String]
@@ -452,7 +459,12 @@ def u32(value: Int) -> Bytes = Binary.write_u32_le(value.to_uint32!)
 
 def write(path: String, data: Bytes) -> Result[Void]
   file = try File.open(path, "write")
-  try File.write_bytes(file, data)
+  rest = data
+  while rest.size > 0
+    try File.write_bytes(file, rest.take(MAX_WRITE))
+    rest = rest.drop(MAX_WRITE)
+  end
+
   File.close(file)
 end
 

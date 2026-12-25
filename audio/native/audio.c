@@ -106,6 +106,7 @@ static void free_track(void *state) {
   struct track *track = ((struct audio_Track_state *)state)->track;
   if (track == NULL) return;
   ma_sound_uninit(&track->sound);
+  ma_data_source_uninit(&track->source);
   ma_decoder_uninit(&track->decoder);
   ma_mutex_uninit(&track->calls);
   recent_free(&track->recent);
@@ -219,18 +220,19 @@ static const ma_data_source_vtable SOURCE = {source_read, source_seek, source_fo
 static ma_result open_sound(struct track *track) {
   ma_result result = measure(track);
   if (result != MA_SUCCESS) return result;
-  ma_data_source_config config = {&SOURCE};
-  ma_data_source_init(&config, &track->source);
   if (!recent_init(&track->recent, rate(track))) return MA_OUT_OF_MEMORY;
   result = ma_mutex_init(&track->calls);
   if (result != MA_SUCCESS) {
     recent_free(&track->recent);
     return result;
   }
+  ma_data_source_config config = {&SOURCE};
+  ma_data_source_init(&config, &track->source);
   result = ma_sound_init_from_data_source(&track->player->engine, &track->source,
                                           MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_SPATIALIZATION, NULL,
                                           &track->sound);
   if (result != MA_SUCCESS) {
+    ma_data_source_uninit(&track->source);
     ma_mutex_uninit(&track->calls);
     recent_free(&track->recent);
   }
