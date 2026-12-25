@@ -15,7 +15,8 @@ use crate::term::{Env, Term};
 /// the call; `T` is dropped when both the program and Rust are done with it. Encoding a `ResourceArc` makes a new
 /// resource of the program that shares the same `T` (the program's `==` tells the two apart).
 ///
-/// The calls of every scheduler share `T`, and the VM drops it on a thread of its own, so `T` is `Send + Sync`.
+/// The calls of every scheduler share `T`, and the VM drops it on a thread that the module does not choose, so `T` is
+/// `Send + Sync`. Do not count on the first thread for the `Drop` of one that a `main def` made.
 ///
 /// Two cases never drop `T`: a resource that a dirty call made, when the run ends before the call's result is taken
 /// (`agc_native_dirty_free` frees its state as memory alone, without the row's free function); and a resource that a

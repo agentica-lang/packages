@@ -3,9 +3,9 @@
 //! The collector of the VM finds values only through the C stack and its own memory, never through Rust's heap. So in
 //! a short call the `Env` keeps every term it makes in a root list that lives in the frame of `call`: a term made in
 //! the call stays alive until the call returns, wherever Rust keeps it (a `Vec<Term>` included). A term that a getter
-//! gives is a part of an argument or of a made term, so it lives as long as they do. A dirty call makes no collected
-//! values (the VM stages them), so it keeps no root list. A cursor holds memory of the collector too, so a walk over a
-//! List or a Map runs inside a closure, with its cursor in the frame of the walk.
+//! gives is a part of an argument or of a made term, so it lives as long as they do. A dirty call, a main one
+//! included, makes no collected values (the VM stages them), so it keeps no root list. A cursor holds memory of the
+//! collector too, so a walk over a List or a Map runs inside a closure, with its cursor in the frame of the walk.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt;
@@ -19,11 +19,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::sys;
 
 /// The mode of a function: `def` is `Short` (it runs on the calling scheduler), `compute def` `Dirty` (on the
-/// compute pool, where the VM stages what it makes and a getter gives `None` for a staged term).
+/// compute pool, where the VM stages what it makes and a getter gives `None` for a staged term), `main def` `Main` (a
+/// dirty call in all but its thread: the first one of the process, one call at a time).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Short,
     Dirty,
+    Main,
 }
 
 /// What a row of the module's type table takes: the number of fields of a struct, or the payload count of each
@@ -40,7 +42,8 @@ pub enum Arity {
 #[derive(Clone, Copy, Debug)]
 pub struct Env<'a> {
     raw: *mut sys::an_env,
-    // The root list of a short call (in the frame of `call`), null in a dirty one.
+    mode: Mode,
+    // The root list of a short call (in the frame of `call`), null in a dirty or a main one.
     roots: *mut sys::an_list_builder,
     types: &'a [Arity],
     // Invariant in 'a, so a term of one call never passes for a term of another.
@@ -179,9 +182,9 @@ pub unsafe fn call(
             unsafe { (api(raw).list_begin)(raw, &mut roots, 0) };
             &mut roots as *mut sys::an_list_builder
         }
-        Mode::Dirty => ptr::null_mut(),
+        Mode::Dirty | Mode::Main => ptr::null_mut(),
     };
-    let env = Env { raw, roots, types, _call: PhantomData };
+    let env = Env { raw, mode, roots, types, _call: PhantomData };
     let argv: &[sys::an_term] = if argv.is_null() || argc <= 0 {
         &[]
     } else {
@@ -290,13 +293,13 @@ impl<'a> Env<'a> {
     }
 
     pub fn mode(self) -> Mode {
-        if self.roots.is_null() { Mode::Dirty } else { Mode::Short }
+        self.mode
     }
 
     /// Runs `f` with the thread out of the collector's way (`an_blocking`, API 1.3) and gives its value: for a library
     /// that switches to a stack of its own, or blocks a while, inside a short call. It runs on the calling thread, so
-    /// it stalls that scheduler as long as it runs. A dirty call runs on the compute pool, which the collector never
-    /// stops, so there it only runs `f`; a plain wait belongs in a dirty call and needs no `blocking`.
+    /// it stalls that scheduler as long as it runs. The collector never stops the thread of a dirty
+    /// or a main call, so there it only runs `f`; a plain wait belongs in a dirty call and needs no `blocking`.
     ///
     /// `f` may use Rust memory and read the `&str` and `&[u8]` borrowed from the call's arguments; the contract covers
     /// no other VM memory. `Send` keeps `Env`, `Term` and the walks out of it. A panic of `f` is caught and fails the

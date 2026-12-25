@@ -1,0 +1,8 @@
+# Which thread each mode of a function runs on, built from native/threads.c.
+name = "native-gen-threads"
+
+[style]
+blank_line_after_end = true
+
+[native.threads]
+build = { sources = ["native/threads.c"] }

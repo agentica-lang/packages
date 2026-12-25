@@ -6,7 +6,7 @@ import Analysis from "std/analysis"
 
 ## The modes of the functions and the kinds of the type rows that std/analysis gives, each with its flag in the C
 ## tables: the ones this version knows.
-MODES = {"short": "AN_SHORT", "dirty": "AN_DIRTY"}
+MODES = {"short": "AN_SHORT", "dirty": "AN_DIRTY", "main": "AN_MAIN"}
 KINDS = {"struct": "AN_STRUCT", "enum": "AN_ENUM"}
 
 ## The line of a function's `##` doc that marks it fresh: the resources it makes own all their memory, so an arena that
@@ -214,5 +214,5 @@ MACROS = Set.new([
   "INT16_MAX", "INT32_MIN", "INT32_MAX", "INT64_MIN", "INT64_MAX", "UINT8_MAX", "UINT16_MAX", "UINT32_MAX",
   "UINT64_MAX", "INFINITY", "NAN", "HUGE_VAL", "EDOM", "ERANGE", "EILSEQ", "SIGINT", "SIGTERM", "SIGABRT", "SIGSEGV",
   "SIGFPE", "SIGILL", "CLOCKS_PER_SEC", "BOOL", "TRUE", "FALSE", "AN_EXPORT", "AN_API_MAJOR", "AN_API_MINOR",
-  "AN_SHORT", "AN_DIRTY", "AN_STRUCT", "AN_ENUM", "AN_COUNT",
+  "AN_SHORT", "AN_DIRTY", "AN_MAIN", "AN_STRUCT", "AN_ENUM", "AN_COUNT",
 ])

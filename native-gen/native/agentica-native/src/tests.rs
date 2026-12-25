@@ -141,10 +141,16 @@ fn a_short_call_roots_each_term_it_makes_in_memory_and_a_dirty_one_none() {
     assert_eq!(result, Ok(V::List(vec![text("0"), text("1"), text("2")])));
     assert_eq!(mock.roots(), Some(4));
 
+    for mode in [Mode::Dirty, Mode::Main] {
+        stages_what_it_makes(mode);
+    }
+}
+
+fn stages_what_it_makes(mode: Mode) {
     let mock = MockEnv::new(true);
     let named = V::Map(vec![(V::Str(b"k".to_vec()), V::Int(1))]);
-    let result = run(&mock, Mode::Dirty, vec![V::Int(7), named], |env, args| {
-        assert_eq!(env.mode(), Mode::Dirty);
+    let result = run(&mock, mode, vec![V::Int(7), named], |env, args| {
+        assert_eq!(env.mode(), mode);
         assert_eq!(args.get(0).unwrap().get_int(), Some(7));
         // A staged key is not a value the VM can look up.
         assert!(args.get(1).unwrap().map_get(env.string("k")).is_none());
@@ -234,9 +240,9 @@ fn a_map_of_more_pairs_than_the_stack_buffer_keeps_their_order() {
 
 #[test]
 fn blocking_runs_out_of_the_collectors_way_on_borrowed_arguments_and_fails_the_call_on_a_panic() {
-    for mode in [Mode::Short, Mode::Dirty] {
+    for mode in [Mode::Short, Mode::Dirty, Mode::Main] {
         let summed =
-            run_or_raise(&MockEnv::new(mode == Mode::Dirty), mode, vec![V::Bytes(vec![1, 2, 3])], |env, args| {
+            run_or_raise(&MockEnv::new(mode != Mode::Short), mode, vec![V::Bytes(vec![1, 2, 3])], |env, args| {
                 let data: &[u8] = args.decode(0)?;
                 let (sum, inside) = env.blocking(|| (data.iter().map(|&b| i64::from(b)).sum::<i64>(), mock::blocked()));
                 assert!(inside && !mock::blocked());

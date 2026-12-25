@@ -404,6 +404,30 @@ Feature: The C header of an extern module block
       | C11      |
       | C++      |
 
+  Scenario Outline: Only a main def runs on the first thread, with <schedulers> schedulers
+    Given a fresh package cache
+    And a copy of the package of "fixtures/threads/threads.agc" with its header
+    And the functions "ui_" of "threads.agc" become main defs, in its header too
+    And the environment variable "AGENTICA_SCHEDULERS" is "<schedulers>"
+    And the Agentica program "threads.agc" in the fresh folder
+    Then the program exits with code 1 within 25000 milliseconds
+    And stdout is:
+      """
+      [false, false, true]
+      [ok("window 7"), error("no title")]
+      7
+
+      """
+    And stderr includes:
+      """
+      ui_window: no window
+      """
+
+    Examples:
+      | schedulers |
+      | 1          |
+      | 4          |
+
   Scenario Outline: native new writes a module that builds and loads with nothing filled in, built as <language>
     Given a fresh package cache
     And the C compiler builds as "<language>"

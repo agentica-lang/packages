@@ -154,7 +154,7 @@ native-gen/          the C header of an `extern module` block: cli.agc is the co
                      rust/build-check.sh builds with `cli.agc build` and runs, and compares with the docs' copies;
                      rust/new-check.sh builds and runs the module of `new --lang rust`;
                      specs/fixtures/ are packages written on their headers (the ones of stats and fresh are committed
-                     as the goldens, a step makes the others: kinds, shapes, lists, options, resources), the files
+                     as the goldens, a step makes the others: kinds, shapes, lists, options, resources, threads), the files
                      that fail (errors/) and cxx.sh, a CC that builds a module as C++; bench/wide the codecs of a
                      struct of 26 fields; the features need cc and c++
 cluster/             Agentica nodes that connect with a shared cookie: src/cluster.agc is the API (start, new, listen,

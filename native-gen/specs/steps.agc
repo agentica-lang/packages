@@ -27,6 +27,7 @@ def main() -> Void
     BDD.step("the header goes to a fresh folder as {string}", &fresh_output),
     BDD.step("the written header includes:", &written_header),
     BDD.step("a copy of the package of {string} with its header", &package_copy),
+    BDD.step("the functions {string} of {string} become main defs, in its header too", &main_defs),
     BDD.step("a fresh folder", &folder_step),
     BDD.step("the agentica.toml of the fresh folder is:", &manifest_step),
     BDD.step("the agentica.toml of the fresh folder has the line {string}", &manifest_line),
@@ -86,6 +87,25 @@ def package_copy(ctx: BDD.Context, args: List[String]) -> BDD.Context
       kept = BDD.set(made.ctx, SCAFFOLD, JSON.from(made.path))
       copied = copy_package(parts.take(parts.size - 1).join("/"), made.path, name)
       BDD.assert(kept, copied.ok?, "cannot copy the package of #{path}: #{copied.message}")
+    error(e) -> BDD.assert(ctx, false, e.message)
+  end
+end
+
+# In the copy of the package, each `compute def` of `args[1]` whose name starts with `args[0]` is a `main def`, and its
+# header is made again. The scenario is skipped on an Agentica that cannot parse a block with one `main def` (before
+# 0.50.0-beta.2); an error of the package itself fails it.
+def main_defs(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  probe = in_folder(ctx, "probe.agc")
+  File.write_text(probe, "extern module \"probe\"\n  main def probe() -> Void\nend\n").unwrap!
+  return BDD.skip(ctx, "this Agentica has no main def") if NativeGen.header(probe).message.start_with?("[PARSE-")
+
+  path = in_folder(ctx, args[1])
+  text = File.read_text(path).unwrap!.replace("compute def #{args[0]}", "main def #{args[0]}")
+  File.write_text(path, text).unwrap!
+  case NativeGen.header(path)
+    ok(header) ->
+      done = File.write_text(path.replace("/#{args[1]}", "/native/#{args[1].replace(".agc", "_native.h")}"), header)
+      BDD.assert(ctx, done.ok?, done.message)
     error(e) -> BDD.assert(ctx, false, e.message)
   end
 end

@@ -84,6 +84,8 @@ private
 
 # The Rust type of each scalar type of a signature.
 SCALARS = {"Int": "i64", "Float": "f64", "Bool": "bool", "String": "String", "Bytes": "Vec<u8>", "Void": "()"}
+# The variant of the crate's `Mode` for each mode of a function.
+MODES = {"short": "Short", "dirty": "Dirty", "main": "Main"}
 # The names the file takes from the crate and from the prelude, which a type of the block cannot be.
 IMPORTS = [
   "DecodeError", "Decoder", "Encoder", "Env", "Mode", "Module", "Raise", "ResourceArc", "Term", "sys", "types",
@@ -500,12 +502,8 @@ def wrapper(function: Analysis.NativeFunction, trait: String) -> List[String]
   ]
 end
 
-# The mode of the row of `function`: `def` is short, `compute def` dirty.
-def mode_of(function: Analysis.NativeFunction) -> String
-  return "Mode::Dirty" if function.mode == "dirty"
-
-  "Mode::Short"
-end
+# The mode of the row of `function`; `Names.validate` refused any other.
+def mode_of(function: Analysis.NativeFunction) -> String = "Mode::#{MODES[function.mode]}"
 
 def module_lines(block: Analysis.NativeBlock, trait: String) -> List[String]
   lines = [
