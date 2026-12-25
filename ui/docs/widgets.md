@@ -42,7 +42,7 @@ Rules for all of them:
 - No function here fails. A widget with `enabled: false` shows, and says nothing.
 - `change` gives the message for the new value. The widget shows the value of the model, so `update` has to keep it.
 - A widget keeps what the platform holds of it, such as the focus or how far a list is scrolled, while it is of the same kind and in the same place of the tree. Some have a `key`: another key is another widget.
-- A slider, a progress bar, a field, a web page, a `Scroll` and a `Spacer` fill the room that the others of a row leave.
+- A slider, a progress bar, a field, a web page, a `Scroll` and a `Spacer` fill the room that the others of a row leave; in a column a web page, a `Scroll` and a `Spacer` do.
 
 The examples below use a widget with no screen: `Wire.message` gives what it says for a value ([Screens](screen.md) has the values).
 

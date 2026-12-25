@@ -8,12 +8,12 @@ A platform runs the kit with a `Ui.Screen[P]`, where `P` is the type of its own 
 
 ## `Ui.Screen`
 
-- `draw(lines, same, heard)`: shows a tree and gives its version, a new one each time. `same` is true when the lines are equal to the last ones: the widgets stay as they are, but the tree still needs a new version, as they may say something else. `heard` is the number of the last value of a widget that the app has answered: until it is the last one that a widget sent, the widget keeps what the user did.
+- `draw(lines, same, heard)`: shows a tree and gives its version, a new one each time. `same` is true when the lines are equal to the last ones: the widgets stay as they are, but the tree still needs a new version, as they may say something else. `heard` is the number of the last value that the app has answered, of any widget: a widget takes the value of a tree when `heard` is at or past the last number that this widget sent, and keeps what the user did until then.
 - `next_event(ms)`: waits up to `ms` milliseconds for an event. It gives none when none came, and an error once the screen is gone. It runs in a task of its own, and must give back at least every 50 ms or so.
 
 ## `Ui.Event`
 
-- `Event.Widget(version, number, serial, value, text)`: the use of a widget. `version` is the one of the tree that the user saw, and `number` the place of its line, from 0. `serial` is 0 for a press and for the news of a web page; each value that the user changes has a number of its own from 1, which comes back as `heard`.
+- `Event.Widget(version, number, serial, value, text)`: the use of a widget. `version` is the one of the tree that the user saw, and `number` the place of its line, from 0. `serial` is 0 for a press and for the news of a web page; each value that the user changes has the next number of one sequence for all the widgets of the screen, from 1, which comes back as `heard`. A button, toggle, checkbox, choice, slider or field without the flag 1 must send no event: the kit does not check it.
 - `Event.Back`: the back button.
 - `Event.Own(event)`: an event of the platform's own, for `Sub.Events`. With no such subscription it is dropped.
 
@@ -23,7 +23,7 @@ The names are in `pkg/ui/wire`; none of its functions fails.
 
 ### `Wire.Line`
 
-A widget, which comes before its children: `kind`, `flags`, `fills` (it takes the room that is left), `value`, `children` (how many) and `texts`. The numbers are a protocol, and they do not change:
+A widget, which comes before its children: `kind`, `flags`, `fills` (asks for the room that is left), `value`, `children` (how many) and `texts`. The numbers are a protocol, and they do not change:
 
 | Kind | Widget | `value` | `texts` | `value` of its event |
 |---|---|---|---|---|
@@ -42,7 +42,9 @@ A widget, which comes before its children: `kind`, `flags`, `fills` (it takes th
 | 12 | field | | key, text, hint | (its text is the event's) |
 | 13 | web | | key, url | 0 loaded (url), 1 failed (url, a newline, reason), 2 message, 3 title |
 
-The flags add up: 1 enabled, 2 a strong button, 4 text in the middle, 8 text at the end, 16 fills, 32 password, 64 JavaScript.
+The flags add up: 1 enabled (6 to 10 and 12 only), 2 a strong button, 4 text in the middle, 8 text at the end, 16 fills, 32 password, 64 JavaScript.
+
+Some kinds fill with no flag, so a platform adds the rule: in a row a slider, a progress bar, a field and a web page (10 to 13) take the room that is left, and in a column a web page (13) does.
 
 ### `Wire.flags(line: Line) -> Int`
 

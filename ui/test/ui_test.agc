@@ -94,6 +94,17 @@ def main() -> Void
       try sent(fake, Ui.Event.Back)
       Test.eq((try Task.await(runner)).name, "")
     end,
+    Test.test("a command at the start and a tick give their messages, and the tick stops with its subscription") do
+      fake = new_fake()
+      ticking = ->(form: Form) { ticks(form) }
+      started = app().with(cmds: [Ui.Cmd.Run(-> { Msg.Count(5) })], subscriptions: some(ticking))
+      runner = Task.spawn do Ui.run(screen(fake), started) end
+      try Test.eq(count(try next_shown(fake)), "0")
+      try Test.eq(count(try next_shown(fake)), "5")
+      try Test.eq(count(try next_shown(fake)), "6")
+      try sent(fake, Ui.Event.Back)
+      Test.eq((try Task.await(runner)).count, 6)
+    end,
     Test.test("back is a message in an app that has one, and ends an app that has none") do
       fake = new_fake()
       try sent(fake, Ui.Event.Back)
@@ -129,6 +140,13 @@ def app() -> Ui.App[Form, Msg, Int]
     view: &view,
     subscriptions: some(->(_form: Form) { [Ui.Sub.Events(->(n: Int) { Msg.Shake(n) })] }),
   )
+end
+
+# Ticks only while the count is 5.
+def ticks(form: Form) -> List[Ui.Sub[Msg, Int]]
+  return [Ui.Sub.Tick(10, Msg.Shake(1))] if form.count == 5
+
+  []
 end
 
 def new_fake() -> Fake
