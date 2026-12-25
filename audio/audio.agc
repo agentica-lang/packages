@@ -21,7 +21,7 @@ extern module "audio"
   def set_volume(track: Track, share: Float) -> Void
   def length(track: Track) -> Float
   def position(track: Track) -> Float
-  ## Whether it sounds now: played, not paused, not at its end, and with the output still there.
+  ## Whether it is played, not paused and not at its end. Also false 2 seconds after the output stops taking sound.
   def playing?(track: Track) -> Bool
   ## Whether it played to its end, until the next `play` or `seek`.
   def ended?(track: Track) -> Bool

@@ -56,7 +56,7 @@ end
 played 1.0 seconds
 ```
 
-The loop asks for `playing?` and not for `ended?`: when the sound device goes away, the track stops at its position and never ends. A program that waits for the end, such as a player with a list, calls `play` again when a track is neither paused nor ended and `playing?` is false: that starts the device again, or is an `audio.no_device` error.
+The loop asks for `playing?` and not for `ended?`: when the sound device goes away, the track may stop at its position and never end. `playing?` is then false after 2 seconds. A player that wants to go on calls `play` again, which starts a device that stopped, or is an `audio.no_device` error.
 
 ## Errors
 
@@ -74,8 +74,9 @@ A file that is cut or damaged after its start loads, and ends where it can no lo
 An `Output` and a `Track` belong to the task that made them: open and load in a task that lives as long as the sound. Any task can use them until then.
 
 - When that task ends, or the program does, the sound stops.
-- `Native.close(track)` stops a track and frees it. An open track holds up to about 130 KB, and its file stays open. Close the ones that you no longer need.
+- `Native.close(track)` stops a track and frees it. An open track usually holds about 130 KB, and its file stays open. Close the ones that you no longer need.
 - `Native.close(output)` refuses new tracks. Those that it has go on, and the device closes with the last one.
+- A close waits for the sound that is being mixed, some milliseconds, and the last one also for the device to stop.
 - A call on a closed one crashes with `RUNTIME-NATIVE-CLOSED`, which is not an error that you can handle.
 
 ## API
@@ -90,7 +91,7 @@ An output with no device: the tracks run in real time and nothing is heard. Use 
 
 ### `Audio.load(output, path) -> Result[Track]`
 
-Loads the file at `path`, paused at its start and at full volume. What the file holds decides the format, not its name. Load a file twice to play it over itself. The file is read as it plays, so put it on a disk that answers fast. An MP3, and a FLAC that does not say its length, are read once here to find it.
+Loads the file at `path`, paused at its start and at full volume. What the file holds decides the format, not its name. Load a file twice to play it over itself. The file is read as it plays, so put it on a disk that answers fast. An MP3, and a FLAC that does not say its length, are read in full here to find it.
 
 ### `Audio.play(track) -> Result[Void]`
 
@@ -136,7 +137,7 @@ The position in seconds.
 
 ### `Audio.playing?(track) -> Bool`
 
-Whether the track plays now: not paused, not at its end, and with its sound device still there.
+Whether the track plays: not paused and not at its end. It is also false when the output has taken no sound for 2 seconds.
 
 ### `Audio.ended?(track) -> Bool`
 

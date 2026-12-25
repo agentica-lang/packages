@@ -10,5 +10,6 @@ native-gen = { git = "https://github.com/agentica-lang/packages", tag = "native-
 # native/audio.c needs miniaudio.h, whose 4 MB are over the limit of a file in a fetched package: users get prebuilt
 # files, and native/prepare.sh fetches it for a build here. Make the header of the module again with:
 #   agentica deps/native-gen/cli.agc audio.agc --output native/audio_native.h
+# NDEBUG takes out the asserts of miniaudio, which would end the program of a user.
 [native.audio]
-build = { sources = ["native/audio.c"], libs = ["m"] }
+build = { sources = ["native/audio.c"], defines = ["NDEBUG"], libs = ["m"] }

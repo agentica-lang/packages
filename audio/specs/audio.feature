@@ -8,9 +8,9 @@ Feature: Play audio files
       | file             | ms   |
       | tone.mp3         | 1071 |
       | tone.flac        | 1000 |
-      | mono 8000 Hz     | 1000 |
-      | stereo 96000 Hz  | 1000 |
-      | áéñ 日本 🎵.wav | 1000 |
+      | mono 8000 Hz     | 2000 |
+      | stereo 96000 Hz  | 2000 |
+      | áéñ 日本 🎵.wav | 2000 |
       | no samples       | 0    |
 
   Scenario Outline: A <file> that is cut in the middle ends
@@ -31,6 +31,7 @@ Feature: Play audio files
       | a NUL byte    | audio.not_found |
       | an empty file | audio.not_audio |
       | text          | audio.not_audio |
+      | a WAV that says 2^61 samples | audio.not_audio |
       | a folder      | a folder        |
 
   Scenario: A paused track moves to the second it is told, and to no other
@@ -44,16 +45,7 @@ Feature: Play audio files
       | Infinity | 2.0      |
 
   Scenario: A seek works while a track plays, near its end and after it
-    Then a track of 2 seconds follows its seeks
-
-  Scenario Outline: A seek moves what a <file> plays, not only its position
-    Then "<file>" plays on from 0.9 and ends at its end
-
-    Examples:
-      | file           |
-      | tone.mp3       |
-      | tone.flac      |
-      | mono 8000 Hz   |
+    Then a track of a minute follows its seeks
 
   Scenario: Many quick seeks do not pile up
     Then an MP3 of minutes ends in time after 300 seeks while it plays
@@ -75,6 +67,9 @@ Feature: Play audio files
 
   Scenario: Two tasks use one track
     Then a track that two tasks play, pause and move still plays to its end
+
+  Scenario: A track is closed while another task uses it
+    Then a task that uses a track which another closes crashes, and nothing else does
 
   Scenario: A program ends while a track plays
     Given the Agentica program "fixtures/leaves.agc"

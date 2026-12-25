@@ -1,12 +1,14 @@
 name: Audio prebuilt
 
-# The prebuilt libraries of audio/: a dry run for a pull request that changes the native side, the upload when it is
+# The prebuilt libraries of audio/: a dry run for a pull request that changes the module or its specs, the upload when it is
 # run by hand, and then the specs on each library. native/prepare.sh fetches miniaudio.
 on:
   pull_request:
     paths:
       - 'audio/native/**'
       - 'audio/agentica.toml'
+      - 'audio/audio.agc'
+      - 'audio/specs/**'
       - '.github/workflows/audio-prebuilt.yml'
   workflow_dispatch:
 

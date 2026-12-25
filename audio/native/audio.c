@@ -31,6 +31,10 @@
 
 /* Of an MP3, which has no index: 24 bytes each, and one every 3.5 seconds of an hour. */
 #define SEEK_POINTS 1024
+/* A sound output that takes nothing for this long is gone. */
+#define SILENCE_MS 2000
+/* 265 days: a header that says more is a lie, and a seek there would take minutes. */
+#define MAX_FRAMES ((ma_uint64)1 << 40)
 
 /* The Output and each of its tracks hold one of `users`, so they can be freed in any order. */
 struct player {
@@ -38,6 +42,8 @@ struct player {
   ma_context context;
   ma_mutex mixing; /* held by a mix, and by a call that must not run in the middle of one */
   ma_uint32 users;
+  ma_timer clock;
+  ma_uint32 heard; /* when the last mix or play was, in ms */
 };
 
 struct audio_Output_state {
@@ -61,6 +67,10 @@ struct audio_Track_state {
 
 /* The decoder gives the frames of the engine. */
 static double rate(const struct track *track) { return ma_engine_get_sample_rate(&track->player->engine); }
+
+static ma_uint32 now(struct player *player) {
+  return (ma_uint32)(ma_uint64)(ma_timer_get_time_in_seconds(&player->clock) * 1000);
+}
 
 static void leave(struct player *player) {
   if (ma_atomic_fetch_sub_32(&player->users, 1) != 1) return;
@@ -105,6 +115,7 @@ static void mix(ma_device *device, void *out, const void *in, ma_uint32 frames) 
   struct player *player = device->pUserData;
   ma_mutex_lock(&player->mixing);
   ma_engine_read_pcm_frames(&player->engine, out, frames, NULL);
+  ma_atomic_exchange_32(&player->heard, now(player));
   ma_mutex_unlock(&player->mixing);
 }
 
@@ -139,6 +150,7 @@ static an_term open_output(an_env *env, bool silent) {
   struct player *player = calloc(1, sizeof *player);
   if (player == NULL) return failed(env, MA_OUT_OF_MEMORY);
   player->users = 1;
+  ma_timer_init(&player->clock);
   ma_result result = ma_mutex_init(&player->mixing);
   if (result != MA_SUCCESS) {
     free(player);
@@ -162,6 +174,7 @@ an_term audio_open_silent(an_env *env) { return open_output(env, true); }
 /* The length from the header, or else by a read of the whole file. */
 static ma_result measure(struct track *track) {
   ma_result result = ma_decoder_get_length_in_pcm_frames(&track->decoder, &track->frames);
+  if (result == MA_SUCCESS && track->frames > MAX_FRAMES) return MA_INVALID_FILE;
   if (result != MA_NOT_IMPLEMENTED && (result != MA_SUCCESS || track->frames > 0)) return result;
   do {
     result = ma_decoder_read_pcm_frames(&track->decoder, NULL, 1 << 16, NULL);
@@ -245,7 +258,10 @@ an_term audio_play(an_env *env, struct audio_Track_state *state) {
   ma_mutex_lock(&track->calls);
   ma_mutex_lock(&player->mixing);
   ma_result result = start(&track->sound);
-  if (result == MA_SUCCESS) ma_atomic_exchange_32(&track->on, 1);
+  if (result == MA_SUCCESS) {
+    ma_atomic_exchange_32(&player->heard, now(player));
+    ma_atomic_exchange_32(&track->on, 1);
+  }
   ma_mutex_unlock(&player->mixing);
   ma_mutex_unlock(&track->calls);
   return result == MA_SUCCESS ? audio_result_Void_ok(env, an_void(env)) : failed(env, result);
@@ -318,10 +334,13 @@ an_term audio_position(an_env *env, struct audio_Track_state *state) {
   return an_float(env, fmin(frame, (double)state->track->frames) / rate(state->track));
 }
 
+/* The state of the device does not tell: it stops for a moment to change, and says started when it is gone. */
 an_term audio_playing_p(an_env *env, struct audio_Track_state *state) {
   struct track *track = state->track;
-  return an_bool(env, ma_atomic_load_32(&track->on) && !ma_sound_at_end(&track->sound) &&
-                          ma_device_is_started(ma_engine_get_device(&track->player->engine)));
+  struct player *player = track->player;
+  bool on = !ma_sound_at_end(&track->sound) && ma_atomic_load_32(&track->on); /* a seek clears `on` first */
+  ma_uint32 heard = ma_atomic_load_32(&player->heard);
+  return an_bool(env, on && now(player) - heard < SILENCE_MS);
 }
 
 an_term audio_ended_p(an_env *env, struct audio_Track_state *state) {

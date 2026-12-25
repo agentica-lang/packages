@@ -101,7 +101,7 @@ an_term audio_length(an_env *env, struct audio_Track_state *track);
 
 an_term audio_position(an_env *env, struct audio_Track_state *track);
 
-/* Whether it sounds now: played, not paused, not at its end, and with the output still there. */
+/* Whether it is played, not paused and not at its end. Also false 2 seconds after the output stops taking sound. */
 an_term audio_playing_p(an_env *env, struct audio_Track_state *track);
 
 /* Whether it played to its end, until the next `play` or `seek`. */

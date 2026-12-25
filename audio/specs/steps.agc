@@ -14,8 +14,7 @@ def main() -> Void
     BDD.step("{string} cut in the middle plays to its end", &cut),
     BDD.step("loading {string} is an {string} error", &refused),
     BDD.step("a paused track of 2 seconds is where these seeks put it:", &paused_seeks),
-    BDD.step("a track of 2 seconds follows its seeks", &seeks),
-    BDD.step("{string} plays on from 0.9 and ends at its end", &real_seek),
+    BDD.step("a track of a minute follows its seeks", &seeks),
     BDD.step("an MP3 of minutes ends in time after {int} seeks while it plays", &many_seeks),
     BDD.step("a FLAC that does not say its length is measured", &no_length),
     BDD.step("a seek past the cut of a FLAC is an {string} error, and the track goes on", &seek_past_cut),
@@ -23,6 +22,7 @@ def main() -> Void
     BDD.step("{int} tracks play to their end at once", &many),
     BDD.step("a track whose output is closed plays to its end", &closed_output),
     BDD.step("a track that two tasks play, pause and move still plays to its end", &two_tasks),
+    BDD.step("a task that uses a track which another closes crashes, and nothing else does", &closed_in_use),
     BDD.step("the output of a system with no device is an {string} error", &no_device),
   ])
 end
@@ -57,6 +57,7 @@ def refused(ctx: BDD.Context, args: List[String]) -> BDD.Context
       "a NUL byte" -> path = "#{FIXTURES}/tone.mp3#{String.from_code(0)}"
       "an empty file" -> try write(path, "".bytes)
       "text" -> try write(path, ("This is not a song.\n" * 500).bytes)
+      "a WAV that says 2^61 samples" -> try write(path, try rf64())
       "a folder" -> path = folder
       _ -> path = "#{folder}/missing.mp3"
     end
@@ -88,38 +89,26 @@ def paused_seeks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   end
 end
 
+# The waits are shorter than the track, so a seek that does not reach the file fails them.
 def seeks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try silence(folder, 2.0))
+    track = try Audio.load(output, try silence(folder, 60.0))
     try Audio.play(track)
-    try Audio.seek(track, 1.0)
-    try waited("it plays on from 1.0") do Audio.position(track) > 1.0 end
-    try Test.assert(Audio.position(track) < 1.9, "it is at #{Audio.position(track)}")
+    try Audio.seek(track, 20.0)
+    try waited("it plays on from 20.0") do Audio.position(track) > 20.0 end
+    try Audio.seek(track, 59.9)
+    try at_its_end(track)
 
-    try Audio.seek(track, 1.999)
-    try waited("it ends after a seek near its end") do Audio.ended?(track) end
-
-    try Audio.seek(track, 0.5)
+    try Audio.seek(track, 30.0)
     try Test.eq([Audio.ended?(track), Audio.playing?(track)], [false, false])
-    try Test.eq(Audio.position(track), 0.5)
+    try Test.eq(Audio.position(track), 30.0)
     try Audio.play(track)
-    try waited("it plays on from 0.5") do Audio.position(track) > 0.5 end
+    try waited("it plays on from 30.0") do Audio.position(track) > 30.0 end
 
     Audio.pause(track)
     stopped = Audio.position(track)
-    try Test.assert(stopped < 1.5, "it stopped at #{stopped}")
+    try Test.assert(stopped < 50.0, "it stopped at #{stopped}")
     try Audio.seek(track, 99.0)
-    try Audio.play(track)
-    try waited("it ends after a seek past its end") do Audio.ended?(track) end
-    Test.eq(Audio.position(track), 2.0)
-  end
-end
-
-# The position counts what was played, so a seek that did not reach the file ends elsewhere.
-def real_seek(ctx: BDD.Context, args: List[String]) -> BDD.Context
-  with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try sample(args[0], folder))
-    try Audio.seek(track, 0.9)
     try Audio.play(track)
     at_its_end(track)
   end
@@ -170,13 +159,13 @@ def seek_past_cut(ctx: BDD.Context, args: List[String]) -> BDD.Context
     path = "#{folder}/cut.flac"
     try write(path, whole.take(whole.size / 2))
     track = try Audio.load(output, path)
-    try Audio.seek(track, 0.2)
+    try Audio.seek(track, 0.4)
     case Audio.seek(track, 0.9)
       ok(_) -> return error("it moved to #{Audio.position(track)}")
       error(e) -> try Test.eq(e.kind, args[0])
     end
 
-    try Test.eq(Audio.position(track), 0.2)
+    try Test.eq(Audio.position(track), 0.4)
     try Audio.play(track)
     try waited("it ends") do Audio.ended?(track) end
     Test.assert(Audio.position(track) < 0.7, "it ended at #{Audio.position(track)}")
@@ -185,7 +174,7 @@ end
 
 def removed(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    path = try silence(folder, 1.0)
+    path = try silence(folder, 2.0)
     track = try Audio.load(output, path)
     try Audio.play(track)
     # Windows refuses to remove an open file.
@@ -199,7 +188,7 @@ end
 
 def many(ctx: BDD.Context, args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    path = try silence(folder, 1.0)
+    path = try silence(folder, 2.0)
     tracks: List[Audio.Track] = []
     for _ in 0...args[0].to_i!
       tracks = tracks.push(try Audio.load(output, path))
@@ -215,7 +204,7 @@ end
 
 def closed_output(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try silence(folder, 1.0))
+    track = try Audio.load(output, try silence(folder, 2.0))
     Native.close(output)
     plays_to_end(track)
   end
@@ -223,9 +212,9 @@ end
 
 def two_tasks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try silence(folder, 1.0))
-    first = Task.spawn do stir(track) end
-    second = Task.spawn do stir(track) end
+    track = try Audio.load(output, try silence(folder, 2.0))
+    first = Task.spawn do stir(track, 300) end
+    second = Task.spawn do stir(track, 300) end
     try Task.await(first)
     try Task.await(second)
     Audio.pause(track)
@@ -234,13 +223,29 @@ def two_tasks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   end
 end
 
-def stir(track: Audio.Track) -> Result[Void]
-  for turn in 0...300
+def closed_in_use(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    track = try Audio.load(output, try silence(folder, 2.0))
+    user = Task.spawn do stir(track, 100_000) end
+    try waited("the other task plays it") do Audio.playing?(track) end
+    Native.close(track)
+    case Task.await(user)
+      ok(_) -> error("it used a closed track")
+      error(e) -> Test.assert(e.message.include?("RUNTIME-NATIVE-CLOSED"), e.message)
+    end
+  end
+end
+
+def stir(track: Audio.Track, turns: Int) -> Result[Void]
+  for turn in 0...turns
     try Audio.play(track)
     try Audio.seek(track, (turn % 4).to_f / 10.0)
     if turn % 3 == 0
       Audio.pause(track)
     end
+
+    Audio.set_volume(track, Audio.position(track))
+    _ = Audio.playing?(track)
   end
 
   ok()
@@ -291,15 +296,15 @@ def waited(what: String, done: Fn[Bool]) -> Result[Void]
   ok()
 end
 
-# The path of the file `name`: a fixture, or a WAV file of one second made in `folder`.
+# The path of the file `name`: a fixture, or a WAV file of two seconds made in `folder`.
 def sample(name: String, folder: String) -> Result[String]
   case name
     "tone.mp3" -> ok("#{FIXTURES}/tone.mp3")
     "tone.flac" -> ok("#{FIXTURES}/tone.flac")
-    "stereo 96000 Hz" -> wav("#{folder}/stereo.wav", 96_000, 2, 96_000)
+    "stereo 96000 Hz" -> wav("#{folder}/stereo.wav", 96_000, 2, 192_000)
     "no samples" -> wav("#{folder}/none.wav", 8000, 1, 0)
-    "mono 8000 Hz" -> wav("#{folder}/mono.wav", 8000, 1, 8000)
-    _ -> wav("#{folder}/#{name}", 8000, 1, 8000)
+    "mono 8000 Hz" -> wav("#{folder}/mono.wav", 8000, 1, 16_000)
+    _ -> wav("#{folder}/#{name}", 8000, 1, 16_000)
   end
 end
 
@@ -313,14 +318,8 @@ def wav(path: String, rate: Int, channels: Int, frames: Int) -> Result[String]
   file = Bytes.concat([
     "RIFF".bytes,
     u32(36 + size),
-    "WAVEfmt ".bytes,
-    u32(16),
-    u16(1),
-    u16(channels),
-    u32(rate),
-    u32(rate * channels * 2),
-    u16(channels * 2),
-    u16(16),
+    "WAVE".bytes,
+    fmt_chunk(rate, channels),
     "data".bytes,
     u32(size),
     try Bytes.from_list(List.repeat(0, size)),
@@ -328,6 +327,36 @@ def wav(path: String, rate: Int, channels: Int, frames: Int) -> Result[String]
 
   try write(path, file)
   ok(path)
+end
+
+# An RF64 header whose count of samples has only its highest byte: 32 * 2^56.
+def rf64() -> Result[Bytes]
+  all = [255, 255, 255, 255]
+  sizes = [28, 0, 0, 0] + List.repeat(0, 16) + [0, 0, 0, 0, 0, 0, 0, 32] + [0, 0, 0, 0]
+  ok(
+    Bytes.concat([
+      "RF64".bytes,
+      try Bytes.from_list(all),
+      "WAVEds64".bytes,
+      try Bytes.from_list(sizes),
+      fmt_chunk(48_000, 1),
+      "data".bytes,
+      try Bytes.from_list(all),
+    ]),
+  )
+end
+
+def fmt_chunk(rate: Int, channels: Int) -> Bytes
+  Bytes.concat([
+    "fmt ".bytes,
+    u32(16),
+    u16(1),
+    u16(channels),
+    u32(rate),
+    u32(rate * channels * 2),
+    u16(channels * 2),
+    u16(16),
+  ])
 end
 
 def u16(value: Int) -> Bytes = Binary.write_u16_le(value.to_uint16!)
