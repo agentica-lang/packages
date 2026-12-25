@@ -58,7 +58,8 @@ enum Node[Msg]
   Field(String, String, String, Fn[String, Msg], Bool, Bool)
   ## Key, url, event, javascript.
   Web(String, String, Fn[WebEvent, Msg], Bool)
-  Image(String)
+  ## File, label.
+  Image(String, String)
   ## File, label, message, tone, enabled.
   IconButton(String, String, Msg, Tone, Bool)
 end
@@ -69,9 +70,9 @@ def text[Msg](text: String, look: Look = Look.Body, align: Align = Align.Start) 
 end
 
 ## The picture of `file`, a path of this machine; it moves when the file is an animation. It keeps its proportions, and
-## is as wide as its room and never wider than the file. A `Fill` around it in a column bounds its height as well. A
-## file that cannot be shown gives a line of text in its place.
-def image[Msg](file: String) -> Node[Msg] = Node.Image(file)
+## is as wide as its room and never wider than the file. A `Fill` around it in a column bounds its height as well.
+## `label` is its name, for those who do not see it. It shows when the file cannot, or a line that says so with no label.
+def image[Msg](file: String, label: String = "") -> Node[Msg] = Node.Image(file, label)
 
 def button[Msg](label: String, msg: Msg, tone: Tone = Tone.Strong, enabled: Bool = true) -> Node[Msg]
   Node.Button(label, msg, tone, enabled)

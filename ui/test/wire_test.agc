@@ -36,7 +36,7 @@ def main() -> Void
           "12 33 0 0 i|j|l",
           "13 64 0 0 m|n",
           "13 0 0 0 m|n",
-          "14 16 0 0 o",
+          "14 16 0 0 o|r",
           "15 3 0 0 p|q",
         ],
       )
@@ -80,7 +80,7 @@ def tree() -> Node[Msg]
     Node.Field("i", "j", "l", ->(text: String) { Msg.Typed(text) }, true, true),
     Node.Web("m", "n", page, true),
     Node.Web("m", "n", page, false),
-    Node.Fill(Node.Image("o")),
+    Node.Fill(Node.Image("o", "r")),
     Node.IconButton("p", "q", Msg.Pressed, Tone.Strong, true),
   ])
 end

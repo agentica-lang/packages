@@ -127,7 +127,7 @@ def line_of[Msg](node: Node[Msg]) -> Line
     Node.Field(key, text, hint, _, password, enabled) ->
       Line(kind: FIELD, flags: flag(enabled, ENABLED) + flag(password, PASSWORD), texts: [key, text, hint])
     Node.Web(key, url, _, javascript) -> Line(kind: WEB, flags: flag(javascript, SCRIPT), texts: [key, url])
-    Node.Image(file) -> Line(kind: IMAGE, texts: [file])
+    Node.Image(file, label) -> Line(kind: IMAGE, texts: [file, label])
     Node.IconButton(file, label, _, tone, enabled) ->
       Line(kind: ICON_BUTTON, flags: button_flags(tone, enabled), texts: [file, label])
   end

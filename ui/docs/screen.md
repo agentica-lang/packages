@@ -13,7 +13,7 @@ A platform runs the kit with a `Ui.Screen[P]`, where `P` is the type of its own 
 
 ## `Ui.Event`
 
-- `Event.Widget(version, number, serial, value, text)`: the use of a widget. `version` is the one of the tree that the user saw, and `number` the place of its line, from 0. `serial` is 0 for a press and for the news of a web page; each value that the user changes has the next number of one sequence for all the widgets of the screen, from 1, which comes back as `heard`. A button, toggle, checkbox, choice, slider or field without the flag 1 must send no event: the kit does not check it.
+- `Event.Widget(version, number, serial, value, text)`: the use of a widget. `version` is the one of the tree that the user saw, and `number` the place of its line, from 0. `serial` is 0 for a press and for the news of a web page; each value that the user changes has the next number of one sequence for all the widgets of the screen, from 1, which comes back as `heard`. A button, icon button, toggle, checkbox, choice, slider or field without the flag 1 must send no event: the kit does not check it.
 - `Event.Back`: the back button.
 - `Event.Own(event)`: an event of the platform's own, for `Sub.Events`. With no such subscription it is dropped.
 
@@ -41,7 +41,7 @@ A widget, which comes before its children: `kind`, `flags`, `fills` (asks for th
 | 11 | progress | 0 to 1,000 | | |
 | 12 | field | | key, text, hint | (its text is the event's) |
 | 13 | web | | key, url | 0 loaded (url), 1 failed (url, a newline, reason), 2 message, 3 title |
-| 14 | image | | file | |
+| 14 | image | | file, label (may be empty) | |
 | 15 | icon button | | file, label | |
 
 A new widget gets a new number, so a screen older than `ui` may get one that it does not know. The screen decides what comes then: give an error from `draw` that says the number, which ends the app, or show a line of text in its place, after reading the `children` lines too.

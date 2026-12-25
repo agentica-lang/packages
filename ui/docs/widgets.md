@@ -228,9 +228,9 @@ end
 some("name: Ada")
 ```
 
-### `Ui.image(file: String) -> Node[Msg]`
+### `Ui.image(file: String, label: String = "") -> Node[Msg]`
 
-The picture of `file`, a path of the machine that shows it; a relative one is from the folder of the program that runs. It moves when the file is an animation, and says nothing. The platform decides which formats it reads. A file that cannot be shown gives a line of text in its place, and the app goes on.
+The picture of `file`, a path of the machine that shows it; a relative one is from the folder of the program that runs. It moves when the file is an animation, and says nothing. The platform decides which formats it reads. `label` is its name, for a screen that cannot draw it or that reads aloud. When the file cannot be shown the label is in its place, or with no label a line that says so, and the app goes on.
 
 It keeps its proportions and never grows over its own size, one pixel of the file for one of the screen's units:
 
@@ -244,7 +244,7 @@ import {Node} from "pkg/ui/ui"
 import Wire from "pkg/ui/wire"
 
 def main() -> Void
-  tree: Node[Int] = Node.Fill(Ui.image("art/cover.png"))
+  tree: Node[Int] = Node.Fill(Ui.image("art/cover.png", "The cover"))
   for line in Wire.flat(tree, Wire.Flat()).lines
     puts("#{line.kind} #{Wire.flags(line)} #{line.texts}")
   end
@@ -252,7 +252,7 @@ end
 ```
 
 ```output
-14 16 ["art/cover.png"]
+14 16 ["art/cover.png", "The cover"]
 ```
 
 ### `Ui.web(key: String, url: String, on_event: Fn[WebEvent, Msg], javascript: Bool = false) -> Node[Msg]`

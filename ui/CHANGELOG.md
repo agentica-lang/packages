@@ -4,7 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Add `Ui.image(file)`, a picture from a file of the machine, which moves when the file is an animation: kind 14 of a line. It needs a screen that knows the kind.
+- **Breaking:** a `case` over all of `Ui.Node` needs `Node.Image` and `Node.IconButton`.
+- Add `Ui.image(file, label = "")`, a picture from a file of the machine, which moves when the file is an animation: kind 14 of a line. It needs a screen that knows the kind.
 - Add `Ui.icon_button(file, label, msg)`, a button with the icon of an SVG file in place of a text: kind 15 of a line. It needs a screen that knows the kind.
 
 ## [0.1.0] - 2026-12-25
