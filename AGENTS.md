@@ -218,6 +218,12 @@ password/            password hashing: src/password.agc is the API (hash, hash_w
 elm-loop/            the Elm loop for any UI, with no BDD (owner-approved exception to "BDD first": `agentica test` files only):
                      src/loop.agc is the API (App, Step, Cmd, Sub, Backend, program), generic over the view and the event,
                      with no import; test/ runs it on a UI made of channels
+ui/                  a UI kit on elm-loop, with no BDD (the same exception as elm-loop): src/ui.agc is the API (App, Sub,
+                     Screen, Event, run, and the names of the tree), src/node.agc the widgets, src/wire.agc the tree as
+                     lines and what a widget says (pure). The platform is a `Screen`, a record of functions: no file
+                     here imports a host module or names a platform, in comments too. The numbers of wire.agc are a
+                     protocol with the platforms: never change one; test/wire_test.agc pins them. test/ui_test.agc runs
+                     the kit on a fake screen
 stream/              a bounded concurrent map over a list: src/stream.agc is the API (async_map: a task per item,
                      `max_concurrency`, ordered or in completion order, a Lazy of Results); test/ has its tests
 pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
@@ -676,7 +682,8 @@ yaml/                a YAML 1.2 parser: src/yaml.agc is the API (parse, parse_al
   integration and smoke tests in `it/` against a RabbitMQ in Docker, which is a container on 127.0.0.1 with a random
   port that each run starts and removes (the `s3-rustfs.yml` workflow is the precedent). `ci.yml` and `make test`
   never need Docker.
-  Exception, approved by the owner: `elm-loop` has no BDD; its tests are `agentica test` files in `test/`.
+  Exception, approved by the owner: `elm-loop` and `ui` have no BDD; their tests are `agentica test` files in
+  `test/`.
 - Tests, models and peers are written in Agentica. No test compares a package with another implementation (a Python,
   Node or command-line peer, or a random reference model): a case is a known input with its expected output, written
   by hand, taken from a spec (RFC vectors, the CommonMark examples) or recorded once into a fixture file. A local

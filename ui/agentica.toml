@@ -1,0 +1,9 @@
+name = "ui"
+agentica = "0.49.0"
+
+# Every bare `end` is followed by an empty line (AGENTS.md).
+[style]
+blank_line_after_end = true
+
+[dependencies]
+elm-loop = { git = "https://github.com/agentica-lang/packages", tag = "elm-loop-0.1.0", subdir = "elm-loop" }

@@ -1,0 +1,9 @@
+version = 1
+
+[[package]]
+name = "elm-loop"
+git = "https://github.com/agentica-lang/packages"
+subdir = "elm-loop"
+tag = "elm-loop-0.1.0"
+commit = "259fda47df9f05632168ed8229a07c5252947258"
+hash = "sha256:beb9705c5190a8d7317d24d72f403cbd431fb8d981a24da79e9bd64e591c3b59"
