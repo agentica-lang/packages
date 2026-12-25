@@ -1,7 +1,7 @@
 ---
 title: Widgets
 weight: 1
-description: "The widgets of ui: rows, columns and boxes, texts, buttons, switches, choices, sliders, fields, pictures and web pages."
+description: "The widgets of ui: rows, columns and boxes, texts, buttons, switches, choices, sliders, fields, pictures, canvases and web pages."
 ---
 
 A `Ui.Node[Msg]` is a part of a screen, and `Msg` is what `update` gets. The parts that hold others are written as variants, `Node.Col([...])`, and the rest with functions. A part in a variable needs its type, and a component of your own is a function that gives a `Node`.
@@ -42,7 +42,7 @@ Rules for all of them:
 - No function here fails. A widget with `enabled: false` shows, and says nothing.
 - `change` gives the message for the new value. The widget shows the value of the model, so `update` has to keep it.
 - A widget keeps what the platform holds of it, such as the focus or how far a list is scrolled, while it is of the same kind and in the same place of the tree. Some have a `key`: another key is another widget.
-- A slider, a progress bar, a field, a web page, a `Scroll` and a `Spacer` fill the room that the others of a row leave; in a column a web page, a `Scroll` and a `Spacer` do.
+- A slider, a progress bar, a field, a web page, a canvas, a `Scroll` and a `Spacer` fill the room that the others of a row leave; in a column a web page, a canvas, a `Scroll` and a `Spacer` do.
 
 The examples below use a widget with no screen: `Wire.message` gives what it says for a value ([Screens](screen.md) has the values).
 
@@ -255,6 +255,82 @@ end
 14 16 ["art/cover.png", "The cover"]
 ```
 
+### `Ui.canvas(key: String, label: String = "") -> Node[Msg]`
+
+A place for a picture that the app draws with [shapes](#uishape): `App.paint` gives them for the `key`, from the model. It says nothing. `label` is its name, for a screen that cannot draw it or that reads aloud. Two canvases with one key show the same picture. It has no height of its own: when a `Node.Box` or a `Node.Row` in a column holds it, put a `Node.Fill` around that one, and do not put it in a `Scroll`.
+
+A picture that moves gets its numbers with [`Sub.Frames`](_index.md#uisub), after which only the canvases are painted. Bars that jump up with the sound and fall slowly:
+
+```agentica
+import Ui from "pkg/ui/ui"
+import {Node, Shape} from "pkg/ui/ui"
+
+BARS = 24
+
+enum Msg
+  Toggle
+  Heard(List[Float])
+end
+
+struct Player
+  levels: List[Float]
+  playing: Bool = false
+end
+
+def view(player: Player) -> Node[Msg]
+  Node.Col([
+    Ui.canvas("bars", "The sound that plays"),
+    Ui.toggle("Play", player.playing, ->(_on: Bool) { Msg.Toggle }),
+  ])
+end
+
+def paint(player: Player, _key: String) -> List[Shape]
+  step = 1.0 / BARS.to_f
+  bars: List[Shape] = []
+  for level in player.levels
+    bars = bars.push(Shape.Rect(bars.size.to_f * step, 1.0 - level, step * 0.8, level, 0.01, 0xFF7C5CFF))
+  end
+
+  bars
+end
+
+def update(player: Player, msg: Msg) -> Ui.Step[Player, Msg]
+  case msg
+    Msg.Toggle -> Ui.Step(model: player.with(playing: not player.playing))
+    # A frame: only `paint` shows what changes here.
+    Msg.Heard(bands) -> Ui.Step(model: player.with(levels: fallen(player.levels, bands)))
+  end
+end
+
+def fallen(before: List[Float], now: List[Float]) -> List[Float]
+  (0...BARS).to_a.map { |bar| [now[bar], before[bar] - 0.04].max.unwrap! }
+end
+
+# At rest there are no frames.
+def subscriptions(player: Player) -> List[Ui.Sub[Msg, Int]]
+  return [] if not player.playing and player.levels.all? { |level| level <= 0.0 }
+
+  [Ui.Sub.Frames(33, -> { Msg.Heard(bands(player.playing)) })]
+end
+
+# In place of the sound of a real player.
+def bands(playing: Bool) -> List[Float]
+  return List.repeat(0.0, BARS) if not playing
+
+  (0...BARS).to_a.map { |_| Random.float() }
+end
+
+def app() -> Ui.App[Player, Msg, Int]
+  Ui.App(
+    model: Player(levels: List.repeat(0.0, BARS)),
+    update: &update,
+    view: &view,
+    paint: some(&paint),
+    subscriptions: some(&subscriptions),
+  )
+end
+```
+
 ### `Ui.web(key: String, url: String, on_event: Fn[WebEvent, Msg], javascript: Bool = false) -> Node[Msg]`
 
 One web page; `on_event` gets each `WebEvent`. The same key with another url loads that url, and the same key and url never reload. An empty url loads nothing. JavaScript is off unless `javascript` is true; a page with it may post any text, so take a `Message` as input from the web, like typed text.
@@ -286,6 +362,19 @@ Where a text is in its width: `Start`, `Middle` or `End`.
 ### `Ui.Tone`
 
 How much a button stands out: `Strong` or `Quiet`.
+
+### `Ui.Shape`
+
+A part of the picture of a canvas; a later one is over the ones before.
+
+- `Rect(x, y, width, height, radius, color)`: filled, with round corners of that radius.
+- `Circle(x, y, radius, color)`: filled, around `x, y`.
+- `Line(x1, y1, x2, y2, width, color)`: with round ends.
+- `Polygon(points, color)`: filled, through the points `[x1, y1, x2, y2, ...]`, with no sides that cross.
+
+`x` and `y` go from 0.0 to 1.0 over the place of the canvas, from its top left corner, so a picture fills any place and follows it when it is resized. What is outside is cut. A radius and the width of a line are shares of the shorter side, so a circle is round in any place. A color is `0xAARRGGBB`: `0xFF7C5CFF` is violet, and with no `FF` in front it is clear.
+
+A shape that cannot be drawn is left out, and the rest shows: one with a number that is not from -1,000 to 1,000 or is NaN, a negative size, fewer than 3 points, or an `x` without its `y`. There is no limit of shapes, but each frame sends all the shapes of a canvas that changed: some hundreds are cheap, and many thousands are not.
 
 ### `Ui.WebEvent`
 

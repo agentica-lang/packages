@@ -1,6 +1,6 @@
 ## A tree as the lines that a screen reads, each part before its children.
 
-import {Align, Look, Node, Tone, WebEvent} from "node"
+import {Align, Look, Node, Shape, Tone, WebEvent} from "node"
 
 ## A line says all that shows: two equal lists are the same screen.
 struct Line
@@ -10,6 +10,12 @@ struct Line
   value: Int = 0
   children: Int = 0
   texts: List[String] = []
+end
+
+## What the canvases with that key show.
+struct Picture
+  key: String
+  shapes: List[Shape] = []
 end
 
 ## The number of a widget is its place in both lists.
@@ -52,6 +58,20 @@ def message[Msg](node: Node[Msg], value: Int, text: String) -> Optional[Msg]
   end
 end
 
+## The keys of the canvases, each one once.
+def canvases(lines: List[Line]) -> List[String]
+  lines.select { |line| line.kind == CANVAS }.map { |line| line.texts[0] }.uniq
+end
+
+## The lines for a screen that draws no canvas: a text with the label in the place of each one.
+def labelled(lines: List[Line]) -> List[Line] = lines.map { |line| label_of(line) }
+
+## The picture without the shapes that no screen can draw, so that each one does not have to look: a number that is not
+## from -1,000 to 1,000 (nor is NaN), a negative size, or points that are no polygon.
+def picture(key: String, shapes: List[Shape]) -> Picture
+  Picture(key: key, shapes: shapes.select { |shape| drawable?(shape) })
+end
+
 private
 
 # A protocol with the screens that read the lines: a number never changes its meaning.
@@ -77,6 +97,7 @@ FIELD = 12
 WEB = 13
 IMAGE = 14
 ICON_BUTTON = 15
+CANVAS = 16
 
 # Flags.
 ENABLED = 1
@@ -89,6 +110,9 @@ SCRIPT = 64
 
 # From the low end of a slider to its high one.
 STEPS = 1000.0
+
+# How far from its place a shape may go, in sizes of the place: a screen may keep its numbers in 32 bits.
+REACH = 1000.0
 
 # A `Fill` is a flag of its child and no widget.
 def inside[Msg](node: Node[Msg]) -> Node[Msg]
@@ -130,8 +154,28 @@ def line_of[Msg](node: Node[Msg]) -> Line
     Node.Image(file, label) -> Line(kind: IMAGE, texts: [file, label])
     Node.IconButton(file, label, _, tone, enabled) ->
       Line(kind: ICON_BUTTON, flags: button_flags(tone, enabled), texts: [file, label])
+    Node.Canvas(key, label) -> Line(kind: CANVAS, fills: true, texts: [key, label])
   end
 end
+
+def label_of(line: Line) -> Line
+  return line if line.kind != CANVAS
+
+  Line(kind: TEXT, fills: true, value: number_of(Look.Note), texts: [line.texts[1]])
+end
+
+def drawable?(shape: Shape) -> Bool
+  case shape
+    Shape.Rect(x, y, width, height, radius, _) -> near?([x, y]) and sizes?([width, height, radius])
+    Shape.Circle(x, y, radius, _) -> near?([x, y]) and sizes?([radius])
+    Shape.Line(x1, y1, x2, y2, width, _) -> near?([x1, y1, x2, y2]) and sizes?([width])
+    Shape.Polygon(points, _) -> points.size >= 6 and points.size % 2 == 0 and near?(points)
+  end
+end
+
+def near?(numbers: List[Float]) -> Bool = numbers.all? { |number| number >= -REACH and number <= REACH }
+
+def sizes?(numbers: List[Float]) -> Bool = numbers.all? { |number| number >= 0.0 and number <= REACH }
 
 # The news of a Web widget, by the code in the event's value (see WEB above).
 def web_event[Msg](change: Fn[WebEvent, Msg], code: Int, text: String) -> Optional[Msg]

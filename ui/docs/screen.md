@@ -10,6 +10,9 @@ A platform runs the kit with a `Ui.Screen[P]`, where `P` is the type of its own 
 
 - `draw(lines, same, heard)`: shows a tree and gives its version, a new one each time. `same` is true when the lines are equal to the last ones: the widgets stay as they are, but the tree still needs a new version, as they may say something else. `heard` is the number of the last value that the app has answered, of any widget: a widget takes the value of a tree when `heard` is at or past the last number that this widget sent, and keeps what the user did until then.
 - `next_event(ms)`: waits up to `ms` milliseconds for an event. It gives none when none came, and an error once the screen is gone. It runs in a task of its own, and must give back at least every 50 ms or so.
+- `paint(pictures)`: optional. Shows the `Wire.Picture` of each canvas that is new or changed: keep the shapes by `key` and draw them where the tree has a canvas (16) with it, until the next picture of that key. A new one comes just before the `draw` of its first tree, so a `draw` forgets the keys that its tree does not have. With no `paint` a text with the label (5, a note that fills) comes in the place of each canvas.
+
+A platform takes `paint` as it takes `draw`: `Ui.Screen(draw: ..., next_event: ..., paint: some(->(pictures: List[Wire.Picture]) { show(pictures) }))`. Drawing a picture again must not draw the tree again.
 
 ## `Ui.Event`
 
@@ -43,6 +46,7 @@ A widget, which comes before its children: `kind`, `flags`, `fills` (asks for th
 | 13 | web | | key, url | 0 loaded (url), 1 failed (url, a newline, reason), 2 message, 3 title |
 | 14 | image | | file, label (may be empty) | |
 | 15 | icon button | | file, label | |
+| 16 | canvas | | key, label (may be empty) | |
 
 A new widget gets a new number, so a screen older than `ui` may get one that it does not know. The screen decides what comes then: give an error from `draw` that says the number, which ends the app, or show a line of text in its place, after reading the `children` lines too.
 
@@ -92,6 +96,12 @@ end
 5 16 ["Ready?"]
 6 3 ["Go"]
 ```
+
+### `Wire.Picture`
+
+What the canvases with one key show: `key`, and `shapes`, a list of [`Ui.Shape`](widgets.md) from the back to the front. `x` and `y` go from 0.0 to 1.0 over the place of the canvas, and what is outside is cut. A radius and the width of a line are shares of the shorter side. A screen reader gets the label of the canvas, with an empty one nothing, and never the shapes.
+
+`run` makes it with `Wire.picture(key, shapes)`, which leaves out what no screen can draw, so a screen does not look for it: a number that is not from -1,000 to 1,000 or is NaN, a negative size, and a polygon with fewer than 3 points or an `x` without its `y`. The color is an Int that may have more than its 32 bits: take the low ones.
 
 ### `Wire.message(node: Node[Msg], value: Int, text: String) -> Optional[Msg]`
 
