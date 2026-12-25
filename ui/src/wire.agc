@@ -35,6 +35,7 @@ def flags(line: Line) -> Int = line.flags + flag(line.fills, FILL)
 def message[Msg](node: Node[Msg], value: Int, text: String) -> Optional[Msg]
   case node
     Node.Button(_, msg, _, _) -> some(msg)
+    Node.IconButton(_, _, msg, _, _) -> some(msg)
     Node.Toggle(_, _, change, _) -> some(change.call(value != 0))
     Node.Checkbox(_, _, change, _) -> some(change.call(value != 0))
     Node.Choice(options, _, change, _) ->
@@ -75,6 +76,7 @@ FIELD = 12
 # other value says nothing.
 WEB = 13
 IMAGE = 14
+ICON_BUTTON = 15
 
 # Flags.
 ENABLED = 1
@@ -115,8 +117,7 @@ def line_of[Msg](node: Node[Msg]) -> Line
     Node.Spacer -> Line(kind: SPACER, fills: true)
     Node.Scroll(key, _) -> Line(kind: SCROLL, fills: true, children: 1, texts: [key])
     Node.Text(text, look, align) -> Line(kind: TEXT, flags: gravity(align), value: number_of(look), texts: [text])
-    Node.Button(label, _, tone, enabled) ->
-      Line(kind: BUTTON, flags: flag(enabled, ENABLED) + flag(tone == Tone.Strong, STRONG), texts: [label])
+    Node.Button(label, _, tone, enabled) -> Line(kind: BUTTON, flags: button_flags(tone, enabled), texts: [label])
     Node.Toggle(label, on, _, enabled) -> control(TOGGLE, enabled, flag(on, 1), [label])
     Node.Checkbox(label, on, _, enabled) -> control(CHECKBOX, enabled, flag(on, 1), [label])
     Node.Choice(options, selected, _, enabled) -> control(CHOICE, enabled, index_in(options, selected), options)
@@ -127,6 +128,8 @@ def line_of[Msg](node: Node[Msg]) -> Line
       Line(kind: FIELD, flags: flag(enabled, ENABLED) + flag(password, PASSWORD), texts: [key, text, hint])
     Node.Web(key, url, _, javascript) -> Line(kind: WEB, flags: flag(javascript, SCRIPT), texts: [key, url])
     Node.Image(file) -> Line(kind: IMAGE, texts: [file])
+    Node.IconButton(file, label, _, tone, enabled) ->
+      Line(kind: ICON_BUTTON, flags: button_flags(tone, enabled), texts: [file, label])
   end
 end
 
@@ -144,6 +147,8 @@ def web_event[Msg](change: Fn[WebEvent, Msg], code: Int, text: String) -> Option
     _ -> none
   end
 end
+
+def button_flags(tone: Tone, enabled: Bool) -> Int = flag(enabled, ENABLED) + flag(tone == Tone.Strong, STRONG)
 
 def control(kind: Int, enabled: Bool, value: Int, texts: List[String]) -> Line
   Line(kind: kind, flags: flag(enabled, ENABLED), value: value, texts: texts)

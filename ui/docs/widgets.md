@@ -97,6 +97,24 @@ end
 some("send it")
 ```
 
+### `Ui.icon_button(file: String, label: String, msg: Msg, tone: Tone = Tone.Strong, enabled: Bool = true) -> Node[Msg]`
+
+A button that shows an icon and gives `msg` when it is pressed. `file` is an SVG file of one colour, a path like the one of an image, and it is drawn in the colour of the button's text, so that one file works on light and dark. `label` is its name: a platform says it where it has tooltips or a screen reader, and shows it when the file cannot be read. It has a size of its own, which the platform chooses, and stands in the row or at the start of the column.
+
+```agentica
+import Ui from "pkg/ui/ui"
+import Wire from "pkg/ui/wire"
+
+def main() -> Void
+  play = Ui.icon_button("icons/play.svg", "Play", "play!")
+  puts(Wire.message(play, 0, ""))
+end
+```
+
+```output
+some("play!")
+```
+
 ### `Ui.toggle(label: String, on: Bool, change: Fn[Bool, Msg], enabled: Bool = true) -> Node[Msg]`
 
 A switch; `change` gets the new value.

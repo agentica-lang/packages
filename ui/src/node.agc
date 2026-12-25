@@ -59,6 +59,8 @@ enum Node[Msg]
   ## Key, url, event, javascript.
   Web(String, String, Fn[WebEvent, Msg], Bool)
   Image(String)
+  ## File, label, message, tone, enabled.
+  IconButton(String, String, Msg, Tone, Bool)
 end
 
 ## One line, cut with "…" where it does not fit.
@@ -73,6 +75,18 @@ def image[Msg](file: String) -> Node[Msg] = Node.Image(file)
 
 def button[Msg](label: String, msg: Msg, tone: Tone = Tone.Strong, enabled: Bool = true) -> Node[Msg]
   Node.Button(label, msg, tone, enabled)
+end
+
+## A button that shows an icon: `file` is an SVG file of this machine in one colour, drawn in the colour of the button's
+## text. `label` is its name, for those who do not see it, and shows when the file cannot be read.
+def icon_button[Msg](
+  file: String,
+  label: String,
+  msg: Msg,
+  tone: Tone = Tone.Strong,
+  enabled: Bool = true,
+) -> Node[Msg]
+  Node.IconButton(file, label, msg, tone, enabled)
 end
 
 ## A switch; `change` gets the new value.
