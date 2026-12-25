@@ -32,7 +32,7 @@ An output plays any number of tracks. This one is silent, and `Audio.open()` giv
 import Audio from "pkg/audio/audio"
 
 def main() -> Void
-  case play("../specs/fixtures/tone.mp3")
+  case play("../specs/fixtures/tone.flac")
     ok(seconds) -> puts("played #{seconds} seconds")
     error(e) if e.is_a?("audio.no_device") -> puts("this machine has no sound")
     error(e) -> puts("cannot play it: #{e.message}")
@@ -42,9 +42,9 @@ end
 def play(path: String) -> Result[Float]
   output = try Audio.open_silent()
   track = try Audio.load(output, path)
-  Audio.volume(track, 0.5)
+  Audio.set_volume(track, 0.5)
   try Audio.play(track)
-  while not Audio.ended?(track)
+  while Audio.playing?(track)
     Task.sleep(20)
   end
 
@@ -56,6 +56,8 @@ end
 played 1.0 seconds
 ```
 
+The loop asks for `playing?` and not for `ended?`: when the sound device goes away, the track stops at its position and never ends. A program that waits for the end, such as a player with a list, calls `play` again when a track is neither paused nor ended and `playing?` is false: that starts the device again, or is an `audio.no_device` error.
+
 ## Errors
 
 | Kind | When |
@@ -63,7 +65,7 @@ played 1.0 seconds
 | `audio.no_device` | The system has no sound output that works, or it went away and does not come back. |
 | `audio.not_found` | There is no file at the path. |
 | `audio.not_audio` | The file is not MP3, FLAC or WAV, or it is empty. |
-| `audio.failed` | Anything else, such as a file that you may not read. |
+| `audio.failed` | Anything else, such as a file that you may not read, or a `seek` to a part that is cut or damaged. |
 
 A file that is cut or damaged after its start loads, and ends where it can no longer be read.
 
@@ -72,7 +74,7 @@ A file that is cut or damaged after its start loads, and ends where it can no lo
 An `Output` and a `Track` belong to the task that made them: open and load in a task that lives as long as the sound. Any task can use them until then.
 
 - When that task ends, or the program does, the sound stops.
-- `Native.close(track)` stops a track and frees it. An open track holds about 1 MB, and its file stays open. Close the ones that you no longer need.
+- `Native.close(track)` stops a track and frees it. An open track holds up to about 130 KB, and its file stays open. Close the ones that you no longer need.
 - `Native.close(output)` refuses new tracks. Those that it has go on, and the device closes with the last one.
 - A call on a closed one crashes with `RUNTIME-NATIVE-CLOSED`, which is not an error that you can handle.
 
@@ -88,7 +90,7 @@ An output with no device: the tracks run in real time and nothing is heard. Use 
 
 ### `Audio.load(output, path) -> Result[Track]`
 
-Loads the file at `path`, paused at its start and at full volume. What the file holds decides the format, not its name. Load a file twice to play it over itself. The file is read as it plays, so an MP3 of an hour takes no more memory than a short one.
+Loads the file at `path`, paused at its start and at full volume. What the file holds decides the format, not its name. Load a file twice to play it over itself. The file is read as it plays, so put it on a disk that answers fast. An MP3, and a FLAC that does not say its length, are read once here to find it.
 
 ### `Audio.play(track) -> Result[Void]`
 
@@ -98,9 +100,9 @@ Plays from the position. A track that ended plays from its start again, and one 
 
 Stops at the position, and `play` goes on from there.
 
-### `Audio.seek(track, second) -> Void`
+### `Audio.seek(track, second) -> Result[Void]`
 
-Moves to `second`, which may have a fraction. Below zero is the start, past the end is the end, and NaN does nothing. A track that plays goes on from there, and a track that is paused or has ended waits for `play`. An MP3 is read again from its start to find the place, which takes about a second for each 20 minutes; the other tracks of the output can stop for that time.
+Moves to `second`, which may have a fraction. Below zero is the start, past the end is the end, and NaN does nothing. A track that plays goes on from there, and a track that is paused or has ended waits for `play`. An error is a place that cannot be read, and the track goes on from where it was.
 
 ```agentica
 import Audio from "pkg/audio/audio"
@@ -108,9 +110,9 @@ import Audio from "pkg/audio/audio"
 def main() -> Void
   output = Audio.open_silent().unwrap!
   track = Audio.load(output, "../specs/fixtures/tone.flac").unwrap!
-  Audio.seek(track, 0.25)
+  Audio.seek(track, 0.25).unwrap!
   puts("#{Audio.position(track)} of #{Audio.length(track)}")
-  Audio.seek(track, 60.0)
+  Audio.seek(track, 60.0).unwrap!
   puts("#{Audio.position(track)} of #{Audio.length(track)}")
 end
 ```
@@ -120,13 +122,13 @@ end
 1.0 of 1.0
 ```
 
-### `Audio.volume(track, share) -> Void`
+### `Audio.set_volume(track, share) -> Void`
 
 Sets the volume of one track, from `0.0`, silent, to `1.0`, as the file has it. A value out of range counts as the nearest end, and NaN does nothing.
 
 ### `Audio.length(track) -> Float`
 
-The length in seconds. It is `0.0` for a file that does not say it, such as a FLAC written to a pipe.
+The length in seconds, as the file says it. A file that is cut can end before.
 
 ### `Audio.position(track) -> Float`
 
@@ -134,7 +136,7 @@ The position in seconds.
 
 ### `Audio.playing?(track) -> Bool`
 
-Whether the track plays now: not paused, and not at its end.
+Whether the track plays now: not paused, not at its end, and with its sound device still there.
 
 ### `Audio.ended?(track) -> Bool`
 

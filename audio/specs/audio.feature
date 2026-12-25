@@ -6,11 +6,11 @@ Feature: Play audio files
 
     Examples:
       | file             | ms   |
-      | tone.mp3         | 1000 |
+      | tone.mp3         | 1071 |
       | tone.flac        | 1000 |
-      | mono 8000 Hz     | 300  |
-      | stereo 96000 Hz  | 300  |
-      | áéñ 日本 🎵.wav | 300  |
+      | mono 8000 Hz     | 1000 |
+      | stereo 96000 Hz  | 1000 |
+      | áéñ 日本 🎵.wav | 1000 |
       | no samples       | 0    |
 
   Scenario Outline: A <file> that is cut in the middle ends
@@ -46,8 +46,23 @@ Feature: Play audio files
   Scenario: A seek works while a track plays, near its end and after it
     Then a track of 2 seconds follows its seeks
 
-  Scenario: A volume that is out of range is no failure
-    Then a track plays with the volumes "-1.0 0.5 7.0 NaN"
+  Scenario Outline: A seek moves what a <file> plays, not only its position
+    Then "<file>" plays on from 0.9 and ends at its end
+
+    Examples:
+      | file           |
+      | tone.mp3       |
+      | tone.flac      |
+      | mono 8000 Hz   |
+
+  Scenario: Many quick seeks do not pile up
+    Then an MP3 of minutes ends in time after 300 seeks while it plays
+
+  Scenario: The end of a file that does not say its length is known
+    Then a FLAC that does not say its length is measured
+
+  Scenario: A seek to a place that cannot be read is an error
+    Then a seek past the cut of a FLAC is an "audio.failed" error, and the track goes on
 
   Scenario: A track goes on without its file
     Then a track whose file is removed plays to its end

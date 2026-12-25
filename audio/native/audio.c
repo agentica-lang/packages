@@ -14,6 +14,7 @@
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
+#define MA_NO_RESOURCE_MANAGER
 #include "../third_party/miniaudio.h"
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -28,8 +29,8 @@
 #define AUDIO_Track_FREE free_track
 #include "audio_native.h"
 
-/* Past the end of any file, and an exact integer as a double. */
-#define MAX_FRAME 9e15
+/* Of an MP3, which has no index: 24 bytes each, and one every 3.5 seconds of an hour. */
+#define SEEK_POINTS 1024
 
 /* The Output and each of its tracks hold one of `users`, so they can be freed in any order. */
 struct player {
@@ -43,22 +44,31 @@ struct audio_Output_state {
   struct player *player;
 };
 
+/* The mix reads the decoder while the sound is started. `calls` keeps play, pause and seek of one track apart, as a
+   seek works with the sound stopped and `mixing` free, so that a slow one holds up no other track. */
 struct track {
   struct player *player;
-  ma_sound sound;
-  ma_uint64 frames; /* 0 when the file does not say it */
+  ma_decoder decoder;
+  ma_sound sound; /* its time is the position */
+  ma_mutex calls;
+  ma_uint32 on; /* played and not paused: a seek does not change it */
+  ma_uint64 frames;
 };
 
 struct audio_Track_state {
   struct track *track;
 };
 
-/* A sound is resampled when it is read, so its frames are those of the engine. */
+/* The decoder gives the frames of the engine. */
 static double rate(const struct track *track) { return ma_engine_get_sample_rate(&track->player->engine); }
 
 static void leave(struct player *player) {
   if (ma_atomic_fetch_sub_32(&player->users, 1) != 1) return;
   ma_engine_uninit(&player->engine);
+#ifdef _WIN32
+  /* miniaudio would undo here, in any thread, the CoInitializeEx of the thread that opened the output. */
+  player->context.win32.CoInitializeResult = E_FAIL;
+#endif
   ma_context_uninit(&player->context);
   ma_mutex_uninit(&player->mixing);
   free(player);
@@ -73,6 +83,8 @@ static void free_track(void *state) {
   struct track *track = ((struct audio_Track_state *)state)->track;
   if (track == NULL) return;
   ma_sound_uninit(&track->sound);
+  ma_decoder_uninit(&track->decoder);
+  ma_mutex_uninit(&track->calls);
   leave(track->player);
   free(track);
 }
@@ -96,21 +108,14 @@ static void mix(ma_device *device, void *out, const void *in, ma_uint32 frames) 
   ma_mutex_unlock(&player->mixing);
 }
 
-/* The engine starts apart: when its start fails in ma_engine_init, miniaudio frees memory that a thread still uses. */
 static ma_result start_on(struct player *player, ma_backend backend) {
   ma_result result = ma_context_init(&backend, 1, NULL, &player->context);
   if (result != MA_SUCCESS) return result;
   ma_engine_config config = ma_engine_config_init();
   config.pContext = &player->context;
   config.dataCallback = mix;
-  config.noAutoStart = MA_TRUE;
   result = ma_engine_init(&config, &player->engine);
-  if (result == MA_SUCCESS) {
-    result = ma_engine_start(&player->engine);
-    if (result == MA_SUCCESS) return result;
-    ma_engine_uninit(&player->engine);
-  }
-  ma_context_uninit(&player->context);
+  if (result != MA_SUCCESS) ma_context_uninit(&player->context);
   return result;
 }
 
@@ -154,32 +159,28 @@ an_term audio_open(an_env *env) { return open_output(env, false); }
 
 an_term audio_open_silent(an_env *env) { return open_output(env, true); }
 
-#ifdef _WIN32
-#define NAMED(function) function##_w
-typedef wchar_t file_char;
-#else
-#define NAMED(function) function
-typedef char file_char;
-#endif
+/* The length from the header, or else by a read of the whole file. */
+static ma_result measure(struct track *track) {
+  ma_result result = ma_decoder_get_length_in_pcm_frames(&track->decoder, &track->frames);
+  if (result != MA_NOT_IMPLEMENTED && (result != MA_SUCCESS || track->frames > 0)) return result;
+  do {
+    result = ma_decoder_read_pcm_frames(&track->decoder, NULL, 1 << 16, NULL);
+  } while (result == MA_SUCCESS);
+  if (result != MA_AT_END) return result;
+  result = ma_decoder_get_cursor_in_pcm_frames(&track->decoder, &track->frames);
+  return result == MA_SUCCESS ? ma_decoder_seek_to_pcm_frame(&track->decoder, 0) : result;
+}
 
-/* The length first, in this thread: a scan of a long MP3 in the thread that feeds the sounds would stop those that
-   play, and miniaudio leaks the file of a sound whose length it cannot tell. */
-static ma_result open_file(struct track *track, const file_char *path) {
-  ma_engine *engine = &track->player->engine;
-  ma_decoder decoder;
-  ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, ma_engine_get_sample_rate(engine));
-  ma_result result = NAMED(ma_decoder_init_file)(path, &config, &decoder);
+static ma_result open_sound(struct track *track) {
+  ma_result result = measure(track);
   if (result != MA_SUCCESS) return result;
-  result = ma_decoder_get_length_in_pcm_frames(&decoder, &track->frames);
-  ma_decoder_uninit(&decoder);
-  if (result == MA_NOT_IMPLEMENTED) {
-    track->frames = 0;
-  } else if (result != MA_SUCCESS) {
-    return result;
-  }
-  const ma_uint32 flags = MA_SOUND_FLAG_STREAM | MA_SOUND_FLAG_UNKNOWN_LENGTH | MA_SOUND_FLAG_NO_PITCH |
-                          MA_SOUND_FLAG_NO_SPATIALIZATION;
-  return NAMED(ma_sound_init_from_file)(engine, path, flags, NULL, NULL, &track->sound);
+  result = ma_mutex_init(&track->calls);
+  if (result != MA_SUCCESS) return result;
+  result = ma_sound_init_from_data_source(&track->player->engine, &track->decoder,
+                                          MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_SPATIALIZATION, NULL,
+                                          &track->sound);
+  if (result != MA_SUCCESS) ma_mutex_uninit(&track->calls);
+  return result;
 }
 
 static ma_result open_track(struct track *track, ng_str path) {
@@ -187,16 +188,23 @@ static ma_result open_track(struct track *track, ng_str path) {
   if (name == NULL) return MA_OUT_OF_MEMORY;
   memcpy(name, path.data, path.len);
   name[path.len] = '\0';
+  ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, (ma_uint32)rate(track));
+  config.seekPointCount = SEEK_POINTS;
 #ifdef _WIN32
   int size = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
   wchar_t *wide = size > 0 ? malloc((size_t)size * sizeof *wide) : NULL;
   ma_result result = MA_OUT_OF_MEMORY;
-  if (wide != NULL && MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, size) == size) result = open_file(track, wide);
+  if (wide != NULL && MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, size) == size) {
+    result = ma_decoder_init_file_w(wide, &config, &track->decoder);
+  }
   free(wide);
 #else
-  ma_result result = open_file(track, name);
+  ma_result result = ma_decoder_init_file(name, &config, &track->decoder);
 #endif
   free(name);
+  if (result != MA_SUCCESS) return result;
+  result = open_sound(track);
+  if (result != MA_SUCCESS) ma_decoder_uninit(&track->decoder);
   return result;
 }
 
@@ -218,47 +226,85 @@ an_term audio_load(an_env *env, struct audio_Output_state *output, ng_str path) 
   return audio_result_Track_ok(env, made);
 }
 
-/* A sound at its end can still count as started, and then a start does nothing. */
+/* Starts the sound, from 0 at its end. There it can still count as started, and then a start does nothing. */
 static ma_result start(ma_sound *sound) {
-  if (ma_sound_at_end(sound)) ma_sound_stop(sound);
+  if (ma_sound_at_end(sound)) {
+    ma_sound_stop(sound);
+    ma_node_set_time(sound, 0);
+  }
   return ma_sound_start(sound);
 }
 
 an_term audio_play(an_env *env, struct audio_Track_state *state) {
-  struct player *player = state->track->player;
+  struct track *track = state->track;
+  struct player *player = track->player;
   /* The device stops by itself when it is unplugged. */
   if (ma_engine_start(&player->engine) != MA_SUCCESS) {
     return fail(env, "audio.no_device", "the sound output stopped and does not start again");
   }
+  ma_mutex_lock(&track->calls);
   ma_mutex_lock(&player->mixing);
-  ma_result result = start(&state->track->sound);
+  ma_result result = start(&track->sound);
+  if (result == MA_SUCCESS) ma_atomic_exchange_32(&track->on, 1);
   ma_mutex_unlock(&player->mixing);
+  ma_mutex_unlock(&track->calls);
   return result == MA_SUCCESS ? audio_result_Void_ok(env, an_void(env)) : failed(env, result);
 }
 
 an_term audio_pause(an_env *env, struct audio_Track_state *state) {
-  ma_mutex_lock(&state->track->player->mixing);
-  ma_sound_stop(&state->track->sound);
-  ma_mutex_unlock(&state->track->player->mixing);
+  struct track *track = state->track;
+  ma_mutex_lock(&track->calls);
+  ma_mutex_lock(&track->player->mixing);
+  ma_atomic_exchange_32(&track->on, 0);
+  ma_sound_stop(&track->sound);
+  ma_mutex_unlock(&track->player->mixing);
+  ma_mutex_unlock(&track->calls);
   return an_void(env);
 }
 
-an_term audio_seek(an_env *env, struct audio_Track_state *state, double second) {
-  if (isnan(second)) return an_void(env);
-  struct track *track = state->track;
-  double frame = fmin(fmax(second, 0) * rate(track), track->frames > 0 ? (double)track->frames : MAX_FRAME);
-  ma_mutex_lock(&track->player->mixing);
-  /* The next mix does the seek, after the rewind that a start at the end does at once. */
-  ma_result result = ma_sound_seek_to_pcm_frame(&track->sound, (ma_uint64)frame);
-  if (result == MA_SUCCESS && ma_sound_at_end(&track->sound)) {
-    result = start(&track->sound);
-    ma_sound_stop(&track->sound);
-  }
-  ma_mutex_unlock(&track->player->mixing);
-  return result == MA_SUCCESS ? an_void(env) : an_raise(env, ma_result_description(result));
+/* The end is aimed at 1 ms early: in a file of another sample rate it can round to a frame that is not there. */
+static ma_result aim(struct track *track, ma_uint64 frame) {
+  ma_uint64 early = (ma_uint64)rate(track) / 1000;
+  if (frame == track->frames && frame > early) frame -= early;
+  return ma_decoder_seek_to_pcm_frame(&track->decoder, frame);
 }
 
-an_term audio_volume(an_env *env, struct audio_Track_state *state, double share) {
+/* Moves the decoder of a stopped sound, or leaves it where it was. */
+static ma_result move(struct track *track, ma_uint64 from, ma_uint64 to) {
+  ma_result result = aim(track, to);
+  if (result != MA_SUCCESS) {
+    to = aim(track, from) == MA_SUCCESS ? from : 0;
+    if (to == 0) ma_decoder_seek_to_pcm_frame(&track->decoder, 0);
+  }
+  track->sound.processingCacheFramesRemaining = 0;
+  ma_node_set_time(&track->sound, to);
+  return result;
+}
+
+an_term audio_seek(an_env *env, struct audio_Track_state *state, double second) {
+  struct track *track = state->track;
+  if (isnan(second)) return audio_result_Void_ok(env, an_void(env));
+  ma_uint64 to = (ma_uint64)fmin(fmax(second, 0) * rate(track), (double)track->frames);
+  ma_mutex_lock(&track->calls);
+  ma_mutex_lock(&track->player->mixing);
+  ma_uint64 from = ma_min(ma_sound_get_time_in_pcm_frames(&track->sound), track->frames);
+  if (ma_sound_at_end(&track->sound)) {
+    ma_atomic_exchange_32(&track->on, 0);
+    ma_atomic_exchange_32(&track->sound.atEnd, 0);
+  }
+  ma_sound_stop(&track->sound);
+  ma_mutex_unlock(&track->player->mixing);
+  ma_result result = move(track, from, to);
+  if (ma_atomic_load_32(&track->on)) {
+    ma_mutex_lock(&track->player->mixing);
+    ma_sound_start(&track->sound);
+    ma_mutex_unlock(&track->player->mixing);
+  }
+  ma_mutex_unlock(&track->calls);
+  return result == MA_SUCCESS ? audio_result_Void_ok(env, an_void(env)) : failed(env, result);
+}
+
+an_term audio_set_volume(an_env *env, struct audio_Track_state *state, double share) {
   if (!isnan(share)) ma_sound_set_volume(&state->track->sound, (float)fmin(fmax(share, 0), 1));
   return an_void(env);
 }
@@ -268,15 +314,14 @@ an_term audio_length(an_env *env, struct audio_Track_state *state) {
 }
 
 an_term audio_position(an_env *env, struct audio_Track_state *state) {
-  ma_uint64 frame;
-  ma_result result = ma_sound_get_cursor_in_pcm_frames(&state->track->sound, &frame);
-  if (result != MA_SUCCESS) return an_raise(env, ma_result_description(result));
-  return an_float(env, (double)frame / rate(state->track));
+  double frame = (double)ma_sound_get_time_in_pcm_frames(&state->track->sound);
+  return an_float(env, fmin(frame, (double)state->track->frames) / rate(state->track));
 }
 
 an_term audio_playing_p(an_env *env, struct audio_Track_state *state) {
-  const ma_sound *sound = &state->track->sound;
-  return an_bool(env, ma_sound_is_playing(sound) && !ma_sound_at_end(sound));
+  struct track *track = state->track;
+  return an_bool(env, ma_atomic_load_32(&track->on) && !ma_sound_at_end(&track->sound) &&
+                          ma_device_is_started(ma_engine_get_device(&track->player->engine)));
 }
 
 an_term audio_ended_p(an_env *env, struct audio_Track_state *state) {

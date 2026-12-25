@@ -90,18 +90,18 @@ an_term audio_play(an_env *env, struct audio_Track_state *track);
 /* Stops at the position, where `play` goes on. */
 an_term audio_pause(an_env *env, struct audio_Track_state *track);
 
-/* Moves to `second`, at most to an end of the track; NaN does nothing. A track that has ended stays paused there. */
+/* Moves to `second`, at most to an end of the track; NaN does nothing. A track that has ended stays paused there. On
+   an error the track goes on from where it was. */
 an_term audio_seek(an_env *env, struct audio_Track_state *track, double second);
 
 /* Sets the volume, 1.0 at first; NaN does nothing. */
-an_term audio_volume(an_env *env, struct audio_Track_state *track, double share);
+an_term audio_set_volume(an_env *env, struct audio_Track_state *track, double share);
 
-/* Zero when the file does not say it. */
 an_term audio_length(an_env *env, struct audio_Track_state *track);
 
 an_term audio_position(an_env *env, struct audio_Track_state *track);
 
-/* Whether it is started, not paused and not at its end. */
+/* Whether it sounds now: played, not paused, not at its end, and with the output still there. */
 an_term audio_playing_p(an_env *env, struct audio_Track_state *track);
 
 /* Whether it played to its end, until the next `play` or `seek`. */
@@ -182,13 +182,13 @@ static an_term audio_native_seek(an_env *env, int argc, const an_term *argv) {
   return audio_seek(env, a0, a1);
 }
 
-static an_term audio_native_volume(an_env *env, int argc, const an_term *argv) {
+static an_term audio_native_set_volume(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   struct audio_Track_state *a0 = audio_Track_get(env, argv[0]);
   if (!a0) return an_badarg(env, 0);
   double a1;
   if (!an_get_float(env, argv[1], &a1)) return an_badarg(env, 1);
-  return audio_volume(env, a0, a1);
+  return audio_set_volume(env, a0, a1);
 }
 
 static an_term audio_native_length(an_env *env, int argc, const an_term *argv) {
@@ -225,8 +225,8 @@ static const an_function audio_native_functions[] = {
   {"load", "(Output, String) -> Result[Track]", audio_native_load, AN_DIRTY},
   {"play", "(Track) -> Result[Void]", audio_native_play, AN_DIRTY},
   {"pause", "(Track) -> Void", audio_native_pause, AN_DIRTY},
-  {"seek", "(Track, Float) -> Void", audio_native_seek, AN_DIRTY},
-  {"volume", "(Track, Float) -> Void", audio_native_volume, AN_SHORT},
+  {"seek", "(Track, Float) -> Result[Void]", audio_native_seek, AN_DIRTY},
+  {"set_volume", "(Track, Float) -> Void", audio_native_set_volume, AN_SHORT},
   {"length", "(Track) -> Float", audio_native_length, AN_SHORT},
   {"position", "(Track) -> Float", audio_native_position, AN_SHORT},
   {"playing?", "(Track) -> Bool", audio_native_playing_p, AN_SHORT},

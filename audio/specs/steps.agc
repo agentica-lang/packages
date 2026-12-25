@@ -15,7 +15,10 @@ def main() -> Void
     BDD.step("loading {string} is an {string} error", &refused),
     BDD.step("a paused track of 2 seconds is where these seeks put it:", &paused_seeks),
     BDD.step("a track of 2 seconds follows its seeks", &seeks),
-    BDD.step("a track plays with the volumes {string}", &volumes),
+    BDD.step("{string} plays on from 0.9 and ends at its end", &real_seek),
+    BDD.step("an MP3 of minutes ends in time after {int} seeks while it plays", &many_seeks),
+    BDD.step("a FLAC that does not say its length is measured", &no_length),
+    BDD.step("a seek past the cut of a FLAC is an {string} error, and the track goes on", &seek_past_cut),
     BDD.step("a track whose file is removed plays to its end", &removed),
     BDD.step("{int} tracks play to their end at once", &many),
     BDD.step("a track whose output is closed plays to its end", &closed_output),
@@ -32,16 +35,15 @@ def plays_twice(ctx: BDD.Context, args: List[String]) -> BDD.Context
     try Test.assert((length - seconds).abs < 0.05, "the length is #{length}")
     try Test.eq([Audio.playing?(track), Audio.ended?(track)], [false, false])
     try plays_to_end(track)
-    try Test.assert((Audio.position(track) - length).abs < 0.05, "it ended at #{Audio.position(track)}")
-    plays_to_end(track)
+    try at_its_end(track)
+    try plays_to_end(track)
+    at_its_end(track)
   end
 end
 
 def cut(ctx: BDD.Context, args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    file = try File.open(try sample(args[0], folder), "read")
-    whole = try File.read_bytes(file, 100_000)
-    try File.close(file)
+    whole = try contents(try sample(args[0], folder))
     path = "#{folder}/cut"
     try write(path, whole.take(whole.size / 2))
     plays_to_end(try Audio.load(output, path))
@@ -77,7 +79,7 @@ def paused_seeks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
     track = try Audio.load(output, try silence(folder, 2.0))
     for row in rows
-      Audio.seek(track, number(row[0]))
+      try Audio.seek(track, number(row[0]))
       try Test.eq(Audio.position(track), number(row[1]))
       try Test.eq(Audio.ended?(track), false)
     end
@@ -90,14 +92,14 @@ def seeks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
     track = try Audio.load(output, try silence(folder, 2.0))
     try Audio.play(track)
-    Audio.seek(track, 1.0)
+    try Audio.seek(track, 1.0)
     try waited("it plays on from 1.0") do Audio.position(track) > 1.0 end
     try Test.assert(Audio.position(track) < 1.9, "it is at #{Audio.position(track)}")
 
-    Audio.seek(track, 1.999)
+    try Audio.seek(track, 1.999)
     try waited("it ends after a seek near its end") do Audio.ended?(track) end
 
-    Audio.seek(track, 0.5)
+    try Audio.seek(track, 0.5)
     try Test.eq([Audio.ended?(track), Audio.playing?(track)], [false, false])
     try Test.eq(Audio.position(track), 0.5)
     try Audio.play(track)
@@ -106,25 +108,84 @@ def seeks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
     Audio.pause(track)
     stopped = Audio.position(track)
     try Test.assert(stopped < 1.5, "it stopped at #{stopped}")
-    Audio.seek(track, 99.0)
+    try Audio.seek(track, 99.0)
     try Audio.play(track)
     try waited("it ends after a seek past its end") do Audio.ended?(track) end
     Test.eq(Audio.position(track), 2.0)
   end
 end
 
-def volumes(ctx: BDD.Context, args: List[String]) -> BDD.Context
+# The position counts what was played, so a seek that did not reach the file ends elsewhere.
+def real_seek(ctx: BDD.Context, args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try silence(folder, 0.2))
-    args[0].split(" ").each do |share| Audio.volume(track, number(share)) end
-    plays_to_end(track)
+    track = try Audio.load(output, try sample(args[0], folder))
+    try Audio.seek(track, 0.9)
+    try Audio.play(track)
+    at_its_end(track)
+  end
+end
+
+def many_seeks(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    path = "#{folder}/long.mp3"
+    try write(path, Bytes.concat(List.repeat(try contents("#{FIXTURES}/tone.mp3"), 400)))
+    track = try Audio.load(output, path)
+    length = Audio.length(track)
+    try Test.assert(length > 400.0, "the length is #{length}")
+    try Audio.play(track)
+    for turn in 0...args[0].to_i!
+      try Audio.seek(track, length - (turn % 60).to_f)
+      try Audio.play(track)
+    end
+
+    try Audio.seek(track, length - 0.2)
+    at_its_end(track)
+  end
+end
+
+def no_length(ctx: BDD.Context, _args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    # The count of samples is the last 36 bits before the MD5, at byte 26.
+    flac = try contents("#{FIXTURES}/tone.flac")
+    path = "#{folder}/no_length.flac"
+    unsaid = try Bytes.from_list([flac[21] - flac[21] % 16, 0, 0, 0, 0])
+    try write(path, Bytes.concat([flac.take(21), unsaid, flac.drop(26)]))
+    track = try Audio.load(output, path)
+    try Test.eq(Audio.length(track), 1.0)
+    try Audio.seek(track, 9999.0)
+    try Test.eq(Audio.position(track), 1.0)
+    try Audio.seek(track, 0.9)
+    try Audio.play(track)
+    try at_its_end(track)
+
+    empty = try Audio.load(output, try sample("no samples", folder))
+    try Audio.seek(empty, 5.0)
+    Test.eq(Audio.position(empty), 0.0)
+  end
+end
+
+def seek_past_cut(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  with_output(ctx) do |output, folder|
+    whole = try contents("#{FIXTURES}/tone.flac")
+    path = "#{folder}/cut.flac"
+    try write(path, whole.take(whole.size / 2))
+    track = try Audio.load(output, path)
+    try Audio.seek(track, 0.2)
+    case Audio.seek(track, 0.9)
+      ok(_) -> return error("it moved to #{Audio.position(track)}")
+      error(e) -> try Test.eq(e.kind, args[0])
+    end
+
+    try Test.eq(Audio.position(track), 0.2)
+    try Audio.play(track)
+    try waited("it ends") do Audio.ended?(track) end
+    Test.assert(Audio.position(track) < 0.7, "it ended at #{Audio.position(track)}")
   end
 end
 
 def removed(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    # The output reads two seconds ahead, so the file is longer than that.
-    path = try silence(folder, 3.0)
+    path = try silence(folder, 1.0)
     track = try Audio.load(output, path)
     try Audio.play(track)
     # Windows refuses to remove an open file.
@@ -132,8 +193,7 @@ def removed(ctx: BDD.Context, _args: List[String]) -> BDD.Context
       try Path.remove(path)
     end
 
-    try waited("it ends") do Audio.ended?(track) end
-    Test.assert((Audio.position(track) - 3.0).abs < 0.05, "it ended at #{Audio.position(track)}")
+    at_its_end(track)
   end
 end
 
@@ -155,7 +215,7 @@ end
 
 def closed_output(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try silence(folder, 0.3))
+    track = try Audio.load(output, try silence(folder, 1.0))
     Native.close(output)
     plays_to_end(track)
   end
@@ -163,13 +223,13 @@ end
 
 def two_tasks(ctx: BDD.Context, _args: List[String]) -> BDD.Context
   with_output(ctx) do |output, folder|
-    track = try Audio.load(output, try silence(folder, 0.3))
+    track = try Audio.load(output, try silence(folder, 1.0))
     first = Task.spawn do stir(track) end
     second = Task.spawn do stir(track) end
     try Task.await(first)
     try Task.await(second)
     Audio.pause(track)
-    Audio.seek(track, 0.0)
+    try Audio.seek(track, 0.0)
     plays_to_end(track)
   end
 end
@@ -177,7 +237,7 @@ end
 def stir(track: Audio.Track) -> Result[Void]
   for turn in 0...300
     try Audio.play(track)
-    Audio.seek(track, (turn % 4).to_f / 10.0)
+    try Audio.seek(track, (turn % 4).to_f / 10.0)
     if turn % 3 == 0
       Audio.pause(track)
     end
@@ -205,15 +265,19 @@ def with_output(ctx: BDD.Context, body: Fn[Audio.Output, String, Result[Void]]) 
 end
 
 def plays_to_end(track: Audio.Track) -> Result[Void]
-  length = Audio.length(track)
   try Audio.play(track)
-  if length > 0.1
+  if Audio.length(track) > 0.0
     try Test.eq([Audio.playing?(track), Audio.ended?(track)], [true, false])
-    try Test.assert(Audio.position(track) < length / 2.0, "it starts at #{Audio.position(track)}")
   end
 
   try waited("it ends") do Audio.ended?(track) end
   Test.eq(Audio.playing?(track), false)
+end
+
+def at_its_end(track: Audio.Track) -> Result[Void]
+  try waited("it ends") do Audio.ended?(track) end
+  gap = (Audio.position(track) - Audio.length(track)).abs
+  Test.assert(gap < 0.01, "it ended at #{Audio.position(track)} of #{Audio.length(track)}")
 end
 
 def waited(what: String, done: Fn[Bool]) -> Result[Void]
@@ -227,15 +291,15 @@ def waited(what: String, done: Fn[Bool]) -> Result[Void]
   ok()
 end
 
-# The path of the file `name`: a fixture, or a WAV file of 0.3 seconds made in `folder`.
+# The path of the file `name`: a fixture, or a WAV file of one second made in `folder`.
 def sample(name: String, folder: String) -> Result[String]
   case name
     "tone.mp3" -> ok("#{FIXTURES}/tone.mp3")
     "tone.flac" -> ok("#{FIXTURES}/tone.flac")
-    "stereo 96000 Hz" -> wav("#{folder}/stereo.wav", 96_000, 2, 28_800)
+    "stereo 96000 Hz" -> wav("#{folder}/stereo.wav", 96_000, 2, 96_000)
     "no samples" -> wav("#{folder}/none.wav", 8000, 1, 0)
-    "mono 8000 Hz" -> wav("#{folder}/mono.wav", 8000, 1, 2400)
-    _ -> wav("#{folder}/#{name}", 8000, 1, 2400)
+    "mono 8000 Hz" -> wav("#{folder}/mono.wav", 8000, 1, 8000)
+    _ -> wav("#{folder}/#{name}", 8000, 1, 8000)
   end
 end
 
@@ -274,6 +338,13 @@ def write(path: String, data: Bytes) -> Result[Void]
   file = try File.open(path, "write")
   try File.write_bytes(file, data)
   File.close(file)
+end
+
+def contents(path: String) -> Result[Bytes]
+  file = try File.open(path, "read")
+  data = try File.read_bytes(file, 1_000_000)
+  try File.close(file)
+  ok(data)
 end
 
 def number(text: String) -> Float

@@ -14,14 +14,14 @@ extern module "audio"
   compute def play(track: Track) -> Result[Void]
   ## Stops at the position, where `play` goes on.
   compute def pause(track: Track) -> Void
-  ## Moves to `second`, at most to an end of the track; NaN does nothing. A track that has ended stays paused there.
-  compute def seek(track: Track, second: Float) -> Void
+  ## Moves to `second`, at most to an end of the track; NaN does nothing. A track that has ended stays paused there. On
+  ## an error the track goes on from where it was.
+  compute def seek(track: Track, second: Float) -> Result[Void]
   ## Sets the volume, 1.0 at first; NaN does nothing.
-  def volume(track: Track, share: Float) -> Void
-  ## Zero when the file does not say it.
+  def set_volume(track: Track, share: Float) -> Void
   def length(track: Track) -> Float
   def position(track: Track) -> Float
-  ## Whether it is started, not paused and not at its end.
+  ## Whether it sounds now: played, not paused, not at its end, and with the output still there.
   def playing?(track: Track) -> Bool
   ## Whether it played to its end, until the next `play` or `seek`.
   def ended?(track: Track) -> Bool
