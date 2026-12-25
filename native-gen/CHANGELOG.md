@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `main def`, a function that runs on the first thread of the process, as UI toolkits need: its row is `AN_MAIN` in the C header (`AN_MAIN | AN_FRESH` with `@fresh`) and `Mode::Main` in the Rust file and the `agentica-native` crate. It needs an Agentica newer than 0.50.0-beta.1 (Native API 1.7); a block without one needs what it did before.
+
 ## [0.6.0] - 2026-11-30
 
 Needs Agentica 0.40.0.
