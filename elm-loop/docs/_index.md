@@ -7,7 +7,7 @@ keywords: [ui, elm, loop, model, update, view, event]
 
 `elm-loop` runs a program written as a model, an `update` that changes it on a message and a `view` that shows it. `update` and `view` are pure; the loop alone draws, waits for events, keeps time and runs the commands. It is generic over your view type `V` and event type `E`, in pure Agentica with no dependencies, so the same loop runs on a terminal, a phone or a test.
 
-What draws and gives the events is a `Loop.Backend`, a record of functions. A terminal has one ready: [agentica-tui](https://github.com/agentica-lang/agentica-tui) runs `TUI.run` on this loop.
+What draws and gives the events is a `Loop.Backend`, a record of functions. [agentica-tui](https://github.com/agentica-lang/agentica-tui) has the terminal one.
 
 ## Install
 
@@ -105,7 +105,7 @@ What `update` gives: `model`, the next model, and `cmds`, the commands to run (n
 
 - `Cmd.Run(work)`: calls `work` in a task of its own; the message it returns goes to `update`.
 - `Cmd.Suspend(work)`: gives the screen of the backend away while `work` runs, takes it again and gives the message to `update`. The loop updates and draws nothing meanwhile. With no `suspend` in the backend it just waits for `work`.
-- `Cmd.Quit`: ends the loop.
+- `Cmd.Quit`: ends the loop, and the other commands of its step never start, nor do those of the messages taken together with it: `[Cmd.Run(save), Cmd.Quit]` does not call `save`. To save and then quit, give `Cmd.Run(save)` alone and give `Cmd.Quit` on the message that `save` returns.
 
 A command that loads its first text in a task of its own:
 
