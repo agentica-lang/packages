@@ -1,7 +1,7 @@
 ---
 title: Widgets
 weight: 1
-description: "The widgets of ui: rows, columns and boxes, texts, buttons, switches, choices, sliders, fields and web pages."
+description: "The widgets of ui: rows, columns and boxes, texts, buttons, switches, choices, sliders, fields, pictures and web pages."
 ---
 
 A `Ui.Node[Msg]` is a part of a screen, and `Msg` is what `update` gets. The parts that hold others are written as variants, `Node.Col([...])`, and the rest with functions. A part in a variable needs its type, and a component of your own is a function that gives a `Node`.
@@ -95,6 +95,24 @@ end
 
 ```output
 some("send it")
+```
+
+### `Ui.icon_button(file: String, label: String, msg: Msg, tone: Tone = Tone.Strong, enabled: Bool = true) -> Node[Msg]`
+
+A button that shows an icon and gives `msg` when it is pressed. `file` is an SVG file of one colour, a path like the one of an image, and it is drawn in the colour of the button's text, so that one file works on light and dark. `label` is its name: a platform says it where it has tooltips or a screen reader, and shows it when the file cannot be read. It has a size of its own, which the platform chooses, and stands in the row or at the start of the column.
+
+```agentica
+import Ui from "pkg/ui/ui"
+import Wire from "pkg/ui/wire"
+
+def main() -> Void
+  play = Ui.icon_button("icons/play.svg", "Play", "play!")
+  puts(Wire.message(play, 0, ""))
+end
+```
+
+```output
+some("play!")
 ```
 
 ### `Ui.toggle(label: String, on: Bool, change: Fn[Bool, Msg], enabled: Bool = true) -> Node[Msg]`
@@ -208,6 +226,33 @@ end
 
 ```output
 some("name: Ada")
+```
+
+### `Ui.image(file: String, label: String = "") -> Node[Msg]`
+
+The picture of `file`, a path of the machine that shows it; a relative one is from the folder of the program that runs. It moves when the file is an animation, and says nothing. The platform decides which formats it reads. `label` is its name, for a screen that cannot draw it or that reads aloud. When the file cannot be shown the label is in its place, or with no label a line that says so, and the app goes on.
+
+It keeps its proportions and never grows over its own size, one pixel of the file for one of the screen's units:
+
+- In a column it is as wide as the column, up to its own width, and in the middle of it.
+- In a row it is as wide as itself, and less where it does not fit.
+- With a `Fill` around it in a column it has the height that is left too, and is whole in the middle of that room. In a row a `Fill` gives it the width that is left.
+
+```agentica
+import Ui from "pkg/ui/ui"
+import {Node} from "pkg/ui/ui"
+import Wire from "pkg/ui/wire"
+
+def main() -> Void
+  tree: Node[Int] = Node.Fill(Ui.image("art/cover.png", "The cover"))
+  for line in Wire.flat(tree, Wire.Flat()).lines
+    puts("#{line.kind} #{Wire.flags(line)} #{line.texts}")
+  end
+end
+```
+
+```output
+14 16 ["art/cover.png", "The cover"]
 ```
 
 ### `Ui.web(key: String, url: String, on_event: Fn[WebEvent, Msg], javascript: Bool = false) -> Node[Msg]`

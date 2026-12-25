@@ -25,6 +25,8 @@ export Tree.button
 export Tree.checkbox
 export Tree.choice
 export Tree.field
+export Tree.icon_button
+export Tree.image
 export Tree.progress
 export Tree.slider
 export Tree.text
