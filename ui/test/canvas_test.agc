@@ -3,6 +3,10 @@ import {Node, Shape} from "../src/ui"
 import Wire from "../src/wire"
 
 WAIT_MS = 5000
+# The levels of a frame that gives a command: one for a new title, and one to quit.
+LOUD = 0.9
+LAST = 0.0
+RING = Shape.Circle(0.5, 0.5, 0.2, 0xFF5CFF7C)
 
 enum Did
   Painted(List[Wire.Picture])
@@ -21,6 +25,7 @@ end
 struct Page
   title: String = "start"
   canvases: Int = 1
+  rings: Bool = false
   level: Float = 0.1
   frames_ms: Int = 10
   ticks: Bool = false
@@ -67,6 +72,28 @@ def main() -> Void
       try Test.eq(try next_did(other), Did.Drawn(["start", "bars", "Sound"], false))
       ended(other, runner)
     end,
+    Test.test("of two canvases only the one that changed is painted") do
+      fake = new_fake()
+      runner = started(fake, app(fake).with(model: Page(rings: true)))
+      rings = Wire.Picture(key: "rings", shapes: [RING])
+      try Test.eq(try next_did(fake), Did.Painted([Wire.Picture(key: "bars", shapes: [bar(0.1)]), rings]))
+      _ = try next_did(fake)
+      try framed(fake, 0.5)
+      try Test.eq(try next_did(fake), painted(0.5))
+      ended(fake, runner)
+    end,
+    Test.test("a command of a frame gives a message that shows a tree, or quits with the last model") do
+      fake = new_fake()
+      runner = started(fake, app(fake))
+      _ = try next_did(fake)
+      _ = try next_did(fake)
+      try framed(fake, LOUD)
+      try Test.eq(try next_did(fake), painted(LOUD))
+      try Test.eq(try next_did(fake), Did.Drawn(["loud", "bars", "Sound"], false))
+      try framed(fake, LAST)
+      try Test.eq((try Task.await(runner)).level, LAST)
+      gone(fake)
+    end,
     Test.test("the app goes on and ends while the function of a frame runs, which never runs twice at once") do
       fake = new_fake()
       runner = started(fake, app(fake).with(model: Page(ticks: true)))
@@ -101,6 +128,11 @@ def main() -> Void
       fake = new_fake()
       Test.assert(not Ui.run(screen(fake), app(fake).with(subscriptions: some(&crashing))).ok?, "an error")
     end,
+    Test.test("an error of the screen in paint ends the app with it") do
+      fake = new_fake()
+      failing = screen(fake).with(paint: some(->(_pictures: List[Wire.Picture]) { error("no window") }))
+      Test.eq(Ui.run(failing, app(fake)).message, "no window")
+    end,
     Test.test("a screen that paints nothing gets the label as a text, and the frames still reach update") do
       fake = new_fake()
       runner = started_on(screen(fake).with(paint: none), app(fake))
@@ -120,6 +152,12 @@ end
 # A page with no title keeps the one that the frames gave.
 def update(page: Page, msg: Msg) -> Ui.Step[Page, Msg]
   case msg
+    Msg.Level(level) if level == LOUD ->
+      Ui.Step(
+        model: page.with(level: level),
+        cmds: [Ui.Cmd.Run(-> { Msg.Turn(page.with(level: level, title: "loud")) })],
+      )
+    Msg.Level(level) if level == LAST -> Ui.Step(model: page.with(level: level), cmds: [Ui.Cmd.Quit])
     Msg.Level(level) -> Ui.Step(model: page.with(level: level, title: "level #{level}"))
     Msg.Turn(next_page) if next_page.title == "" -> Ui.Step(model: next_page.with(title: page.title))
     Msg.Turn(next_page) -> Ui.Step(model: next_page)
@@ -129,7 +167,17 @@ end
 
 def view(page: Page) -> Node[Msg]
   canvases: List[Node[Msg]] = List.repeat(Ui.canvas("bars", "Sound"), page.canvases)
+  if page.rings
+    canvases = canvases.push(Ui.canvas("rings", "Rings"))
+  end
+
   Node.Col([Ui.text(page.title), Node.Col(canvases)])
+end
+
+def paint(page: Page, key: String) -> List[Shape]
+  return [RING] if key == "rings"
+
+  [bar(page.level)]
 end
 
 def bar(level: Float) -> Shape = Shape.Rect(0.0, 1.0 - level, 1.0, level, 0.0, 0xFF7C5CFF)
@@ -160,7 +208,7 @@ def app(fake: Fake) -> Ui.App[Page, Msg, Page]
     update: &update,
     view: &view,
     subscriptions: some(->(page: Page) { subscriptions(fake, page) }),
-    paint: some(->(page: Page, _key: String) { [bar(page.level)] }),
+    paint: some(&paint),
   )
 end
 

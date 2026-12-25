@@ -59,6 +59,7 @@ enum Sub[Msg, P]
   ## For a picture that moves: every so many milliseconds (10 or more) the function runs in a task of its own and gives
   ## a message, after which only the canvases are painted and `view` is not called. So `update` changes for it only what
   ## `paint` shows, such as the height of bars: a new title waits for the next message of another kind, which shows all.
+  ## To show something else at once, `update` gives a `Cmd.Run` with a message for it: that one makes a tree.
   ## While the function still runs, the next times are left out, also those of another `Frames`.
   Frames(Int, Fn[Msg])
 end

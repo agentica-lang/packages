@@ -144,8 +144,9 @@ def field[Msg](
   Node.Field(key, text, hint, change, password, enabled)
 end
 
-## A place for a picture, whose shapes `App.paint` gives for the `key`. It fills, in a row and in a column. `label` is
-## the name of the picture, for those who do not see it, and shows on a screen that cannot draw it.
+## A place for a picture, whose shapes `App.paint` gives for the `key`. It fills, in a row and in a column, and has no
+## height of its own: put a `Fill` around a box or a row in a column that holds it, and do not put it in a `Scroll`.
+## `label` is its name, for those who do not see it, and shows on a screen that cannot draw it.
 def canvas[Msg](key: String, label: String = "") -> Node[Msg] = Node.Canvas(key, label)
 
 ## One web page at `url`; `on_event` gets each `WebEvent` it gives. Another key is another web view, the same key

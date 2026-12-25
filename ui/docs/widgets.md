@@ -257,7 +257,7 @@ end
 
 ### `Ui.canvas(key: String, label: String = "") -> Node[Msg]`
 
-A place for a picture that the app draws with [shapes](#uishape): `App.paint` gives them for the `key`, from the model. It says nothing. `label` is its name, for a screen that cannot draw it or that reads aloud. Two canvases with one key show the same picture. Inside a `Scroll` it has no room to fill, so put it outside.
+A place for a picture that the app draws with [shapes](#uishape): `App.paint` gives them for the `key`, from the model. It says nothing. `label` is its name, for a screen that cannot draw it or that reads aloud. Two canvases with one key show the same picture. It has no height of its own: when a `Node.Box` or a `Node.Row` in a column holds it, put a `Node.Fill` around that one, and do not put it in a `Scroll`.
 
 A picture that moves gets its numbers with [`Sub.Frames`](_index.md#uisub), after which only the canvases are painted. Bars that jump up with the sound and fall slowly:
 

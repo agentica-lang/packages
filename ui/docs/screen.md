@@ -10,7 +10,6 @@ A platform runs the kit with a `Ui.Screen[P]`, where `P` is the type of its own 
 
 - `draw(lines, same, heard)`: shows a tree and gives its version, a new one each time. `same` is true when the lines are equal to the last ones: the widgets stay as they are, but the tree still needs a new version, as they may say something else. `heard` is the number of the last value that the app has answered, of any widget: a widget takes the value of a tree when `heard` is at or past the last number that this widget sent, and keeps what the user did until then.
 - `next_event(ms)`: waits up to `ms` milliseconds for an event. It gives none when none came, and an error once the screen is gone. It runs in a task of its own, and must give back at least every 50 ms or so.
-
 - `paint(pictures)`: optional. Shows the `Wire.Picture` of each canvas that is new or changed: keep the shapes by `key` and draw them where the tree has a canvas (16) with it, until the next picture of that key. A new one comes just before the `draw` of its first tree, so a `draw` forgets the keys that its tree does not have. With no `paint` a text with the label (5, a note that fills) comes in the place of each canvas.
 
 A platform takes `paint` as it takes `draw`: `Ui.Screen(draw: ..., next_event: ..., paint: some(->(pictures: List[Wire.Picture]) { show(pictures) }))`. Drawing a picture again must not draw the tree again.
