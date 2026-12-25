@@ -56,7 +56,7 @@ end
 played 1.0 seconds
 ```
 
-The loop asks for `playing?` and not for `ended?`: when the sound device goes away, the track may stop at its position and never end. `playing?` is then false after 2 seconds. A player that wants to go on calls `play` again, which starts a device that stopped, or is an `audio.no_device` error.
+The loop asks for `playing?` and not for `ended?`: when the sound device goes away, the track may stop at its position and never end. `playing?` is then false after 2 seconds. A player that wants to go on calls `play` again, which starts a device that stopped, or is an `audio.no_device` error. A device that is gone can still say that it runs, and then `play` is ok with no sound: if `playing?` is false again 2 seconds later, open a new output.
 
 ## Errors
 
@@ -137,7 +137,7 @@ The position in seconds.
 
 ### `Audio.playing?(track) -> Bool`
 
-Whether the track plays: not paused and not at its end. It is also false when the output has taken no sound for 2 seconds.
+Whether the track plays: not paused and not at its end. It is also false when the output has taken no sound for 2 seconds, which can be so for a moment after the machine wakes.
 
 ### `Audio.ended?(track) -> Bool`
 

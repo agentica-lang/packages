@@ -46,7 +46,9 @@ def cut(ctx: BDD.Context, args: List[String]) -> BDD.Context
     whole = try contents(try sample(args[0], folder))
     path = "#{folder}/cut"
     try write(path, whole.take(whole.size / 2))
-    plays_to_end(try Audio.load(output, path))
+    track = try Audio.load(output, path)
+    try Audio.play(track)
+    waited("it ends") do Audio.ended?(track) end
   end
 end
 

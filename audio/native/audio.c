@@ -1,5 +1,8 @@
 /* The functions of audio.agc on miniaudio. */
 
+/* Without it, the timer of miniaudio on Linux follows the date, which can jump. */
+#define _GNU_SOURCE
+
 #if !defined(__has_include)
 #error "audio needs GCC or Clang"
 #elif !__has_include("../third_party/miniaudio.h")
@@ -23,6 +26,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define AUDIO_NATIVE_IMPLEMENTATION
 #define AUDIO_Output_FREE free_output
@@ -69,7 +73,12 @@ struct audio_Track_state {
 static double rate(const struct track *track) { return ma_engine_get_sample_rate(&track->player->engine); }
 
 static ma_uint32 now(struct player *player) {
+#ifdef __APPLE__
+  (void)player; /* there the timer of miniaudio follows the date */
+  return (ma_uint32)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000);
+#else
   return (ma_uint32)(ma_uint64)(ma_timer_get_time_in_seconds(&player->clock) * 1000);
+#endif
 }
 
 static void leave(struct player *player) {
