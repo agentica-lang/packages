@@ -58,12 +58,18 @@ enum Node[Msg]
   Field(String, String, String, Fn[String, Msg], Bool, Bool)
   ## Key, url, event, javascript.
   Web(String, String, Fn[WebEvent, Msg], Bool)
+  Image(String)
 end
 
 ## One line, cut with "…" where it does not fit.
 def text[Msg](text: String, look: Look = Look.Body, align: Align = Align.Start) -> Node[Msg]
   Node.Text(text, look, align)
 end
+
+## The picture of `file`, a path of this machine; it moves when the file is an animation. It keeps its proportions, and
+## is as wide as its room and never wider than the file. A `Fill` around it in a column bounds its height as well. A
+## file that cannot be shown gives a line of text in its place.
+def image[Msg](file: String) -> Node[Msg] = Node.Image(file)
 
 def button[Msg](label: String, msg: Msg, tone: Tone = Tone.Strong, enabled: Bool = true) -> Node[Msg]
   Node.Button(label, msg, tone, enabled)

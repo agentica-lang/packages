@@ -74,6 +74,7 @@ FIELD = 12
 # what the page posted), 3 Title (text: the title it had on loading). Any
 # other value says nothing.
 WEB = 13
+IMAGE = 14
 
 # Flags.
 ENABLED = 1
@@ -125,6 +126,7 @@ def line_of[Msg](node: Node[Msg]) -> Line
     Node.Field(key, text, hint, _, password, enabled) ->
       Line(kind: FIELD, flags: flag(enabled, ENABLED) + flag(password, PASSWORD), texts: [key, text, hint])
     Node.Web(key, url, _, javascript) -> Line(kind: WEB, flags: flag(javascript, SCRIPT), texts: [key, url])
+    Node.Image(file) -> Line(kind: IMAGE, texts: [file])
   end
 end
 

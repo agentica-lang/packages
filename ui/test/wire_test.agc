@@ -17,7 +17,7 @@ def main() -> Void
       Test.eq(
         Wire.flat(tree(), Wire.Flat()).lines.map { |line| words(line) },
         [
-          "1 0 0 14 ",
+          "1 0 0 15 ",
           "0 0 0 2 ",
           "3 16 0 0 ",
           "5 20 1 0 a",
@@ -36,6 +36,7 @@ def main() -> Void
           "12 33 0 0 i|j|l",
           "13 64 0 0 m|n",
           "13 0 0 0 m|n",
+          "14 16 0 0 o",
         ],
       )
     end,
@@ -51,6 +52,7 @@ def main() -> Void
       try Test.eq(said.call(16, 0, "x"), some(Msg.Typed("x")))
       try Test.eq(said.call(17, 1, "url\nwhy\nmore"), some(Msg.Page(WebEvent.Failed("url", "why\nmore"))))
       try Test.eq(said.call(17, 4, ""), none)
+      try Test.eq(said.call(19, 0, ""), none)
       Test.eq(said.call(0, 0, ""), none)
     end,
   ])
@@ -76,6 +78,7 @@ def tree() -> Node[Msg]
     Node.Field("i", "j", "l", ->(text: String) { Msg.Typed(text) }, true, true),
     Node.Web("m", "n", page, true),
     Node.Web("m", "n", page, false),
+    Node.Fill(Node.Image("o")),
   ])
 end
 
