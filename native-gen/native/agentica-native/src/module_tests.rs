@@ -84,6 +84,15 @@ fn the_tables_hold_each_row_in_order_and_init_builds_them_once() {
 }
 
 #[test]
+fn a_main_def_has_its_mode_and_the_module_declares_the_api_that_knows_it() {
+    let built = build(Module::new("mock").function("show", "() -> Void", nothing, Mode::Main));
+    let m = built.module();
+    // SAFETY: the function table has one row.
+    let flags = unsafe { (*m.functions).flags };
+    assert_eq!((m.major, m.minor, flags), (1, 7, sys::AN_MAIN));
+}
+
+#[test]
 fn a_module_with_a_nul_or_two_resources_of_one_type_is_refused() {
     let empty = build(Module::new("empty"));
     assert!(empty.refusal().is_none());

@@ -48,7 +48,8 @@ impl Module {
         Module { name: name.to_string(), functions: Vec::new(), types: Vec::new(), resources: Vec::new() }
     }
 
-    /// A row of the function table: `def` is `Mode::Short`, `compute def` `Mode::Dirty`.
+    /// A row of the function table: `def` is `Mode::Short`, `compute def` `Mode::Dirty`, `main def`
+    /// `Mode::Main`. A module with a `main def` declares API 1.7, so an older VM refuses to load it.
     pub fn function(mut self, name: &str, signature: &str, fn_: sys::an_fn, mode: Mode) -> Self {
         self.functions.push(Function { name: name.to_string(), signature: signature.to_string(), fn_, mode });
         self
@@ -184,6 +185,7 @@ pub(crate) fn build(module: Module) -> Built {
             flags: match f.mode {
                 Mode::Short => sys::AN_SHORT,
                 Mode::Dirty => sys::AN_DIRTY,
+                Mode::Main => sys::AN_MAIN,
             },
         })
         .collect();
@@ -227,9 +229,10 @@ pub(crate) fn build(module: Module) -> Built {
     };
     let (function_count, type_count, resource_count) =
         (count(functions.len(), "functions"), count(types.len(), "types"), count(resources.len(), "resources"));
+    let has_main = module.functions.iter().any(|f| f.mode == Mode::Main);
     let module_value = sys::an_module {
         major: sys::AN_API_MAJOR,
-        minor: sys::AN_API_MINOR,
+        minor: if has_main { sys::AN_API_MINOR_MAIN } else { sys::AN_API_MINOR },
         // 80 bytes (sys asserts it).
         size: size_of::<sys::an_module>() as u32,
         name,

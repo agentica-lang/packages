@@ -8,10 +8,13 @@ use core::ffi::{c_char, c_int, c_uint, c_void};
 /// `AN_API_MAJOR` and `AN_API_MINOR` of the header these layouts copy.
 pub const AN_API_MAJOR: u32 = 1;
 pub const AN_API_MINOR: u32 = 3;
+/// The first minor version with `AN_MAIN`, which adds nothing to the layouts here.
+pub const AN_API_MINOR_MAIN: u32 = 7;
 
-/// `AN_SHORT` and `AN_DIRTY`, the modes of `an_function.flags`.
+/// `AN_SHORT`, `AN_DIRTY` and `AN_MAIN`, the modes of `an_function.flags`.
 pub const AN_SHORT: c_uint = 0;
 pub const AN_DIRTY: c_uint = 1;
+pub const AN_MAIN: c_uint = 4;
 
 /// `AN_STRUCT` and `AN_ENUM`, the kinds of `an_type.kind`.
 pub const AN_STRUCT: c_int = 0;
