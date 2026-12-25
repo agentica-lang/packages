@@ -92,8 +92,13 @@ def package_copy(ctx: BDD.Context, args: List[String]) -> BDD.Context
 end
 
 # In the copy of the package, each `compute def` of `args[1]` whose name starts with `args[0]` is a `main def`, and its
-# header is made again. The scenario is skipped on an Agentica that cannot parse one (before 0.50.0-beta.2).
+# header is made again. The scenario is skipped on an Agentica that cannot parse a block with one `main def` (before
+# 0.50.0-beta.2); an error of the package itself fails it.
 def main_defs(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  probe = in_folder(ctx, "probe.agc")
+  File.write_text(probe, "extern module \"probe\"\n  main def probe() -> Void\nend\n").unwrap!
+  return BDD.skip(ctx, "this Agentica has no main def") if NativeGen.header(probe).message.start_with?("[PARSE-")
+
   path = in_folder(ctx, args[1])
   text = File.read_text(path).unwrap!.replace("compute def #{args[0]}", "main def #{args[0]}")
   File.write_text(path, text).unwrap!
@@ -101,7 +106,6 @@ def main_defs(ctx: BDD.Context, args: List[String]) -> BDD.Context
     ok(header) ->
       done = File.write_text(path.replace("/#{args[1]}", "/native/#{args[1].replace(".agc", "_native.h")}"), header)
       BDD.assert(ctx, done.ok?, done.message)
-    error(e) if e.message.start_with?("[PARSE-") -> BDD.skip(ctx, "this Agentica has no main def")
     error(e) -> BDD.assert(ctx, false, e.message)
   end
 end

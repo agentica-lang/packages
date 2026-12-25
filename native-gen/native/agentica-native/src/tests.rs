@@ -240,9 +240,9 @@ fn a_map_of_more_pairs_than_the_stack_buffer_keeps_their_order() {
 
 #[test]
 fn blocking_runs_out_of_the_collectors_way_on_borrowed_arguments_and_fails_the_call_on_a_panic() {
-    for mode in [Mode::Short, Mode::Dirty] {
+    for mode in [Mode::Short, Mode::Dirty, Mode::Main] {
         let summed =
-            run_or_raise(&MockEnv::new(mode == Mode::Dirty), mode, vec![V::Bytes(vec![1, 2, 3])], |env, args| {
+            run_or_raise(&MockEnv::new(mode != Mode::Short), mode, vec![V::Bytes(vec![1, 2, 3])], |env, args| {
                 let data: &[u8] = args.decode(0)?;
                 let (sum, inside) = env.blocking(|| (data.iter().map(|&b| i64::from(b)).sum::<i64>(), mock::blocked()));
                 assert!(inside && !mock::blocked());

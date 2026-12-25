@@ -298,9 +298,8 @@ impl<'a> Env<'a> {
 
     /// Runs `f` with the thread out of the collector's way (`an_blocking`, API 1.3) and gives its value: for a library
     /// that switches to a stack of its own, or blocks a while, inside a short call. It runs on the calling thread, so
-    /// it stalls that scheduler as long as it runs. The collector never stops the
-    /// thread of a dirty or a main call, so there it only runs `f`; a plain wait belongs in a dirty call and needs no
-    /// `blocking`.
+    /// it stalls that scheduler as long as it runs. The collector never stops the thread of a dirty
+    /// or a main call, so there it only runs `f`; a plain wait belongs in a dirty call and needs no `blocking`.
     ///
     /// `f` may use Rust memory and read the `&str` and `&[u8]` borrowed from the call's arguments; the contract covers
     /// no other VM memory. `Send` keeps `Env`, `Term` and the walks out of it. A panic of `f` is caught and fails the
