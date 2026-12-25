@@ -1,0 +1,9 @@
+version = 1
+
+[[package]]
+name = "native-gen"
+git = "https://github.com/agentica-lang/packages"
+subdir = "native-gen"
+tag = "native-gen-0.6.0"
+commit = "1908c5afad7b47059cc27b9271c7659ad0061dbf"
+hash = "sha256:fe2c24d565d80375887b791bbf8d89968f1af128e086b3881989ae629166d301"
