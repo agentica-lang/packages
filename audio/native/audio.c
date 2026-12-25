@@ -32,6 +32,7 @@
 #define AUDIO_Output_FREE free_output
 #define AUDIO_Track_FREE free_track
 #include "audio_native.h"
+#include "bands.h"
 
 /* Of an MP3, which has no index: 24 bytes each, and one every 3.5 seconds of an hour. */
 #define SEEK_POINTS 1024
@@ -39,6 +40,7 @@
 #define SILENCE_MS 2000
 /* 265 days: a header that says more is a lie, and a seek there would take minutes. */
 #define MAX_FRAMES ((ma_uint64)1 << 40)
+#define MAX_BANDS 64
 
 /* The Output and each of its tracks hold one of `users`, so they can be freed in any order. */
 struct player {
@@ -57,12 +59,14 @@ struct audio_Output_state {
 /* The mix reads the decoder while the sound is started. `calls` keeps play, pause and seek of one track apart, as a
    seek works with the sound stopped and `mixing` free, so that a slow one holds up no other track. */
 struct track {
+  ma_data_source_base source; /* first: the sound reads the decoder through it, so that `recent` gets a copy */
   struct player *player;
   ma_decoder decoder;
   ma_sound sound; /* its time is the position */
   ma_mutex calls;
   ma_uint32 on; /* played and not paused: a seek does not change it */
   ma_uint64 frames;
+  struct recent recent;
 };
 
 struct audio_Track_state {
@@ -102,8 +106,10 @@ static void free_track(void *state) {
   struct track *track = ((struct audio_Track_state *)state)->track;
   if (track == NULL) return;
   ma_sound_uninit(&track->sound);
+  ma_data_source_uninit(&track->source);
   ma_decoder_uninit(&track->decoder);
   ma_mutex_uninit(&track->calls);
+  recent_free(&track->recent);
   leave(track->player);
   free(track);
 }
@@ -193,15 +199,43 @@ static ma_result measure(struct track *track) {
   return result == MA_SUCCESS ? ma_decoder_seek_to_pcm_frame(&track->decoder, 0) : result;
 }
 
+static ma_result source_read(ma_data_source *source, void *out, ma_uint64 count, ma_uint64 *read) {
+  struct track *track = source;
+  ma_result result = ma_decoder_read_pcm_frames(&track->decoder, out, count, read);
+  recent_add(&track->recent, out, (uint32_t)*read, track->decoder.outputChannels);
+  return result;
+}
+
+static ma_result source_seek(ma_data_source *source, ma_uint64 frame) {
+  return ma_decoder_seek_to_pcm_frame(&((struct track *)source)->decoder, frame);
+}
+
+static ma_result source_format(ma_data_source *source, ma_format *format, ma_uint32 *channels, ma_uint32 *sample_rate,
+                               ma_channel *map, size_t map_cap) {
+  return ma_decoder_get_data_format(&((struct track *)source)->decoder, format, channels, sample_rate, map, map_cap);
+}
+
+static const ma_data_source_vtable SOURCE = {source_read, source_seek, source_format, NULL, NULL, NULL, 0};
+
 static ma_result open_sound(struct track *track) {
   ma_result result = measure(track);
   if (result != MA_SUCCESS) return result;
+  if (!recent_init(&track->recent, rate(track))) return MA_OUT_OF_MEMORY;
   result = ma_mutex_init(&track->calls);
-  if (result != MA_SUCCESS) return result;
-  result = ma_sound_init_from_data_source(&track->player->engine, &track->decoder,
+  if (result != MA_SUCCESS) {
+    recent_free(&track->recent);
+    return result;
+  }
+  ma_data_source_config config = {&SOURCE};
+  ma_data_source_init(&config, &track->source);
+  result = ma_sound_init_from_data_source(&track->player->engine, &track->source,
                                           MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_SPATIALIZATION, NULL,
                                           &track->sound);
-  if (result != MA_SUCCESS) ma_mutex_uninit(&track->calls);
+  if (result != MA_SUCCESS) {
+    ma_data_source_uninit(&track->source);
+    ma_mutex_uninit(&track->calls);
+    recent_free(&track->recent);
+  }
   return result;
 }
 
@@ -344,16 +378,27 @@ an_term audio_position(an_env *env, struct audio_Track_state *state) {
 }
 
 /* The state of the device does not tell: it stops for a moment to change, and says started when it is gone. */
-an_term audio_playing_p(an_env *env, struct audio_Track_state *state) {
-  struct track *track = state->track;
+static bool playing(struct track *track) {
   struct player *player = track->player;
   bool on = !ma_sound_at_end(&track->sound) && ma_atomic_load_32(&track->on); /* a seek clears `on` first */
   ma_uint32 heard = ma_atomic_load_32(&player->heard);
-  return an_bool(env, on && now(player) - heard < SILENCE_MS);
+  return on && now(player) - heard < SILENCE_MS;
 }
+
+an_term audio_playing_p(an_env *env, struct audio_Track_state *state) { return an_bool(env, playing(state->track)); }
 
 an_term audio_ended_p(an_env *env, struct audio_Track_state *state) {
   return an_bool(env, ma_sound_at_end(&state->track->sound));
+}
+
+an_term audio_bands(an_env *env, struct audio_Track_state *state, int64_t count) {
+  if (count < 1 || count > MAX_BANDS) return an_raise(env, "the count of bands must be from 1 to 64");
+  double levels[MAX_BANDS] = {0};
+  if (playing(state->track)) recent_bands(&state->track->recent, rate(state->track), (int)count, levels);
+  audio_list_Float_builder list;
+  audio_list_Float_begin(env, &list, (size_t)count);
+  for (int i = 0; i < count; i++) audio_list_Float_push(env, &list, levels[i]);
+  return audio_list_Float_end(env, &list);
 }
 
 AUDIO_NATIVE_MODULE(NULL)

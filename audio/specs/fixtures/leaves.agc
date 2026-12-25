@@ -1,4 +1,4 @@
-import Audio from "../../audio"
+import Audio from "../../src/audio"
 
 def main() -> Void
   output = Audio.open_silent().unwrap!

@@ -71,6 +71,24 @@ Feature: Play audio files
   Scenario: A track is closed while another task uses it
     Then a task that uses a track which another closes crashes, and nothing else does
 
+  Scenario Outline: A tone of <hz> Hz is in its band, until it pauses or ends
+    Then a tone of <hz> Hz, on <channels> channels at <rate> Hz, is in band <band> of 24
+
+    Examples:
+      | hz   | channels | rate  | band |
+      | 100  | 1        | 8000  | 3    |
+      | 1000 | 2        | 44100 | 12   |
+      | 8000 | 5        | 96000 | 21   |
+
+  Scenario: A seek leaves nothing of the old place in the bands
+    Then only the new place is in the bands after a seek
+
+  Scenario: Silence is in no band
+    Then silence is in no band
+
+  Scenario: The count of bands has limits
+    Then the count of bands is from 1 to 64
+
   Scenario: A program ends while a track plays
     Given the Agentica program "fixtures/leaves.agc"
     Then the program exits with code 0 within 10000 milliseconds
@@ -81,7 +99,7 @@ Feature: Play audio files
       """
 
   Scenario: The committed header is the one the block gives
-    Given the program argument "../audio.agc"
+    Given the program argument "../src/miniaudio.agc"
     And the program argument "--output"
     And the program argument "../native/audio_native.h"
     And the program argument "--check"

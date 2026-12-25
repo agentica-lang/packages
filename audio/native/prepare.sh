@@ -15,7 +15,8 @@ sum() {
 
 [ ! -f "$file" ] || [ "$(sum "$file")" != "$SHA256" ] || exit 0
 mkdir -p third_party
-curl -fsSL --retry 3 -o "$file.part" "https://raw.githubusercontent.com/mackron/miniaudio/$COMMIT/miniaudio.h"
+# The waits double from one second: some four minutes in all.
+curl -fsSL --retry 8 --retry-connrefused -o "$file.part" "https://raw.githubusercontent.com/mackron/miniaudio/$COMMIT/miniaudio.h"
 found=$(sum "$file.part")
 [ "$found" = "$SHA256" ] || { echo "miniaudio.h has sha256 $found, not $SHA256" >&2; exit 1; }
 mv "$file.part" "$file"

@@ -74,7 +74,7 @@ A file that is cut or damaged after its start loads, and ends where it can no lo
 An `Output` and a `Track` belong to the task that made them: open and load in a task that lives as long as the sound. Any task can use them until then.
 
 - When that task ends, or the program does, the sound stops.
-- `Native.close(track)` stops a track and frees it. An open track usually holds about 130 KB, and its file stays open. Close the ones that you no longer need.
+- `Native.close(track)` stops a track and frees it. An open track usually holds about 160 KB, and its file stays open. Close the ones that you no longer need.
 - `Native.close(output)` refuses new tracks. Those that it has go on, and the device closes with the last one.
 - A close waits for the sound that is being mixed, some milliseconds, and the last one also for the device to stop.
 - A call on a closed one crashes with `RUNTIME-NATIVE-CLOSED`, which is not an error that you can handle.
@@ -142,6 +142,40 @@ Whether the track plays: not paused and not at its end. It is also false when th
 ### `Audio.ended?(track) -> Bool`
 
 Whether the track played to its end. A `play` or a `seek` makes it false again.
+
+### `Audio.bands(track, count = 24) -> List[Float]`
+
+How strong the sound of the track is now, in `count` bands from low to high, for a picture that moves with the music. Ask for it as often as you draw, such as 30 times a second.
+
+- The bands go from 40 Hz to 16 kHz, in equal steps for the ear. With 24, about three of them are an octave.
+- `0.0` is silence, or 60 dB or more below full scale, and `1.0` is about a pure tone at full scale on both sides. Between them, each 0.1 is 6 dB. The lowest bands show a little less of a tone, and with many bands the low ones move together, as they are narrower than what can be told apart.
+- The values are those of the last 43 to 46 ms, on a device of 48000 or 44100 Hz, with nothing smoothed: let the picture fall slowly if you want that. After a `seek`, the old place is out of them in that time.
+- They are taken before the volume of the track, so that the picture goes on when the user turns the sound down.
+- All are `0.0` when `playing?` is false.
+- A `count` below 1 or above 64 crashes with `RUNTIME-NATIVE-ERROR`.
+
+```agentica
+import Audio from "pkg/audio/audio"
+
+def main() -> Void
+  output = Audio.open_silent().unwrap!
+  track = Audio.load(output, "../specs/fixtures/tone.flac").unwrap!
+  puts(Audio.bands(track, 4))
+  bands = Audio.bands(track)
+  while not bands.any? { |band| band > 0.5 }
+    Audio.play(track).unwrap!
+    Task.sleep(20)
+    bands = Audio.bands(track)
+  end
+
+  puts("the tone is in some of #{bands.size} bands")
+end
+```
+
+```output
+[0.0, 0.0, 0.0, 0.0]
+the tone is in some of 24 bands
+```
 
 ## Licence
 
