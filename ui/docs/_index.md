@@ -106,6 +106,7 @@ Runs `app` on `screen` until a command is `Cmd.Quit`, or until the user goes bac
 - `view(model)`: gives the tree, a `Ui.Node[Msg]`.
 - `cmds`: the commands to run at the start (none when left out).
 - `back`: the message of the back button; an app that has none ends.
+- `paint(model, key)`: `some(&paint)` gives the shapes of the [canvas](widgets.md) with that key. With no `paint` a canvas stays empty.
 - `subscriptions`: `some(->(model: M) { ... })` gives the list of what the app listens to while it has that model.
 
 An app with no `subscriptions` does not say the type of the platform's events, so give its variable one: `app: Ui.App[Int, Msg, Int] = Ui.App(...)`, where the last type is the `P` of the screen.
@@ -115,7 +116,16 @@ An app with no `subscriptions` does not say the type of the platform's events, s
 - `Sub.Tick(ms, msg)`: `msg` every `ms` milliseconds (10 or more).
 - `Sub.Events(message)`: each event of the platform's own, as `message(event)`. Its type is the `P` of the screen.
 
-Each message makes a new tree, so with a short period a long press says nothing: it is past 64 trees.
+- `Sub.Frames(ms, work)`: for a picture that moves, the message that `work()` gives every `ms` milliseconds (10 or more).
+
+Each message makes a new tree, so with a short period a long press says nothing: it is past 64 trees. Only the ones of `Frames` make none.
+
+**After a message of `Frames` only the canvases are painted, and `view` is not called.** So `update` changes for it only what `paint` shows: the height of the bars, and not a title, which would wait for the next message of another kind. That one shows everything again, canvases too. This is what makes a frame cost the same beside a list of 10,000 rows.
+
+- `work` runs in a task of its own, as the one of a `Cmd.Run`, and a crash in it ends the app with an error. A command that `update` gives for a frame has a normal message.
+- While `work` runs the next times are left out, also those of another `Frames`: an app needs only one.
+- When the subscription goes while `work` runs, its message still comes. Take the subscription away when the picture is at rest, and it costs nothing.
+- The messages come with no canvas in the tree too, and show nothing.
 
 ### `Ui.Step`
 

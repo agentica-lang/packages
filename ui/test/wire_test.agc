@@ -1,4 +1,4 @@
-import {Align, Look, Node, Tone, WebEvent} from "../src/node"
+import {Align, Look, Node, Shape, Tone, WebEvent} from "../src/node"
 import Wire from "../src/wire"
 
 enum Msg
@@ -17,7 +17,7 @@ def main() -> Void
       Test.eq(
         Wire.flat(tree(), Wire.Flat()).lines.map { |line| words(line) },
         [
-          "1 0 0 16 ",
+          "1 0 0 17 ",
           "0 0 0 2 ",
           "3 16 0 0 ",
           "5 20 1 0 a",
@@ -38,6 +38,7 @@ def main() -> Void
           "13 0 0 0 m|n",
           "14 16 0 0 o|r",
           "15 3 0 0 p|q",
+          "16 16 0 0 s|t",
         ],
       )
     end,
@@ -56,6 +57,30 @@ def main() -> Void
       try Test.eq(said.call(19, 0, ""), none)
       try Test.eq(said.call(20, 0, ""), some(Msg.Pressed))
       Test.eq(said.call(0, 0, ""), none)
+    end,
+    Test.test("a picture has only the shapes that a screen can draw") do
+      endless = 1.0e308 * 10.0
+      drawn = [
+        Shape.Rect(-0.5, 2.0, 0.0, 0.5, 0.0, -1),
+        Shape.Circle(1000.0, -1000.0, 1000.0, 0),
+        Shape.Line(0.0, 0.0, 1.0, 1.0, 0.01, 0xFFFFFFFF),
+        Shape.Polygon([0.0, 0.0, 1.0, 0.0, 0.5, 1.0], 0xFFFFFFFF),
+      ]
+
+      left_out = [
+        Shape.Rect(endless - endless, 0.0, 1.0, 1.0, 0.0, 0),
+        Shape.Rect(0.0, 0.0, -0.1, 1.0, 0.0, 0),
+        Shape.Rect(0.0, 0.0, 1.0, 1.0, -0.1, 0),
+        Shape.Circle(0.0, 1000.5, 1.0, 0),
+        Shape.Circle(0.0, 0.0, endless, 0),
+        Shape.Line(0.0, 0.0, 1.0, -endless, 0.01, 0),
+        Shape.Polygon([], 0),
+        Shape.Polygon([0.0, 0.0, 1.0, 1.0], 0),
+        Shape.Polygon([0.0, 0.0, 1.0, 0.0, 0.5, 1.0, 0.5], 0),
+        Shape.Polygon([0.0, 0.0, 1.0, 0.0, 0.5, endless], 0),
+      ]
+
+      Test.eq(Wire.picture("bars", drawn + left_out).shapes, drawn)
     end,
   ])
 end
@@ -82,6 +107,7 @@ def tree() -> Node[Msg]
     Node.Web("m", "n", page, false),
     Node.Fill(Node.Image("o", "r")),
     Node.IconButton("p", "q", Msg.Pressed, Tone.Strong, true),
+    Node.Canvas("s", "t"),
   ])
 end
 

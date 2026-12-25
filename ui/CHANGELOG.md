@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **Breaking:** a `case` over all of `Ui.Node` needs `Node.Canvas`.
+- Add `Ui.canvas(key, label = "")`, a place for a picture of rectangles, circles, lines and polygons (`Ui.Shape`), which `App.paint` gives from the model: kind 16 of a line. It needs a screen with the new `Screen.paint`; on another one its label shows.
+- Add `Sub.Frames(ms, work)`, a message for a picture that moves: after it only the canvases are painted, so it costs the same beside a long list. `view` is not called for it.
+
 ## [0.2.0] - 2026-12-25
 
 - **Breaking:** a `case` over all of `Ui.Node` needs `Node.Image` and `Node.IconButton`.

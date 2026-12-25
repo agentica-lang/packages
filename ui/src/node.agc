@@ -62,6 +62,22 @@ enum Node[Msg]
   Image(String, String)
   ## File, label, message, tone, enabled.
   IconButton(String, String, Msg, Tone, Bool)
+  ## Key, label.
+  Canvas(String, String)
+end
+
+## A part of the picture of a canvas. `x` and `y` go from 0.0 to 1.0 over its place, from the top left corner, and what
+## is outside is cut. A radius and the width of a line are shares of the shorter side, so a circle is round in any place.
+## Colors are 0xAARRGGBB: with no `AA` nothing shows.
+enum Shape
+  ## A filled rectangle: x, y, width, height, radius of its corners, color.
+  Rect(Float, Float, Float, Float, Float, Int)
+  ## A filled circle: x and y of its middle, radius, color.
+  Circle(Float, Float, Float, Int)
+  ## A line with round ends: x1, y1, x2, y2, width, color.
+  Line(Float, Float, Float, Float, Float, Int)
+  ## A filled polygon through the points, given as x1, y1, x2, y2...; color.
+  Polygon(List[Float], Int)
 end
 
 ## One line, cut with "…" where it does not fit.
@@ -127,6 +143,10 @@ def field[Msg](
 ) -> Node[Msg]
   Node.Field(key, text, hint, change, password, enabled)
 end
+
+## A place for a picture, whose shapes `App.paint` gives for the `key`. It fills, in a row and in a column. `label` is
+## the name of the picture, for those who do not see it, and shows on a screen that cannot draw it.
+def canvas[Msg](key: String, label: String = "") -> Node[Msg] = Node.Canvas(key, label)
 
 ## One web page at `url`; `on_event` gets each `WebEvent` it gives. Another key is another web view, the same key
 ## with another url loads that url, and the same key and url never reload on a redraw. An empty url loads

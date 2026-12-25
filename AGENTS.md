@@ -230,7 +230,7 @@ ui/                  a UI kit on elm-loop, with no BDD (the same exception as el
                      lines and what a widget says (pure). The platform is a `Screen`, a record of functions: no file
                      here imports a host module or names a platform, in comments too. The numbers of wire.agc are a
                      protocol with the platforms: never change one; test/wire_test.agc pins them. test/ui_test.agc runs
-                     the kit on a fake screen
+                     the kit on a fake screen, and test/canvas_test.agc its canvases and frames
 stream/              a bounded concurrent map over a list: src/stream.agc is the API (async_map: a task per item,
                      `max_concurrency`, ordered or in completion order, a Lazy of Results); test/ has its tests
 pool/                a generic pool of resources: src/pool.agc is the API (start, with, close, timeout?) and the caller's
