@@ -40,6 +40,41 @@ Feature: The C header of an extern module block
       [NATIVE-GEN-UNKNOWN] energy has a List[Float32], which --lang rust does not write yet
       """
 
+  Scenario: --lang rust refuses a Native.Waker
+    Given a fresh folder
+    And the file "waker.agc" in the fresh folder is:
+      """
+      extern module "waker"
+        def listen(waker: Native.Waker) -> Void
+      end
+
+      """
+    And the program argument "waker.agc" in the fresh folder
+    And the program argument "--lang"
+    And the program argument "rust"
+    And the Agentica program "../cli.agc"
+    Then the program exits with code 1 within 25000 milliseconds
+    And stderr includes:
+      """
+      [NATIVE-GEN-UNKNOWN] listen has a Native.Waker, which --lang rust does not write yet
+      """
+
+  Scenario: The header of a block with a main def has its mode, @fresh or not, and needs API 1.7
+    Given the program argument "fixtures/threads/threads.agc"
+    And the Agentica program "../cli.agc"
+    Then the program exits with code 0 within 25000 milliseconds
+    And stdout includes:
+      """
+      #if AN_API_MINOR < 7
+      """
+    And stdout includes:
+      """
+        {"pool_window", "(Int) -> Window", threads_native_pool_window, AN_DIRTY},
+        {"ui_first?", "() -> Bool", threads_native_ui_first_p, AN_MAIN},
+        {"ui_title", "(Int) -> Result[String]", threads_native_ui_title, AN_MAIN},
+        {"ui_window", "(Int) -> Window", threads_native_ui_window, AN_MAIN | AN_FRESH},
+      """
+
   Scenario: --lang rust writes a struct whose name starts with Float32
     Given the program argument "fixtures/window/window.agc"
     And the program argument "--lang"
@@ -404,10 +439,9 @@ Feature: The C header of an extern module block
       | C11      |
       | C++      |
 
-  Scenario Outline: Only a main def runs on the first thread, with <schedulers> schedulers
+  Scenario Outline: Only a main def, and the free of what it made, runs on the first thread, with <schedulers> schedulers
     Given a fresh package cache
     And a copy of the package of "fixtures/threads/threads.agc" with its header
-    And the functions "ui_" of "threads.agc" become main defs, in its header too
     And the environment variable "AGENTICA_SCHEDULERS" is "<schedulers>"
     And the Agentica program "threads.agc" in the fresh folder
     Then the program exits with code 1 within 25000 milliseconds
@@ -416,6 +450,8 @@ Feature: The C header of an extern module block
       [false, false, true]
       [ok("window 7"), error("no title")]
       7
+      [1, 0]
+      [1, 1]
 
       """
     And stderr includes:

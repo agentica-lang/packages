@@ -16,13 +16,13 @@ use crate::term::{Env, Term};
 /// resource of the program that shares the same `T` (the program's `==` tells the two apart).
 ///
 /// The calls of every scheduler share `T`, and the VM drops it on a thread that the module does not choose, so `T` is
-/// `Send + Sync`. Do not count on the first thread for the `Drop` of one that a `main def` made.
+/// `Send + Sync`. The VM frees a resource that a `main def` made on the first thread of the process, so `Drop` runs
+/// there, unless a clone that Rust keeps, or a resource that a call of another mode made from the same `ResourceArc`,
+/// is the last one.
 ///
-/// Two cases never drop `T`: a resource that a dirty call made, when the run ends before the call's result is taken
-/// (`agc_native_dirty_free` frees its state as memory alone, without the row's free function); and a resource that a
-/// dirty call still running at the end of the run holds as an argument (the end of the run skips the free of a
-/// resource a compute call holds, and does not wait for the call). So a value that must flush or finish something
-/// should get an explicit close of its own, not rely on `Drop` alone.
+/// The end of the run may never drop `T`: it waits for the frees, and for the calls that hold a resource as an
+/// argument, only up to `--flush-timeout`, and not for a call that is still making one. So a value that must flush or
+/// finish something should get an explicit close of its own, not rely on `Drop` alone.
 pub struct ResourceArc<T: Send + Sync + 'static>(Arc<T>);
 
 impl<T: Send + Sync + 'static> ResourceArc<T> {

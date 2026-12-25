@@ -1,4 +1,4 @@
-# The modules of the fixtures stats, shapes, kinds and shapes2 written on the Rust files native-gen makes, built one
+# The modules of the fixtures stats, shapes, kinds, shapes2 and threads written on the Rust files native-gen makes, built one
 # feature at a time and run against the real VM by run.sh.
 [package]
 name = "gen-check"
@@ -14,6 +14,7 @@ stats = []
 shapes = []
 kinds = []
 shapes2 = []
+threads = []
 
 [dependencies]
 agentica-native = { path = "../../native/agentica-native" }
