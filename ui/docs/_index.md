@@ -16,14 +16,14 @@ keywords: [ui, widgets, elm, button, field, view]
 Needs Agentica 0.49.0 or later. Add it in a project with an `agentica.toml`, with its prefixed tag and its folder as `--subdir`:
 
 ```sh
-agentica add ui agentica-lang/packages --tag ui-0.1.0 --subdir ui
+agentica add ui agentica-lang/packages --tag ui-0.2.0 --subdir ui
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-ui = { git = "https://github.com/agentica-lang/packages", tag = "ui-0.1.0", subdir = "ui" }
+ui = { git = "https://github.com/agentica-lang/packages", tag = "ui-0.2.0", subdir = "ui" }
 ```
 
 It brings `elm-loop-0.1.0`. A project that also names `elm-loop` needs the same tag: two sources of one package are a `PKG-SOURCE-CONFLICT`.
