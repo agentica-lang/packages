@@ -12,14 +12,14 @@ keywords: [sound, music, player, mp3, flac, wav, miniaudio]
 It needs Agentica 0.48.0, and runs on `linux-x86_64` and `linux-arm64` (glibc 2.28 or later), `macos-x86_64` and `macos-arm64` (macOS 12 or later) and `windows-x86_64`. Add it in a project with an `agentica.toml`:
 
 ```sh
-agentica add audio agentica-lang/packages --tag audio-0.1.0 --subdir audio
+agentica add audio agentica-lang/packages --tag audio-0.2.0 --subdir audio
 ```
 
 That writes this line of `agentica.toml`, and the entry of `agentica.lock`:
 
 ```toml
 [dependencies]
-audio = { git = "https://github.com/agentica-lang/packages", tag = "audio-0.1.0", subdir = "audio" }
+audio = { git = "https://github.com/agentica-lang/packages", tag = "audio-0.2.0", subdir = "audio" }
 ```
 
 `agentica install` downloads the library (under 1 MB), so there is nothing to compile. It cannot be built from the package: a system or a `[native_policy]` with no prebuilt library is a `PKG-NATIVE-BUILD` error.
