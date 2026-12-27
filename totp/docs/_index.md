@@ -122,7 +122,7 @@ The secret of a Base32 text in either case, with spaces or tabs between groups a
 
 ### `Totp.provisioning_uri(secret, account, issuer = "", rules = Rules()) -> Result[String]`
 
-The `otpauth://totp/…` URI for enrollment, with the secret in Base32 without padding. An empty account, or a `:` in the account or the issuer, is an `argument` error.
+The `otpauth://totp/…` URI for enrollment, with the secret in Base32 without padding. An empty account, a `:` in the account or the issuer, or a `.`/`..` account with no issuer, is an `argument` error.
 
 ### `Totp.Rules(algorithm = SHA1, digits = 6, period_s = 30, window = 1)`
 

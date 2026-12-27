@@ -121,7 +121,7 @@ def secret_text(secret: Bytes) -> String = Base32.encode(secret)
 ## `MAX_SECRET_BYTES`, like any other bad text, is `totp.malformed`. The raw text is refused before decoding
 ## when it is longer than twice the most bytes a secret of that size can take with spaces between its groups.
 def secret_from_text(text: String) -> Result[Bytes]
-  return fail(MALFORMED, "the secret text is too long") if text.bytes.size > MAX_SECRET_TEXT_BYTES
+  return fail(MALFORMED, "the secret text is too long") if text.bytesize > MAX_SECRET_TEXT_BYTES
 
   decoded = Base32.decode(text)
   return fail(MALFORMED, "the secret is not Base32: #{decoded.message}") if not decoded.ok?
@@ -140,7 +140,8 @@ end
 ## The `otpauth://totp/…` URI of a secret for `account` under `issuer`, to show as a QR code for enrollment. The
 ## secret goes in Base32 without its padding, as the Key URI format writes it, and the label and parameters are
 ## percent-encoded; the issuer is left out when it is "". Account and issuer cannot contain `:`, the label's own
-## separator. Rendering the QR code is the app's business, not this package's.
+## separator, and an account of `.` or `..` needs an issuer, or URI normalization would eat the label.
+## Rendering the QR code is the app's business, not this package's.
 def provisioning_uri(secret: Bytes, account: String, issuer: String = "", rules: Rules = Rules()) -> Result[String]
   return error("totp: #{secret_problem(secret)}", kind: "argument") if secret_problem(secret) != ""
 
@@ -151,6 +152,10 @@ def provisioning_uri(secret: Bytes, account: String, issuer: String = "", rules:
   return error("totp: the account cannot contain ':'", kind: "argument") if account.include?(":")
 
   return error("totp: the issuer cannot contain ':'", kind: "argument") if issuer.include?(":")
+
+  if issuer.length == 0 and (account == "." or account == "..")
+    return error("totp: an account of '.' or '..' needs an issuer", kind: "argument")
+  end
 
   label = percent_encode(account)
   if issuer.length > 0

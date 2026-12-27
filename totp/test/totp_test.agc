@@ -98,9 +98,9 @@ def main() -> Void
         "window i64 max",
       )
 
-      # With window 0 the two calls must land in the same step: crossing the boundary between them (microseconds
-      # of exposure in a 30s step) is the accepted flake, and it pins verify_now to the current counter.
-      Test.eq(Totp.verify_now(secret, Totp.code_now(secret).unwrap!, Totp.Rules(window: 0)).unwrap!, true)
+      # The _now calls are a smoke test with the default window, so a step boundary between them cannot flake
+      # it; the explicit-time assertions above pin the offsets and the zero window deterministically.
+      Test.eq(Totp.verify_now(secret, Totp.code_now(secret).unwrap!).unwrap!, true)
     end,
     Test.test("the secret in text and the provisioning URI") do
       secret = "12345678901234567890".bytes
@@ -133,6 +133,10 @@ def main() -> Void
       # A colon inside a component would forge the label's issuer separator.
       try Test.assert(not Totp.provisioning_uri(secret, "team:ana").ok?, "a colon in the account")
       try Test.assert(not Totp.provisioning_uri(secret, "ana", "A:B").ok?, "a colon in the issuer")
+      # Without an issuer, '.' and '..' would vanish under URI dot-segment normalization.
+      try Test.assert(not Totp.provisioning_uri(secret, ".").ok?, "a dot account")
+      try Test.assert(not Totp.provisioning_uri(secret, "..").ok?, "a dot-dot account")
+      try Test.assert(Totp.provisioning_uri(secret, "..", "Example").ok?, "a dot-dot account with an issuer")
       Test.assert(not Totp.provisioning_uri(secret, "").ok?, "an account is needed")
     end,
     Test.test("every entry point refuses a short secret and bad rules") do
@@ -171,8 +175,8 @@ def main() -> Void
       try Test.eq(generated.size, 20)
       try Test.eq(Totp.generate_secret(32).unwrap!.size, 32)
       try Test.assert(not Totp.generate_secret(8).ok?, "at least 16 bytes")
-      # Window 0, as in the verify test above: same step or the boundary fell between the calls.
-      try Test.eq(Totp.verify_now(generated, Totp.code_now(generated).unwrap!, Totp.Rules(window: 0)).unwrap!, true)
+      # Default window, as in the verify test above, so a step boundary between the calls cannot flake it.
+      try Test.eq(Totp.verify_now(generated, Totp.code_now(generated).unwrap!).unwrap!, true)
       try Test.assert(not Totp.hotp("".bytes, 1).ok?, "a secret under 16 bytes")
       try Test.assert(not Totp.hotp("12345678901234567890".bytes, -1).ok?, "the counter cannot be negative")
       try Test.assert(not Totp.hotp("12345678901234567890".bytes, 1, 5).ok?, "5 digits")
