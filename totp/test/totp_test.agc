@@ -5,6 +5,17 @@
 
 import Totp from "../src/totp"
 
+def refused[T](result: Result[T]) -> Bool = not result.ok?
+
+def repeated_byte(byte: Int, count: Int) -> Bytes
+  out: List[Int] = []
+  for _step in 0...count
+    out = out.push(byte)
+  end
+
+  Bytes.from_list(out).unwrap!
+end
+
 def main() -> Void
   Test.run([
     Test.test("HOTP: the ten values of RFC 4226 Appendix D") do
@@ -50,6 +61,12 @@ def main() -> Void
 
       Test.assert(Totp.hotp(secret256, 1, 8, Totp.Algorithm.SHA256).unwrap! == "46119246", "hotp SHA-256")
     end,
+    Test.test("HMAC-SHA1 hashes a key longer than the 64-byte block first") do
+      # 80 bytes of 0xaa, as in RFC 2202: the key is hashed before padding, the branch the RFC secrets never reach.
+      secret = repeated_byte(170, 80)
+      try Test.eq(Totp.hotp(secret, 1).unwrap!, "650725")
+      Test.eq(Totp.hotp(secret, 1, 8).unwrap!, "56650725")
+    end,
     Test.test("the 6-digit code is the truncation of the 8-digit one") do
       secret = "12345678901234567890".bytes
       try Test.eq(Totp.code(secret, 59 * 1000).unwrap!, "287082")
@@ -70,7 +87,20 @@ def main() -> Void
       try Test.eq(Totp.verify(secret, "28708", 59 * 1000).unwrap!, false)
       try Test.eq(Totp.verify(secret, "0287082", 59 * 1000).unwrap!, false)
       try Test.eq(Totp.verify(secret, "", 59 * 1000).unwrap!, false)
-      Test.eq(Totp.verify_now(secret, Totp.code_now(secret).unwrap!).unwrap!, true)
+      # The window at its cap (MAX_WINDOW = 10): counter 1 verifies until counter 11 inclusive, not beyond.
+      try Test.eq(Totp.verify(secret, "287082", 359 * 1000, Totp.Rules(window: 10)).unwrap!, true)
+      try Test.eq(Totp.verify(secret, "287082", 389 * 1000, Totp.Rules(window: 10)).unwrap!, false)
+      # Over the cap is an argument error at any time — refused, never a trap or an unbounded loop.
+      try Test.assert(refused(Totp.verify(secret, "287082", 59 * 1000, Totp.Rules(window: 11))), "window 11")
+      try Test.assert(refused(Totp.verify(secret, "287082", 0, Totp.Rules(window: 11))), "window 11 at the epoch")
+      try Test.assert(
+        refused(Totp.verify(secret, "287082", 59 * 1000, Totp.Rules(window: 9223372036854775807))),
+        "window i64 max",
+      )
+
+      # With window 0 the two calls must land in the same step: crossing the boundary between them (microseconds
+      # of exposure in a 30s step) is the accepted flake, and it pins verify_now to the current counter.
+      Test.eq(Totp.verify_now(secret, Totp.code_now(secret).unwrap!, Totp.Rules(window: 0)).unwrap!, true)
     end,
     Test.test("the secret in text and the provisioning URI") do
       secret = "12345678901234567890".bytes
@@ -79,6 +109,11 @@ def main() -> Void
       try Test.eq(Totp.secret_from_text("gezd gnbv gy3t qojq gezd gnbv gy3t qojq").unwrap!, secret)
       try Test.assert(not Totp.secret_from_text("").ok?, "an empty secret")
       try Test.assert(not Totp.secret_from_text("GEZD*").ok?, "a bad character")
+      # The 16-byte floor applies to imports too: 15 bytes is refused, 16 is the first accepted length.
+      try Test.assert(not Totp.secret_from_text("GEZDGNBVGY3TQOJQGEZDGNBV").ok?, "a 15-byte secret")
+      try Test.assert(not Totp.secret_from_text("MY").ok?, "a 1-byte secret")
+      try Test.eq(Totp.secret_from_text("GEZDGNBVGY3TQOJQGEZDGNBVGY======").unwrap!, "1234567890123456".bytes)
+      try Test.assert(not Totp.secret_from_text("A" * 2097153).ok?, "a text longer than any secret of the most bytes")
       try Test.eq(
         Totp.provisioning_uri(secret, "ana@example.com", "Example").unwrap!,
         "otpauth://totp/Example:ana%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=SHA1&digits=6&period=30",
@@ -89,15 +124,56 @@ def main() -> Void
         "otpauth://totp/ana?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
       )
 
+      # The secret parameter drops the Base32 padding, as the Key URI format writes it.
+      try Test.eq(
+        Totp.provisioning_uri("12345678901234567890123456789012".bytes, "ana").unwrap!,
+        "otpauth://totp/ana?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA&algorithm=SHA1&digits=6&period=30",
+      )
+
+      # A colon inside a component would forge the label's issuer separator.
+      try Test.assert(not Totp.provisioning_uri(secret, "team:ana").ok?, "a colon in the account")
+      try Test.assert(not Totp.provisioning_uri(secret, "ana", "A:B").ok?, "a colon in the issuer")
       Test.assert(not Totp.provisioning_uri(secret, "").ok?, "an account is needed")
+    end,
+    Test.test("every entry point refuses a short secret and bad rules") do
+      secret = "12345678901234567890".bytes
+      short = "123456789012345".bytes
+      try Test.assert(refused(Totp.hotp(short, 1)), "hotp short secret")
+      try Test.assert(refused(Totp.code(short, 59 * 1000)), "code short secret")
+      try Test.assert(refused(Totp.code_now(short)), "code_now short secret")
+      try Test.assert(refused(Totp.verify(short, "287082", 59 * 1000)), "verify short secret")
+      try Test.assert(refused(Totp.verify_now(short, "287082")), "verify_now short secret")
+      try Test.assert(refused(Totp.provisioning_uri(short, "ana")), "provisioning_uri short secret")
+      try Test.assert(Totp.hotp("1234567890123456".bytes, 1).ok?, "a 16-byte secret codes")
+
+      bad_rules = [
+        Totp.Rules(digits: 5),
+        Totp.Rules(digits: 9),
+        Totp.Rules(period_s: 0),
+        Totp.Rules(period_s: -1),
+        Totp.Rules(window: -1),
+        Totp.Rules(window: 11),
+      ]
+
+      for rules in bad_rules
+        refused_everywhere = refused(Totp.code(secret, 59 * 1000, rules))
+        refused_everywhere = refused_everywhere and refused(Totp.code_now(secret, rules))
+        refused_everywhere = refused_everywhere and refused(Totp.verify(secret, "287082", 59 * 1000, rules))
+        refused_everywhere = refused_everywhere and refused(Totp.verify_now(secret, "287082", rules))
+        refused_everywhere = refused_everywhere and refused(Totp.provisioning_uri(secret, "ana", "", rules))
+        try Test.assert(refused_everywhere, "bad rules refused at every entry point")
+      end
+
+      Test.assert(Totp.code(secret, 59 * 1000, Totp.Rules(window: Totp.MAX_WINDOW)).ok?, "the cap itself is accepted")
     end,
     Test.test("generated secrets and argument errors") do
       generated = Totp.generate_secret().unwrap!
       try Test.eq(generated.size, 20)
       try Test.eq(Totp.generate_secret(32).unwrap!.size, 32)
       try Test.assert(not Totp.generate_secret(8).ok?, "at least 16 bytes")
-      try Test.eq(Totp.verify_now(generated, Totp.code_now(generated).unwrap!).unwrap!, true)
-      try Test.assert(not Totp.hotp("".bytes, 1).ok?, "the secret cannot be empty")
+      # Window 0, as in the verify test above: same step or the boundary fell between the calls.
+      try Test.eq(Totp.verify_now(generated, Totp.code_now(generated).unwrap!, Totp.Rules(window: 0)).unwrap!, true)
+      try Test.assert(not Totp.hotp("".bytes, 1).ok?, "a secret under 16 bytes")
       try Test.assert(not Totp.hotp("12345678901234567890".bytes, -1).ok?, "the counter cannot be negative")
       try Test.assert(not Totp.hotp("12345678901234567890".bytes, 1, 5).ok?, "5 digits")
       try Test.assert(not Totp.hotp("12345678901234567890".bytes, 1, 9).ok?, "9 digits")

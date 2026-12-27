@@ -1,8 +1,9 @@
 ## One-time passwords (RFC 4226 HOTP, RFC 6238 TOTP): `code` is the code of the counter of `now_ms`, `hotp` the code
 ## of a counter, and `verify` accepts the code of the current counter and of `window` counters either side of it.
-## A secret is bytes (`generate_secret` makes one, `secret_text` and `secret_from_text` carry it in Base32), and a
-## code is a String, because it may start with 0. Nothing is stored: whoever enrolls a user keeps the secret, and
-## whoever must refuse a code used twice records the counter it matched (`hotp` of the neighbours tells which).
+## A secret is bytes, at least 16 of them, enforced wherever one enters (`generate_secret` makes one,
+## `secret_text` and `secret_from_text` carry it in Base32), and a code is a String, because it may start with 0.
+## Nothing is stored: whoever enrolls a user keeps the secret, and whoever must refuse a code used twice
+## atomically consumes the counter it matched.
 ##
 ## HMAC-SHA256 and HMAC-SHA512 are the `OpenSSL.HMAC` builtins. SHA-1 has none — the builtin family has only the
 ## two above — so `hmac_sha1` below builds RFC 2104 over `OpenSSL.Digest.sha1`, which exists for the formats that
@@ -16,6 +17,10 @@ MALFORMED = "totp.malformed"
 ## The bytes of a generated secret by default: 160 bits, the length RFC 6238 recommends for SHA-1.
 SECRET_BYTES = 20
 
+## The most steps either side of the current counter that `verify` accepts: enough for a clock minutes fast or
+## slow, and a bound on the work of one verification (at most 21 HMACs).
+MAX_WINDOW = 10
+
 enum Algorithm
   SHA1
   SHA256
@@ -28,6 +33,7 @@ struct Rules
   algorithm: Algorithm = Algorithm.SHA1
   digits: Int = 6
   period_s: Int = 30
+  ## Steps either side of the current counter that `verify` accepts, from 0 to `MAX_WINDOW`.
   window: Int = 1
 end
 
@@ -44,7 +50,7 @@ def generate_secret(count: Int = SECRET_BYTES) -> Result[Bytes]
 end
 
 ## The code of `counter` (RFC 4226 §5.3): HMAC of the counter in 8 bytes, the dynamic truncation, and the value
-## with `digits` digits (6 to 8), zero-padded. A counter cannot be negative and a secret cannot be empty.
+## with `digits` digits (6 to 8), zero-padded. A counter cannot be negative and a secret needs at least 16 bytes.
 def hotp(secret: Bytes, counter: Int, digits: Int = 6, algorithm: Algorithm = Algorithm.SHA1) -> Result[String]
   return error("totp: #{secret_problem(secret)}", kind: "argument") if secret_problem(secret) != ""
 
@@ -70,11 +76,12 @@ end
 ## The code now, with the system clock (`Time.now_ms`).
 def code_now(secret: Bytes, rules: Rules = Rules()) -> Result[String] = code(secret, Time.now_ms(), rules)
 
-## Whether `value` is the code of `now_ms` or of a counter `rules.window` steps either side of it. The candidates
-## are all computed and compared in constant time (`OpenSSL.HMAC.secure_compare`), so the answer does not say
-## which one matched. A `value` that is not exactly `rules.digits` digits is false, never an error; an invalid
-## secret, rules or time is an `argument` error. It stores nothing, so the same code verifies again within the
-## window until the caller records the counter it used and refuses it (with `hotp`).
+## Whether `value` is the code of `now_ms` or of a counter `rules.window` steps either side of it. Every
+## non-negative candidate is computed and compared in constant time (`OpenSSL.HMAC.secure_compare`), so the
+## answer does not say which one matched. A `value` that is not exactly `rules.digits` digits is false, never an
+## error; an invalid secret, rules or time is an `argument` error. It stores nothing, so the same code verifies
+## again within the window until the caller atomically consumes the counter it matched (found with `hotp` of the
+## neighbours), records the highest counter accepted, and refuses every code of that counter or an earlier one.
 def verify(secret: Bytes, value: String, now_ms: Int, rules: Rules = Rules()) -> Result[Bool]
   return error("totp: #{secret_problem(secret)}", kind: "argument") if secret_problem(secret) != ""
 
@@ -86,13 +93,15 @@ def verify(secret: Bytes, value: String, now_ms: Int, rules: Rules = Rules()) ->
 
   current = now_ms / 1000 / rules.period_s
   matched = false
+  # `window` is at most MAX_WINDOW here and `current` comes from `now_ms / 1000`, so neither bound overflows.
   counter = current - rules.window
-  while counter <= current + rules.window
-    if counter >= 0
-      expected = code_at(secret, counter, rules.digits, rules.algorithm)
-      matched = OpenSSL.HMAC.secure_compare(expected.bytes, value.bytes) or matched
-    end
+  if counter < 0
+    counter = 0
+  end
 
+  while counter <= current + rules.window
+    expected = code_at(secret, counter, rules.digits, rules.algorithm)
+    matched = OpenSSL.HMAC.secure_compare(expected.bytes, value.bytes) or matched
     counter = counter + 1
   end
 
@@ -108,20 +117,30 @@ end
 def secret_text(secret: Bytes) -> String = Base32.encode(secret)
 
 ## The secret of a Base32 `text`, as typed or copied from an authenticator app: either case, spaces between
-## groups and padding or not (`Base32.decode`). An empty secret is `totp.malformed`, like any other bad text.
+## groups and padding or not (`Base32.decode`). A secret of fewer than 16 bytes or of more than
+## `MAX_SECRET_BYTES`, like any other bad text, is `totp.malformed`. The raw text is refused before decoding
+## when it is longer than twice the most bytes a secret of that size can take with spaces between its groups.
 def secret_from_text(text: String) -> Result[Bytes]
+  return fail(MALFORMED, "the secret text is too long") if text.bytes.size > MAX_SECRET_TEXT_BYTES
+
   decoded = Base32.decode(text)
   return fail(MALFORMED, "the secret is not Base32: #{decoded.message}") if not decoded.ok?
 
   bytes = decoded.unwrap!
-  return fail(MALFORMED, "the secret is empty") if bytes.empty?
+
+  if bytes.size < MIN_SECRET_BYTES
+    return fail(MALFORMED, "the secret has #{bytes.size} bytes; it needs at least #{MIN_SECRET_BYTES}")
+  end
+
+  return fail(MALFORMED, "the secret has more than #{MAX_SECRET_BYTES} bytes") if bytes.size > MAX_SECRET_BYTES
 
   ok(bytes)
 end
 
 ## The `otpauth://totp/…` URI of a secret for `account` under `issuer`, to show as a QR code for enrollment. The
-## secret goes in Base32 and the label and parameters are percent-encoded; the issuer is left out when it is "".
-## Rendering the QR code is the app's business, not this package's.
+## secret goes in Base32 without its padding, as the Key URI format writes it, and the label and parameters are
+## percent-encoded; the issuer is left out when it is "". Account and issuer cannot contain `:`, the label's own
+## separator. Rendering the QR code is the app's business, not this package's.
 def provisioning_uri(secret: Bytes, account: String, issuer: String = "", rules: Rules = Rules()) -> Result[String]
   return error("totp: #{secret_problem(secret)}", kind: "argument") if secret_problem(secret) != ""
 
@@ -129,12 +148,16 @@ def provisioning_uri(secret: Bytes, account: String, issuer: String = "", rules:
 
   return error("totp: the account cannot be empty", kind: "argument") if account.length == 0
 
+  return error("totp: the account cannot contain ':'", kind: "argument") if account.include?(":")
+
+  return error("totp: the issuer cannot contain ':'", kind: "argument") if issuer.include?(":")
+
   label = percent_encode(account)
   if issuer.length > 0
     label = "#{percent_encode(issuer)}:#{label}"
   end
 
-  params = "secret=#{secret_text(secret)}"
+  params = "secret=#{unpadded(secret_text(secret))}"
   if issuer.length > 0
     params = "#{params}&issuer=#{percent_encode(issuer)}"
   end
@@ -147,10 +170,13 @@ private
 
 MIN_SECRET_BYTES = 16
 MAX_SECRET_BYTES = 1_048_576
+MAX_SECRET_TEXT_BYTES = 2_097_152
 HEXDIGITS = "0123456789ABCDEF".bytes
 
+## What is wrong with `secret`, or "" when it is fine: at least `MIN_SECRET_BYTES` bytes, wherever a secret
+## enters — generated, imported, coded, verified or enrolled.
 def secret_problem(secret: Bytes) -> String
-  return "the secret cannot be empty" if secret.empty?
+  return "the secret needs at least #{MIN_SECRET_BYTES} bytes" if secret.size < MIN_SECRET_BYTES
 
   ""
 end
@@ -161,7 +187,7 @@ def rules_problem(rules: Rules) -> String
 
   return "period_s must be positive" if rules.period_s <= 0
 
-  return "window cannot be negative" if rules.window < 0
+  return "window must be between 0 and #{MAX_WINDOW}" if rules.window < 0 or rules.window > MAX_WINDOW
 
   ""
 end
@@ -209,11 +235,11 @@ def modulus(digits: Int) -> Int
 end
 
 def mac(algorithm: Algorithm, secret: Bytes, data: Bytes) -> Bytes
-  return hmac_sha1(secret, data) if algorithm.name == "SHA1"
-
-  return OpenSSL.HMAC.sha256(secret, data) if algorithm.name == "SHA256"
-
-  OpenSSL.HMAC.sha512(secret, data)
+  case algorithm
+    Algorithm.SHA1 -> hmac_sha1(secret, data)
+    Algorithm.SHA256 -> OpenSSL.HMAC.sha256(secret, data)
+    Algorithm.SHA512 -> OpenSSL.HMAC.sha512(secret, data)
+  end
 end
 
 ## HMAC-SHA1 (RFC 2104) over the `Digest.sha1` builtin: a key longer than the 64-byte block is hashed first, the
@@ -238,6 +264,18 @@ def hmac_sha1(secret: Bytes, data: Bytes) -> Bytes
 
   inner = OpenSSL.Digest.sha1(Bytes.from_list(ipad + data.to_a).unwrap!)
   OpenSSL.Digest.sha1(Bytes.from_list(opad + inner.to_a).unwrap!)
+end
+
+## The text with the Base32 padding (`=`) taken off its end, as the `otpauth` secret parameter writes it. The
+## public `secret_text` keeps the padding; only the URI drops it.
+def unpadded(text: String) -> String
+  bytes = text.bytes
+  end_at = bytes.size
+  while end_at > 0 and bytes.at(end_at - 1) == 61
+    end_at = end_at - 1
+  end
+
+  String.from_bytes(bytes.take(end_at)).unwrap!
 end
 
 ## Whether `value` is exactly `digits` ASCII digits.

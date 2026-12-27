@@ -52,21 +52,21 @@ otpauth://totp/Example:ana%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
 
 ## The secret
 
-A secret is bytes. `generate_secret` draws one from the secure random source: 20 bytes (160 bits) by default, the length RFC 6238 recommends for SHA-1, and never fewer than 16. Keep it out of the code, per user, and enroll it with its Base32: authenticator apps take the secret as Base32 text, either in the `otpauth://` URI (below) or typed by hand, so `secret_from_text` reads it back in either case, with spaces between groups and with the padding or without it.
+A secret is bytes, at least 16 of them, and the floor is enforced wherever a secret enters: `generate_secret` draws one from the secure random source (20 bytes, 160 bits, by default — the length RFC 6238 recommends for SHA-1), and `secret_from_text`, `hotp`, `code`, `verify` and `provisioning_uri` refuse a shorter one. Keep it out of the code, per user, and enroll it with its Base32: authenticator apps take the secret as Base32 text, either in the `otpauth://` URI (below) or typed by hand, so `secret_from_text` reads it back in either case, with spaces between groups and with the padding or without it. An imported secret of more than 1 MiB is refused too, the same bound `generate_secret` draws within.
 
 ```agentica
 import Totp from "pkg/totp/totp"
 
 def main() -> Void
   puts(Totp.generate_secret().unwrap!.size)
-  puts(Totp.secret_from_text("gezd gnbv gy3t qojq").unwrap!.size)
+  puts(Totp.secret_from_text("gezd gnbv gy3t qojq gezd gnbv gy3t qojq").unwrap!.size)
   puts(Totp.secret_from_text("GEZD*").ok?)
 end
 ```
 
 ```output
 20
-10
+20
 false
 ```
 
@@ -76,13 +76,13 @@ false
 
 ## Verifying
 
-`verify` accepts the code of the current step and of `window` steps either side (1 by default), for a clock that runs a little ahead or behind. Every candidate is computed and compared in constant time, so the answer does not say which step matched. A code that is not exactly `digits` digits is `false`, never an error, so a sign-in answers every bad code the same way.
+`verify` accepts the code of the current step and of `window` steps either side (1 by default, at most `MAX_WINDOW` = 10), for a clock that runs a little ahead or behind. Every non-negative candidate is computed and compared in constant time, so the answer does not say which step matched. A code that is not exactly `digits` digits is `false`, never an error, so a sign-in answers every bad code the same way.
 
-The package is stateless, and that has a consequence: within the window the same code verifies more than once. To refuse a code already used, record the counter it belonged to — `hotp` of the neighbouring counters tells which — and reject a second use. Storing that is the caller's, like storing the secret.
+The package is stateless, and that has a consequence: within the window the same code verifies more than once, and two sign-ins can race. To refuse a code already used, the caller finds the counter it belonged to — recomputing `hotp(secret, counter, rules.digits, rules.algorithm)` for the neighbouring counters — and, per credential, atomically checks and consumes it *before* granting the sign-in: record the highest counter accepted and reject every code of that counter or an earlier one (the same digits can also recur at two counters). Limit attempts per account as well, as with any sign-in. Storing that is the caller's, like storing the secret.
 
 ## Provisioning
 
-`provisioning_uri` is the `otpauth://totp/…` URI of a secret for an account under an issuer, to show as a QR code: the secret in Base32, the label and the parameters percent-encoded, and the algorithm, digits and period spelled out. An empty issuer leaves the issuer out of the label and the parameters. Drawing the QR code is the app's business.
+`provisioning_uri` is the `otpauth://totp/…` URI of a secret for an account under an issuer, to show as a QR code: the secret in Base32 without its padding (as `secret_text` keeps it, so only the URI drops it), the label and the parameters percent-encoded, and the algorithm, digits and period spelled out. An empty issuer leaves the issuer out of the label and the parameters. Account and issuer cannot contain `:`, which would forge the label's own separator. Drawing the QR code is the app's business.
 
 ## API
 
@@ -94,7 +94,7 @@ A new secret of `count` bytes from `OpenSSL.Random.random_bytes`; fewer than 16 
 
 ### `Totp.hotp(secret, counter, digits = 6, algorithm = SHA1) -> Result[String]`
 
-The code of `counter` (RFC 4226 §5.3). A negative counter, digits outside 6 to 8, or an empty secret is an `argument` error.
+The code of `counter` (RFC 4226 §5.3). A negative counter, digits outside 6 to 8, or a secret of fewer than 16 bytes is an `argument` error.
 
 ### `Totp.code(secret, now_ms, rules = Rules()) -> Result[String]`
 
@@ -118,12 +118,12 @@ The secret in Base32, uppercase, with padding.
 
 ### `Totp.secret_from_text(text) -> Result[Bytes]`
 
-The secret of a Base32 text in either case, with spaces or tabs between groups and the padding present or missing. Anything else is a `totp.malformed` error, and so is an empty secret.
+The secret of a Base32 text in either case, with spaces or tabs between groups and the padding present or missing. Anything else is a `totp.malformed` error, and so is a secret of fewer than 16 bytes or of more than 1 MiB.
 
 ### `Totp.provisioning_uri(secret, account, issuer = "", rules = Rules()) -> Result[String]`
 
-The `otpauth://totp/…` URI for enrollment. An empty account is an `argument` error.
+The `otpauth://totp/…` URI for enrollment, with the secret in Base32 without padding. An empty account, or a `:` in the account or the issuer, is an `argument` error.
 
 ### `Totp.Rules(algorithm = SHA1, digits = 6, period_s = 30, window = 1)`
 
-What a code is: the HMAC algorithm, the digits (6 to 8), the seconds of each step, and how many steps either side `verify` accepts.
+What a code is: the HMAC algorithm, the digits (6 to 8), the seconds of each step, and how many steps either side `verify` accepts (0 to `MAX_WINDOW` = 10).
