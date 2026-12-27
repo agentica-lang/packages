@@ -224,6 +224,13 @@ password/            password hashing: src/password.agc is the API (hash, hash_w
                      through OpenSSL.KDF.scrypt), src/digest.agc the text `scrypt$N$r$p$salt$key` (write and parse, pure); test/
                      has the round trip, canonical field parsing, and bounds of the digest; specs/ has password.feature
                      with fixed known-answer digests in fixtures/golden.json
+totp/                one-time passwords (RFC 4226/6238), with no BDD (owner-approved exception to "BDD first": the
+                     RFC vectors are bytes, and `agentica test` files carry them better than scenarios):
+                     src/totp.agc is the API (generate_secret, hotp, code, code_now, verify, verify_now, secret_text,
+                     secret_from_text, provisioning_uri, Rules, Algorithm, the error kind; HMAC-SHA256/512 are the
+                     OpenSSL builtins and HMAC-SHA1 is built over OpenSSL.Digest.sha1), src/base32.agc the secret in
+                     text (pure); test/ has the RFC 4226 Appendix D and RFC 6238 Appendix B vectors, the window,
+                     the Base32 round trips and refusals, and the provisioning URI
 elm-loop/            the Elm loop for any UI, with no BDD (owner-approved exception to "BDD first": `agentica test` files only):
                      src/loop.agc is the API (App, Step, Cmd, Sub, Backend, program), generic over the view and the event,
                      with no import; test/ runs it on a UI made of channels
