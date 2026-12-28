@@ -231,6 +231,14 @@ totp/                one-time passwords (RFC 4226/6238), with no BDD (owner-appr
                      OpenSSL builtins and HMAC-SHA1 is built over OpenSSL.Digest.sha1), src/base32.agc the secret in
                      text (pure); test/ has the RFC 4226 Appendix D and RFC 6238 Appendix B vectors, the window,
                      the Base32 round trips and refusals, and the provisioning URI
+qr/                  QR codes (ISO/IEC 18004) in byte mode: src/qr.agc is the API (encode, encode_bytes, svg, Code, Level,
+                     TOO_LONG, MAX_BORDER), src/codewords.agc the data and its blocks, src/blocks.agc the tables of
+                     error correction (Table 9), src/reed_solomon.agc the correction codewords, src/matrix.agc the
+                     function patterns, the placement and the masks, src/penalty.agc the score of a mask on words of
+                     bits, src/svg.agc the picture (all pure); specs/ has qr.feature (versions, errors, the SVG, and
+                     whole matrices of libqrencode); test/ has Reed-Solomon vectors, the penalty rules, and the
+                     symbols of every version and level against digests recorded from segno (test/fixtures/). A
+                     change of the encoding is also read back by a real reader, by hand: no test of the package does
 elm-loop/            the Elm loop for any UI, with no BDD (owner-approved exception to "BDD first": `agentica test` files only):
                      src/loop.agc is the API (App, Step, Cmd, Sub, Backend, program), generic over the view and the event,
                      with no import; test/ runs it on a UI made of channels
