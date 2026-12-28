@@ -45,18 +45,28 @@ Feature: QR codes
     When I encode the text "ñandú €"
     Then the code is the one of its 11 UTF-8 bytes at level M
 
+  Scenario: The level asked of `encode` is the one of the code
+    When I encode the text "HELLO WORLD" at level "H"
+    Then the code is of level H and version 2
+
   Scenario Outline: The SVG draws the squares of the code on a light field, inside the quiet border
     When I encode the text "<text>"
     And I draw it with a border of <border>
     Then the picture is <side> units on each side
     And the dark units of the path are the dark squares, moved by <border>
     And the picture has no script, style or outside reference
+    And no inherited style can widen, cap or dash the strokes, or outline the field
 
     Examples:
       | text        | border | side |
       | HELLO WORLD | 4      | 29   |
       | HELLO WORLD | 0      | 21   |
       | a longer text, long enough for a version with alignment patterns in it | 2 | 41 |
+
+  Scenario: The SVG is an image, named by the title when one is given, which is escaped
+    When I encode the text "HELLO WORLD"
+    Then the picture without a title is an image with no name
+    And the picture titled "Ana's <key> & more" is an image named "Ana&#39;s &lt;key&gt; &amp; more"
 
   Scenario: The quiet border is 4 squares unless another is asked for
     When I encode the text "HELLO WORLD"

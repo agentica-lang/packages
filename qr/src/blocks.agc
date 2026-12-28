@@ -1,4 +1,5 @@
-## The blocks of error correction of each version and level: ISO/IEC 18004 Table 9, and the sizes that follow.
+## The blocks of error correction of each version and level: ISO/IEC 18004 Table 9, and the sizes that follow. The
+## tables and the formula of the codewords follow Project Nayuki's QR Code generator (MIT): see ../NOTICE.
 
 ## How much of a code can be lost and still be read: about 7 (L), 15 (M), 25 (Q) or 30 (H) percent.
 enum Level

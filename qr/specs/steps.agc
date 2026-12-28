@@ -8,6 +8,11 @@ def main() -> Void
   BDD.run([
     BDD.step("I encode {int} bytes at level {string}", &encode_bytes),
     BDD.step("I encode the text {string}", &encode_text),
+    BDD.step("I encode the text {string} at level {string}", &encode_at_level),
+    BDD.step("the code is of level H and version {int}", &check_level),
+    BDD.step("no inherited style can widen, cap or dash the strokes, or outline the field", &check_shapes),
+    BDD.step("the picture without a title is an image with no name", &check_untitled),
+    BDD.step("the picture titled {string} is an image named {string}", &check_titled),
     BDD.step("I draw it with a border of {int}", &draw),
     BDD.step("the code has version {int} and {int} squares on each side", &check_size),
     BDD.step("encoding {int} bytes at level {string} is a {string} error that names {int}", &check_too_long),
@@ -40,6 +45,10 @@ end
 
 def encode_text(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.set(ctx, TEXT, JSON.from(args[0]))
 
+def encode_at_level(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  BDD.set(BDD.set(ctx, TEXT, JSON.from(args[0])), LEVEL, JSON.from(args[1]))
+end
+
 def draw(ctx: BDD.Context, args: List[String]) -> BDD.Context = BDD.set(ctx, BORDER, JSON.from(args[0].to_i!))
 
 def text_of(ctx: BDD.Context) -> String = JSON.string(BDD.get(ctx, TEXT).unwrap!).unwrap!
@@ -58,6 +67,16 @@ def check_size(ctx: BDD.Context, args: List[String]) -> BDD.Context
   found = [code.version, code.size, code.rows.size, code.rows[0].size]
   wanted = [args[0].to_i!, args[1].to_i!, args[1].to_i!, args[1].to_i!]
   BDD.assert(ctx, found == wanted, "version, size and rows: #{found}")
+end
+
+def check_level(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  name = JSON.string(BDD.get(ctx, LEVEL).unwrap!).unwrap!
+  code = Qr.encode(text_of(ctx), level(name)).unwrap!
+  BDD.assert(
+    ctx,
+    code.level == Qr.Level.H and code.version == args[0].to_i!,
+    "level #{code.level.name}, version #{code.version}",
+  )
 end
 
 def check_too_long(ctx: BDD.Context, args: List[String]) -> BDD.Context
@@ -91,7 +110,7 @@ def check_side(ctx: BDD.Context, args: List[String]) -> BDD.Context
   side = args[0]
   svg = svg_of(ctx)
   framed = svg.include?("viewBox=\"0 0 #{side} #{side}\"")
-  field = svg.include?("<rect width=\"#{side}\" height=\"#{side}\" fill=\"#fff\"/>")
+  field = svg.include?("<rect width=\"#{side}\" height=\"#{side}\" fill=\"#fff\" ")
   BDD.assert(ctx, framed and field, svg.slice(0, 200))
 end
 
@@ -137,6 +156,26 @@ def check_self_contained(ctx: BDD.Context, _: List[String]) -> BDD.Context
   one_path = svg.split("<path ").size == 2
   whole = svg.start_with?("<svg xmlns=\"http://www.w3.org/2000/svg\" ") and svg.end_with?("</svg>")
   BDD.assert(ctx, found.empty? and one_path and whole, "found #{found}")
+end
+
+# A presentation attribute on a shape wins over what it would inherit from the page.
+def check_shapes(ctx: BDD.Context, _: List[String]) -> BDD.Context
+  svg = svg_of(ctx)
+  path = svg.split("<path ")[1]
+  field = svg.split("<rect ")[1].split("/>")[0]
+  wanted = ["stroke-width=\"1\"", "stroke-linecap=\"butt\"", "stroke-dasharray=\"none\""]
+  missing = wanted.select { |part| !path.include?(part) }
+  BDD.assert(ctx, missing.empty? and field.include?("stroke=\"none\""), "missing #{missing}")
+end
+
+def check_untitled(ctx: BDD.Context, _: List[String]) -> BDD.Context
+  svg = Qr.svg(code_of(ctx)).unwrap!
+  BDD.assert(ctx, svg.include?(" role=\"img\">") and !svg.include?("<title"), svg.slice(0, 200))
+end
+
+def check_titled(ctx: BDD.Context, args: List[String]) -> BDD.Context
+  svg = Qr.svg(code_of(ctx), 4, args[0]).unwrap!
+  BDD.assert(ctx, svg.include?(" role=\"img\"><title>#{args[1]}</title><rect "), svg.slice(0, 200))
 end
 
 def check_default_border(ctx: BDD.Context, args: List[String]) -> BDD.Context

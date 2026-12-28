@@ -44,13 +44,14 @@ def encode_bytes(data: Bytes, level: Blocks.Level = Blocks.Level.M) -> Result[Co
 end
 
 ## The code as an SVG document: dark squares on a light field, with a quiet border of `border` squares, which the
-## standard wants to be 4. A border below 0 or above `MAX_BORDER` is an `argument` error.
-def svg(code: Code, border: Int = 4) -> Result[String]
+## standard wants to be 4, and `title` as its name when it is not empty. A border below 0 or above `MAX_BORDER` is
+## an `argument` error.
+def svg(code: Code, border: Int = 4, title: String = "") -> Result[String]
   if border < 0 or border > MAX_BORDER
     return error("qr: a border of #{border} squares is not between 0 and #{MAX_BORDER}", kind: "argument")
   end
 
-  ok(Svg.document(code.rows, border))
+  ok(Svg.document(code.rows, border, title))
 end
 
 private

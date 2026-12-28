@@ -236,9 +236,11 @@ qr/                  QR codes (ISO/IEC 18004) in byte mode: src/qr.agc is the AP
                      error correction (Table 9), src/reed_solomon.agc the correction codewords, src/matrix.agc the
                      function patterns, the placement and the masks, src/penalty.agc the score of a mask on words of
                      bits, src/svg.agc the picture (all pure); specs/ has qr.feature (versions, errors, the SVG, and
-                     whole matrices of libqrencode); test/ has Reed-Solomon vectors, the penalty rules, and the
-                     symbols of every version and level against digests recorded from segno (test/fixtures/). A
-                     change of the encoding is also read back by a real reader, by hand: no test of the package does
+                     whole matrices of libqrencode); test/ has Reed-Solomon vectors, the penalty rules, and digests
+                     recorded from segno for all 160 versions and levels (test/fixtures/), of which it compares the
+                     capacities of all and the squares of 91 (versions 1 to 22, and 27 M, 32 Q, 40 L). A change of
+                     the encoding is also read back by a real reader, by hand: no test of the package does. NOTICE
+                     credits Project Nayuki for the parts that follow its library
 elm-loop/            the Elm loop for any UI, with no BDD (owner-approved exception to "BDD first": `agentica test` files only):
                      src/loop.agc is the API (App, Step, Cmd, Sub, Backend, program), generic over the view and the event,
                      with no import; test/ runs it on a UI made of channels

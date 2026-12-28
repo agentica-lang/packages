@@ -42,25 +42,31 @@ version 1, level M, 21 squares a side
 true
 ```
 
-`svg` is a whole `<svg>` element, to put in a page as it is. It has no width or height, so it takes the size that the page gives it (a class of the style sheet, or an element around it). It has no script, no style and no reference to anything outside, so a strict Content-Security-Policy lets it through.
+`svg` is a whole `<svg>` element, to put in a page as it is. It has no width or height and takes no class: put it in an element with a set width. It has no script, no style and no reference to anything outside, so a strict Content-Security-Policy lets it through.
 
-The squares are there too, to draw them some other way, such as in a terminal. A reader needs the light border around them.
+The squares are there too, to draw them some other way, such as in a terminal. A reader needs the light border of 4 squares around them, and dark squares on light, so this sets both colours with ANSI codes, whatever the colours of the terminal.
 
 ```agentica
 import Qr from "pkg/qr/qr"
 
 def main() -> Void
   code = Qr.encode("HELLO WORLD").unwrap!
-  for row in code.rows
-    puts(row.map { |dark| square(dark) }.join(""))
+  border = List.repeat(false, 4)
+  quiet = List.repeat(List.repeat(false, code.size + 8), 4)
+  inside = code.rows.map { |row| border + row + border }
+  escape = String.from_code(27)
+  for row in quiet + inside + quiet
+    squares = row.map { |dark| square(escape, dark) }.join("")
+    puts("#{squares}#{escape}[0m")
   end
 end
 
-def square(dark: Bool) -> String
+# Two spaces on a black or a white background.
+def square(escape: String, dark: Bool) -> String
   if dark
-    "██"
+    "#{escape}[40m  "
   else
-    "  "
+    "#{escape}[107m  "
   end
 end
 ```
@@ -89,6 +95,8 @@ With [totp](https://www.agentica-lang.com/packages/totp/), a dependency of its o
 uri = try Totp.provisioning_uri(secret, "ana@example.com", "Example")
 svg = try Qr.svg(try Qr.encode(uri))
 ```
+
+Show the key as text too, `Totp.secret_text(secret)`, for a user who cannot scan the code and types it in.
 
 The picture holds the secret: whoever sees it can make the codes. Send the page that shows it with `Cache-Control: no-store`, so that the browser does not keep it, show it only while the user enrolls, and do not log the link or the SVG.
 
@@ -122,12 +130,14 @@ Median times of `encode` measured with Agentica 0.46.0 on a shared 8-core x86_64
 
 ## How it follows the standard
 
-The tables of error correction are those of Table 9 of ISO/IEC 18004; the rest is computed from the rules of the standard. The mask is the one of lowest penalty (§7.8.3), and the standard leaves room in two places, read here so:
+It is written to ISO/IEC 18004, but from memory, without the text of the standard: the section and table numbers here and in the code, and the examples of its annexes that the tests use, were not checked against it. The tables of error correction and several formulas of the drawing follow [Project Nayuki's QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) (MIT), also from memory; its notice is in [NOTICE](https://github.com/agentica-lang/packages/blob/main/qr/NOTICE). What was checked: the symbols against [segno](https://github.com/heuer/segno) 1.6.6 and libqrencode 4.1.1, and codes read back by zbar.
+
+The mask is the one of lowest penalty (§7.8.3). Writers differ in two places, read here so:
 
 - A dark-light-dark-dark-dark-light-dark pattern scores when 4 light modules come before or after it, once when both do. Every such pattern counts, also one that overlaps another, and the quiet zone around the symbol is light.
 - The masks are scored before the format and version information are written, the order of the encoding steps of the standard.
 
-Another writer may read these otherwise and pick another mask: every mask gives a code that reads the same. [segno](https://github.com/heuer/segno) 1.6.6, which the tests take symbols from, skips an overlapping pattern.
+Another writer may read these otherwise and pick another mask: every mask gives a code that reads the same. segno 1.6.6 skips an overlapping pattern.
 
 ## API
 
@@ -171,9 +181,11 @@ end
 qr.too_long: qr: 2954 bytes do not fit in a code of level L, which holds at most 2953
 ```
 
-### `Qr.svg(code: Qr.Code, border: Int = 4) -> Result[String]`
+### `Qr.svg(code: Qr.Code, border: Int = 4, title: String = "") -> Result[String]`
 
-The code as an SVG element: a light field, and the dark squares as one path, one unit a square. `border` is the quiet zone around it in squares; the standard wants 4. A border below 0 or above `Qr.MAX_BORDER` (1000) is an `argument` error.
+The code as an SVG element with `role="img"`: a light field, and the dark squares as one path, one unit a square. `border` is the quiet zone around it in squares; the standard wants 4. A border below 0 or above `Qr.MAX_BORDER` (1000) is an `argument` error. A `title` is escaped into a `<title>`, the name of the image for a screen reader and its tooltip: give one, and keep secrets out of it.
+
+The strokes and the field set their own width, caps, dashes and outline, so that what a page's style sets on an element around them does not reach them. A style rule on `path` or `rect` itself still wins, and can spoil the code.
 
 ```agentica
 import Qr from "pkg/qr/qr"

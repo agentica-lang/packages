@@ -1,8 +1,9 @@
 # The symbols against `fixtures/symbols.txt`, which segno 1.6.6 made once for every version and level: each filled
 # to its capacity with the bytes `(i * 37 + 11) % 256`, under the mask of its line (all 8 take turns). The inputs are
-# full because segno writes one pad byte too many in the others. The capacities of all 160 are compared, and the
-# squares of the sizes below: the runner gives a file a million steps for each of its tests, so not every large
-# symbol fits. Then the format and version information of the examples of ISO/IEC 18004 Annexes C and D.
+# full because segno writes one pad byte too many in the others. The capacities of all 160 are compared here, and the
+# squares of 91 of them: versions 1 to 22 at every level, and 27 M, 32 Q and 40 L. The runner gives a file a million
+# steps for each of its tests, which the other large symbols would exceed. Then the format and version information,
+# against the examples of ISO/IEC 18004 Annexes C and D as remembered.
 
 import Codewords from "../src/codewords"
 import Matrix from "../src/matrix"
@@ -53,8 +54,8 @@ def bit(dark: Bool) -> String
 end
 
 def main() -> Void
-  small = [1, 2, 7, 10].flat_map(->(version) { ["L", "M", "Q", "H"].map(->(level) { symbol_test(version, level) }) })
-  large = [symbol_test(14, "H"), symbol_test(27, "M"), symbol_test(32, "Q"), symbol_test(40, "L")]
+  small = (1..22).flat_map(->(version) { ["L", "M", "Q", "H"].map(->(level) { symbol_test(version, level) }) })
+  large = [symbol_test(27, "M"), symbol_test(32, "Q"), symbol_test(40, "L")]
   Test.run(
     small +
     large +

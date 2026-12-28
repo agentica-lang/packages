@@ -1,5 +1,7 @@
 ## The modules of a symbol (ISO/IEC 18004 §7.7 to §7.10): the function patterns, the codewords placed in two-module
-## columns, and the data mask. While it is drawn, a symbol is one list, row after row, 1 for dark.
+## columns, and the data mask. While it is drawn, a symbol is one list, row after row, 1 for dark. The finder and
+## alignment patterns, their spacing, the BCH codes and the place of the version information follow Project Nayuki's
+## QR Code generator (MIT): see ../NOTICE.
 
 import Blocks from "blocks"
 import Penalty from "penalty"
